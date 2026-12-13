@@ -1,9 +1,11 @@
 package bridge_test
 
 import (
+	"net/netip"
 	"os"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/vishvananda/netlink"
@@ -99,5 +101,42 @@ func TestNetlinkReadsPeerStats(t *testing.T) {
 		if !p.LastHandshake.IsZero() || p.Rx != 0 || p.Tx != 0 {
 			t.Fatalf("peer %v has traffic before any handshake: %+v", key, p)
 		}
+	}
+}
+
+// The Pinger measures an RTT through a namespace's own stack, where 127.0.0.2 answers echo.
+func TestNetlinkICMPPingerMeasuresRTTToAnsweringPeer(t *testing.T) {
+	_, ns := newNetns(t, "br0")
+	h, err := netlink.NewHandleAt(ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	lo, err := h.LinkByName("lo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.LinkSetUp(lo); err != nil {
+		t.Fatal(err)
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	orig, err := netns.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = orig.Close() }()
+	if err := netns.Set(ns); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = netns.Set(orig) }()
+
+	rtt, err := (&bridge.ICMPPinger{}).Ping(t.Context(), netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rtt <= 0 || rtt > time.Second {
+		t.Fatalf("rtt %s", rtt)
 	}
 }
