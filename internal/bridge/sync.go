@@ -133,7 +133,7 @@ func (s *Syncer) applyState(raw []byte) {
 func (s *Syncer) status() syncproto.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), Peers: []syncproto.PeerStatus{}}
+	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{}}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)
