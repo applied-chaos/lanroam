@@ -8,6 +8,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // newNetns returns a Netlink bound to a throwaway network namespace.
@@ -77,5 +78,26 @@ func TestNetlinkRefusesForeignDevice(t *testing.T) {
 	}
 	if l, _ := h.LinkByName(bridge.Interface); l == nil || l.Type() != "dummy" || l.Attrs().Flags&1 != 0 {
 		t.Fatal("foreign device was modified")
+	}
+}
+
+func TestNetlinkReadsPeerStats(t *testing.T) {
+	k, ns := newNetns(t, "br0")
+	addHostBridge(t, ns, "br0")
+	priv, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.Reconcile(k, bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}, loadFixture(t)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := k.Current()
+	if err != nil || len(c.Peers) == 0 {
+		t.Fatalf("no peers read: %+v %v", c, err)
+	}
+	for key, p := range c.Peers {
+		if !p.LastHandshake.IsZero() || p.Rx != 0 || p.Tx != 0 {
+			t.Fatalf("peer %v has traffic before any handshake: %+v", key, p)
+		}
 	}
 }
