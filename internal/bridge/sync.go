@@ -134,6 +134,9 @@ func (s *Syncer) status() syncproto.Status {
 			t := p.LastHandshake.UTC()
 			ps.LastHandshake = &t
 		}
+		if p.Endpoint.IsValid() {
+			ps.Endpoint = p.Endpoint.String()
+		}
 		st.Peers = append(st.Peers, ps)
 	}
 	return st
