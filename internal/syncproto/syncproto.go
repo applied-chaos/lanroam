@@ -54,6 +54,7 @@ type PeerStatus struct {
 	LastHandshake *time.Time `json:"last_handshake,omitempty"`
 	RxBytes       uint64     `json:"rx_bytes"`
 	TxBytes       uint64     `json:"tx_bytes"`
+	Endpoint      string     `json:"endpoint,omitempty"` // IP only; absent when unknown
 }
 
 // Frame encodes a typed frame.
