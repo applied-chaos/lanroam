@@ -38,6 +38,8 @@ type SyncConfig struct {
 
 	PollInterval    time.Duration // fallback cadence while the WebSocket is down (30s)
 	StatusInterval  time.Duration // status frame and ping cadence over the WebSocket (10s)
+	ProbeInterval   time.Duration // Latency probe cadence (2s)
+	Pinger          Pinger        // nil disables Latency probes
 	Retry, RetryMax time.Duration // reconnect backoff bounds (1s, 30s)
 	ProtocolVersion int
 
@@ -51,6 +53,8 @@ type Syncer struct {
 	log  *slog.Logger
 	wsUp atomic.Bool
 	mu   sync.Mutex // serialises kernel access
+
+	probes probeWindow
 }
 
 func NewSyncer(cfg SyncConfig) *Syncer {
@@ -61,6 +65,7 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 	}
 	def(&cfg.PollInterval, DefaultPollInterval)
 	def(&cfg.StatusInterval, 10*time.Second)
+	def(&cfg.ProbeInterval, DefaultProbeInterval)
 	def(&cfg.Retry, time.Second)
 	def(&cfg.RetryMax, 30*time.Second)
 	if cfg.ProtocolVersion == 0 {
@@ -84,6 +89,12 @@ func (s *Syncer) Run(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if s.cfg.Pinger != nil {
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		wg.Add(1)
+		go func() { defer wg.Done(); s.probeLoop(ctx) }()
+	}
 	errs := make(chan error, 2)
 	go func() { errs <- s.wsLoop(ctx) }()
 	go func() { errs <- s.pollLoop(ctx) }()
@@ -128,6 +139,7 @@ func (s *Syncer) status() syncproto.Status {
 		s.log.Warn("status: reading kernel state failed", "err", err)
 		return st
 	}
+	probes := s.probes.drain()
 	for k, p := range cur.Peers {
 		ps := syncproto.PeerStatus{PublicKey: k.String(), RxBytes: p.Rx, TxBytes: p.Tx}
 		if !p.LastHandshake.IsZero() {
@@ -137,6 +149,7 @@ func (s *Syncer) status() syncproto.Status {
 		if p.Endpoint.IsValid() {
 			ps.Endpoint = p.Endpoint.String()
 		}
+		ps.Probe = probes[k]
 		st.Peers = append(st.Peers, ps)
 	}
 	return st

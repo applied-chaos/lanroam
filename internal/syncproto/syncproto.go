@@ -55,7 +55,20 @@ type PeerStatus struct {
 	RxBytes       uint64     `json:"rx_bytes"`
 	TxBytes       uint64     `json:"tx_bytes"`
 	Endpoint      string     `json:"endpoint,omitempty"` // IP only; absent when unknown
+	Probe         *Probe     `json:"probe,omitempty"`    // absent when the peer was not probed
 }
+
+// Probe mirrors the PeerProbe schema: one status interval of Latency probes, RTTs in ms.
+type Probe struct {
+	RttMin float64 `json:"rtt_min,omitempty"`
+	RttAvg float64 `json:"rtt_avg,omitempty"`
+	RttMax float64 `json:"rtt_max,omitempty"`
+	Sent   int     `json:"sent"`
+	Lost   int     `json:"lost"`
+}
+
+// ConnectedWithin is how recent a handshake makes a Device Connected (GLOSSARY).
+const ConnectedWithin = 3 * time.Minute
 
 // Frame encodes a typed frame.
 func Frame(typ string, data any) ([]byte, error) {

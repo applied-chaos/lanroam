@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -97,7 +96,11 @@ func run() error {
 			return fmt.Errorf("enrol: %w", err)
 		}
 		slog.Info("enrolled with Admin", "admin", adminURL)
-		go func() { done <- checkInLoop(context.Background(), adminURL, cred) }()
+		sc := bridge.NewSyncer(bridge.SyncConfig{
+			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String("bridge"),
+			Kernel: k, Config: cfg, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
+		})
+		go func() { done <- sc.Run(context.Background()) }()
 	}
 	if desiredFile != "" {
 		// ponytail: poll the file; swap for fsnotify or the sync client when it lands
@@ -111,19 +114,6 @@ func run() error {
 		}()
 	}
 	return <-done
-}
-
-// checkInLoop reports liveness every 30s; it returns only when the credential is revoked.
-func checkInLoop(ctx context.Context, adminURL, cred string) error {
-	for {
-		switch err := bridge.CheckIn(ctx, adminHTTP, adminURL, cred); {
-		case errors.Is(err, bridge.ErrRevoked):
-			return err
-		case err != nil:
-			slog.Warn("admin check-in failed", "err", err)
-		}
-		time.Sleep(30 * time.Second)
-	}
 }
 
 func reconcileFile(k bridge.Kernel, cfg bridge.Config, dataDir, path string) error {
