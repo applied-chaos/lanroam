@@ -91,7 +91,12 @@ func (n *Netlink) Current() (Current, error) {
 		c.PublicKey = dev.PublicKey
 	}
 	for _, p := range dev.Peers {
-		ps := PeerState{Keepalive: int(p.PersistentKeepaliveInterval / time.Second)}
+		ps := PeerState{
+			Keepalive:     int(p.PersistentKeepaliveInterval / time.Second),
+			LastHandshake: p.LastHandshakeTime,
+			Rx:            uint64(p.ReceiveBytes),
+			Tx:            uint64(p.TransmitBytes),
+		}
 		if len(p.AllowedIPs) == 1 {
 			if pf, ok := netip.AddrFromSlice(p.AllowedIPs[0].IP.To4()); ok {
 				if ones, _ := p.AllowedIPs[0].Mask.Size(); ones == 32 {
