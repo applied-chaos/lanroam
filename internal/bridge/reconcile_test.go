@@ -42,6 +42,7 @@ func TestParseDesiredRejectsBadInput(t *testing.T) {
 		"bad subnet":     `{"subnet":"nope","mtu":1420,"keepalive":25,"peers":[]}`,
 		"ipv6 subnet":    `{"subnet":"fd00::/64","mtu":1420,"keepalive":25,"peers":[]}`,
 		"low mtu":        `{"subnet":"100.96.0.0/16","mtu":100,"keepalive":25,"peers":[]}`,
+		"mtu below 1280": `{"subnet":"100.96.0.0/16","mtu":1279,"keepalive":25,"peers":[]}`,
 		"bad key":        `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":"x","address":"100.96.0.2"}]}`,
 		"outside subnet": `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"10.0.0.2"}]}`,
 		"bridge address": `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"100.96.0.1"}]}`,

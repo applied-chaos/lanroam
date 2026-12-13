@@ -44,9 +44,8 @@ type SyncConfig struct {
 	Log *slog.Logger
 }
 
-// Syncer keeps the kernel at Admin's desired state. It prefers the WebSocket
-// and polls only while the WebSocket is down; the last state is cached on disk
-// so tunnels survive Admin outages and Bridge restarts (ADR 0008).
+// Syncer keeps the kernel at Admin's desired state, polling only while the
+// WebSocket is down; the cached last state survives restarts (ADR 0008).
 type Syncer struct {
 	cfg  SyncConfig
 	log  *slog.Logger
