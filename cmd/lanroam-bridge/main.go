@@ -17,14 +17,49 @@ func main() {
 		fmt.Println(version.String("bridge"))
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "health" {
+		if err := health(); err != nil {
+			fmt.Fprintln(os.Stderr, "unhealthy:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("bridge failed", "err", err)
 		os.Exit(1)
 	}
 }
 
+// health compares the kernel with the cached desired state; it never changes anything.
+func health() error {
+	dataDir := env("VXNET_DATA_DIR", "/data")
+	hostBridge := os.Getenv("VXNET_HOST_BRIDGE")
+	d, err := bridge.LoadCachedDesired(dataDir)
+	if err != nil {
+		return err
+	}
+	key, err := bridge.LoadOrCreateKey(dataDir)
+	if err != nil {
+		return err
+	}
+	port, err := strconv.Atoi(env("VXNET_WG_LISTEN_PORT", "51820"))
+	if err != nil {
+		return fmt.Errorf("VXNET_WG_LISTEN_PORT: %w", err)
+	}
+	k, err := bridge.NewNetlink(hostBridge)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = k.Close() }()
+	return bridge.Health(k, bridge.Config{PrivateKey: key, ListenPort: port, HostBridge: hostBridge}, d)
+}
+
 func run() error {
 	dataDir := env("VXNET_DATA_DIR", "/data")
+	hostBridge := os.Getenv("VXNET_HOST_BRIDGE")
+	if hostBridge == "" {
+		return fmt.Errorf("VXNET_HOST_BRIDGE is required: the name of the host bridge containing the LAN NIC")
+	}
 	desiredFile := os.Getenv("VXNET_DESIRED_STATE_FILE")
 	if desiredFile == "" {
 		return fmt.Errorf("VXNET_DESIRED_STATE_FILE is required until Admin sync lands")
@@ -37,29 +72,30 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	k, err := bridge.NewNetlink()
+	k, err := bridge.NewNetlink(hostBridge)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = k.Close() }()
-	cfg := bridge.Config{PrivateKey: key, ListenPort: port}
+	if cur, err := k.Current(); err != nil {
+		return err
+	} else if !cur.HostBridge {
+		return fmt.Errorf("host bridge %q does not exist: create it and add the LAN NIC before starting the Bridge", hostBridge)
+	}
+	cfg := bridge.Config{PrivateKey: key, ListenPort: port, HostBridge: hostBridge}
 	slog.Info("bridge started", "public_key", key.PublicKey().String(), "listen_port", port)
 
 	// ponytail: poll the file; swap for fsnotify or the sync client when it lands
 	for {
-		if err := reconcileFile(k, cfg, desiredFile); err != nil {
+		if err := reconcileFile(k, cfg, dataDir, desiredFile); err != nil {
 			slog.Error("reconcile failed", "err", err)
 		}
 		time.Sleep(2 * time.Second)
 	}
 }
 
-func reconcileFile(k bridge.Kernel, cfg bridge.Config, path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	d, err := bridge.ParseDesired(data)
+func reconcileFile(k bridge.Kernel, cfg bridge.Config, dataDir, path string) error {
+	d, err := bridge.LoadDesired(dataDir, func() ([]byte, error) { return os.ReadFile(path) })
 	if err != nil {
 		return err
 	}

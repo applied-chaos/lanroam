@@ -11,7 +11,7 @@ import (
 )
 
 // newNetns returns a Netlink bound to a throwaway network namespace.
-func newNetns(t *testing.T) (*bridge.Netlink, netns.NsHandle) {
+func newNetns(t *testing.T, hostBridge string) (*bridge.Netlink, netns.NsHandle) {
 	t.Helper()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -29,7 +29,7 @@ func newNetns(t *testing.T) (*bridge.Netlink, netns.NsHandle) {
 	}
 	defer func() { _ = netns.Set(orig) }()
 	t.Cleanup(func() { _ = ns.Close() })
-	k, err := bridge.NewNetlink()
+	k, err := bridge.NewNetlink(hostBridge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,12 +38,32 @@ func newNetns(t *testing.T) (*bridge.Netlink, netns.NsHandle) {
 }
 
 func TestReconcileNetlink(t *testing.T) {
-	k, _ := newNetns(t)
-	reconcileSuite(t, k)
+	k, ns := newNetns(t, "br0")
+	addHostBridge(t, ns, "br0")
+	reconcileSuite(t, k, "br0")
+}
+
+func addHostBridge(t *testing.T, ns netns.NsHandle, name string) {
+	t.Helper()
+	h, err := netlink.NewHandleAt(ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if err := h.LinkAdd(&netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNetlinkReportsMissingHostBridge(t *testing.T) {
+	k, _ := newNetns(t, "br0")
+	if c, err := k.Current(); err != nil || c.HostBridge {
+		t.Fatalf("host bridge reported present: %+v %v", c, err)
+	}
 }
 
 func TestNetlinkRefusesForeignDevice(t *testing.T) {
-	k, ns := newNetns(t)
+	k, ns := newNetns(t, "br0")
 	h, err := netlink.NewHandleAt(ns)
 	if err != nil {
 		t.Fatal(err)

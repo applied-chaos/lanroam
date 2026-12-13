@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -69,4 +71,38 @@ func ParseDesired(data []byte) (Desired, error) {
 		d.Peers = append(d.Peers, Peer{Key: k, Address: p.Address})
 	}
 	return d, nil
+}
+
+const cacheFile = "desired-state.json"
+
+// LoadDesired reads and caches the desired state in dir. If the source can't
+// be read, the last cached state is used so tunnels survive source outages.
+func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
+	path := filepath.Join(dir, cacheFile)
+	data, err := read()
+	if err != nil {
+		d, cerr := LoadCachedDesired(dir)
+		if cerr != nil {
+			return Desired{}, fmt.Errorf("desired state unavailable (%w) and %v", err, cerr)
+		}
+		return d, nil
+	}
+	d, err := ParseDesired(data)
+	if err != nil {
+		return Desired{}, err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return Desired{}, err
+	}
+	return d, os.Rename(tmp, path)
+}
+
+// LoadCachedDesired returns the last desired state saved by LoadDesired.
+func LoadCachedDesired(dir string) (Desired, error) {
+	data, err := os.ReadFile(filepath.Join(dir, cacheFile))
+	if err != nil {
+		return Desired{}, fmt.Errorf("no cached desired state: %w", err)
+	}
+	return ParseDesired(data)
 }
