@@ -14,9 +14,31 @@ import (
 // Interface is the only kernel device the Bridge owns.
 const Interface = "wg0"
 
+// Fixed VXLAN parameters (ADR 0006).
+const (
+	VXLANInterface = "vxlan10"
+	VNI            = 10
+	VXLANPort      = 4789
+	// vxlan over IPv4 adds 50 bytes to the inner Ethernet frame
+	vxlanOverhead = 50
+)
+
 type Config struct {
 	PrivateKey wgtypes.Key
 	ListenPort int
+	HostBridge string
+}
+
+// VXLANState is the kernel state of the shared vxlan device.
+type VXLANState struct {
+	Exists bool
+	Up     bool
+	MTU    int
+	VNI    int
+	Port   int
+	Local  netip.Addr
+	Master string
+	FDB    map[netip.Addr]bool // head-end replication entries by remote VTEP
 }
 
 type PeerState struct {
@@ -33,6 +55,8 @@ type Current struct {
 	ListenPort int
 	PublicKey  wgtypes.Key // zero if no private key set
 	Peers      map[wgtypes.Key]PeerState
+	HostBridge bool // the configured host bridge exists
+	VXLAN      VXLANState
 }
 
 type Action interface{ action() }
@@ -49,6 +73,17 @@ type (
 	}
 	RemovePeer struct{ Key wgtypes.Key }
 	LinkUp     struct{}
+
+	CreateVXLAN struct {
+		Local netip.Addr
+		MTU   int
+	}
+	DeleteVXLAN  struct{}
+	SetVXLANMTU  struct{ MTU int }
+	EnslaveVXLAN struct{ Master string }
+	VXLANUp      struct{}
+	AddFDB       struct{ Dst netip.Addr }
+	DelFDB       struct{ Dst netip.Addr }
 )
 
 func (CreateLink) action()      {}
@@ -58,6 +93,13 @@ func (ConfigureDevice) action() {}
 func (SetPeer) action()         {}
 func (RemovePeer) action()      {}
 func (LinkUp) action()          {}
+func (CreateVXLAN) action()     {}
+func (DeleteVXLAN) action()     {}
+func (SetVXLANMTU) action()     {}
+func (EnslaveVXLAN) action()    {}
+func (VXLANUp) action()         {}
+func (AddFDB) action()          {}
+func (DelFDB) action()          {}
 
 // Kernel is the netlink port: the real implementation and an in-memory fake.
 type Kernel interface {
@@ -70,7 +112,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true}
+		cur = Current{Exists: true, VXLAN: cur.VXLAN}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -101,16 +143,79 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	if !cur.Up {
 		acts = append(acts, LinkUp{})
 	}
+	return append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
+}
+
+func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
+	var acts []Action
+	local, mtu := d.Address().Addr(), d.MTU-vxlanOverhead
+	if v.Exists && (v.VNI != VNI || v.Port != VXLANPort || v.Local != local) {
+		acts = append(acts, DeleteVXLAN{})
+		v = VXLANState{}
+	}
+	if !v.Exists {
+		acts = append(acts, CreateVXLAN{local, mtu})
+		v = VXLANState{Exists: true, MTU: mtu}
+	}
+	if v.MTU != mtu {
+		acts = append(acts, SetVXLANMTU{mtu})
+	}
+	if v.Master != cfg.HostBridge {
+		acts = append(acts, EnslaveVXLAN{cfg.HostBridge})
+	}
+	want := map[netip.Addr]bool{}
+	for _, p := range d.Peers {
+		want[p.Address] = true
+		if !v.FDB[p.Address] {
+			acts = append(acts, AddFDB{p.Address})
+		}
+	}
+	var stale []netip.Addr
+	for a := range v.FDB {
+		if !want[a] {
+			stale = append(stale, a)
+		}
+	}
+	slices.SortFunc(stale, netip.Addr.Compare)
+	for _, a := range stale {
+		acts = append(acts, DelFDB{a})
+	}
+	if !v.Up {
+		acts = append(acts, VXLANUp{})
+	}
 	return acts
 }
 
-// Reconcile applies Plan and returns the actions taken (none when converged).
-func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
+// Check returns the actions still needed, refusing if the host bridge is missing.
+func Check(k Kernel, cfg Config, d Desired) ([]Action, error) {
 	cur, err := k.Current()
 	if err != nil {
 		return nil, err
 	}
-	acts := Plan(cfg, d, cur)
+	if !cur.HostBridge {
+		return nil, fmt.Errorf("host bridge %q does not exist: create it and add the LAN NIC before starting the Bridge", cfg.HostBridge)
+	}
+	return Plan(cfg, d, cur), nil
+}
+
+// Health errors unless the kernel already matches the desired state.
+func Health(k Kernel, cfg Config, d Desired) error {
+	acts, err := Check(k, cfg, d)
+	if err != nil {
+		return err
+	}
+	if len(acts) > 0 {
+		return fmt.Errorf("kernel state differs from desired: %d pending actions, first %T", len(acts), acts[0])
+	}
+	return nil
+}
+
+// Reconcile applies Plan and returns the actions taken (none when converged).
+func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
+	acts, err := Check(k, cfg, d)
+	if err != nil {
+		return nil, err
+	}
 	for _, a := range acts {
 		if err := k.Apply(a); err != nil {
 			return acts, fmt.Errorf("apply %T: %w", a, err)

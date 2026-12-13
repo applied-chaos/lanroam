@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
+	"syscall"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -14,12 +16,13 @@ import (
 
 // Netlink drives kernel WireGuard. It only ever touches the Interface device.
 type Netlink struct {
-	nl *netlink.Handle
-	wg *wgctrl.Client
+	nl         *netlink.Handle
+	wg         *wgctrl.Client
+	hostBridge string
 }
 
 // NewNetlink opens sockets in the calling thread's network namespace.
-func NewNetlink() (*Netlink, error) {
+func NewNetlink(hostBridge string) (*Netlink, error) {
 	nl, err := netlink.NewHandle()
 	if err != nil {
 		return nil, err
@@ -29,7 +32,7 @@ func NewNetlink() (*Netlink, error) {
 		nl.Close()
 		return nil, err
 	}
-	return &Netlink{nl, wg}, nil
+	return &Netlink{nl, wg, hostBridge}, nil
 }
 
 func (n *Netlink) Close() error {
@@ -49,15 +52,26 @@ func (n *Netlink) link() (netlink.Link, error) {
 }
 
 func (n *Netlink) Current() (Current, error) {
+	var c Current
+	if hb, err := n.nl.LinkByName(n.hostBridge); err == nil {
+		c.HostBridge = hb.Type() == "bridge"
+	} else if !errors.As(err, new(netlink.LinkNotFoundError)) {
+		return Current{}, err
+	}
+	v, err := n.vxlanState()
+	if err != nil {
+		return Current{}, err
+	}
+	c.VXLAN = v
 	l, err := n.link()
-	var notFound netlink.LinkNotFoundError
-	if errors.As(err, &notFound) {
-		return Current{}, nil
+	if errors.As(err, new(netlink.LinkNotFoundError)) {
+		return c, nil
 	}
 	if err != nil {
 		return Current{}, err
 	}
-	c := Current{Exists: true, Up: l.Attrs().Flags&net.FlagUp != 0, MTU: l.Attrs().MTU, Peers: map[wgtypes.Key]PeerState{}}
+	c.Exists = true
+	c.Up, c.MTU, c.Peers = l.Attrs().Flags&net.FlagUp != 0, l.Attrs().MTU, map[wgtypes.Key]PeerState{}
 	addrs, err := n.nl.AddrList(l, netlink.FAMILY_V4)
 	if err != nil {
 		return Current{}, err
@@ -90,7 +104,103 @@ func (n *Netlink) Current() (Current, error) {
 	return c, nil
 }
 
+func (n *Netlink) vxlan() (*netlink.Vxlan, error) {
+	l, err := n.nl.LinkByName(VXLANInterface)
+	if err != nil {
+		return nil, err
+	}
+	v, ok := l.(*netlink.Vxlan)
+	if !ok {
+		return nil, fmt.Errorf("%s exists but is a %s device, refusing to touch it", VXLANInterface, l.Type())
+	}
+	return v, nil
+}
+
+func (n *Netlink) vxlanState() (VXLANState, error) {
+	v, err := n.vxlan()
+	if errors.As(err, new(netlink.LinkNotFoundError)) {
+		return VXLANState{}, nil
+	}
+	if err != nil {
+		return VXLANState{}, err
+	}
+	s := VXLANState{Exists: true, Up: v.Flags&net.FlagUp != 0, MTU: v.MTU, VNI: v.VxlanId, Port: v.Port, FDB: map[netip.Addr]bool{}}
+	s.Local, _ = netip.AddrFromSlice(v.SrcAddr.To4())
+	if v.MasterIndex != 0 {
+		m, err := n.nl.LinkByIndex(v.MasterIndex)
+		if err != nil {
+			return VXLANState{}, err
+		}
+		s.Master = m.Attrs().Name
+	}
+	ns, err := n.nl.NeighList(v.Index, syscall.AF_BRIDGE)
+	if err != nil {
+		return VXLANState{}, err
+	}
+	for _, e := range ns {
+		if e.IP == nil || !isZeroMAC(e.HardwareAddr) {
+			continue
+		}
+		if a, ok := netip.AddrFromSlice(e.IP.To4()); ok {
+			s.FDB[a] = true
+		}
+	}
+	return s, nil
+}
+
+func isZeroMAC(m net.HardwareAddr) bool {
+	return !slices.ContainsFunc(m, func(b byte) bool { return b != 0 })
+}
+
+func (n *Netlink) fdbEntry(v *netlink.Vxlan, dst netip.Addr) *netlink.Neigh {
+	return &netlink.Neigh{
+		LinkIndex:    v.Index,
+		Family:       syscall.AF_BRIDGE,
+		State:        netlink.NUD_PERMANENT,
+		Flags:        netlink.NTF_SELF,
+		IP:           dst.AsSlice(),
+		HardwareAddr: net.HardwareAddr{0, 0, 0, 0, 0, 0},
+	}
+}
+
+func (n *Netlink) applyVXLAN(a Action) (bool, error) {
+	switch a := a.(type) {
+	case CreateVXLAN:
+		return true, n.nl.LinkAdd(&netlink.Vxlan{
+			LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: a.MTU},
+			VxlanId:   VNI, Port: VXLANPort, SrcAddr: net.IP(a.Local.AsSlice()), Learning: true,
+		})
+	case DeleteVXLAN, SetVXLANMTU, EnslaveVXLAN, VXLANUp, AddFDB, DelFDB:
+		v, err := n.vxlan()
+		if err != nil {
+			return true, err
+		}
+		switch a := a.(type) {
+		case DeleteVXLAN:
+			return true, n.nl.LinkDel(v)
+		case SetVXLANMTU:
+			return true, n.nl.LinkSetMTU(v, a.MTU)
+		case EnslaveVXLAN:
+			m, err := n.nl.LinkByName(a.Master)
+			if err != nil {
+				return true, err
+			}
+			return true, n.nl.LinkSetMaster(v, m)
+		case VXLANUp:
+			return true, n.nl.LinkSetUp(v)
+		case AddFDB:
+			return true, n.nl.NeighAppend(n.fdbEntry(v, a.Dst))
+		case DelFDB:
+			return true, n.nl.NeighDel(n.fdbEntry(v, a.Dst))
+		}
+	}
+	return false, nil
+}
+
 func (n *Netlink) Apply(a Action) error {
+	if ok, err := n.applyVXLAN(a); ok {
+		return err
+	}
 	if _, ok := a.(CreateLink); ok {
 		return n.nl.LinkAdd(&netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Name: Interface}, LinkType: "wireguard"})
 	}

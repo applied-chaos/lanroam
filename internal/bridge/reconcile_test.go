@@ -1,9 +1,11 @@
 package bridge_test
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
@@ -68,12 +70,12 @@ func TestLoadOrCreateKeyPersists(t *testing.T) {
 }
 
 // reconcileSuite runs the same behaviour against any Kernel implementation.
-func reconcileSuite(t *testing.T, k bridge.Kernel) {
+func reconcileSuite(t *testing.T, k bridge.Kernel, hostBridge string) {
 	priv, err := wgtypes.GeneratePrivateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899}
+	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: hostBridge}
 	d := loadFixture(t)
 
 	reconcile := func(d bridge.Desired) []bridge.Action {
@@ -105,6 +107,25 @@ func reconcileSuite(t *testing.T, k bridge.Kernel) {
 			t.Fatalf("peer %s: %+v", p.Key, got)
 		}
 	}
+	checkVXLAN := func(d bridge.Desired) {
+		t.Helper()
+		v := current().VXLAN
+		if !v.Exists || !v.Up || v.VNI != 10 || v.Port != 4789 || v.Master != hostBridge || v.Local != d.Address().Addr() || v.MTU != d.MTU-50 {
+			t.Fatalf("unexpected vxlan %+v", v)
+		}
+		if len(v.FDB) != len(d.Peers) {
+			t.Fatalf("fdb %v does not match %d peers", v.FDB, len(d.Peers))
+		}
+		for _, p := range d.Peers {
+			if !v.FDB[p.Address] {
+				t.Fatalf("no fdb entry for %s: %v", p.Address, v.FDB)
+			}
+		}
+	}
+	checkVXLAN(d)
+	if current().VXLAN.MTU != 1370 {
+		t.Fatalf("vxlan mtu %d, want 1370", current().VXLAN.MTU)
+	}
 
 	if acts := reconcile(d); len(acts) != 0 {
 		t.Fatalf("second reconcile made changes: %v", acts)
@@ -123,6 +144,7 @@ func reconcileSuite(t *testing.T, k bridge.Kernel) {
 	if c.MTU != 1380 || len(c.Peers) != 2 {
 		t.Fatalf("unexpected state %+v", c)
 	}
+	checkVXLAN(d2)
 	if _, ok := c.Peers[d.Peers[1].Key]; ok {
 		t.Fatal("peer missing from desired state was not removed")
 	}
@@ -138,8 +160,65 @@ func reconcileSuite(t *testing.T, k bridge.Kernel) {
 	if n := len(current().Peers); n != 0 {
 		t.Fatalf("%d peers left", n)
 	}
+	checkVXLAN(d2)
 }
 
 func TestReconcileFake(t *testing.T) {
-	reconcileSuite(t, bridge.NewFake())
+	reconcileSuite(t, bridge.NewFake(), "br0")
+}
+
+func TestReconcileRefusesMissingHostBridge(t *testing.T) {
+	k := bridge.NewFake()
+	k.NoHostBridge = true
+	_, err := bridge.Reconcile(k, bridge.Config{HostBridge: "br0"}, loadFixture(t))
+	if err == nil || !strings.Contains(err.Error(), "br0") {
+		t.Fatalf("want error naming br0, got %v", err)
+	}
+	if c, _ := k.Current(); c.Exists || c.VXLAN.Exists {
+		t.Fatalf("created devices without a host bridge: %+v", c)
+	}
+}
+
+func TestHealth(t *testing.T) {
+	k := bridge.NewFake()
+	priv, _ := wgtypes.GeneratePrivateKey()
+	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}
+	d := loadFixture(t)
+	if err := bridge.Health(k, cfg, d); err == nil {
+		t.Fatal("healthy before reconcile")
+	}
+	if _, err := bridge.Reconcile(k, cfg, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.Health(k, cfg, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Apply(bridge.DelFDB{Dst: d.Peers[0].Address}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.Health(k, cfg, d); err == nil {
+		t.Fatal("healthy with a missing fdb entry")
+	}
+}
+
+func TestLoadDesiredFallsBackToCache(t *testing.T) {
+	dir := t.TempDir()
+	data, err := os.ReadFile("../../testdata/desired-state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := bridge.LoadDesired(dir, func() ([]byte, error) { return data, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := bridge.LoadDesired(dir, func() ([]byte, error) { return nil, errors.New("admin down") })
+	if err != nil || got.Subnet != d.Subnet || len(got.Peers) != len(d.Peers) {
+		t.Fatalf("cache not used: %+v %v", got, err)
+	}
+	if _, err := bridge.LoadDesired(t.TempDir(), func() ([]byte, error) { return nil, errors.New("admin down") }); err == nil {
+		t.Fatal("no source and no cache must fail")
+	}
+	if _, err := bridge.LoadDesired(dir, func() ([]byte, error) { return []byte("{"), nil }); err == nil {
+		t.Fatal("invalid state must not be replaced by the cache")
+	}
 }
