@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"time"
@@ -61,8 +64,9 @@ func run() error {
 		return fmt.Errorf("LANROAM_HOST_BRIDGE is required: the name of the host bridge containing the LAN NIC")
 	}
 	desiredFile := os.Getenv("LANROAM_DESIRED_STATE_FILE")
-	if desiredFile == "" {
-		return fmt.Errorf("LANROAM_DESIRED_STATE_FILE is required until Admin sync lands")
+	adminURL := os.Getenv("LANROAM_ADMIN_URL")
+	if desiredFile == "" && adminURL == "" {
+		return fmt.Errorf("set LANROAM_ADMIN_URL (enrol with Admin) or LANROAM_DESIRED_STATE_FILE (local file)")
 	}
 	port, err := strconv.Atoi(env("LANROAM_WG_LISTEN_PORT", "51820"))
 	if err != nil {
@@ -85,12 +89,40 @@ func run() error {
 	cfg := bridge.Config{PrivateKey: key, ListenPort: port, HostBridge: hostBridge}
 	slog.Info("bridge started", "public_key", key.PublicKey().String(), "listen_port", port)
 
-	// ponytail: poll the file; swap for fsnotify or the sync client when it lands
-	for {
-		if err := reconcileFile(k, cfg, dataDir, desiredFile); err != nil {
-			slog.Error("reconcile failed", "err", err)
+	done := make(chan error, 1)
+	if adminURL != "" {
+		cred, err := bridge.EnsureCredential(context.Background(), adminHTTP, adminURL, dataDir,
+			os.Getenv("LANROAM_JOIN_TOKEN"), key.PublicKey(), port)
+		if err != nil {
+			return fmt.Errorf("enrol: %w", err)
 		}
-		time.Sleep(2 * time.Second)
+		slog.Info("enrolled with Admin", "admin", adminURL)
+		go func() { done <- checkInLoop(context.Background(), adminURL, cred) }()
+	}
+	if desiredFile != "" {
+		// ponytail: poll the file; swap for fsnotify or the sync client when it lands
+		go func() {
+			for {
+				if err := reconcileFile(k, cfg, dataDir, desiredFile); err != nil {
+					slog.Error("reconcile failed", "err", err)
+				}
+				time.Sleep(2 * time.Second)
+			}
+		}()
+	}
+	return <-done
+}
+
+// checkInLoop reports liveness every 30s; it returns only when the credential is revoked.
+func checkInLoop(ctx context.Context, adminURL, cred string) error {
+	for {
+		switch err := bridge.CheckIn(ctx, adminHTTP, adminURL, cred); {
+		case errors.Is(err, bridge.ErrRevoked):
+			return err
+		case err != nil:
+			slog.Warn("admin check-in failed", "err", err)
+		}
+		time.Sleep(30 * time.Second)
 	}
 }
 
@@ -112,3 +144,5 @@ func env(name, def string) string {
 	}
 	return def
 }
+
+var adminHTTP = &http.Client{Timeout: 15 * time.Second}
