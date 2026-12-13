@@ -32,6 +32,12 @@ func TestStatusFixtureDecodesIntoWireAndSpecTypes(t *testing.T) {
 	if wire.Peers[0].Endpoint != "198.51.100.7" || wire.Peers[1].Endpoint != "" || spec.Peers[0].Endpoint == nil || *spec.Peers[0].Endpoint != "198.51.100.7" || spec.Peers[1].Endpoint != nil {
 		t.Fatalf("endpoint: %+v %+v", wire.Peers, spec.Peers)
 	}
+	if w := wire.Peers[0].Probe; w == nil || w.RttAvg != 12.25 || w.Sent != 5 || w.Lost != 1 || wire.Peers[1].Probe != nil {
+		t.Fatalf("wire probe: %+v", wire.Peers)
+	}
+	if sp := spec.Peers[0].Probe; sp == nil || sp.RttMin == nil || *sp.RttMin != 9.5 || sp.Sent != 5 || sp.Lost != 1 || spec.Peers[1].Probe != nil {
+		t.Fatalf("spec probe: %+v", spec.Peers)
+	}
 	again, _ := json.Marshal(wire)
 	var back api.BridgeStatus
 	if err := json.Unmarshal(again, &back); err != nil || back.Peers[0].TxBytes != 10 {
