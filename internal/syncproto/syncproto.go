@@ -46,6 +46,7 @@ type Error struct {
 type Status struct {
 	PublicKey  string       `json:"public_key"`
 	ListenPort int          `json:"listen_port"`
+	SentAt     time.Time    `json:"sent_at"`
 	Peers      []PeerStatus `json:"peers"`
 }
 
