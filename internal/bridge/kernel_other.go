@@ -6,7 +6,7 @@ import "errors"
 
 type Netlink struct{}
 
-func NewNetlink() (*Netlink, error) {
+func NewNetlink(string) (*Netlink, error) {
 	return nil, errors.New("the Bridge needs Linux kernel WireGuard")
 }
 
