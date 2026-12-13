@@ -22,9 +22,8 @@ var (
 
 const credentialFile = "credential"
 
-// EnsureCredential returns the stored Bridge credential, or on first start
-// swaps joinToken for one and stores it (0600) in dataDir. Only the public key
-// is sent to Admin.
+// EnsureCredential returns the stored Bridge credential, or swaps joinToken for
+// one and stores it (0600). Only the public key is sent to Admin.
 func EnsureCredential(ctx context.Context, hc *http.Client, adminURL, dataDir, joinToken string, pub wgtypes.Key, port int) (string, error) {
 	path := filepath.Join(dataDir, credentialFile)
 	if b, err := os.ReadFile(path); err == nil {
