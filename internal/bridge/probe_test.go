@@ -108,3 +108,12 @@ func TestAllLostProbesReportLossWithoutRTT(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusFrameCarriesSendTime(t *testing.T) {
+	s, _, _, _ := probeRig(t)
+	before := time.Now()
+	at := s.status().SentAt
+	if at.Before(before.Add(-time.Second)) || at.After(time.Now().Add(time.Second)) {
+		t.Fatalf("sent_at %s, want about now", at)
+	}
+}
