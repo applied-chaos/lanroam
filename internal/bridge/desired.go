@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
 
 type Peer struct {
@@ -46,7 +48,7 @@ func ParseDesired(data []byte) (Desired, error) {
 	if !j.Subnet.IsValid() || !j.Subnet.Addr().Is4() || j.Subnet.Bits() > 30 {
 		return Desired{}, fmt.Errorf("desired state: invalid IPv4 subnet %q", j.Subnet)
 	}
-	if j.MTU < 576 || j.MTU > 1500 {
+	if j.MTU < syncproto.MinMTU || j.MTU > syncproto.MaxMTU {
 		return Desired{}, fmt.Errorf("desired state: mtu %d out of range", j.MTU)
 	}
 	if j.Keepalive < 0 || j.Keepalive > 65535 {
