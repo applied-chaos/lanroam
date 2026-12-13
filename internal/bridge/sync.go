@@ -1,0 +1,328 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/applied-chaos/lanroam/internal/syncproto"
+)
+
+// DefaultPollInterval is the fallback cadence while the WebSocket is down (ADR 0008).
+const DefaultPollInterval = 30 * time.Second
+
+// SyncConfig is the Bridge's link to Admin. Zero durations and ProtocolVersion
+// take their defaults; the knobs exist so tests can run fast.
+type SyncConfig struct {
+	AdminURL   string
+	Credential string
+	DataDir    string
+	Version    string
+
+	Kernel Kernel
+	Config Config
+
+	HTTP *http.Client // polling and enrolment; needs a Timeout
+
+	PollInterval    time.Duration // fallback cadence while the WebSocket is down (30s)
+	StatusInterval  time.Duration // status frame and ping cadence over the WebSocket (10s)
+	Retry, RetryMax time.Duration // reconnect backoff bounds (1s, 30s)
+	ProtocolVersion int
+
+	Log *slog.Logger
+}
+
+// Syncer keeps the kernel at Admin's desired state. It prefers the WebSocket
+// and polls only while the WebSocket is down; the last state is cached on disk
+// so tunnels survive Admin outages and Bridge restarts (ADR 0008).
+type Syncer struct {
+	cfg  SyncConfig
+	log  *slog.Logger
+	wsUp atomic.Bool
+	mu   sync.Mutex // serialises kernel access
+}
+
+func NewSyncer(cfg SyncConfig) *Syncer {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d == 0 {
+			*d = v
+		}
+	}
+	def(&cfg.PollInterval, DefaultPollInterval)
+	def(&cfg.StatusInterval, 10*time.Second)
+	def(&cfg.Retry, time.Second)
+	def(&cfg.RetryMax, 30*time.Second)
+	if cfg.ProtocolVersion == 0 {
+		cfg.ProtocolVersion = syncproto.Version
+	}
+	if cfg.HTTP == nil {
+		cfg.HTTP = &http.Client{Timeout: 15 * time.Second}
+	}
+	log := cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Syncer{cfg: cfg, log: log}
+}
+
+// Run applies the cached state, then syncs until ctx ends or Admin revokes the
+// credential (ErrRevoked). Other failures are retried.
+func (s *Syncer) Run(ctx context.Context) error {
+	if d, err := LoadCachedDesired(s.cfg.DataDir); err == nil {
+		s.reconcile(d, "cached")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, 2)
+	go func() { errs <- s.wsLoop(ctx) }()
+	go func() { errs <- s.pollLoop(ctx) }()
+	err := <-errs
+	cancel()
+	<-errs //nolint:errcheck // first error wins
+	if ctx.Err() != nil && !errors.Is(err, ErrRevoked) {
+		return nil
+	}
+	return err
+}
+
+func (s *Syncer) reconcile(d Desired, source string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acts, err := Reconcile(s.cfg.Kernel, s.cfg.Config, d)
+	if err != nil {
+		s.log.Error("reconcile failed", "source", source, "err", err)
+		return
+	}
+	if len(acts) > 0 {
+		s.log.Info("reconciled", "source", source, "actions", len(acts), "peers", len(d.Peers))
+	}
+}
+
+// applyState validates, caches and reconciles one full desired state.
+func (s *Syncer) applyState(raw []byte) {
+	d, err := LoadDesired(s.cfg.DataDir, func() ([]byte, error) { return raw, nil })
+	if err != nil {
+		s.log.Error("ignoring invalid desired state from Admin", "err", err)
+		return
+	}
+	s.reconcile(d, "admin")
+}
+
+func (s *Syncer) status() syncproto.Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), Peers: []syncproto.PeerStatus{}}
+	cur, err := s.cfg.Kernel.Current()
+	if err != nil {
+		s.log.Warn("status: reading kernel state failed", "err", err)
+		return st
+	}
+	for k, p := range cur.Peers {
+		ps := syncproto.PeerStatus{PublicKey: k.String(), RxBytes: p.Rx, TxBytes: p.Tx}
+		if !p.LastHandshake.IsZero() {
+			t := p.LastHandshake.UTC()
+			ps.LastHandshake = &t
+		}
+		st.Peers = append(st.Peers, ps)
+	}
+	return st
+}
+
+func (s *Syncer) wsLoop(ctx context.Context) error {
+	backoff := s.cfg.Retry
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := s.wsSession(ctx)
+		if errors.Is(err, ErrRevoked) {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		s.log.Warn("admin WebSocket down; polling until it returns", "err", err, "retry_in", backoff)
+		if time.Since(start) > s.cfg.RetryMax {
+			backoff = s.cfg.Retry
+		}
+		if !sleep(ctx, backoff) {
+			return nil
+		}
+		backoff = min(backoff*2, s.cfg.RetryMax)
+	}
+	return nil
+}
+
+func (s *Syncer) wsSession(ctx context.Context) error {
+	dialCtx, cancelDial := context.WithTimeout(ctx, 15*time.Second)
+	conn, resp, err := websocket.Dial(dialCtx, strings.TrimRight(s.cfg.AdminURL, "/")+syncproto.WSPath, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + s.cfg.Credential}},
+	})
+	cancelDial()
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return ErrRevoked
+		}
+		return err
+	}
+	defer func() { _ = conn.CloseNow() }()
+	conn.SetReadLimit(4 << 20)
+
+	hello, _ := syncproto.Frame(syncproto.TypeHello, syncproto.Hello{BridgeVersion: s.cfg.Version, ProtocolVersion: s.cfg.ProtocolVersion})
+	if err := writeTimeout(ctx, conn, hello); err != nil {
+		return fmt.Errorf("hello: %w", err)
+	}
+	s.wsUp.Store(true)
+	defer s.wsUp.Store(false)
+	s.log.Info("connected to Admin", "protocol_version", s.cfg.ProtocolVersion)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	kick := make(chan struct{}, 1)
+	readErr := make(chan error, 1)
+	readDone := make(chan struct{})
+	go func() { defer close(readDone); readErr <- s.readFrames(ctx, conn, kick) }()
+	defer func() { cancel(); _ = conn.CloseNow(); <-readDone }()
+
+	tick := time.NewTicker(s.cfg.StatusInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-readErr:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-kick:
+		case <-tick.C:
+			pctx, cancelPing := context.WithTimeout(ctx, 10*time.Second)
+			err := conn.Ping(pctx)
+			cancelPing()
+			if err != nil {
+				return fmt.Errorf("ping: %w", err)
+			}
+		}
+		b, _ := syncproto.Frame(syncproto.TypeStatus, s.status())
+		if err := writeTimeout(ctx, conn, b); err != nil {
+			return fmt.Errorf("status: %w", err)
+		}
+	}
+}
+
+func (s *Syncer) readFrames(ctx context.Context, conn *websocket.Conn, kick chan<- struct{}) error {
+	for {
+		_, b, err := conn.Read(ctx)
+		if err != nil {
+			return err
+		}
+		f, err := syncproto.Decode(b)
+		if err != nil {
+			return err
+		}
+		switch f.Type {
+		case syncproto.TypeState:
+			s.applyState(f.Data)
+			select {
+			case kick <- struct{}{}:
+			default:
+			}
+		case syncproto.TypeError:
+			var e syncproto.Error
+			_ = json.Unmarshal(f.Data, &e)
+			s.log.Error("Admin rejected this Bridge", "message", e.Message)
+			return fmt.Errorf("admin: %s", e.Message)
+		default:
+			s.log.Warn("ignoring unknown frame from Admin", "type", f.Type)
+		}
+	}
+}
+
+func writeTimeout(ctx context.Context, c *websocket.Conn, b []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return c.Write(ctx, websocket.MessageText, b)
+}
+
+func (s *Syncer) pollLoop(ctx context.Context) error {
+	t := time.NewTicker(s.cfg.PollInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+		if s.wsUp.Load() {
+			continue
+		}
+		if err := s.pollOnce(ctx); errors.Is(err, ErrRevoked) {
+			return err
+		} else if err != nil && ctx.Err() == nil {
+			s.log.Warn("admin poll failed; keeping the cached state", "err", err)
+		}
+	}
+}
+
+func (s *Syncer) pollOnce(ctx context.Context) error {
+	raw, err := s.adminDo(ctx, http.MethodGet, "/bridge/state?protocol_version="+strconv.Itoa(s.cfg.ProtocolVersion), nil)
+	if err != nil {
+		return err
+	}
+	s.applyState(raw)
+	body, _ := json.Marshal(s.status())
+	_, err = s.adminDo(ctx, http.MethodPost, "/bridge/status", body)
+	return err
+}
+
+// adminDo calls the Admin API with the Bridge credential. A 401 is ErrRevoked.
+func (s *Syncer) adminDo(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, apiURL(s.cfg.AdminURL, path), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.cfg.Credential)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.cfg.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+		return nil, ErrRevoked
+	case resp.StatusCode >= 300:
+		var e struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(out, &e)
+		s.log.Error("Admin rejected request", "path", path, "status", resp.StatusCode, "message", e.Message)
+		return nil, fmt.Errorf("%s %s: status %d: %s", method, path, resp.StatusCode, e.Message)
+	}
+	return out, nil
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
