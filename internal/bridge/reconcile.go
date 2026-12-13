@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -44,6 +45,10 @@ type VXLANState struct {
 type PeerState struct {
 	Address   netip.Addr // invalid if the peer's allowed IPs are not a single /32
 	Keepalive int
+
+	// Counters for status reports; the reconciler ignores them.
+	LastHandshake time.Time // zero if never
+	Rx, Tx        uint64
 }
 
 // Current is the kernel state of the owned device.
