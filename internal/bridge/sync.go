@@ -89,7 +89,7 @@ func (s *Syncer) Run(ctx context.Context) error {
 	go func() { errs <- s.pollLoop(ctx) }()
 	err := <-errs
 	cancel()
-	_ = <-errs
+	<-errs //nolint:errcheck // first error wins
 	if ctx.Err() != nil && !errors.Is(err, ErrRevoked) {
 		return nil
 	}
