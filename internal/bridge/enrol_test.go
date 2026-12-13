@@ -1,0 +1,124 @@
+package bridge
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+)
+
+type fakeAdmin struct {
+	enrols   int
+	lastBody map[string]any
+	status   int // enrol status; 0 = 201
+	revoked  bool
+}
+
+func (f *fakeAdmin) server(t *testing.T) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/bridge/enrol", func(w http.ResponseWriter, r *http.Request) {
+		f.enrols++
+		_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
+		if f.status != 0 {
+			w.WriteHeader(f.status)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"credential":"vxb_secret","network_id":"00000000-0000-0000-0000-000000000001"}`))
+	})
+	mux.HandleFunc("GET /api/v1/bridge/me", func(w http.ResponseWriter, r *http.Request) {
+		if f.revoked || r.Header.Get("Authorization") != "Bearer vxb_secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"network_id":"00000000-0000-0000-0000-000000000001"}`))
+	})
+	s := httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	return s
+}
+
+func newKey(t *testing.T) wgtypes.Key {
+	k, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestEnrolSwapsTokenForCredentialAndStoresIt(t *testing.T) {
+	f := &fakeAdmin{}
+	s := f.server(t)
+	dir := t.TempDir()
+	key := newKey(t)
+
+	cred, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "jointok", key.PublicKey(), 51820)
+	if err != nil || cred != "vxb_secret" {
+		t.Fatalf("cred %q err %v", cred, err)
+	}
+	if f.lastBody["join_token"] != "jointok" || f.lastBody["public_key"] != key.PublicKey().String() || f.lastBody["listen_port"] != float64(51820) {
+		t.Fatalf("enrol body %v", f.lastBody)
+	}
+	if _, leaked := f.lastBody["private_key"]; leaked {
+		t.Fatal("private key sent")
+	}
+	fi, err := os.Stat(filepath.Join(dir, "credential"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("credential file: %v %v", fi, err)
+	}
+}
+
+func TestEnsureCredentialReusesStoredCredentialWithoutToken(t *testing.T) {
+	f := &fakeAdmin{}
+	s := f.server(t)
+	dir := t.TempDir()
+	key := newKey(t).PublicKey()
+	if _, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "jointok", key, 51820); err != nil {
+		t.Fatal(err)
+	}
+	cred, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "", key, 51820)
+	if err != nil || cred != "vxb_secret" || f.enrols != 1 {
+		t.Fatalf("restart: %q %v enrols=%d", cred, err, f.enrols)
+	}
+}
+
+func TestEnsureCredentialNeedsATokenOnFirstStart(t *testing.T) {
+	f := &fakeAdmin{}
+	s := f.server(t)
+	_, err := EnsureCredential(t.Context(), s.Client(), s.URL, t.TempDir(), "", newKey(t).PublicKey(), 51820)
+	if err == nil || f.enrols != 0 {
+		t.Fatalf("err %v enrols %d", err, f.enrols)
+	}
+}
+
+func TestEnrolMapsRefusals(t *testing.T) {
+	for status, want := range map[int]error{http.StatusUnauthorized: ErrTokenRejected, http.StatusConflict: ErrBridgeExists} {
+		f := &fakeAdmin{status: status}
+		s := f.server(t)
+		dir := t.TempDir()
+		_, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "tok", newKey(t).PublicKey(), 1)
+		if !errors.Is(err, want) {
+			t.Errorf("status %d: %v, want %v", status, err, want)
+		}
+		if _, statErr := os.Stat(filepath.Join(dir, "credential")); statErr == nil {
+			t.Errorf("status %d: credential stored", status)
+		}
+	}
+}
+
+func TestCheckInReportsRevocation(t *testing.T) {
+	f := &fakeAdmin{}
+	s := f.server(t)
+	if err := CheckIn(t.Context(), s.Client(), s.URL, "vxb_secret"); err != nil {
+		t.Fatal(err)
+	}
+	f.revoked = true
+	if err := CheckIn(t.Context(), s.Client(), s.URL, "vxb_secret"); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("got %v, want ErrRevoked", err)
+	}
+}
