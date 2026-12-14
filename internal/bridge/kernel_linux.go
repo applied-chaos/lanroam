@@ -55,6 +55,15 @@ func (n *Netlink) Current() (Current, error) {
 	var c Current
 	if hb, err := n.nl.LinkByName(n.hostBridge); err == nil {
 		c.HostBridge = hb.Type() == "bridge"
+		as, err := n.nl.AddrList(hb, netlink.FAMILY_ALL)
+		if err != nil {
+			return Current{}, err
+		}
+		for _, a := range as {
+			if p, err := netip.ParsePrefix(a.IPNet.String()); err == nil {
+				c.LAN = append(c.LAN, p)
+			}
+		}
 	} else if !errors.As(err, new(netlink.LinkNotFoundError)) {
 		return Current{}, err
 	}
@@ -91,7 +100,17 @@ func (n *Netlink) Current() (Current, error) {
 		c.PublicKey = dev.PublicKey
 	}
 	for _, p := range dev.Peers {
-		ps := PeerState{Keepalive: int(p.PersistentKeepaliveInterval / time.Second)}
+		ps := PeerState{
+			Keepalive:     int(p.PersistentKeepaliveInterval / time.Second),
+			LastHandshake: p.LastHandshakeTime,
+			Rx:            uint64(p.ReceiveBytes),
+			Tx:            uint64(p.TransmitBytes),
+		}
+		if p.Endpoint != nil {
+			if a, ok := netip.AddrFromSlice(p.Endpoint.IP); ok {
+				ps.Endpoint = a.Unmap()
+			}
+		}
 		if len(p.AllowedIPs) == 1 {
 			if pf, ok := netip.AddrFromSlice(p.AllowedIPs[0].IP.To4()); ok {
 				if ones, _ := p.AllowedIPs[0].Mask.Size(); ones == 32 {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -44,6 +45,11 @@ type VXLANState struct {
 type PeerState struct {
 	Address   netip.Addr // invalid if the peer's allowed IPs are not a single /32
 	Keepalive int
+
+	// Counters for status reports; the reconciler ignores them.
+	LastHandshake time.Time // zero if never
+	Rx, Tx        uint64
+	Endpoint      netip.Addr // invalid if unknown
 }
 
 // Current is the kernel state of the owned device.
@@ -55,7 +61,8 @@ type Current struct {
 	ListenPort int
 	PublicKey  wgtypes.Key // zero if no private key set
 	Peers      map[wgtypes.Key]PeerState
-	HostBridge bool // the configured host bridge exists
+	HostBridge bool           // the configured host bridge exists
+	LAN        []netip.Prefix // addresses on the host bridge, as configured
 	VXLAN      VXLANState
 }
 
