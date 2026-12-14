@@ -14,6 +14,7 @@ type Fake struct {
 	mu           sync.Mutex
 	cur          Current
 	NoHostBridge bool
+	LAN          []netip.Prefix // host bridge addresses Current reports
 }
 
 func NewFake() *Fake { return &Fake{} }
@@ -25,6 +26,7 @@ func (f *Fake) Current() (Current, error) {
 	c.Peers = maps.Clone(c.Peers)
 	c.VXLAN.FDB = maps.Clone(c.VXLAN.FDB)
 	c.HostBridge = !f.NoHostBridge
+	c.LAN = f.LAN
 	return c, nil
 }
 
