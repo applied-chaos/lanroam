@@ -55,6 +55,15 @@ func (n *Netlink) Current() (Current, error) {
 	var c Current
 	if hb, err := n.nl.LinkByName(n.hostBridge); err == nil {
 		c.HostBridge = hb.Type() == "bridge"
+		as, err := n.nl.AddrList(hb, netlink.FAMILY_ALL)
+		if err != nil {
+			return Current{}, err
+		}
+		for _, a := range as {
+			if p, err := netip.ParsePrefix(a.IPNet.String()); err == nil {
+				c.LAN = append(c.LAN, p)
+			}
+		}
 	} else if !errors.As(err, new(netlink.LinkNotFoundError)) {
 		return Current{}, err
 	}

@@ -139,6 +139,7 @@ func (s *Syncer) status() syncproto.Status {
 		s.log.Warn("status: reading kernel state failed", "err", err)
 		return st
 	}
+	st.LANPrefixes = LANPrefixes(cur.LAN)
 	probes := s.probes.drain()
 	for k, p := range cur.Peers {
 		ps := syncproto.PeerStatus{PublicKey: k.String(), RxBytes: p.Rx, TxBytes: p.Tx}

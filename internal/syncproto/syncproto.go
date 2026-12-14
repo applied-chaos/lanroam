@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// MaxLANPrefixes caps the LAN prefixes a Bridge reports and Admin keeps.
+const MaxLANPrefixes = 16
+
 // Version is bumped for incompatible protocol changes; Admin rejects others.
 const Version = 1
 
@@ -48,6 +51,8 @@ type Status struct {
 	ListenPort int          `json:"listen_port"`
 	SentAt     time.Time    `json:"sent_at"`
 	Peers      []PeerStatus `json:"peers"`
+	// LANPrefixes are the networks on the host bridge, e.g. 192.168.1.0/24.
+	LANPrefixes []string `json:"lan_prefixes,omitempty"`
 }
 
 type PeerStatus struct {
