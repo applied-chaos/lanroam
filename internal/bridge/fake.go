@@ -3,27 +3,54 @@ package bridge
 import (
 	"maps"
 	"net/netip"
+	"sync"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // Fake is an in-memory Kernel.
 type Fake struct {
+	mu           sync.Mutex
 	cur          Current
 	NoHostBridge bool
+	LAN          []netip.Prefix // host bridge addresses Current reports
 }
 
 func NewFake() *Fake { return &Fake{} }
 
 func (f *Fake) Current() (Current, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	c := f.cur
 	c.Peers = maps.Clone(c.Peers)
 	c.VXLAN.FDB = maps.Clone(c.VXLAN.FDB)
 	c.HostBridge = !f.NoHostBridge
+	c.LAN = f.LAN
 	return c, nil
 }
 
+// SetStats sets a peer's counters, as WireGuard would after traffic.
+func (f *Fake) SetStats(key wgtypes.Key, handshake time.Time, rx, tx uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ps := f.cur.Peers[key]
+	ps.LastHandshake, ps.Rx, ps.Tx = handshake, rx, tx
+	f.cur.Peers[key] = ps
+}
+
+// SetEndpoint sets the address a peer's traffic arrives from.
+func (f *Fake) SetEndpoint(key wgtypes.Key, ip netip.Addr) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ps := f.cur.Peers[key]
+	ps.Endpoint = ip
+	f.cur.Peers[key] = ps
+}
+
 func (f *Fake) Apply(a Action) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	switch a := a.(type) {
 	case CreateLink:
 		f.cur.Exists = true
@@ -36,7 +63,9 @@ func (f *Fake) Apply(a Action) error {
 		f.cur.PublicKey = a.PrivateKey.PublicKey()
 		f.cur.ListenPort = a.ListenPort
 	case SetPeer:
-		f.cur.Peers[a.Key] = PeerState{a.Address, a.Keepalive}
+		ps := f.cur.Peers[a.Key]
+		ps.Address, ps.Keepalive = a.Address, a.Keepalive
+		f.cur.Peers[a.Key] = ps
 	case RemovePeer:
 		delete(f.cur.Peers, a.Key)
 	case LinkUp:

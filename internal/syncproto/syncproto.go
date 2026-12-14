@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// MaxLANPrefixes caps the LAN prefixes a Bridge reports and Admin keeps.
+const MaxLANPrefixes = 16
+
 // Version is bumped for incompatible protocol changes; Admin rejects others.
 const Version = 1
 
@@ -46,7 +49,10 @@ type Error struct {
 type Status struct {
 	PublicKey  string       `json:"public_key"`
 	ListenPort int          `json:"listen_port"`
+	SentAt     time.Time    `json:"sent_at"`
 	Peers      []PeerStatus `json:"peers"`
+	// LANPrefixes are the networks on the host bridge, e.g. 192.168.1.0/24.
+	LANPrefixes []string `json:"lan_prefixes,omitempty"`
 }
 
 type PeerStatus struct {
@@ -54,7 +60,21 @@ type PeerStatus struct {
 	LastHandshake *time.Time `json:"last_handshake,omitempty"`
 	RxBytes       uint64     `json:"rx_bytes"`
 	TxBytes       uint64     `json:"tx_bytes"`
+	Endpoint      string     `json:"endpoint,omitempty"` // IP only; absent when unknown
+	Probe         *Probe     `json:"probe,omitempty"`    // absent when the peer was not probed
 }
+
+// Probe mirrors the PeerProbe schema: one status interval of Latency probes, RTTs in ms.
+type Probe struct {
+	RttMin float64 `json:"rtt_min,omitempty"`
+	RttAvg float64 `json:"rtt_avg,omitempty"`
+	RttMax float64 `json:"rtt_max,omitempty"`
+	Sent   int     `json:"sent"`
+	Lost   int     `json:"lost"`
+}
+
+// ConnectedWithin is how recent a handshake makes a Device Connected (GLOSSARY).
+const ConnectedWithin = 3 * time.Minute
 
 // Frame encodes a typed frame.
 func Frame(typ string, data any) ([]byte, error) {
