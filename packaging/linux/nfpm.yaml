@@ -1,0 +1,19 @@
+name: lanroam
+arch: ${GOARCH}
+platform: linux
+version: ${VERSION}
+section: net
+maintainer: Applied Chaos
+description: LANRoam client, the lanroam CLI and lanroamd daemon.
+homepage: https://github.com/applied-chaos/lanroam
+license: MPL-2.0
+contents:
+  - src: ${DIST}/lanroam
+    dst: /usr/bin/lanroam
+  - src: ${DIST}/lanroamd
+    dst: /usr/bin/lanroamd
+  - src: packaging/linux/lanroamd.service
+    dst: /usr/lib/systemd/system/lanroamd.service
+scripts:
+  postinstall: packaging/linux/postinst.sh
+  preremove: packaging/linux/prerm.sh

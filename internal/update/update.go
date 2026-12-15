@@ -1,0 +1,201 @@
+// Package update replaces an installed Client with the latest GitHub release.
+package update
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/applied-chaos/lanroam/internal/version"
+)
+
+// DefaultBaseURL is the public repository the Client updates from.
+const DefaultBaseURL = "https://github.com/applied-chaos/lanroam"
+
+// Options are the machine and release facts Run needs; tests replace Exec, Has and BaseURL.
+type Options struct {
+	BaseURL    string
+	Current    string
+	GOOS       string
+	GOARCH     string
+	Exe        string // path of the running lanroam
+	PackageDir string // an Exe under here came from a deb or rpm
+	Exec       func(name string, args ...string) error
+	Has        func(name string) bool // is a command on PATH
+}
+
+// Run installs the latest release if it is newer than Current.
+func Run(ctx context.Context, o Options, out io.Writer) error {
+	tag, err := latestTag(ctx, o.BaseURL)
+	if err != nil {
+		return err
+	}
+	if version.Compare(o.Current, tag) >= 0 {
+		fmt.Fprintf(out, "lanroam %s is up to date\n", version.Bare(o.Current))
+		return nil
+	}
+	dl := o.BaseURL + "/releases/download/" + tag + "/"
+	sums, err := fetch(ctx, dl+"SHA256SUMS")
+	if err != nil {
+		return err
+	}
+	asset, install := o.pick()
+	body, err := fetch(ctx, dl+asset)
+	if err != nil {
+		return err
+	}
+	if err := verify(sums, asset, body); err != nil {
+		return err
+	}
+	if err := install(asset, body); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Updated lanroam %s to %s\n", version.Bare(o.Current), version.Bare(tag))
+	return nil
+}
+
+func (o Options) pick() (string, func(asset string, body []byte) error) {
+	base := "lanroam_" + o.GOOS + "_" + o.GOARCH
+	if o.GOOS == "linux" && strings.HasPrefix(o.Exe, o.PackageDir) {
+		ext, tool, flag := ".deb", "dpkg", "-i"
+		if !o.Has("dpkg") {
+			ext, tool, flag = ".rpm", "rpm", "-U"
+		}
+		return base + ext, func(asset string, body []byte) error {
+			f := filepath.Join(os.TempDir(), asset)
+			if err := os.WriteFile(f, body, 0o600); err != nil {
+				return err
+			}
+			defer func() { _ = os.Remove(f) }()
+			return o.Exec(tool, flag, f)
+		}
+	}
+	return base + ".tar.gz", func(_ string, body []byte) error {
+		dir := filepath.Dir(o.Exe)
+		if err := replaceBinaries(dir, body); err != nil {
+			return err
+		}
+		if o.GOOS == "darwin" {
+			return o.Exec("launchctl", "kickstart", "-k", "system/com.lanroam.lanroamd")
+		}
+		return o.Exec("systemctl", "restart", "lanroamd")
+	}
+}
+
+func latestTag(ctx context.Context, base string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/releases/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	_ = resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode/100 != 3 || !strings.Contains(loc, "/releases/tag/") {
+		return "", fmt.Errorf("cannot find the latest release (HTTP %d)", resp.StatusCode)
+	}
+	return loc[strings.LastIndex(loc, "/")+1:], nil
+}
+
+func fetch(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
+	}
+	return io.ReadAll(resp.Body)
+}
+
+func verify(sums []byte, name string, body []byte) error {
+	h := sha256.Sum256(body)
+	got := hex.EncodeToString(h[:])
+	for _, l := range strings.Split(string(sums), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
+			if f[0] == got {
+				return nil
+			}
+			return fmt.Errorf("checksum mismatch for %s; nothing installed", name)
+		}
+	}
+	return fmt.Errorf("checksum mismatch for %s: not listed in SHA256SUMS; nothing installed", name)
+}
+
+// replaceBinaries stages lanroam and lanroamd next to their targets, then renames both into place.
+func replaceBinaries(dir string, tgz []byte) error {
+	gz, err := gzip.NewReader(bytes.NewReader(tgz))
+	if err != nil {
+		return err
+	}
+	tr := tar.NewReader(gz)
+	staged := map[string]string{}
+	cleanup := func() {
+		for _, p := range staged {
+			_ = os.Remove(p)
+		}
+	}
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			cleanup()
+			return err
+		}
+		n := path.Base(h.Name)
+		if h.Typeflag != tar.TypeReg || (n != "lanroam" && n != "lanroamd") {
+			continue
+		}
+		f, err := os.CreateTemp(dir, "."+n+".new-*")
+		if err != nil {
+			cleanup()
+			return needRoot(err)
+		}
+		staged[n] = f.Name()
+		_, cerr := io.Copy(f, tr)
+		if err := errors.Join(cerr, f.Chmod(0o755), f.Close()); err != nil {
+			cleanup()
+			return err
+		}
+	}
+	if len(staged) != 2 {
+		cleanup()
+		return errors.New("release archive lacks lanroam or lanroamd")
+	}
+	for n, p := range staged {
+		if err := os.Rename(p, filepath.Join(dir, n)); err != nil {
+			cleanup()
+			return needRoot(err)
+		}
+	}
+	return nil
+}
+
+func needRoot(err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%w; run with sudo", err)
+	}
+	return err
+}

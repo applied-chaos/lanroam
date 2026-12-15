@@ -2,6 +2,15 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+  # Builds and package checks run on PRs that touch them; only a tag push publishes.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release-build.sh
+      - packaging/**
+      - Makefile
+      - wg/**
 
 permissions:
   contents: read
@@ -11,15 +20,21 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       prerelease: ${{ steps.tag.outputs.prerelease }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Tag rules per ADR 0017: vX.Y.Z on main, vX.Y.Z-rc.N on develop.
+      # Tag rules per ADR 0017: vX.Y.Z on main, vX.Y.Z-rc.N on develop. Other triggers build 0.0.0-dev.
       - id: tag
         run: |
           set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "version=v0.0.0-dev" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             branch=main; pre=false
           elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
@@ -30,14 +45,14 @@ jobs:
           git fetch origin "$branch"
           git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch" || { echo "$GITHUB_REF_NAME is not on $branch" >&2; exit 1; }
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
-  build:
+  linux:
     needs: check
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        goos: [linux, darwin]
-        goarch: [amd64, arm64]
+        arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,31 +60,79 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
+      - name: Build tarball, Bridge binary, deb and rpm
+        run: scripts/release-build.sh linux "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+      - name: Check the deb installs and removes
+        if: matrix.arch == 'amd64'
         run: |
-          set -euo pipefail
-          name="lanroam_${GITHUB_REF_NAME}_${GOOS}_${GOARCH}"
-          mkdir -p "dist/$name"
-          go build -trimpath -ldflags "-s -w -X github.com/applied-chaos/lanroam/internal/version.Version=${GITHUB_REF_NAME#v}" -o "dist/$name/lanroam" ./cmd/lanroam
-          cp LICENSE README.md "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          rm -rf "dist/$name"
-          if [ "$GOOS" = linux ]; then
-            go build -trimpath -ldflags "-s -w -X github.com/applied-chaos/lanroam/internal/version.Version=${GITHUB_REF_NAME#v}" -o "dist/lanroam-bridge_linux_${GOARCH}" ./cmd/lanroam-bridge
-          fi
+          set -euxo pipefail
+          sudo dpkg -i dist/lanroam_linux_amd64.deb
+          getent group lanroam
+          test -x /usr/bin/lanroam && test -x /usr/bin/lanroamd
+          systemctl cat lanroamd > /dev/null
+          lanroam version
+          sudo dpkg -r lanroam
+          ! test -e /usr/bin/lanroamd
+      - name: Check the rpm installs on Fedora
+        if: matrix.arch == 'amd64'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:41 sh -euxc '
+            rpm -qp --scripts /dist/lanroam_linux_amd64.rpm
+            rpm -i /dist/lanroam_linux_amd64.rpm
+            getent group lanroam
+            lanroam version
+            rpm -e lanroam
+            ! test -e /usr/bin/lanroamd'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: |
-            dist/*.tar.gz
-            dist/lanroam-bridge_*
+          name: dist-linux-${{ matrix.arch }}
+          path: dist/lanroam*
+
+  darwin:
+    needs: check
+    # The daemon links boringtun through cgo, so it is built natively (amd64 is cross-compiled on arm64).
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build boringtun
+        run: |
+          set -euo pipefail
+          target=aarch64-apple-darwin
+          [ "${{ matrix.arch }}" = amd64 ] && target=x86_64-apple-darwin
+          rustup target add "$target"
+          make boringtun CARGO_TARGET="$target"
+      - name: Build tarball
+        run: scripts/release-build.sh darwin "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+      - name: Check the tarball
+        run: |
+          set -euxo pipefail
+          tar -tzf dist/lanroam_darwin_${{ matrix.arch }}.tar.gz > "$RUNNER_TEMP/list"
+          grep -q com.lanroam.lanroamd.plist "$RUNNER_TEMP/list"
+          mkdir "$RUNNER_TEMP/x"
+          tar -C "$RUNNER_TEMP/x" -xzf dist/lanroam_darwin_${{ matrix.arch }}.tar.gz
+          d="$RUNNER_TEMP/x/lanroam_darwin_${{ matrix.arch }}"
+          want=arm64; [ "${{ matrix.arch }}" = amd64 ] && want=x86_64
+          [ "$(lipo -archs "$d/lanroamd")" = "$want" ]
+          # A cgo link without boringtun would still build; the symbols prove it is linked in.
+          nm "$d/lanroamd" > "$RUNNER_TEMP/syms"
+          grep -q " _new_tunnel$" "$RUNNER_TEMP/syms"
+          if [ "${{ matrix.arch }}" = arm64 ]; then "$d/lanroam" version; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-darwin-${{ matrix.arch }}
+          path: dist/lanroam*
 
   release:
-    needs: [check, build]
+    needs: [check, linux, darwin]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -83,12 +146,11 @@ jobs:
           merge-multiple: true
       - name: Checksums
         working-directory: dist
-        run: sha256sum -- *.tar.gz lanroam-bridge_* > SHA256SUMS
+        run: sha256sum -- lanroam* > SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/*.tar.gz
-            dist/lanroam-bridge_*
+            dist/lanroam*
             dist/SHA256SUMS
       - name: Publish
         env:
@@ -97,4 +159,4 @@ jobs:
         run: |
           flags=()
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/lanroam-bridge_* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"

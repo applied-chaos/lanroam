@@ -1,0 +1,13 @@
+[Unit]
+Description=LANRoam daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/lanroamd
+Restart=on-failure
+StateDirectory=lanroam
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target
