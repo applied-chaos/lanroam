@@ -33,14 +33,14 @@ func (k Key) String() string { return base64.StdEncoding.EncodeToString(k[:]) }
 type Connection struct {
 	PrivateKey Key
 	BridgeKey  Key
-	Endpoint   netip.AddrPort // IPv4
+	Endpoint   netip.AddrPort // IPv4 or IPv6 literal
 	Device     netip.Addr
 	Bridge     netip.Addr
 	MTU        int
 	Keepalive  uint16
 }
 
-// Connection parses the Device's key and cached Profile. The endpoint must already be an IPv4 literal.
+// Connection parses the Device's key and cached Profile. The endpoint must already be an IP literal.
 func (d Device) Connection() (Connection, error) {
 	p := d.Profile
 	var c Connection
@@ -51,9 +51,10 @@ func (d Device) Connection() (Connection, error) {
 	if c.BridgeKey, err = ParseKey(p.BridgePublicKey); err != nil {
 		return c, fmt.Errorf("bridge public key: %w", err)
 	}
-	if c.Endpoint, err = netip.ParseAddrPort(p.Endpoint); err != nil || !c.Endpoint.Addr().Is4() {
-		return c, fmt.Errorf("bridge endpoint %q is not an IPv4 host:port", p.Endpoint)
+	if c.Endpoint, err = netip.ParseAddrPort(p.Endpoint); err != nil {
+		return c, fmt.Errorf("bridge endpoint %q is not an IP literal host:port", p.Endpoint)
 	}
+	c.Endpoint = netip.AddrPortFrom(c.Endpoint.Addr().Unmap(), c.Endpoint.Port())
 	if c.Device, err = parseV4(p.DeviceAddress); err != nil {
 		return c, fmt.Errorf("device address: %w", err)
 	}

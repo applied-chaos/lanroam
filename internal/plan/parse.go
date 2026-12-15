@@ -55,6 +55,7 @@ type SystemRoute struct {
 	Dest      netip.Prefix
 	Interface string
 	Gateway   netip.Addr // zero for link routes
+	Metric    int
 }
 
 // ParseRoutes reads `netstat -rn -f inet`, which abbreviates networks ("192.168.175", "128.0/1").

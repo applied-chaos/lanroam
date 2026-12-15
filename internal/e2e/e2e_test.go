@@ -129,6 +129,9 @@ func (r *rig) topology() {
 	sh(t, "ip", "-n", nsLAN, "addr", "add", "192.168.160.1/24", "dev", "lan0")
 	sh(t, "ip", "-n", nsLAN, "addr", "add", "192.168.160.20/24", "dev", "lan0")
 	sh(t, "ip", "-n", nsLAN, "addr", "add", "198.51.100.7/32", "dev", "lo")
+	sh(t, "ip", "-n", nsLAN, "addr", "add", "fd00:160::1/64", "dev", "lan0", "nodad")
+	sh(t, "ip", "-n", nsLAN, "addr", "add", "fd00:160::20/64", "dev", "lan0", "nodad")
+	sh(t, "ip", "-n", nsLAN, "addr", "add", "2001:db8:198::7/128", "dev", "lo", "nodad")
 	sh(t, "ip", "-n", nsLAN, "link", "set", "lan0", "up")
 	sh(t, "ip", "-n", nsBridge, "link", "add", "br0", "type", "bridge")
 	sh(t, "ip", "-n", nsBridge, "link", "set", "br-lan", "master", "br0")
@@ -137,14 +140,24 @@ func (r *rig) topology() {
 	sh(t, "ip", "link", "add", "cu0", "netns", nsClient, "type", "veth", "peer", "name", "bu0", "netns", nsBridge)
 	sh(t, "ip", "-n", nsBridge, "addr", "add", "203.0.113.1/24", "dev", "bu0")
 	sh(t, "ip", "-n", nsClient, "addr", "add", "203.0.113.2/24", "dev", "cu0")
+	sh(t, "ip", "-n", nsBridge, "addr", "add", "2001:db8:113::1/64", "dev", "bu0", "nodad")
+	sh(t, "ip", "-n", nsClient, "addr", "add", "2001:db8:113::2/64", "dev", "cu0", "nodad")
 	sh(t, "ip", "-n", nsBridge, "link", "set", "bu0", "up")
 	sh(t, "ip", "-n", nsClient, "link", "set", "cu0", "up")
 	sh(t, "ip", "-n", nsClient, "route", "add", "default", "via", "203.0.113.1")
+	// a physical IPv6 default that Full mode must override and Subnet mode must leave alone
+	sh(t, "ip", "-n", nsClient, "-6", "route", "add", "default", "via", "2001:db8:113::1", "metric", "100")
+	// a second physical path (a Wi-Fi to Ethernet move) that the Client switches to; the Bridge hears it on bu1
+	sh(t, "ip", "link", "add", "cu1", "netns", nsClient, "type", "veth", "peer", "name", "bu1", "netns", nsBridge)
+	sh(t, "ip", "-n", nsBridge, "addr", "add", "203.0.114.1/24", "dev", "bu1")
+	sh(t, "ip", "-n", nsClient, "addr", "add", "203.0.114.2/24", "dev", "cu1")
+	sh(t, "ip", "-n", nsBridge, "link", "set", "bu1", "up")
+	sh(t, "ip", "-n", nsClient, "link", "set", "cu1", "up")
 
 	start(t, nsLAN, nil, "dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--interface=lan0", "--bind-interfaces",
 		"--dhcp-range=192.168.160.50,192.168.160.100,12h", "--dhcp-option=3,192.168.160.1", "--dhcp-option=6,192.168.160.1",
 		"--domain=home.lan", "--address=/nas.home.lan/192.168.160.20", "--no-resolv", "--no-hosts", "--dhcp-authoritative",
-		"--dhcp-leasefile="+filepath.Join(r.dir, "leases"), "--pid-file=", "--log-dhcp", "--log-facility=-")
+		"--enable-ra", "--dhcp-range=fd00:160::,ra-only", "--dhcp-leasefile="+filepath.Join(r.dir, "leases"), "--pid-file=", "--log-dhcp", "--log-facility=-")
 }
 
 // adminInClient starts the fake Admin listening inside the Client namespace, where lanroamd can reach it.
@@ -271,6 +284,14 @@ func TestClientAgainstRealBridge(t *testing.T) {
 		if !r.ping("198.51.100.7") {
 			t.Fatal("full mode did not route beyond the LAN")
 		}
+		eventually(t, "a SLAAC address on lanroam-vx", func() bool {
+			out, _ := try("ip", "-n", nsClient, "-6", "addr", "show", "dev", "lanroam-vx", "scope", "global")
+			return strings.Contains(out, "fd00:160:")
+		})
+		if !r.ping("fd00:160::20") {
+			t.Fatal("IPv6 LAN host unreachable")
+		}
+		eventually(t, "IPv6 to route beyond the LAN in full mode", func() bool { return r.ping("2001:db8:198::7") })
 		routes := sh(t, "ip", "-n", nsClient, "route", "show")
 		if !hasPin(routes) || !strings.Contains(routes, "0.0.0.0/1 via 192.168.160.1 dev lanroam-vx") {
 			t.Fatalf("routes:\n%s", routes)
@@ -311,6 +332,13 @@ func TestClientAgainstRealBridge(t *testing.T) {
 		if r.ping("198.51.100.7") {
 			t.Fatal("subnet mode still routes beyond the LAN")
 		}
+		eventually(t, "the IPv6 LAN host in subnet mode", func() bool { return r.ping("fd00:160::20") })
+		if r.ping("2001:db8:198::7") {
+			t.Fatal("subnet mode still routes IPv6 beyond the LAN")
+		}
+		if out := sh(t, "ip", "-n", nsClient, "-6", "route", "show", "default", "dev", "lanroam-vx"); out != "" {
+			t.Fatalf("subnet mode took an IPv6 default route:\n%s", out)
+		}
 		if got := r.read(r.resolv); got != originalResolv {
 			t.Fatalf("subnet mode changed resolv.conf: %q", got)
 		}
@@ -341,6 +369,48 @@ func TestClientAgainstRealBridge(t *testing.T) {
 			t.Fatal("reconnect after replay failed")
 		}
 		r.mustCLI("down")
+	})
+
+	t.Run("an IPv6 endpoint is pinned and carries the tunnel", func(t *testing.T) {
+		setEndpoint := func(ep string) { r.admin.Lock(); r.admin.Endpoint = ep; r.admin.Unlock() }
+		defer setEndpoint("203.0.113.1:51820")
+		setEndpoint("[2001:db8:113::1]:51820")
+		r.mustCLI("up", "Home")
+		if !r.ping("192.168.160.20") {
+			t.Fatal("LAN host unreachable over an IPv6 underlay")
+		}
+		if out := sh(t, "ip", "-n", nsClient, "-6", "route", "get", "2001:db8:113::1"); !strings.Contains(out, "dev cu0") {
+			t.Fatalf("IPv6 endpoint is not pinned to the physical interface:\n%s", out)
+		}
+		r.mustCLI("down")
+		for _, l := range strings.Split(sh(t, "ip", "-n", nsClient, "-6", "route", "show"), "\n") {
+			if strings.HasPrefix(l, "2001:db8:113::1 ") {
+				t.Fatalf("IPv6 endpoint pin left behind: %s", l)
+			}
+		}
+	})
+
+	t.Run("the endpoint is re-pinned when the underlay changes", func(t *testing.T) {
+		r.mustCLI("up", "Home")
+		if !r.ping("192.168.160.20") {
+			t.Fatal("LAN host unreachable")
+		}
+		sh(t, "ip", "-n", nsClient, "link", "set", "cu0", "down")
+		sh(t, "ip", "-n", nsClient, "route", "add", "default", "via", "203.0.114.1", "dev", "cu1")
+		eventually(t, "the endpoint pin to follow the new path", func() bool {
+			out, _ := try("ip", "-n", nsClient, "route", "get", "203.0.113.1")
+			return strings.Contains(out, "dev cu1")
+		})
+		eventually(t, "the LAN to answer over the new path", func() bool { return r.ping("192.168.160.20") })
+		r.mustCLI("down")
+		if out := sh(t, "ip", "-n", nsClient, "route", "show"); hasPin(out) {
+			t.Fatalf("endpoint pin left behind:\n%s", out)
+		}
+		sh(t, "ip", "-n", nsClient, "route", "del", "default", "via", "203.0.114.1")
+		sh(t, "ip", "-n", nsClient, "link", "set", "cu0", "up")
+		sh(t, "ip", "-n", nsClient, "route", "add", "default", "via", "203.0.113.1")
+		sh(t, "ip", "-n", nsClient, "addr", "replace", "2001:db8:113::2/64", "dev", "cu0", "nodad")
+		sh(t, "ip", "-n", nsClient, "-6", "route", "replace", "default", "via", "2001:db8:113::1", "metric", "100")
 	})
 
 	t.Run("logout of a connected Network tears it down", func(t *testing.T) {

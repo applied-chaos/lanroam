@@ -225,6 +225,7 @@ type session struct {
 	v6     struct {
 		addr   string
 		routes bool
+		pinGW  string // physical IPv6 router the endpoint is pinned to
 	}
 }
 
@@ -434,6 +435,10 @@ func (s *session) routeIPv6(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if s.spec.Mode == plan.Full && !s.v6.routes {
+		if err := s.pinEndpoint6(ctx, rs); err != nil {
+			s.b.Logf("%v; IPv6 internet stays on the local network", err)
+			return true, nil
+		}
 		for _, r := range plan.IPv6Default {
 			op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": r.Dest, "gateway": router}}
 			if err := s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", r.Dest, router}}); err != nil {
@@ -445,6 +450,40 @@ func (s *session) routeIPv6(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// pinEndpoint6 keeps an IPv6 Bridge endpoint on the physical network, which the IPv6 default routes would otherwise swallow.
+func (s *session) pinEndpoint6(ctx context.Context, routers string) error {
+	ep := s.cfg.Endpoint.Addr()
+	if !ep.Is6() {
+		return nil
+	}
+	gw := plan.PhysicalRouter(routers)
+	if gw == "" {
+		return fmt.Errorf("no physical IPv6 router to pin the Bridge endpoint %s to", ep)
+	}
+	dest := netip.PrefixFrom(ep, 128).String()
+	op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": dest, "gateway": gw}}
+	if err := s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", dest, gw}}); err != nil {
+		return err
+	}
+	s.v6.pinGW = gw
+	return nil
+}
+
+// repin6 moves the IPv6 endpoint pin when the physical IPv6 router changes.
+func (s *session) repin6(ctx context.Context) {
+	if s.v6.pinGW == "" {
+		return
+	}
+	routers, _ := s.tool(ctx, cmdNdp, "-rn")
+	gw := plan.PhysicalRouter(routers)
+	if gw == "" || gw == s.v6.pinGW {
+		return
+	}
+	s.b.Logf("physical IPv6 router %s -> %s, re-pinning", s.v6.pinGW, gw)
+	_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", netip.PrefixFrom(s.cfg.Endpoint.Addr(), 128).String(), s.v6.pinGW)
+	_ = s.pinEndpoint6(ctx, routers)
+}
+
 // Health checks the session and repairs what it can: it re-pins the endpoint after a gateway change and rebinds the socket after an address change.
 func (s *session) Health(ctx context.Context) daemon.Health {
 	h := daemon.Health{State: daemon.SessionConnected, IPv6: s.v6.addr}
@@ -452,6 +491,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	out, _ := s.tool(ctx, cmdNetstat, "-rn", "-f", "inet")
 	routes := plan.ParseRoutes(out)
 	s.repin(ctx, routes)
+	s.repin6(ctx)
 	if s.plane.SourceAddressStale() {
 		s.b.Logf("local address changed, reconnecting WireGuard socket")
 		if err := s.plane.Reconnect(); err != nil {

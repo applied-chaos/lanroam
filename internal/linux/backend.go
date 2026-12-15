@@ -82,6 +82,7 @@ func (s *session) setup(ctx context.Context) error {
 	if err := s.applyLease(ctx, vx, lease); err != nil {
 		return err
 	}
+	s.routeIPv6()
 	s.startRenewing()
 	return nil
 }
@@ -93,17 +94,21 @@ func (s *session) pinEndpoint() error {
 	if err != nil || len(rs) == 0 {
 		return fmt.Errorf("no route to the Bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
 	}
-	r := rs[0]
+	s.endpoint = s.p.Endpoint.Addr()
+	return s.installPin(rs[0])
+}
+
+// installPin routes the endpoint host address like r, a route to it on the physical network.
+func (s *session) installPin(r netlink.Route) error {
 	l, err := s.nl.LinkByIndex(r.LinkIndex)
 	if err != nil {
 		return err
 	}
 	s.physGW = netipAddr(r.Gw)
-	s.endpoint = s.p.Endpoint.Addr()
 	if l.Attrs().Flags&net.FlagLoopback != 0 {
 		return nil
 	}
-	pin := netlink.Route{Dst: hostNet(ep), Gw: r.Gw, LinkIndex: r.LinkIndex}
+	pin := netlink.Route{Dst: hostNet(s.endpoint.AsSlice()), Gw: r.Gw, LinkIndex: r.LinkIndex}
 	if r.Gw == nil {
 		pin.Scope = netlink.SCOPE_LINK
 	}
@@ -111,6 +116,64 @@ func (s *session) pinEndpoint() error {
 		return err
 	}
 	return s.nl.RouteReplace(&pin)
+}
+
+// repin follows the physical path when the underlay changes (a new gateway, or Wi-Fi to Ethernet), then
+// re-sets the WireGuard endpoint so its cached route and source address are dropped.
+func (s *session) repin() {
+	rs, err := s.nl.RouteList(nil, netlink.FAMILY_ALL)
+	if err != nil {
+		return
+	}
+	table, byIndex := s.systemRoutes(rs)
+	path, ok := plan.PhysicalPath(table, s.endpoint, func(dev string) bool { return dev == VXLANInterface || dev == WGInterface })
+	if !ok {
+		return
+	}
+	l, err := s.nl.LinkByName(path.Interface)
+	if err != nil {
+		return
+	}
+	if cur, err := s.nl.RouteGet(s.endpoint.AsSlice()); err == nil && len(cur) > 0 &&
+		byIndex[cur[0].LinkIndex] == path.Interface && netipAddr(cur[0].Gw) == path.Gateway {
+		return
+	}
+	if err := s.installPin(netlink.Route{Gw: path.Gateway.AsSlice(), LinkIndex: l.Attrs().Index}); err != nil {
+		return
+	}
+	ep := net.UDPAddrFromAddrPort(s.p.Endpoint)
+	_ = s.wg.ConfigureDevice(WGInterface, wgtypes.Config{Peers: []wgtypes.PeerConfig{{PublicKey: wgtypes.Key(s.p.BridgeKey), UpdateOnly: true, Endpoint: ep}}})
+}
+
+// systemRoutes converts main-table routes, naming their interfaces.
+func (s *session) systemRoutes(rs []netlink.Route) ([]plan.SystemRoute, map[int]string) {
+	names := map[int]string{}
+	var out []plan.SystemRoute
+	for _, r := range rs {
+		if r.Table != unix.RT_TABLE_MAIN {
+			continue
+		}
+		if _, ok := names[r.LinkIndex]; !ok {
+			l, err := s.nl.LinkByIndex(r.LinkIndex)
+			if err != nil {
+				continue
+			}
+			names[r.LinkIndex] = l.Attrs().Name
+		}
+		dst := r.Dst
+		if dst == nil {
+			dst = &net.IPNet{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)}
+			if r.Family == netlink.FAMILY_V6 {
+				dst = &net.IPNet{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)}
+			}
+		}
+		ro, err := routeOpOf(netlink.Route{Dst: dst, Gw: r.Gw, Src: r.Src, Priority: r.Priority}, names[r.LinkIndex])
+		if err != nil {
+			continue
+		}
+		out = append(out, plan.SystemRoute{Dest: ro.dst, Interface: ro.dev, Gateway: ro.gw, Metric: r.Priority})
+	}
+	return out, names
 }
 
 func (s *session) createWireGuard() (netlink.Link, error) {
@@ -156,6 +219,7 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.acceptRouterAdverts()
 	return l, s.nl.LinkSetUp(l)
 }
 
