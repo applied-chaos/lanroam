@@ -1,0 +1,359 @@
+//! The lanroamd socket API: types, the `Daemon` trait the app depends on, and the real client over the Unix socket.
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonError {
+    NotInstalled,
+    NotRunning,
+    Denied(String),
+    Api { status: u16, message: String },
+    Io(String),
+}
+
+impl std::fmt::Display for DaemonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DaemonError::NotInstalled => write!(f, "the LANRoam service is not installed"),
+            DaemonError::NotRunning => write!(f, "the LANRoam service is not running"),
+            DaemonError::Denied(m) | DaemonError::Api { message: m, .. } | DaemonError::Io(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct NetworkInfo {
+    pub network_id: String,
+    pub network: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub revoked: bool,
+    /// Not sent by lanroamd yet; shown when it is.
+    #[serde(default)]
+    pub lan_address: Option<String>,
+    #[serde(default)]
+    pub latency_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct Status {
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub networks: Vec<NetworkInfo>,
+    #[serde(default)]
+    pub min_version: String,
+    #[serde(default)]
+    pub recommended_version: String,
+    #[serde(default)]
+    pub update_required: bool,
+    #[serde(default)]
+    pub update_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AuthorizeRequest {
+    pub name: String,
+    pub os: String,
+    pub redirect_uri: String,
+    pub code_challenge: String,
+    pub state: String,
+    pub nonce: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CodeLogin {
+    pub code: String,
+    pub code_verifier: String,
+    pub redirect_uri: String,
+    pub nonce: String,
+}
+
+pub trait Daemon: Send + Sync {
+    fn status(&self) -> Result<Status, DaemonError>;
+    fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError>;
+    fn down(&self) -> Result<(), DaemonError>;
+    fn logout(&self, network: &str) -> Result<(), DaemonError>;
+    /// The browser URL for a PKCE sign-in.
+    fn authorize(&self, req: &AuthorizeRequest) -> Result<String, DaemonError>;
+    fn login_code(&self, req: &CodeLogin) -> Result<NetworkInfo, DaemonError>;
+}
+
+/// Talks HTTP/1.1 to lanroamd over its Unix socket.
+pub struct SocketDaemon {
+    pub socket: PathBuf,
+    /// Service files whose presence means the daemon is installed even when its socket is gone.
+    pub installed_markers: Vec<PathBuf>,
+}
+
+impl SocketDaemon {
+    pub fn system() -> SocketDaemon {
+        let socket = std::env::var("LANROAM_SOCKET").unwrap_or_else(|_| "/var/run/lanroam.sock".into());
+        SocketDaemon {
+            socket: socket.into(),
+            installed_markers: [
+                "/Library/LaunchDaemons/com.lanroam.lanroamd.plist",
+                "/usr/lib/systemd/system/lanroamd.service",
+                "/lib/systemd/system/lanroamd.service",
+                "/etc/systemd/system/lanroamd.service",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
+        }
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<String, DaemonError> {
+        let mut s = UnixStream::connect(&self.socket).map_err(|e| self.connect_error(e))?;
+        let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+        let body = body.unwrap_or_default();
+        let ctype = if body.is_empty() {
+            ""
+        } else {
+            "Content-Type: application/json\r\n"
+        };
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: lanroamd\r\n{ctype}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).map_err(|e| DaemonError::Io(e.to_string()))?;
+        let (status, body) = parse_response(&raw)?;
+        if (200..300).contains(&status) {
+            return Ok(body);
+        }
+        let message = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(String::from))
+            .unwrap_or_else(|| format!("lanroamd: HTTP {status}"));
+        Err(if status == 403 {
+            DaemonError::Denied(message)
+        } else {
+            DaemonError::Api { status, message }
+        })
+    }
+
+    fn connect_error(&self, e: std::io::Error) -> DaemonError {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            return DaemonError::Denied("permission denied: join the lanroam group".into());
+        }
+        if self.socket.exists() || self.installed_markers.iter().any(|p| p.exists()) {
+            DaemonError::NotRunning
+        } else {
+            DaemonError::NotInstalled
+        }
+    }
+
+    fn json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<String>) -> Result<T, DaemonError> {
+        serde_json::from_str(&self.call(method, path, body)?).map_err(|e| DaemonError::Io(format!("bad reply from lanroamd: {e}")))
+    }
+}
+
+fn find(h: &[u8], n: &[u8]) -> Option<usize> {
+    h.windows(n.len()).position(|w| w == n)
+}
+
+fn parse_response(raw: &[u8]) -> Result<(u16, String), DaemonError> {
+    let bad = || DaemonError::Io("bad reply from lanroamd".into());
+    let split = find(raw, b"\r\n\r\n").ok_or_else(bad)?;
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+    let mut body = &raw[split + 4..];
+    let chunked = head
+        .lines()
+        .any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
+    let mut out = Vec::new();
+    if chunked {
+        loop {
+            let eol = find(body, b"\r\n").ok_or_else(bad)?;
+            let size = usize::from_str_radix(String::from_utf8_lossy(&body[..eol]).trim(), 16).map_err(|_| bad())?;
+            body = &body[eol + 2..];
+            if size == 0 {
+                break;
+            }
+            if body.len() < size + 2 {
+                return Err(bad());
+            }
+            out.extend_from_slice(&body[..size]);
+            body = &body[size + 2..];
+        }
+    } else {
+        out.extend_from_slice(body);
+    }
+    Ok((status, String::from_utf8_lossy(&out).into_owned()))
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+impl Daemon for SocketDaemon {
+    fn status(&self) -> Result<Status, DaemonError> {
+        self.json("GET", "/v1/status", None)
+    }
+    fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError> {
+        self.json("POST", "/v1/up", Some(serde_json::json!({ "network": network }).to_string()))
+    }
+    fn down(&self) -> Result<(), DaemonError> {
+        self.call("POST", "/v1/down", None).map(|_| ())
+    }
+    fn logout(&self, network: &str) -> Result<(), DaemonError> {
+        self.call("DELETE", &format!("/v1/networks/{}", enc(network)), None).map(|_| ())
+    }
+    fn authorize(&self, req: &AuthorizeRequest) -> Result<String, DaemonError> {
+        #[derive(Deserialize)]
+        struct R {
+            url: String,
+        }
+        Ok(self
+            .json::<R>("POST", "/v1/login/authorize", Some(serde_json::to_string(req).unwrap()))?
+            .url)
+    }
+    fn login_code(&self, req: &CodeLogin) -> Result<NetworkInfo, DaemonError> {
+        self.json("POST", "/v1/login/code", Some(serde_json::to_string(req).unwrap()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    /// Serves one canned raw HTTP response and returns the request it received.
+    fn serve(reply: &'static str) -> (SocketDaemon, std::thread::JoinHandle<String>, tempdir::Dir) {
+        let dir = tempdir::Dir::new();
+        let sock = dir.0.join("s");
+        let l = UnixListener::bind(&sock).unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = c.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let want: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
+                    if body.len() >= want {
+                        break;
+                    }
+                }
+            }
+            c.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&got).into_owned()
+        });
+        (
+            SocketDaemon {
+                socket: sock,
+                installed_markers: vec![],
+            },
+            h,
+            dir,
+        )
+    }
+
+    mod tempdir {
+        pub struct Dir(pub std::path::PathBuf);
+        impl Dir {
+            pub fn new() -> Dir {
+                let p = std::env::temp_dir().join(format!("lr{}", super::super::super::pkce::random_token(6).replace(['-', '_'], "x")));
+                std::fs::create_dir_all(&p).unwrap();
+                Dir(p)
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    #[test]
+    fn status_parses_a_plain_reply() {
+        let (d, h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 114\r\n\r\n{\"version\":\"1.2.3\",\"networks\":[{\"network_id\":\"n1\",\"network\":\"Home LAN\",\"address\":\"100.96.0.2\",\"connected\":true}],\"update_required\":false}");
+        let s = d.status().unwrap();
+        assert_eq!(s.version, "1.2.3");
+        assert_eq!(s.networks[0].network, "Home LAN");
+        assert!(s.networks[0].connected);
+        assert!(h.join().unwrap().starts_with("GET /v1/status HTTP/1.1"));
+    }
+
+    #[test]
+    fn chunked_replies_are_reassembled() {
+        let (d, _h, _t) = serve(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n{\"versio\r\n11\r\nn\":\"9\",\"networks\"\r\n4\r\n:[]}\r\n0\r\n\r\n",
+        );
+        assert_eq!(d.status().unwrap().version, "9");
+    }
+
+    #[test]
+    fn errors_carry_the_daemon_message_and_403_is_denied() {
+        let (d, _h, _t) = serve("HTTP/1.1 400 Bad Request\r\nContent-Length: 30\r\n\r\n{\"error\":\"sign-in code gone\"}\n");
+        assert_eq!(
+            d.up("n").unwrap_err(),
+            DaemonError::Api {
+                status: 400,
+                message: "sign-in code gone".into()
+            }
+        );
+        let (d, _h, _t) = serve("HTTP/1.1 403 Forbidden\r\nContent-Length: 21\r\n\r\n{\"error\":\"no group\"}\n");
+        assert_eq!(d.status().unwrap_err(), DaemonError::Denied("no group".into()));
+    }
+
+    #[test]
+    fn login_code_posts_json_to_the_daemon() {
+        let (d, h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"network_id\":\"n1\",\"network\":\"Home\"}\n    ");
+        let n = d
+            .login_code(&CodeLogin {
+                code: "c".into(),
+                code_verifier: "v".into(),
+                redirect_uri: "http://127.0.0.1:1/callback".into(),
+                nonce: "n".into(),
+            })
+            .unwrap();
+        assert_eq!(n.network, "Home");
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /v1/login/code HTTP/1.1"));
+        assert!(req.contains("\"code_verifier\":\"v\"") && req.contains("\"nonce\":\"n\""));
+    }
+
+    #[test]
+    fn missing_socket_is_not_installed_until_a_service_file_exists() {
+        let t = tempdir::Dir::new();
+        let marker = t.0.join("lanroamd.service");
+        let d = SocketDaemon {
+            socket: t.0.join("none"),
+            installed_markers: vec![marker.clone()],
+        };
+        assert_eq!(d.status().unwrap_err(), DaemonError::NotInstalled);
+        std::fs::write(&marker, "").unwrap();
+        assert_eq!(d.status().unwrap_err(), DaemonError::NotRunning);
+    }
+
+    #[test]
+    fn logout_escapes_the_network_ref() {
+        let (d, h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}\n");
+        d.logout("Home LAN/x").unwrap();
+        assert!(h.join().unwrap().starts_with("DELETE /v1/networks/Home%20LAN%2Fx HTTP/1.1"));
+    }
+}

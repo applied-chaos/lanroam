@@ -508,6 +508,16 @@ paths:
         pending Device's Enrolment token with `public_key`, `os` and
         `app_version`; an unknown, expired, used or revoked token gets 400
         `invalid_grant`.
+
+        The `authorization_code` grant (RFC 7636, RFC 8252) redeems the code
+        sent to the loopback redirect after the browser sign-in at
+        `GET /oauth/authorize` (an HTML page, not part of this API). That page
+        takes `response_type=code`, `redirect_uri` (`http://127.0.0.1:PORT/callback`
+        or `http://[::1]:PORT/callback`, any port), `state`, `nonce`,
+        `code_challenge` with `code_challenge_method=S256`, and the machine's
+        `name`, `os`, `app_version` and optional `machine_id`. A code is valid for
+        60 seconds and once; a wrong verifier, redirect_uri mismatch, expiry or
+        reuse is 400 `invalid_grant`.
       requestBody:
         required: true
         content:
@@ -997,7 +1007,10 @@ components:
       properties:
         grant_type:
           type: string
-          enum: ["urn:ietf:params:oauth:grant-type:device_code", refresh_token, "urn:lanroam:params:oauth:grant-type:enrolment_token"]
+          enum: ["urn:ietf:params:oauth:grant-type:device_code", refresh_token, "urn:lanroam:params:oauth:grant-type:enrolment_token", authorization_code]
+        code: { type: string, minLength: 1, description: Authorization code from the browser sign-in (grant authorization_code) }
+        code_verifier: { type: string, minLength: 43, maxLength: 128, description: PKCE verifier whose S256 hash is the code_challenge sent to /oauth/authorize }
+        redirect_uri: { type: string, minLength: 1, description: Must equal the redirect_uri sent to /oauth/authorize }
         device_code: { type: string, minLength: 1 }
         refresh_token: { type: string, minLength: 1 }
         enrolment_token: { type: string, minLength: 1, description: Single-use Enrolment token of a pending Device (enrolment_token grant) }
@@ -1013,6 +1026,7 @@ components:
         token_type: { type: string, enum: [Bearer] }
         expires_in: { type: integer, examples: [3600] }
         refresh_token: { type: string }
+        nonce: { type: string, description: The nonce sent to /oauth/authorize; present for the authorization_code grant }
     OAuthError:
       type: object
       required: [error]

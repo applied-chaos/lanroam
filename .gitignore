@@ -1,3 +1,8 @@
 .DS_Store
 /dist/
 /wg/target/
+/desktop/target/
+/desktop/node_modules/
+/desktop/src-tauri/gen/
+/desktop/test-results/
+/desktop/playwright-report/

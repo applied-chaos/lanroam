@@ -79,6 +79,7 @@ type Token struct {
 	TokenType    string `json:"token_type"`
 	ExpiresIn    int    `json:"expires_in"`
 	RefreshToken string `json:"refresh_token"`
+	Nonce        string `json:"nonce,omitempty"`
 }
 
 // NetworkRef names the Network a Device belongs to.
@@ -182,6 +183,18 @@ func (c *Client) ExchangeEnrolmentToken(ctx context.Context, token, publicKey, n
 	err := c.do(ctx, "POST", "/oauth/token", "", url.Values{"grant_type": {enrolmentGrant}, "enrolment_token": {token}, "public_key": {publicKey},
 		"name": {name}, "os": {os}, "app_version": {appVersion}, "machine_id": {machineID}}, nil, &out)
 	return out, err
+}
+
+// ExchangeAuthorizationCode redeems a browser sign-in code (PKCE). Errors carry invalid_grant (expired, reused or wrong verifier).
+func (c *Client) ExchangeAuthorizationCode(ctx context.Context, code, verifier, redirectURI string) (Token, error) {
+	var out Token
+	err := c.do(ctx, "POST", "/oauth/token", "", url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}, "redirect_uri": {redirectURI}}, nil, &out)
+	return out, err
+}
+
+// AuthorizeURL is the browser sign-in page for the given query.
+func (c *Client) AuthorizeURL(q url.Values) string {
+	return strings.TrimSuffix(c.base, "/api/v1") + "/oauth/authorize?" + q.Encode()
 }
 
 // ExchangeDeviceCode polls once. Errors carry authorization_pending, slow_down, access_denied or expired_token.

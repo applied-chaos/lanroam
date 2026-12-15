@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"encoding/base64"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -487,5 +488,85 @@ func TestTokenLoginRejectsUsedUnknownAndBadInput(t *testing.T) {
 	}
 	if devs, _ := e.store().List(); len(devs) != 1 {
 		t.Fatalf("%d devices", len(devs))
+	}
+}
+
+func TestBrowserLoginAuthorizeURLCarriesMachineAndPKCE(t *testing.T) {
+	e := newEnv(t, nil)
+	out, err := e.client.LoginAuthorize(context.Background(), ipc.AuthorizeRequest{
+		Name: "box", OS: "darwin", RedirectURI: "http://127.0.0.1:5555/callback",
+		CodeChallenge: "chal", State: "st", Nonce: "no",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(out.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	want := map[string]string{
+		"response_type": "code", "redirect_uri": "http://127.0.0.1:5555/callback", "code_challenge": "chal", "code_challenge_method": "S256",
+		"state": "st", "nonce": "no", "name": "box", "os": "darwin", "app_version": "1.2.3",
+	}
+	for k, v := range want {
+		if q.Get(k) != v {
+			t.Errorf("%s = %q, want %q", k, q.Get(k), v)
+		}
+	}
+	if len(q.Get("machine_id")) < 16 || u.Path != "/oauth/authorize" || u.Host != strings.TrimPrefix(e.admin.URL, "http://") {
+		t.Fatalf("url %s", out.URL)
+	}
+}
+
+func TestBrowserLoginAuthorizeRejectsNonLoopbackRedirect(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, r := range []string{"https://evil.example/callback", "http://127.0.0.1:5555/other", "http://localhost:5555/callback", ""} {
+		_, err := e.client.LoginAuthorize(context.Background(), ipc.AuthorizeRequest{Name: "b", OS: "linux", RedirectURI: r, CodeChallenge: "c", State: "s", Nonce: "n"})
+		if err == nil {
+			t.Errorf("accepted redirect %q", r)
+		}
+	}
+}
+
+func TestBrowserLoginCodeExchangesAndEnrols(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.CodeNonce = "no"
+	n, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: "ver", RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Network != "Home" {
+		t.Fatalf("%+v", n)
+	}
+	f := e.admin.CodeExchanges()
+	if len(f) != 1 || f[0].Get("grant_type") != "authorization_code" || f[0].Get("code") != "c1" ||
+		f[0].Get("code_verifier") != "ver" || f[0].Get("redirect_uri") != "http://127.0.0.1:5555/callback" {
+		t.Fatalf("%v", f)
+	}
+	devs, _ := e.store().List()
+	if len(devs) != 1 || devs[0].RefreshToken != "vxr_refresh1" {
+		t.Fatalf("%+v", devs)
+	}
+}
+
+func TestBrowserLoginCodeRefusesWrongNonceAndStoresNothing(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.CodeNonce = "other"
+	_, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: "v", RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
+	if err == nil {
+		t.Fatal("nonce mismatch accepted")
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatalf("stored %+v", devs)
+	}
+}
+
+func TestBrowserLoginCodeReportsExpiredCode(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.CodeError = "invalid_grant"
+	_, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: "v", RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
+	if err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("%v", err)
 	}
 }

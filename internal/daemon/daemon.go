@@ -4,12 +4,14 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -205,6 +207,24 @@ func (d *Daemon) Handler() http.Handler {
 		out, err := d.loginToken(r.Context(), in)
 		reply(w, out, err)
 	})
+	mux.HandleFunc("POST /v1/login/authorize", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.AuthorizeRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" || in.OS == "" || in.CodeChallenge == "" || in.State == "" || in.Nonce == "" {
+			reply(w, nil, fail(400, "name, os, code_challenge, state and nonce are required"))
+			return
+		}
+		out, err := d.loginAuthorize(in)
+		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/login/code", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.CodeLogin
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Code == "" || in.CodeVerifier == "" || in.RedirectURI == "" || in.Nonce == "" {
+			reply(w, nil, fail(400, "code, code_verifier, redirect_uri and nonce are required"))
+			return
+		}
+		out, err := d.loginCode(r.Context(), in)
+		reply(w, out, err)
+	})
 	mux.HandleFunc("POST /v1/login/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.loginWait(r.Context(), r.PathValue("id"))
 		reply(w, out, err)
@@ -278,6 +298,52 @@ func (d *Daemon) loginStart(ctx context.Context, in ipc.LoginRequest) (ipc.Login
 	d.logins[id] = &login{auth: auth}
 	d.mu.Unlock()
 	return ipc.LoginStart{LoginID: id, UserCode: auth.UserCode, VerificationURI: auth.VerificationURI, VerificationURIComplete: auth.VerificationURIComplete, ExpiresIn: auth.ExpiresIn}, nil
+}
+
+// loopbackRedirect reports whether u is the loopback callback Admin accepts (RFC 8252): http, 127.0.0.1 or [::1], any port, path /callback.
+func loopbackRedirect(u string) bool {
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme != "http" || p.Path != "/callback" || p.RawQuery != "" || p.Fragment != "" || p.User != nil {
+		return false
+	}
+	h := p.Hostname()
+	return (h == "127.0.0.1" || h == "::1") && p.Port() != ""
+}
+
+func (d *Daemon) loginAuthorize(in ipc.AuthorizeRequest) (ipc.AuthorizeResponse, error) {
+	if !loopbackRedirect(in.RedirectURI) {
+		return ipc.AuthorizeResponse{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
+	}
+	mid, err := d.store.MachineID()
+	if err != nil {
+		return ipc.AuthorizeResponse{}, err
+	}
+	q := url.Values{
+		"response_type": {"code"}, "redirect_uri": {in.RedirectURI}, "code_challenge": {in.CodeChallenge}, "code_challenge_method": {"S256"},
+		"state": {in.State}, "nonce": {in.Nonce}, "name": {in.Name}, "os": {in.OS}, "app_version": {version.Bare(d.cfg.Version)}, "machine_id": {mid},
+	}
+	return ipc.AuthorizeResponse{URL: d.admin.AuthorizeURL(q)}, nil
+}
+
+func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.NetworkInfo, error) {
+	if !loopbackRedirect(in.RedirectURI) {
+		return ipc.NetworkInfo{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
+	}
+	tok, err := d.admin.ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
+	if err != nil {
+		if admin.IsCode(err, "invalid_grant") {
+			return ipc.NetworkInfo{}, fail(400, "sign-in code expired or already used; sign in again")
+		}
+		return ipc.NetworkInfo{}, d.adminErr(err)
+	}
+	if subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(in.Nonce)) != 1 {
+		return ipc.NetworkInfo{}, fail(400, "sign-in response did not match this request; sign in again")
+	}
+	priv, pub, err := newKeypair()
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	return d.enrol(ctx, tok, priv, pub)
 }
 
 func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, error) {

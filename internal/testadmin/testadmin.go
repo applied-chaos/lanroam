@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 
@@ -29,6 +30,10 @@ type Admin struct {
 	issued    int
 	tokens    map[string]int // Enrolment token to redemptions left
 	enrolled  []url.Values
+	codes     []url.Values
+
+	// CodeNonce is echoed by the authorization_code grant; CodeError, when set, fails it with that OAuth error.
+	CodeNonce, CodeError string
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
 	NetworkID, NetworkName                      string
@@ -80,6 +85,18 @@ func New() *Admin {
 			}
 			a.issued++
 			a.json(w, 200, a.token())
+			return
+		}
+		if r.Form.Get("grant_type") == "authorization_code" {
+			a.codes = append(a.codes, r.Form)
+			if a.CodeError != "" {
+				a.json(w, 400, map[string]string{"error": a.CodeError})
+				return
+			}
+			a.issued++
+			t := a.token()
+			t["nonce"] = a.CodeNonce
+			a.json(w, 200, t)
 			return
 		}
 		if r.Form.Get("grant_type") == enrolmentGrant {
@@ -202,6 +219,13 @@ func (a *Admin) AddToken(token string, uses int) {
 }
 
 // Enrolments returns the form of each successful Enrolment token redemption.
+// CodeExchanges returns the form of each authorization_code grant, in order.
+func (a *Admin) CodeExchanges() []url.Values {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.codes)
+}
+
 func (a *Admin) Enrolments() []url.Values {
 	a.mu.Lock()
 	defer a.mu.Unlock()
