@@ -17,18 +17,20 @@ const enrolmentGrant = "urn:lanroam:params:oauth:grant-type:enrolment_token"
 // Admin records what the Client did and lets tests decide when a code is approved.
 type Admin struct {
 	*httptest.Server
-	mu        sync.Mutex
-	Approved  bool
-	Denied    bool
-	SlowOnce  bool
-	Polls     int
-	Revoked   []string // access tokens that deleted their Device
-	Registers []string // public keys registered
-	Refreshes []string // refresh tokens presented
-	RejectAll bool     // every refresh and revoke gets 401
-	issued    int
-	tokens    map[string]int // Enrolment token to redemptions left
-	enrolled  []url.Values
+	mu           sync.Mutex
+	Approved     bool
+	Denied       bool
+	SlowOnce     bool
+	Polls        int
+	Revoked      []string // access tokens that deleted their Device
+	Registers    []string // public keys registered
+	Refreshes    []string // refresh tokens presented
+	RejectAll    bool     // every refresh and revoke gets 401
+	FailRegister int      // the next n device registrations get 503
+	QuotaFull    bool     // device registration gets 403 quota_exceeded
+	issued       int
+	tokens       map[string]int // Enrolment token to redemptions left
+	enrolled     []url.Values
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
 	NetworkID, NetworkName                      string
@@ -43,7 +45,7 @@ type Admin struct {
 func New() *Admin {
 	a := &Admin{
 		NetworkID: "n1", NetworkName: "Home",
-		Endpoint: "203.0.113.9:51820", BridgeKey: "bridgekey", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
+		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
 	mux := http.NewServeMux()
 	gate := func(h http.HandlerFunc) http.HandlerFunc {
@@ -53,7 +55,7 @@ func New() *Admin {
 			a.Versions = append(a.Versions, v)
 			min, rec := a.MinClient, a.RecClient
 			a.mu.Unlock()
-			if min != "" && version.Compare(v, min) < 0 {
+			if min != "" && version.Valid(v) && version.Compare(v, min) < 0 {
 				a.json(w, 426, map[string]string{"code": "client_update_required", "message": "update", "min_client_version": min, "recommended_client_version": rec})
 				return
 			}
@@ -74,7 +76,7 @@ func New() *Admin {
 		defer a.mu.Unlock()
 		if r.Form.Get("grant_type") == "refresh_token" {
 			a.Refreshes = append(a.Refreshes, r.Form.Get("refresh_token"))
-			if a.RejectAll || !strings.HasPrefix(r.Form.Get("refresh_token"), "vxr_") {
+			if a.RejectAll || !strings.HasPrefix(r.Form.Get("refresh_token"), "lrr_") {
 				a.json(w, 401, map[string]string{"error": "invalid_grant"})
 				return
 			}
@@ -117,11 +119,22 @@ func New() *Admin {
 			PublicKey string `json:"public_key"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer vxa_") {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer lra_") {
 			a.json(w, 401, map[string]string{"code": "unauthorized"})
 			return
 		}
 		a.mu.Lock()
+		if a.QuotaFull {
+			a.mu.Unlock()
+			a.json(w, 403, map[string]string{"code": "quota_exceeded", "message": "this account is at its limit of 3 Devices"})
+			return
+		}
+		if a.FailRegister > 0 {
+			a.FailRegister--
+			a.mu.Unlock()
+			a.json(w, 503, map[string]string{"code": "unavailable"})
+			return
+		}
 		a.Registers = append(a.Registers, in.PublicKey)
 		a.mu.Unlock()
 		a.json(w, 200, map[string]string{"id": "dev-1", "public_key": in.PublicKey, "address": a.DeviceAddr})
@@ -155,7 +168,7 @@ func New() *Admin {
 
 func (a *Admin) token() map[string]any {
 	n := string(rune('0' + a.issued))
-	return map[string]any{"access_token": "vxa_access" + n, "token_type": "Bearer", "expires_in": 3600, "refresh_token": "vxr_refresh" + n}
+	return map[string]any{"access_token": "lra_access" + n, "token_type": "Bearer", "expires_in": 3600, "refresh_token": "lrr_refresh" + n}
 }
 
 func (a *Admin) json(w http.ResponseWriter, code int, v any) {

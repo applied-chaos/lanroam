@@ -7,31 +7,116 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"syscall"
 
 	"github.com/vishvananda/netlink"
 
+	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/journal"
 )
 
+// opKind is a journal op kind.
+type opKind string
+
+const (
+	opLink       opKind = "link"       // name, type
+	opRoute      opKind = "route"      // an added route to delete
+	opShadow     opKind = "shadow"     // a removed route to restore
+	opResolvConf opKind = "resolvconf" // path, backup, existed
+)
+
+// routeOp is a route journalled with everything needed to delete or restore it.
+type routeOp struct {
+	dst      netip.Prefix
+	dev      string
+	gw, src  netip.Addr
+	metric   int
+	scope    int
+	protocol int
+}
+
+func (r routeOp) args() map[string]string {
+	a := map[string]string{
+		"dst": r.dst.String(), "dev": r.dev, "metric": strconv.Itoa(r.metric),
+		"scope": strconv.Itoa(r.scope), "proto": strconv.Itoa(r.protocol),
+	}
+	if r.gw.IsValid() {
+		a["gw"] = r.gw.String()
+	}
+	if r.src.IsValid() {
+		a["src"] = r.src.String()
+	}
+	return a
+}
+
+func routeOpOf(r netlink.Route, dev string) (routeOp, error) {
+	if r.Dst == nil {
+		return routeOp{}, errors.New("route has no destination")
+	}
+	dst, ok := netip.AddrFromSlice(r.Dst.IP)
+	if !ok {
+		return routeOp{}, fmt.Errorf("route destination %v is not an IP", r.Dst)
+	}
+	ones, _ := r.Dst.Mask.Size()
+	return routeOp{
+		dst: netip.PrefixFrom(dst.Unmap(), ones), dev: dev, gw: netipAddr(r.Gw), src: netipAddr(r.Src),
+		metric: r.Priority, scope: int(r.Scope), protocol: int(r.Protocol),
+	}, nil
+}
+
+func decodeRoute(a map[string]string) (routeOp, error) {
+	var r routeOp
+	var err error
+	if r.dst, err = netip.ParsePrefix(a["dst"]); err != nil {
+		return r, fmt.Errorf("journal route dst %q: %w", a["dst"], err)
+	}
+	if r.dev = a["dev"]; r.dev == "" {
+		return r, errors.New("journal route lacks dev")
+	}
+	for k, v := range map[string]*netip.Addr{"gw": &r.gw, "src": &r.src} {
+		if a[k] == "" {
+			continue
+		}
+		if *v, err = netip.ParseAddr(a[k]); err != nil {
+			return r, fmt.Errorf("journal route %s %q: %w", k, a[k], err)
+		}
+	}
+	for k, v := range map[string]*int{"metric": &r.metric, "scope": &r.scope, "proto": &r.protocol} {
+		if a[k] == "" {
+			continue
+		}
+		if *v, err = strconv.Atoi(a[k]); err != nil {
+			return r, fmt.Errorf("journal route %s %q: %w", k, a[k], err)
+		}
+	}
+	return r, nil
+}
+
 // Undo reverses one journalled change. Every kind is safe to repeat and succeeds when its target is already gone.
 func (b *Backend) Undo(_ context.Context, op journal.Op) error {
-	switch op.Kind {
-	case "link":
+	switch opKind(op.Kind) {
+	case opLink:
 		return undoLink(op.Args)
-	case "route":
-		return undoRoute(op.Args, false)
-	case "shadow":
-		return undoRoute(op.Args, true)
-	case "resolvconf":
-		return b.undoResolvConf(op.Args)
+	case opRoute, opShadow:
+		r, err := decodeRoute(op.Args)
+		if err != nil {
+			return err
+		}
+		return undoRoute(r, opKind(op.Kind) == opShadow)
+	case opResolvConf:
+		return undoResolvConf(op.Args)
 	}
 	return fmt.Errorf("unknown journal op %q", op.Kind)
 }
 
 func undoLink(a map[string]string) error {
+	if a["name"] == "" || a["type"] == "" {
+		return errors.New("journal link lacks name or type")
+	}
 	h, err := netlink.NewHandle()
 	if err != nil {
 		return err
@@ -50,49 +135,62 @@ func undoLink(a map[string]string) error {
 	return h.LinkDel(l)
 }
 
-func undoRoute(a map[string]string, restore bool) error {
+func undoRoute(r routeOp, restore bool) error {
 	h, err := netlink.NewHandle()
 	if err != nil {
 		return err
 	}
 	defer h.Close()
-	l, err := h.LinkByName(a["dev"])
+	l, err := h.LinkByName(r.dev)
 	if errors.As(err, new(netlink.LinkNotFoundError)) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	_, dst, err := net.ParseCIDR(a["dst"])
-	if err != nil {
-		return err
+	nr := netlink.Route{
+		Dst:       &net.IPNet{IP: r.dst.Addr().AsSlice(), Mask: net.CIDRMask(r.dst.Bits(), r.dst.Addr().BitLen())},
+		LinkIndex: l.Attrs().Index, Gw: r.gw.AsSlice(), Scope: netlink.Scope(r.scope),
 	}
-	r := netlink.Route{Dst: dst, LinkIndex: l.Attrs().Index, Gw: net.ParseIP(a["gw"])}
-	scope, _ := strconv.Atoi(a["scope"])
-	r.Scope = netlink.Scope(scope)
 	if !restore {
-		if err := h.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) {
+		if err := h.RouteDel(&nr); err != nil && !errors.Is(err, syscall.ESRCH) {
 			return err
 		}
 		return nil
 	}
-	r.Src = net.ParseIP(a["src"])
-	r.Priority, _ = strconv.Atoi(a["metric"])
-	proto, _ := strconv.Atoi(a["proto"])
-	r.Protocol = netlink.RouteProtocol(proto)
-	return h.RouteReplace(&r)
+	nr.Src, nr.Priority, nr.Protocol = r.src.AsSlice(), r.metric, netlink.RouteProtocol(r.protocol)
+	return h.RouteReplace(&nr)
 }
 
-func (b *Backend) undoResolvConf(a map[string]string) error {
-	orig, err := os.ReadFile(a["backup"])
+// undoResolvConf puts back what resolv.conf was, or removes it if the daemon created it.
+func undoResolvConf(a map[string]string) error {
+	path, backup := a["path"], a["backup"]
+	if path == "" || backup == "" {
+		return errors.New("journal resolvconf lacks path or backup")
+	}
+	if a["existed"] == "false" {
+		if err := os.Remove(realPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	orig, err := os.ReadFile(backup)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(a["path"], orig, 0o644); err != nil {
+	if err := atomicfile.Write(realPath(path), orig, 0o644); err != nil {
 		return err
 	}
-	return os.Remove(a["backup"])
+	return os.Remove(backup)
+}
+
+// realPath follows a symlinked resolv.conf so the file it points at is replaced, not the link.
+func realPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
 }

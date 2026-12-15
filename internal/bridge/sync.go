@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/applied-chaos/lanroam/internal/clock"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/applied-chaos/lanroam/internal/syncproto"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // DefaultPollInterval is the fallback cadence while the WebSocket is down.
@@ -132,14 +134,14 @@ func (s *Syncer) applyState(raw []byte) {
 }
 
 func (s *Syncer) hello() syncproto.Hello {
-	return syncproto.Hello{BridgeVersion: s.cfg.Version, ProtocolVersion: s.cfg.ProtocolVersion, InstallMode: s.cfg.InstallMode}
+	return syncproto.Hello{BridgeVersion: version.Bare(s.cfg.Version), ProtocolVersion: s.cfg.ProtocolVersion, InstallMode: s.cfg.InstallMode}
 }
 
 func (s *Syncer) status() syncproto.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
-		BridgeVersion: s.cfg.Version, InstallMode: s.cfg.InstallMode}
+		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)
@@ -338,13 +340,12 @@ func (s *Syncer) adminDo(ctx context.Context, method, path string, body []byte) 
 	return out, nil
 }
 
-func sleep(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
+func sleep(ctx context.Context, d time.Duration) bool { return clock.Sleep(ctx, d) == nil }
+
+// statusVersion is the bare version for Status, or empty (omitted) for builds such as "dev" or "develop".
+func statusVersion(v string) string {
+	if version.Valid(v) {
+		return version.Bare(v)
 	}
+	return ""
 }

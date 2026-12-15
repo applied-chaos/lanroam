@@ -853,11 +853,11 @@ components:
     bridgeAuth:
       type: http
       scheme: bearer
-      description: Bridge credential, prefixed vxb_
+      description: Bridge credential
     clientAuth:
       type: http
       scheme: bearer
-      description: Client access token from the device code flow, prefixed vxa_
+      description: Client access token from the device code flow
   responses:
     ClientUpdateRequired:
       description: The Client is below the minimum version

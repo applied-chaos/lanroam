@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -18,11 +19,11 @@ func TestUpConnectsWithTheDeviceAndDownTearsDown(t *testing.T) {
 	e.login()
 	ctx := context.Background()
 	n, err := e.client.Up(ctx, "Home")
-	if err != nil || !n.Connected || n.Mode != "full" {
+	if err != nil || !n.Connected || n.Mode != plan.Full {
 		t.Fatalf("%+v %v", n, err)
 	}
 	if len(e.os.specs) != 1 || e.os.specs[0].Network != "n1" || e.os.specs[0].Mode != plan.Full ||
-		e.os.specs[0].Device.Profile.Endpoint != "203.0.113.9:51820" || e.os.specs[0].Device.PrivateKey == "" {
+		e.os.specs[0].Conn.Endpoint.String() != "203.0.113.9:51820" || e.os.specs[0].DeviceID == "" {
 		t.Fatalf("%+v", e.os.specs)
 	}
 	if err := e.client.Down(ctx); err != nil {
@@ -53,7 +54,31 @@ func secondDevice(e *env) {
 	}
 }
 
-func TestOnlyOneNetworkIsConnectedAtATime(t *testing.T) {
+func TestUpSwitchesNetworks(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	secondDevice(e)
+	ctx := context.Background()
+	if _, err := e.client.Up(ctx, "Home"); err != nil {
+		t.Fatal(err)
+	}
+	n, err := e.client.Up(ctx, "Office")
+	if err != nil || n.Network != "Office" || !n.Connected {
+		t.Fatalf("%+v %v", n, err)
+	}
+	ns, _ := e.client.Networks(ctx)
+	var connected []string
+	for _, x := range ns {
+		if x.Connected {
+			connected = append(connected, x.Network)
+		}
+	}
+	if !slices.Equal(connected, []string{"Office"}) || e.os.connects != 2 || !slices.Equal(e.os.Undone(), []string{"iface"}) {
+		t.Fatalf("connected %v connects %d undone %v", connected, e.os.connects, e.os.Undone())
+	}
+}
+
+func TestUpOnTheConnectedNetworkIsANoOp(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	secondDevice(e)
@@ -63,12 +88,6 @@ func TestOnlyOneNetworkIsConnectedAtATime(t *testing.T) {
 	}
 	if _, err := e.client.Up(ctx, "Home"); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := e.client.Up(ctx, "Office"); err == nil || !strings.Contains(err.Error(), "Home is connected") {
-		t.Fatalf("second up: %v", err)
-	}
-	if e.os.connects != 1 {
-		t.Fatalf("connects %d", e.os.connects)
 	}
 	if _, err := e.client.Up(ctx, "Home"); err != nil {
 		t.Fatalf("up again on the connected Network: %v", err)
@@ -118,17 +137,17 @@ func TestSetModeIsKeptAndAppliedToAConnectedNetwork(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	ctx := context.Background()
-	if _, err := e.client.SetMode(ctx, "Home", "bogus"); err == nil {
+	if _, err := e.client.SetMode(ctx, "Home", plan.Mode("bogus")); err == nil {
 		t.Fatal("accepted a bad mode")
 	}
-	if n, err := e.client.SetMode(ctx, "Home", "subnet"); err != nil || n.Mode != "subnet" || n.Connected {
+	if n, err := e.client.SetMode(ctx, "Home", plan.Subnet); err != nil || n.Mode != plan.Subnet || n.Connected {
 		t.Fatalf("%+v %v", n, err)
 	}
 	if _, err := e.client.Up(ctx, "Home"); err != nil || e.os.specs[0].Mode != plan.Subnet {
 		t.Fatalf("%v %+v", err, e.os.specs)
 	}
-	n, err := e.client.SetMode(ctx, "Home", "full")
-	if err != nil || n.Mode != "full" || !n.Connected {
+	n, err := e.client.SetMode(ctx, "Home", plan.Full)
+	if err != nil || n.Mode != plan.Full || !n.Connected {
 		t.Fatalf("%+v %v", n, err)
 	}
 	if len(e.os.specs) != 2 || e.os.specs[1].Mode != plan.Full || !slices.Equal(e.os.Undone(), []string{"iface"}) {
@@ -183,15 +202,15 @@ func TestSubnetRoutesAreNormalisedKeptAndPassedToTheBackend(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	ctx := context.Background()
-	for _, bad := range [][]string{{"nonsense"}, {"::/0"}} {
-		if _, err := e.client.SetMode(ctx, "Home", "subnet", bad...); err == nil {
+	for _, bad := range [][]netip.Prefix{{netip.MustParsePrefix("::/0")}} {
+		if _, err := e.client.SetMode(ctx, "Home", plan.Subnet, bad...); err == nil {
 			t.Errorf("accepted %v", bad)
 		}
 	}
-	if _, err := e.client.SetMode(ctx, "Home", "full", "10.0.0.0/8"); err == nil {
+	if _, err := e.client.SetMode(ctx, "Home", plan.Full, netip.MustParsePrefix("10.0.0.0/8")); err == nil {
 		t.Error("accepted routes in full mode")
 	}
-	if _, err := e.client.SetMode(ctx, "Home", "subnet", "10.20.1.5/16", "10.30.0.0/16"); err != nil {
+	if _, err := e.client.SetMode(ctx, "Home", plan.Subnet, netip.MustParsePrefix("10.20.1.5/16"), netip.MustParsePrefix("10.30.0.0/16")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.client.Up(ctx, "Home"); err != nil {
@@ -202,7 +221,7 @@ func TestSubnetRoutesAreNormalisedKeptAndPassedToTheBackend(t *testing.T) {
 		t.Fatalf("routes %v", got)
 	}
 	// Back to full mode drops them.
-	if _, err := e.client.SetMode(ctx, "Home", "full"); err != nil {
+	if _, err := e.client.SetMode(ctx, "Home", plan.Full); err != nil {
 		t.Fatal(err)
 	}
 	if dev, _, _ := e.store().Get("n1"); len(dev.Routes) != 0 || len(e.os.specs[1].Routes) != 0 {
@@ -243,4 +262,26 @@ func TestFailedRebuildsBackOff(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("never reconnected")
+}
+
+func TestUpAfterAFailedDownRetriesTheTeardownAndReconnects(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+	if _, err := e.client.Up(ctx, "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.os.mu.Lock()
+	e.os.fail = true
+	e.os.mu.Unlock()
+	if err := e.client.Down(ctx); err == nil {
+		t.Fatal("want teardown error")
+	}
+	e.os.mu.Lock()
+	e.os.fail = false
+	e.os.mu.Unlock()
+	n, err := e.client.Up(ctx, "Home")
+	if err != nil || !n.Connected || e.os.connects != 2 {
+		t.Fatalf("%+v %v connects=%d", n, err, e.os.connects)
+	}
 }

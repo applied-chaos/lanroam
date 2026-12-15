@@ -119,3 +119,33 @@ func TestUndoRejectsUnknownKinds(t *testing.T) {
 		t.Fatal("silently dropped an unknown op")
 	}
 }
+
+func TestUndoRemovesAResolvConfThatDidNotExist(t *testing.T) {
+	dir := t.TempDir()
+	path, backup := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "backup")
+	_ = os.WriteFile(path, []byte("nameserver 192.168.160.1\n"), 0o644)
+	op := journal.Op{Kind: "resolvconf", Args: map[string]string{"path": path, "backup": backup, "existed": "false"}}
+	b := &linux.Backend{}
+	for range 2 {
+		if err := b.Undo(context.Background(), op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("resolv.conf should be gone: %v", err)
+	}
+}
+
+func TestUndoRejectsMalformedRouteOps(t *testing.T) {
+	b := &linux.Backend{}
+	for _, args := range []map[string]string{
+		{"dst": "nonsense", "dev": "d0"},
+		{"dst": "10.9.0.0/24"},
+		{"dst": "10.9.0.0/24", "dev": "d0", "metric": "x"},
+		{"dst": "10.9.0.0/24", "dev": "d0", "gw": "nope"},
+	} {
+		if err := b.Undo(context.Background(), journal.Op{Kind: "route", Args: args}); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}

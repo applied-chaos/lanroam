@@ -164,7 +164,7 @@ func TestLoginEnrolsDeviceWithGeneratedKeyAndStoresSecretsRootOnly(t *testing.T)
 	}
 
 	devs, _ := e.store().List()
-	if len(devs) != 1 || devs[0].RefreshToken != "vxr_refresh1" || devs[0].Profile.Endpoint != "203.0.113.9:51820" {
+	if len(devs) != 1 || devs[0].RefreshToken != "lrr_refresh1" || devs[0].Profile.Endpoint != "203.0.113.9:51820" {
 		t.Fatalf("%+v", devs)
 	}
 	priv, err := base64.StdEncoding.DecodeString(devs[0].PrivateKey)
@@ -284,11 +284,11 @@ func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
 func TestStatusAndNetworksListDevicesWithConnectedState(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
-	if _, err := e.d.Journal().Record(journal.Op{Kind: "iface", Network: "n1"}); err != nil {
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
 	}
 	st, err := e.client.Status(context.Background())
-	if err != nil || st.Version != "1.2.3" || len(st.Networks) != 1 || !st.Networks[0].Connected {
+	if err != nil || st.Version != "1.2.3" || len(st.Networks) != 1 || !st.Networks[0].Connected || st.Networks[0].Degraded {
 		t.Fatalf("%+v %v", st, err)
 	}
 	ns, _ := e.client.Networks(context.Background())
@@ -304,11 +304,11 @@ func TestRefreshRotatesTokenBeforeUseAndUpdatesProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	devs, _ := e.store().List()
-	if devs[0].RefreshToken != "vxr_refresh2" {
+	if devs[0].RefreshToken != "lrr_refresh2" {
 		t.Fatalf("token %q", devs[0].RefreshToken)
 	}
 	_, _, refreshes := e.admin.Snapshot()
-	if !slices.Equal(refreshes, []string{"vxr_refresh1"}) {
+	if !slices.Equal(refreshes, []string{"lrr_refresh1"}) {
 		t.Fatal(refreshes)
 	}
 }
@@ -339,7 +339,7 @@ func TestLogoutTearsDownRevokesAndForgets(t *testing.T) {
 		t.Fatalf("undone %v", got)
 	}
 	_, revoked, _ := e.admin.Snapshot()
-	if len(revoked) != 1 || revoked[0] != "vxa_access2" {
+	if len(revoked) != 1 || revoked[0] != "lra_access2" {
 		t.Fatalf("revoked %v", revoked)
 	}
 	if devs, _ := e.store().List(); len(devs) != 0 {
@@ -387,7 +387,7 @@ func TestDiagBundleHasNoSecrets(t *testing.T) {
 	}
 	devs, _ := e.store().List()
 	d := devs[0]
-	for _, secret := range []string{d.PrivateKey, d.RefreshToken, "vxa_", "203.0.113.9"} {
+	for _, secret := range []string{d.PrivateKey, d.RefreshToken, "lra_", "203.0.113.9"} {
 		if strings.Contains(string(b), secret) {
 			t.Fatalf("bundle leaks %q: %s", secret, b)
 		}
@@ -410,8 +410,8 @@ func TestServerURLDefaultsToHostedAdminAndIsOverridable(t *testing.T) {
 
 func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
 	e := newEnv(t, nil)
-	e.admin.AddToken("vxe_single", 1)
-	n, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "vxe_single", Name: "box", OS: "linux"})
+	e.admin.AddToken("lre_single", 1)
+	n, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_single", Name: "box", OS: "linux"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,13 +419,13 @@ func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
 		t.Fatalf("%+v", n)
 	}
 	devs, _ := e.store().List()
-	if len(devs) != 1 || devs[0].RefreshToken != "vxr_refresh1" {
+	if len(devs) != 1 || devs[0].RefreshToken != "lrr_refresh1" {
 		t.Fatalf("%+v", devs)
 	}
 	regs, _, _ := e.admin.Snapshot()
 	f := e.admin.Enrolments()
 	if len(f) != 1 || f[0].Get("public_key") != devs[0].PublicKey || regs[0] != devs[0].PublicKey ||
-		f[0].Get("name") != "box" || f[0].Get("os") != "linux" || f[0].Get("app_version") != "1.2.3" || f[0].Get("enrolment_token") != "vxe_single" {
+		f[0].Get("name") != "box" || f[0].Get("os") != "linux" || f[0].Get("app_version") != "1.2.3" || f[0].Get("enrolment_token") != "lre_single" {
 		t.Fatalf("%v", f)
 	}
 	id := f[0].Get("machine_id")
@@ -436,9 +436,9 @@ func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
 		t.Fatalf("X-Client-Version %v", v)
 	}
 
-	e.admin.AddToken("vxe_two", 1)
+	e.admin.AddToken("lre_two", 1)
 	e.admin.SwitchNetwork("n2", "Office")
-	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "vxe_two", Name: "box", OS: "linux"}); err != nil {
+	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_two", Name: "box", OS: "linux"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.admin.Enrolments()[1].Get("machine_id"); got != id {
@@ -450,8 +450,8 @@ func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
 	}
 
 	e.start(nil)
-	e.admin.AddToken("vxe_three", 1)
-	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "vxe_three", Name: "box", OS: "linux"}); err != nil {
+	e.admin.AddToken("lre_three", 1)
+	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_three", Name: "box", OS: "linux"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.admin.Enrolments()[2].Get("machine_id"); got != id {
@@ -461,9 +461,9 @@ func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
 
 func TestReusableTokenEnrolsSeveralMachines(t *testing.T) {
 	e := newEnv(t, nil)
-	e.admin.AddToken("vxe_fleet", 2)
+	e.admin.AddToken("lre_fleet", 2)
 	for range 2 {
-		if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "vxe_fleet", Name: "box", OS: "linux"}); err != nil {
+		if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_fleet", Name: "box", OS: "linux"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -471,12 +471,12 @@ func TestReusableTokenEnrolsSeveralMachines(t *testing.T) {
 
 func TestTokenLoginRejectsUsedUnknownAndBadInput(t *testing.T) {
 	e := newEnv(t, nil)
-	e.admin.AddToken("vxe_once", 1)
+	e.admin.AddToken("lre_once", 1)
 	ctx := context.Background()
-	if _, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: "vxe_once", Name: "box", OS: "linux"}); err != nil {
+	if _, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: "lre_once", Name: "box", OS: "linux"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, tok := range []string{"vxe_once", "vxe_nope"} {
+	for _, tok := range []string{"lre_once", "lre_nope"} {
 		_, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: tok, Name: "box", OS: "linux"})
 		if err == nil || !strings.Contains(err.Error(), "expired, used or revoked") || strings.Contains(err.Error(), tok) {
 			t.Fatalf("%s: %v", tok, err)
@@ -487,5 +487,90 @@ func TestTokenLoginRejectsUsedUnknownAndBadInput(t *testing.T) {
 	}
 	if devs, _ := e.store().List(); len(devs) != 1 {
 		t.Fatalf("%d devices", len(devs))
+	}
+}
+
+func TestLeftoverJournalOpsShowAsDegradedNotConnected(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	if _, err := e.d.Journal().Record(journal.Op{Kind: "iface", Network: "n1"}); err != nil {
+		t.Fatal(err)
+	}
+	ns, err := e.client.Networks(context.Background())
+	if err != nil || len(ns) != 1 || ns[0].Connected || !ns[0].Degraded {
+		t.Fatalf("%+v %v", ns, err)
+	}
+}
+
+func TestTokenEnrolmentResumesWithTheSameKeyAfterAFailure(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.AddToken("lre_single", 1)
+	e.admin.Lock()
+	e.admin.FailRegister = 1
+	e.admin.Unlock()
+	ctx := context.Background()
+	if _, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: "lre_single", Name: "box", OS: "linux"}); err == nil {
+		t.Fatal("want the first attempt to fail")
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatalf("saved a Device before registration: %+v", devs)
+	}
+	e.start(nil) // the daemon restarts between attempts
+	if _, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: "lre_single", Name: "box", OS: "linux"}); err != nil {
+		t.Fatalf("retry of a single-use token: %v", err)
+	}
+	devs, _ := e.store().List()
+	regs, _, _ := e.admin.Snapshot()
+	if len(devs) != 1 || len(e.admin.Enrolments()) != 1 || len(regs) != 1 || regs[0] != devs[0].PublicKey {
+		t.Fatalf("devs %+v enrolments %d registers %v", devs, len(e.admin.Enrolments()), regs)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(e.dir, "state", "pending")); len(ents) != 0 {
+		t.Fatalf("pending record left behind: %v", ents)
+	}
+}
+
+func TestQuotaRefusalIsOneClearLine(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.AddToken("lre_q", 1)
+	e.admin.Lock()
+	e.admin.QuotaFull = true
+	e.admin.Unlock()
+	_, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_q", Name: "box", OS: "linux"})
+	if err == nil || !strings.Contains(err.Error(), "limit of 3 Devices") || strings.Contains(err.Error(), "admin: 403") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestLoginToAConnectedNetworkIsRefused(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.admin.AddToken("lre_again", 1)
+	_, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_again", Name: "box", OS: "linux"})
+	if err == nil || !strings.Contains(err.Error(), "run lanroam down") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestDiagLeavesOutJournalArguments(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	_, err := e.d.Journal().Record(journal.Op{Kind: "route", Network: "n1", Args: map[string]string{"dst": "203.0.113.9/32", "gw": "192.168.1.1", "dev": "eth0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.client.Diag(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"203.0.113.9", "192.168.1.1", "eth0"} {
+		if strings.Contains(string(b), leak) {
+			t.Fatalf("bundle leaks %q: %s", leak, b)
+		}
+	}
+	if !strings.Contains(string(b), `"kind":"route"`) {
+		t.Fatalf("op kind missing: %s", b)
 	}
 }

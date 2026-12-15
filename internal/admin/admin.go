@@ -2,6 +2,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -114,8 +115,11 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 	case form != nil:
 		rd, ctype = strings.NewReader(form.Encode()), "application/x-www-form-urlencoded"
 	case body != nil:
-		b, _ := json.Marshal(body)
-		rd, ctype = strings.NewReader(string(b)), "application/json"
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd, ctype = bytes.NewReader(b), "application/json"
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
 	if err != nil {
@@ -136,7 +140,10 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
 	if resp.StatusCode/100 != 2 {
 		e := &Error{Status: resp.StatusCode}
 		var p struct {
