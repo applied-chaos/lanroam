@@ -288,7 +288,8 @@ func TestClientAgainstRealBridge(t *testing.T) {
 
 	t.Run("a second Network cannot connect while one is", func(t *testing.T) {
 		r.admin.SwitchNetwork("n2", "Office")
-		r.mustCLI("login", "--name", "e2e-client-2")
+		r.admin.AddToken("vxe_e2e", 1)
+		r.mustCLI("login", "--token", "vxe_e2e", "--name", "e2e-client-2")
 		if out, err := r.cli("up", "Office"); err == nil || !strings.Contains(out, "Home is connected") {
 			t.Fatalf("up Office: %v %s", err, out)
 		}

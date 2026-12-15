@@ -407,3 +407,85 @@ func TestServerURLDefaultsToHostedAdminAndIsOverridable(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.AddToken("vxe_single", 1)
+	n, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "vxe_single", Name: "box", OS: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Network != "Home" || n.Address != "100.96.0.2" {
+		t.Fatalf("%+v", n)
+	}
+	devs, _ := e.store().List()
+	if len(devs) != 1 || devs[0].RefreshToken != "vxr_refresh1" {
+		t.Fatalf("%+v", devs)
+	}
+	regs, _, _ := e.admin.Snapshot()
+	f := e.admin.Enrolments()
+	if len(f) != 1 || f[0].Get("public_key") != devs[0].PublicKey || regs[0] != devs[0].PublicKey ||
+		f[0].Get("name") != "box" || f[0].Get("os") != "linux" || f[0].Get("app_version") != "1.2.3" || f[0].Get("enrolment_token") != "vxe_single" {
+		t.Fatalf("%v", f)
+	}
+	id := f[0].Get("machine_id")
+	if len(id) < 16 {
+		t.Fatalf("machine id %q", id)
+	}
+	if v := e.admin.Versions; len(v) == 0 || v[0] != "1.2.3" {
+		t.Fatalf("X-Client-Version %v", v)
+	}
+
+	e.admin.AddToken("vxe_two", 1)
+	e.admin.SwitchNetwork("n2", "Office")
+	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "vxe_two", Name: "box", OS: "linux"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.admin.Enrolments()[1].Get("machine_id"); got != id {
+		t.Fatalf("machine id changed: %q vs %q", got, id)
+	}
+	ns, _ := e.client.Networks(context.Background())
+	if len(ns) != 2 {
+		t.Fatalf("networks %+v", ns)
+	}
+
+	e.start(nil)
+	e.admin.AddToken("vxe_three", 1)
+	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "vxe_three", Name: "box", OS: "linux"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.admin.Enrolments()[2].Get("machine_id"); got != id {
+		t.Fatalf("machine id lost across restart: %q", got)
+	}
+}
+
+func TestReusableTokenEnrolsSeveralMachines(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.AddToken("vxe_fleet", 2)
+	for range 2 {
+		if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "vxe_fleet", Name: "box", OS: "linux"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTokenLoginRejectsUsedUnknownAndBadInput(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.AddToken("vxe_once", 1)
+	ctx := context.Background()
+	if _, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: "vxe_once", Name: "box", OS: "linux"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tok := range []string{"vxe_once", "vxe_nope"} {
+		_, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: tok, Name: "box", OS: "linux"})
+		if err == nil || !strings.Contains(err.Error(), "expired, used or revoked") || strings.Contains(err.Error(), tok) {
+			t.Fatalf("%s: %v", tok, err)
+		}
+	}
+	if _, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: "", Name: "box", OS: "linux"}); err == nil {
+		t.Fatal("empty token accepted")
+	}
+	if devs, _ := e.store().List(); len(devs) != 1 {
+		t.Fatalf("%d devices", len(devs))
+	}
+}
