@@ -1,0 +1,364 @@
+package daemon_test
+
+import (
+	"context"
+	"crypto/ecdh"
+	"encoding/base64"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/testadmin"
+)
+
+type fakeOS struct {
+	mu    sync.Mutex
+	undos []string
+	fail  bool
+}
+
+func (f *fakeOS) Undo(_ context.Context, op journal.Op) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return os.ErrPermission
+	}
+	f.undos = append(f.undos, op.Kind)
+	return nil
+}
+
+func (f *fakeOS) Undone() []string { f.mu.Lock(); defer f.mu.Unlock(); return slices.Clone(f.undos) }
+
+type env struct {
+	t      *testing.T
+	dir    string
+	admin  *testadmin.Admin
+	os     *fakeOS
+	d      *daemon.Daemon
+	client *ipc.Client
+	sleeps []time.Duration
+}
+
+func rootCred(net.Conn) (daemon.Cred, error) { return daemon.Cred{UID: 0}, nil }
+
+func newEnv(t *testing.T, mod func(*daemon.Config)) *env {
+	t.Helper()
+	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
+	t.Cleanup(e.admin.Close)
+	e.start(mod)
+	return e
+}
+
+func (e *env) start(mod func(*daemon.Config)) {
+	e.t.Helper()
+	cfg := daemon.Config{
+		StateDir: filepath.Join(e.dir, "state"),
+		AdminURL: e.admin.URL,
+		OS:       e.os,
+		Cred:     rootCred,
+		Allowed:  func(daemon.Cred) bool { return true },
+		Sleep:    func(_ context.Context, d time.Duration) error { e.sleeps = append(e.sleeps, d); return nil },
+		Version:  "1.2.3",
+	}
+	if mod != nil {
+		mod(&cfg)
+	}
+	d, err := daemon.New(context.Background(), cfg)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.d = d
+	sd, err := os.MkdirTemp("/tmp", "lr")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = os.RemoveAll(sd) })
+	sock := filepath.Join(sd, "s")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = d.Serve(ctx, ln); close(done) }()
+	e.t.Cleanup(func() { cancel(); <-done })
+	e.client = ipc.Dial(sock)
+}
+
+func (e *env) login() ipc.NetworkInfo {
+	e.t.Helper()
+	ctx := context.Background()
+	st, err := e.client.LoginStart(ctx, ipc.LoginRequest{Name: "laptop", OS: "linux"})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if st.UserCode != "BCDF-GHJK" {
+		e.t.Fatalf("code %q", st.UserCode)
+	}
+	e.admin.Approve()
+	n, err := e.client.LoginWait(ctx, st.LoginID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func (e *env) store() *state.Store {
+	s, err := state.Open(filepath.Join(e.dir, "state"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return s
+}
+
+func TestLoginEnrolsDeviceWithGeneratedKeyAndStoresSecretsRootOnly(t *testing.T) {
+	e := newEnv(t, nil)
+	n := e.login()
+	if n.Network != "Home" || n.NetworkID != "n1" || n.Address != "100.96.0.2" || n.DeviceID != "dev-1" {
+		t.Fatalf("%+v", n)
+	}
+
+	devs, _ := e.store().List()
+	if len(devs) != 1 || devs[0].RefreshToken != "vxr_refresh1" || devs[0].Profile.Endpoint != "203.0.113.9:51820" {
+		t.Fatalf("%+v", devs)
+	}
+	priv, err := base64.StdEncoding.DecodeString(devs[0].PrivateKey)
+	if err != nil || len(priv) != 32 {
+		t.Fatalf("private key: %v", err)
+	}
+	k, _ := ecdh.X25519().NewPrivateKey(priv)
+	regs, _, _ := e.admin.Snapshot()
+	if want := base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()); len(regs) != 1 || regs[0] != want {
+		t.Fatalf("registered %v, want %s", regs, want)
+	}
+	fi, _ := os.Stat(filepath.Join(e.dir, "state", "devices", "n1.json"))
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatal(fi.Mode())
+	}
+}
+
+func TestLoginPollsUntilApprovedAndBacksOffOnSlowDown(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.SlowOnce = true
+	ctx := context.Background()
+	st, _ := e.client.LoginStart(ctx, ipc.LoginRequest{Name: "laptop", OS: "linux"})
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		e.admin.Approve()
+	}()
+	if _, err := e.client.LoginWait(ctx, st.LoginID); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sleeps) < 2 || e.sleeps[0] != 5*time.Second || e.sleeps[1] != 10*time.Second {
+		t.Fatalf("sleeps %v", e.sleeps)
+	}
+}
+
+func TestLoginDeniedLeavesNoState(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.Denied = true
+	st, _ := e.client.LoginStart(context.Background(), ipc.LoginRequest{Name: "laptop", OS: "linux"})
+	if _, err := e.client.LoginWait(context.Background(), st.LoginID); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("err %v", err)
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatal(devs)
+	}
+}
+
+func TestSocketRejectsPeersOutsideRootOrGroup(t *testing.T) {
+	isMember := func(uid uint32, _ string) bool { return uid == 1001 }
+	for _, tc := range []struct {
+		uid  uint32
+		want bool
+	}{{0, true}, {1001, true}, {1000, false}} {
+		e := newEnv(t, func(c *daemon.Config) {
+			c.Cred = func(net.Conn) (daemon.Cred, error) { return daemon.Cred{UID: tc.uid}, nil }
+			c.Allowed = daemon.RootOrGroup("lanroam", isMember)
+		})
+		_, err := e.client.Status(context.Background())
+		if (err == nil) != tc.want {
+			t.Fatalf("uid %d: err %v", tc.uid, err)
+		}
+	}
+}
+
+func TestSocketRejectsWhenPeerCredentialsUnavailable(t *testing.T) {
+	e := newEnv(t, func(c *daemon.Config) {
+		c.Cred = func(net.Conn) (daemon.Cred, error) { return daemon.Cred{}, os.ErrInvalid }
+	})
+	if _, err := e.client.Status(context.Background()); err == nil {
+		t.Fatal("want rejection")
+	}
+}
+
+func TestRealPeerCredentialsAreReadFromTheSocket(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root")
+	}
+	e := newEnv(t, func(c *daemon.Config) {
+		c.Cred = nil
+		c.Allowed = daemon.RootOrGroup("lanroam", func(uint32, string) bool { return false })
+	})
+	if _, err := e.client.Status(context.Background()); err == nil {
+		t.Fatal("non-root peer outside the group must be rejected")
+	}
+	e2 := newEnv(t, func(c *daemon.Config) {
+		c.Cred = nil
+		c.Allowed = daemon.RootOrGroup("lanroam", func(uint32, string) bool { return true })
+	})
+	if _, err := e2.client.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "state"), 0o700)
+	j, _ := journal.Open(filepath.Join(dir, "state", "journal"))
+	_, _ = j.Record(journal.Op{Kind: "iface", Network: "n1"})
+	_, _ = j.Record(journal.Op{Kind: "route", Network: "n1"})
+	_, _ = j.Record(journal.Op{Kind: "dns", Network: "n1"})
+
+	f := &fakeOS{fail: true}
+	if _, err := daemon.New(context.Background(), daemon.Config{StateDir: filepath.Join(dir, "state"), OS: f}); err == nil {
+		t.Fatal("want replay failure")
+	}
+	f.fail = false
+	if _, err := daemon.New(context.Background(), daemon.Config{StateDir: filepath.Join(dir, "state"), OS: f}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Undone(); !slices.Equal(got, []string{"dns", "route", "iface"}) {
+		t.Fatalf("undone %v", got)
+	}
+	if j2, _ := journal.Open(filepath.Join(dir, "state", "journal")); len(j2.Pending()) != 0 {
+		t.Fatal("journal not cleared")
+	}
+}
+
+func TestStatusAndNetworksListDevicesWithConnectedState(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	if _, err := e.d.Journal().Record(journal.Op{Kind: "iface", Network: "n1"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := e.client.Status(context.Background())
+	if err != nil || st.Version != "1.2.3" || len(st.Networks) != 1 || !st.Networks[0].Connected {
+		t.Fatalf("%+v %v", st, err)
+	}
+	ns, _ := e.client.Networks(context.Background())
+	if len(ns) != 1 || ns[0].Network != "Home" {
+		t.Fatalf("%+v", ns)
+	}
+}
+
+func TestRefreshRotatesTokenBeforeUseAndUpdatesProfile(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	if _, err := e.client.Refresh(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	devs, _ := e.store().List()
+	if devs[0].RefreshToken != "vxr_refresh2" {
+		t.Fatalf("token %q", devs[0].RefreshToken)
+	}
+	_, _, refreshes := e.admin.Snapshot()
+	if !slices.Equal(refreshes, []string{"vxr_refresh1"}) {
+		t.Fatal(refreshes)
+	}
+}
+
+func TestRefreshRejectedMarksDeviceRevoked(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	e.admin.RejectAll = true
+	if _, err := e.client.Refresh(context.Background(), "n1"); err == nil {
+		t.Fatal("want error")
+	}
+	st, _ := e.client.Status(context.Background())
+	if !st.Networks[0].Revoked {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestLogoutTearsDownRevokesAndForgets(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	_, _ = e.d.Journal().Record(journal.Op{Kind: "route", Network: "n1"})
+	_, _ = e.d.Journal().Record(journal.Op{Kind: "other", Network: "n2"})
+
+	if err := e.client.Logout(context.Background(), "home"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.os.Undone(); !slices.Equal(got, []string{"route"}) {
+		t.Fatalf("undone %v", got)
+	}
+	_, revoked, _ := e.admin.Snapshot()
+	if len(revoked) != 1 || revoked[0] != "vxa_access2" {
+		t.Fatalf("revoked %v", revoked)
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatal("state kept")
+	}
+}
+
+func TestLogoutStillForgetsWhenAdminAlreadyRevokedTheDevice(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	e.admin.RejectAll = true
+	if err := e.client.Logout(context.Background(), "n1"); err != nil {
+		t.Fatal(err)
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatal("state kept")
+	}
+}
+
+func TestLogoutKeepsStateWhenAdminUnreachableSoItCanBeRetried(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	e.admin.Close()
+	if err := e.client.Logout(context.Background(), "n1"); err == nil {
+		t.Fatal("want error")
+	}
+	if devs, _ := e.store().List(); len(devs) != 1 {
+		t.Fatal("state lost")
+	}
+}
+
+func TestLogoutUnknownNetwork(t *testing.T) {
+	e := newEnv(t, nil)
+	if err := e.client.Logout(context.Background(), "nope"); err == nil || !strings.Contains(err.Error(), "no such network") {
+		t.Fatal(err)
+	}
+}
+
+func TestDiagBundleHasNoSecrets(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	b, err := e.client.Diag(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	devs, _ := e.store().List()
+	d := devs[0]
+	for _, secret := range []string{d.PrivateKey, d.RefreshToken, "vxa_", "203.0.113.9"} {
+		if strings.Contains(string(b), secret) {
+			t.Fatalf("bundle leaks %q: %s", secret, b)
+		}
+	}
+	for _, want := range []string{"Home", "1.2.3", "100.96.0.2"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("bundle missing %q: %s", want, b)
+		}
+	}
+}
