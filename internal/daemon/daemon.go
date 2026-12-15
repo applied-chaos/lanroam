@@ -55,6 +55,8 @@ type Config struct {
 	ProfileInterval time.Duration
 	// RetryBase is the first wait after a failed rebuild; it doubles up to five minutes (default 5s).
 	RetryBase time.Duration
+	// Logs, when set, is served at /v1/logs.
+	Logs *LogRing
 }
 
 // Daemon owns the state, journal and socket API.
@@ -279,6 +281,13 @@ func (d *Daemon) Handler() http.Handler {
 		}
 		out, err := d.setMode(r.Context(), r.PathValue("ref"), in.Mode, in.Routes)
 		reply(w, out, err)
+	})
+	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, _ *http.Request) {
+		lines := []ipc.LogLine{}
+		if d.cfg.Logs != nil {
+			lines = d.cfg.Logs.Lines()
+		}
+		reply(w, lines, nil)
 	})
 	mux.HandleFunc("GET /v1/diag", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.diag()
