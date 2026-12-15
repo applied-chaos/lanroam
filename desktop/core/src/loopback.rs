@@ -62,7 +62,14 @@ fn handle(s: &mut TcpStream, state: &str) -> Option<Result<String, Error>> {
     let _ = s.set_nonblocking(false);
     let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
     let mut buf = [0u8; 4096];
-    let n = s.read(&mut buf).unwrap_or(0);
+    let mut n = 0;
+    // Read the whole header block: closing with unread bytes makes the OS reset the connection before the browser sees the reply.
+    while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut buf[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
+    }
     let req = String::from_utf8_lossy(&buf[..n]);
     let target = req
         .lines()
