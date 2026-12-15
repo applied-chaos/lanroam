@@ -1,7 +1,5 @@
 name: PRT test
-on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+on: pull_request_target
 jobs:
   t:
     runs-on: ubuntu-latest
