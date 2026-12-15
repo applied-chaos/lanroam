@@ -23,6 +23,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 )
 
@@ -37,11 +38,6 @@ func ServerURL(override string) string {
 	return DefaultAdminURL
 }
 
-// OS is the platform backend. Undo must be idempotent: it is retried after a crash.
-type OS interface {
-	Undo(ctx context.Context, op journal.Op) error
-}
-
 // Config wires the daemon. Zero Cred, Allowed and Sleep get production defaults.
 type Config struct {
 	StateDir string
@@ -51,6 +47,8 @@ type Config struct {
 	Cred     func(net.Conn) (Cred, error)
 	Allowed  func(Cred) bool
 	Sleep    func(context.Context, time.Duration) error
+	// HealthInterval is how often a connected Network is checked (default 10s).
+	HealthInterval time.Duration
 }
 
 // Daemon owns the state, journal and socket API.
@@ -62,6 +60,7 @@ type Daemon struct {
 
 	mu     sync.Mutex // serialises changes to Device state
 	logins map[string]*login
+	active *active
 }
 
 type login struct{ auth admin.DeviceAuthorization }
@@ -83,6 +82,9 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 				return ctx.Err()
 			}
 		}
+	}
+	if cfg.HealthInterval == 0 {
+		cfg.HealthInterval = 10 * time.Second
 	}
 	st, err := state.Open(cfg.StateDir)
 	if err != nil {
@@ -139,7 +141,9 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	err := srv.Serve(ln)
+	_ = d.down(context.WithoutCancel(ctx))
+	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
@@ -201,6 +205,28 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	mux.HandleFunc("DELETE /v1/networks/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct{}{}, d.logout(r.Context(), r.PathValue("ref")))
+	})
+	mux.HandleFunc("POST /v1/up", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Network string `json:"network"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		out, err := d.up(r.Context(), in.Network)
+		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/down", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, struct{}{}, d.down(r.Context()))
+	})
+	mux.HandleFunc("PUT /v1/networks/{ref}/mode", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			reply(w, nil, fail(400, "mode is required"))
+			return
+		}
+		out, err := d.setMode(r.Context(), r.PathValue("ref"), plan.Mode(in.Mode))
+		reply(w, out, err)
 	})
 	mux.HandleFunc("GET /v1/diag", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.diag()
@@ -298,7 +324,7 @@ func toProfile(p admin.Profile) state.Profile {
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	return ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Revoked: r.Revoked,
+		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Mode: string(modeOf(r)), Revoked: r.Revoked,
 	}
 }
 
@@ -383,6 +409,11 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 	r, err := d.resolve(ref)
 	if err != nil {
 		return err
+	}
+	if d.active != nil && d.active.network == r.NetworkID {
+		if err := d.downLocked(ctx); err != nil {
+			return fmt.Errorf("tear down: %w", err)
+		}
 	}
 	if err := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); err != nil {
 		return fmt.Errorf("tear down: %w", err)

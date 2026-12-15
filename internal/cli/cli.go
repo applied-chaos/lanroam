@@ -27,6 +27,10 @@ const usage = `usage: lanroam <command>
   login [--name NAME]    sign in with a device code
   networks [--json]      list this machine's Devices
   status [--json]        daemon and Network state
+  up [NETWORK]           connect a Network (one at a time)
+  down                   disconnect
+  set mode NETWORK full|subnet
+                         send all traffic (full) or only the LAN (subnet)
   logout NETWORK         forget and revoke the Device for a Network
   diag [-o FILE]         write a redacted support bundle
   version
@@ -54,6 +58,28 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 		}
 		if err = c.Logout(ctx, args[1]); err == nil {
 			fmt.Fprintf(stdout, "Logged out of %s\n", args[1])
+		}
+	case "up":
+		if len(args) > 2 {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		var n ipc.NetworkInfo
+		if n, err = c.Up(ctx, append(args[1:], "")[0]); err == nil {
+			fmt.Fprintf(stdout, "Connected to %s (%s, %s mode)\n", n.Network, n.Address, n.Mode)
+		}
+	case "down":
+		if err = c.Down(ctx); err == nil {
+			fmt.Fprintln(stdout, "Disconnected")
+		}
+	case "set":
+		if len(args) != 4 || args[1] != "mode" {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		var n ipc.NetworkInfo
+		if n, err = c.SetMode(ctx, args[2], args[3]); err == nil {
+			fmt.Fprintf(stdout, "%s is in %s mode\n", n.Network, n.Mode)
 		}
 	case "diag":
 		err = diag(ctx, c, args[1:], stdout)
@@ -123,7 +149,7 @@ func networks(ctx context.Context, c *ipc.Client, args []string, out io.Writer) 
 
 func table(out io.Writer, ns []ipc.NetworkInfo) error {
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NETWORK\tADDRESS\tSTATE")
+	fmt.Fprintln(tw, "NETWORK\tADDRESS\tSTATE\tMODE")
 	for _, n := range ns {
 		s := "disconnected"
 		switch {
@@ -132,7 +158,7 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		case n.Connected:
 			s = "connected"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", n.Network, n.Address, s)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", n.Network, n.Address, s, n.Mode)
 	}
 	return tw.Flush()
 }

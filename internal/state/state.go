@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 // Profile is the cached connection profile for a Device.
@@ -24,14 +26,15 @@ type Profile struct {
 
 // Device is one machine-Network enrolment. The machine holds one per Network.
 type Device struct {
-	NetworkID    string  `json:"network_id"`
-	NetworkName  string  `json:"network_name"`
-	DeviceID     string  `json:"device_id"`
-	PrivateKey   string  `json:"private_key"`
-	PublicKey    string  `json:"public_key"`
-	RefreshToken string  `json:"refresh_token"`
-	Revoked      bool    `json:"revoked,omitempty"`
-	Profile      Profile `json:"profile"`
+	NetworkID    string    `json:"network_id"`
+	NetworkName  string    `json:"network_name"`
+	DeviceID     string    `json:"device_id"`
+	PrivateKey   string    `json:"private_key"`
+	PublicKey    string    `json:"public_key"`
+	RefreshToken string    `json:"refresh_token"`
+	Revoked      bool      `json:"revoked,omitempty"`
+	Mode         plan.Mode `json:"mode,omitempty"`
+	Profile      Profile   `json:"profile"`
 }
 
 // Store persists Devices under a root-only directory.
