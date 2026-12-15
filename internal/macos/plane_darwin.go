@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,11 +27,10 @@ const (
 )
 
 type plane struct {
-	cfg      PlaneConfig
-	endpoint unix.SockaddrInet4
-	tun      *wgTunnel
-	bpf      int
-	bpfLen   int // BIOCSBLEN clamps the request; reads must use the size the kernel settled on
+	cfg    PlaneConfig
+	tun    *wgTunnel
+	bpf    int
+	bpfLen int // BIOCSBLEN clamps the request; reads must use the size the kernel settled on
 
 	mu  sync.Mutex // guards udp
 	udp int
@@ -43,14 +43,14 @@ type plane struct {
 
 // NewPlane opens the BPF device on the feth peer and the UDP socket to the Bridge; Start runs the loops.
 func NewPlane(cfg PlaneConfig) (Plane, error) {
-	if !cfg.Endpoint.Addr().Is4() || !cfg.Local.Is4() || !cfg.Remote.Is4() {
-		return nil, errors.New("data plane is IPv4 only")
+	if !cfg.Local.Is4() || !cfg.Remote.Is4() {
+		return nil, errors.New("the VXLAN tunnel addresses must be IPv4")
 	}
 	tun, err := newWGTunnel(cfg.PrivateKey, cfg.PeerPublicKey, cfg.Keepalive)
 	if err != nil {
 		return nil, err
 	}
-	p := &plane{cfg: cfg, tun: tun, udp: -1, endpoint: unix.SockaddrInet4{Port: int(cfg.Endpoint.Port()), Addr: cfg.Endpoint.Addr().As4()}}
+	p := &plane{cfg: cfg, tun: tun, udp: -1}
 	if p.bpf, p.bpfLen, err = openBPF(cfg.FrameInterface); err != nil {
 		tun.free()
 		return nil, err
@@ -100,21 +100,36 @@ func (p *plane) fd() int {
 	return p.udp
 }
 
-func (p *plane) Reconnect() error {
-	s, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+// dialUDP opens a UDP socket of the endpoint's family, connected to it. The underlay may be IPv4 or IPv6.
+func dialUDP(ep netip.AddrPort) (int, error) {
+	family, sa := unix.AF_INET6, unix.Sockaddr(&unix.SockaddrInet6{Port: int(ep.Port()), Addr: ep.Addr().As16()})
+	if ep.Addr().Is4() {
+		family, sa = unix.AF_INET, &unix.SockaddrInet4{Port: int(ep.Port()), Addr: ep.Addr().As4()}
+	}
+	s, err := unix.Socket(family, unix.SOCK_DGRAM, 0)
 	if err != nil {
-		return fmt.Errorf("socket: %w", err)
+		return -1, fmt.Errorf("socket: %w", err)
 	}
 	tv := unix.NsecToTimeval(int64(pollInterval))
-	err = errors.Join(
+	opts := []error{
 		unix.SetsockoptTimeval(s, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv),
-		unix.SetsockoptInt(s, unix.IPPROTO_UDP, udpNoChecksum, 1),
 		unix.SetsockoptInt(s, unix.SOL_SOCKET, unix.SO_RCVBUF, socketBuffer),
 		unix.SetsockoptInt(s, unix.SOL_SOCKET, unix.SO_SNDBUF, socketBuffer),
-		unix.Connect(s, &p.endpoint),
-	)
-	if err != nil {
+		unix.Connect(s, sa),
+	}
+	if family == unix.AF_INET { // UDP over IPv6 must be checksummed
+		opts = append(opts, unix.SetsockoptInt(s, unix.IPPROTO_UDP, udpNoChecksum, 1))
+	}
+	if err := errors.Join(opts...); err != nil {
 		_ = unix.Close(s)
+		return -1, err
+	}
+	return s, nil
+}
+
+func (p *plane) Reconnect() error {
+	s, err := dialUDP(p.cfg.Endpoint)
+	if err != nil {
 		return fmt.Errorf("WireGuard socket to %s: %w", p.cfg.Endpoint, err)
 	}
 	p.mu.Lock()
@@ -130,24 +145,26 @@ func (p *plane) Reconnect() error {
 
 // SourceAddressStale: a connected UDP socket keeps the source address it had at connect, which a network change can take away.
 func (p *plane) SourceAddressStale() bool {
-	probe, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+	probe, err := dialUDP(p.cfg.Endpoint)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = unix.Close(probe) }()
-	if unix.Connect(probe, &p.endpoint) != nil {
-		return false
-	}
 	return sourceOf(probe) != sourceOf(p.fd())
 }
 
-func sourceOf(fd int) [4]byte {
-	if sa, err := unix.Getsockname(fd); err == nil {
-		if a, ok := sa.(*unix.SockaddrInet4); ok {
-			return a.Addr
-		}
+func sourceOf(fd int) netip.Addr {
+	sa, err := unix.Getsockname(fd)
+	if err != nil {
+		return netip.Addr{}
 	}
-	return [4]byte{}
+	switch a := sa.(type) {
+	case *unix.SockaddrInet4:
+		return netip.AddrFrom4(a.Addr)
+	case *unix.SockaddrInet6:
+		return netip.AddrFrom16(a.Addr)
+	}
+	return netip.Addr{}
 }
 
 func (p *plane) HandshakeAge() (time.Duration, bool) {

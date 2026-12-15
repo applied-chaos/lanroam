@@ -33,6 +33,7 @@ type session struct {
 	closeConn func() error
 	physGW    netip.Addr
 	endpoint  netip.Addr
+	v6Router  netip.Addr // the LAN router the IPv6 defaults currently go through
 
 	mu      sync.Mutex
 	lease   dhcp.Lease
@@ -100,10 +101,12 @@ func (s *session) handshakeAge() time.Duration {
 }
 
 func (s *session) Health(context.Context) daemon.Health {
+	s.repin()
+	s.routeIPv6()
 	s.mu.Lock()
 	lost, lease := s.lost, s.lease
 	s.mu.Unlock()
-	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String()}
+	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String(), IPv6: s.globalIPv6()}
 	if _, err := s.nl.LinkByName(VXLANInterface); err != nil || lost {
 		h.State = daemon.SessionLost
 		return h

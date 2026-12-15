@@ -21,3 +21,19 @@ func Shadow(lan netip.Prefix, ownInterface string, keep []netip.Addr, existing [
 	}
 	return out
 }
+
+// PhysicalPath is the route ep would take if the tunnel were down: the longest match among routes that are not ours,
+// lowest metric first. A host route to ep itself is our own pin, so it is skipped.
+func PhysicalPath(rs []SystemRoute, ep netip.Addr, ours func(iface string) bool) (SystemRoute, bool) {
+	var best SystemRoute
+	found := false
+	for _, r := range rs {
+		if ours(r.Interface) || !r.Dest.Contains(ep) || r.Dest.Bits() == ep.BitLen() {
+			continue
+		}
+		if !found || r.Dest.Bits() > best.Dest.Bits() || (r.Dest.Bits() == best.Dest.Bits() && r.Metric < best.Metric) {
+			best, found = r, true
+		}
+	}
+	return best, found
+}

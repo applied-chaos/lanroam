@@ -134,7 +134,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	return r, d.store.Save(r)
 }
 
-// resolveEndpoint turns a host:port Bridge endpoint into an IPv4 literal.
+// resolveEndpoint turns a host:port Bridge endpoint into an IP literal, preferring IPv4.
 func resolveEndpoint(ctx context.Context, endpoint string) (string, error) {
 	host, port, err := net.SplitHostPort(endpoint)
 	if err != nil {
@@ -143,11 +143,21 @@ func resolveEndpoint(ctx context.Context, endpoint string) (string, error) {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return endpoint, nil
 	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil || len(addrs) == 0 {
 		return "", fmt.Errorf("cannot resolve the Bridge endpoint %q: %v", host, err)
 	}
-	return net.JoinHostPort(addrs[0].String(), port), nil
+	return net.JoinHostPort(pickEndpoint(addrs).String(), port), nil
+}
+
+// pickEndpoint takes the first IPv4 address, else the first address: a dual-stack Bridge keeps the IPv4 underlay.
+func pickEndpoint(addrs []netip.Addr) netip.Addr {
+	for _, a := range addrs {
+		if a.Unmap().Is4() {
+			return a.Unmap()
+		}
+	}
+	return addrs[0]
 }
 
 // connectLocked parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
