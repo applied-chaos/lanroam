@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -42,6 +46,12 @@ jobs:
         run: |
           go test -c -o "$RUNNER_TEMP/macos.test" ./internal/macos
           sudo LANROAM_E2E=1 "$RUNNER_TEMP/macos.test" -test.run TestPlaneEncapsulatesFrames -test.v
+      # Same job as the Go tests: macOS runners are scarce.
+      - name: Desktop app (universal macOS build)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          scripts/desktop-build.sh darwin universal 0.0.0-dev
   # Needs root for netns, WireGuard and VXLAN, which hosted runners allow through sudo.
   netlink:
     runs-on: ubuntu-latest

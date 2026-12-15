@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the desktop app on this host into dist/. Usage: desktop-build.sh OS ARCH VERSION
 # linux: lanroam-desktop_VER_ARCH.deb and lanroam-desktop-VER-1.RPMARCH.rpm.
-# darwin: lanroam-desktop_VER_darwin_ARCH.app.tar.gz (unsigned unless the APPLE_* variables are set),
+# darwin: lanroam-desktop_VER_darwin_universal.app.tar.gz, one universal (arm64 + x86_64) bundle (unsigned unless the APPLE_* variables are set),
 #   plus a .sig next to it when TAURI_SIGNING_PRIVATE_KEY is set, which the updater needs.
 set -euo pipefail
 os=$1 arch=$2 tag=$3
@@ -20,8 +20,8 @@ if [ "$os" = linux ]; then
   cp "$b"/deb/*.deb "$root/dist/lanroam-desktop_${ver}_${arch}.deb"
   cp "$b"/rpm/*.rpm "$root/dist/lanroam-desktop-${ver}-1.${rpmarch}.rpm"
 else
-  target=aarch64-apple-darwin
-  [ "$arch" = amd64 ] && target=x86_64-apple-darwin
+  target=universal-apple-darwin
+  arch=universal
   npx tauri build --ci --bundles app --target "$target" --config "$cfg"
   b=target/$target/release/bundle/macos
   out=$root/dist/lanroam-desktop_${ver}_darwin_${arch}.app.tar.gz

@@ -3,7 +3,7 @@
 `.github/workflows/release.yml` builds the desktop app next to the daemon on every `v*` tag, with `scripts/desktop-build.sh`:
 
 - Linux: `lanroam-desktop_VER_ARCH.deb` and `lanroam-desktop-VER-1.ARCH.rpm`, both depending on the `lanroam` package.
-- macOS: `lanroam-desktop_VER_darwin_ARCH.app.tar.gz`.
+- macOS: `lanroam-desktop_VER_darwin_universal.app.tar.gz`, one universal arm64 + x86_64 bundle; the updater manifest points both darwin platforms at it.
 - `latest.json`, the updater manifest the app reads from the latest release, once the updater key is set.
 
 The files are in `SHA256SUMS` and attested like the daemon builds.
