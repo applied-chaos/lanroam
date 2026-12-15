@@ -39,6 +39,8 @@ type Envelope struct {
 type Hello struct {
 	BridgeVersion   string `json:"bridge_version"`
 	ProtocolVersion int    `json:"protocol_version"`
+	// InstallMode is native or docker; empty when the Bridge doesn't know.
+	InstallMode string `json:"install_mode,omitempty"`
 }
 
 type Error struct {
@@ -53,6 +55,9 @@ type Status struct {
 	Peers      []PeerStatus `json:"peers"`
 	// LANPrefixes are the networks on the host bridge, e.g. 192.168.1.0/24.
 	LANPrefixes []string `json:"lan_prefixes,omitempty"`
+	// BridgeVersion is bare semver; InstallMode is native or docker. Both are omitted when unknown.
+	BridgeVersion string `json:"bridge_version,omitempty"`
+	InstallMode   string `json:"install_mode,omitempty"`
 }
 
 type PeerStatus struct {
