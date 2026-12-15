@@ -308,7 +308,7 @@ fn set_auto_update(enabled: bool, st: State<'_, Arc<AppState>>) -> Result<(), St
 /// there Admin's "update available" flag stands in and installing opens the releases page.
 async fn find_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
     let found = if cfg!(target_os = "macos") {
-        let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+        let u = updater(app, st).await?.check().await.map_err(|e| e.to_string())?;
         u.map(|u| u.version)
     } else {
         let st = st.clone();
@@ -326,13 +326,30 @@ async fn check_update(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<Op
 }
 
 #[tauri::command]
-async fn install_update(app: AppHandle) -> Result<(), String> {
-    install(&app).await
+async fn install_update(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    install(&app, st.inner()).await
 }
 
-async fn install(app: &AppHandle) -> Result<(), String> {
+/// The updater for the release Admin recommends, else the configured "latest" endpoint.
+async fn updater(app: &AppHandle, st: &Arc<AppState>) -> Result<tauri_plugin_updater::Updater, String> {
+    let st = st.clone();
+    let recommended = blocking(move || st.daemon.status().map(|s| s.recommended_version).unwrap_or_default()).await;
+    match model::update_manifest_url(&recommended) {
+        Some(url) => {
+            let url = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
+            app.updater_builder()
+                .endpoints(vec![url])
+                .map_err(|e| e.to_string())?
+                .build()
+                .map_err(|e| e.to_string())
+        }
+        None => app.updater().map_err(|e| e.to_string()),
+    }
+}
+
+async fn install(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        if let Some(u) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? {
+        if let Some(u) = updater(app, st).await?.check().await.map_err(|e| e.to_string())? {
             u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
             app.restart();
         }
@@ -541,7 +558,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             let _ = st.daemon.down();
         }
         model::MENU_UPDATE => {
-            if let Err(e) = tauri::async_runtime::block_on(install(&app)) {
+            if let Err(e) = tauri::async_runtime::block_on(install(&app, &st)) {
                 eprintln!("update: {e}");
                 open(&app, RELEASES_URL);
             }

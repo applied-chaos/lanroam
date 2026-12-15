@@ -464,3 +464,34 @@ mod tests {
         assert!(ViewState::from_status(st(vec![], false), SignInView::Idle, true).signed_in);
     }
 }
+
+/// Where the macOS updater finds the manifest for the release Admin recommends. GitHub's "latest" link skips
+/// pre-releases, so a recommended release candidate is fetched by its tag. None when Admin recommends nothing.
+pub fn update_manifest_url(recommended: &str) -> Option<String> {
+    let v = recommended.trim().trim_start_matches('v');
+    let ok = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    ok.then(|| format!("https://github.com/applied-chaos/lanroam/releases/download/v{v}/latest.json"))
+}
+
+#[cfg(test)]
+mod update_manifest_tests {
+    use super::update_manifest_url;
+
+    #[test]
+    fn recommended_release_candidate_is_fetched_by_tag() {
+        assert_eq!(
+            update_manifest_url("0.1.0-rc.5").as_deref(),
+            Some("https://github.com/applied-chaos/lanroam/releases/download/v0.1.0-rc.5/latest.json")
+        );
+        assert_eq!(
+            update_manifest_url("v1.2.3").as_deref(),
+            Some("https://github.com/applied-chaos/lanroam/releases/download/v1.2.3/latest.json")
+        );
+    }
+
+    #[test]
+    fn no_or_odd_recommendation_falls_back() {
+        assert_eq!(update_manifest_url(""), None);
+        assert_eq!(update_manifest_url("1.0/../x"), None);
+    }
+}
