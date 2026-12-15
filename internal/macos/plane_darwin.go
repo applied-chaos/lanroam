@@ -190,11 +190,11 @@ func (p *plane) Stop() {
 
 // walkBPF calls fn with each captured frame of at most room bytes in a BPF read buffer.
 func walkBPF(buf []byte, room int, fn func(frame []byte)) {
-	for off := 0; off+bpfHdrSize <= len(buf); {
+	for off := 0; off+bpfHdrMin <= len(buf); {
 		caplen := int(binary.NativeEndian.Uint32(buf[off+bpfCapLenOff:]))
 		hdrlen := int(binary.NativeEndian.Uint16(buf[off+bpfHdrLenOff:]))
 		start := off + hdrlen
-		if hdrlen < bpfHdrSize || start+caplen > len(buf) {
+		if hdrlen < bpfHdrMin || start+caplen > len(buf) {
 			return
 		}
 		off += (hdrlen + caplen + 3) &^ 3
@@ -227,14 +227,11 @@ func (p *plane) frameLoop() {
 			return
 		}
 		s := p.fd()
-		log.Printf("DEBUG bpf read %d bytes (buf %d)", n, len(buf))
 		walkBPF(buf[:n], room, func(frame []byte) {
-			log.Printf("DEBUG frame %d bytes", len(frame))
 			vxlan.WriteInnerHeaders(inner, p.cfg.Local, p.cfg.Remote, len(frame))
 			copy(inner[vxlan.InnerHeaderLen:], frame)
 			// No session yet: boringtun queues the packet and hands back a handshake initiation instead.
 			r := p.tun.encrypt(inner[:vxlan.InnerHeaderLen+len(frame)], b.slot(queued))
-			log.Printf("DEBUG encrypt op=%d size=%d", r.op, r.size)
 			if r.op != opNetwork {
 				return
 			}

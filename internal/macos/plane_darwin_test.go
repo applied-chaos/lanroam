@@ -94,7 +94,7 @@ func TestWGTunnelRejectsBadKey(t *testing.T) {
 }
 
 func bpfRecord(frame []byte) []byte {
-	hdrlen := (bpfHdrSize + 3) &^ 3
+	hdrlen := bpfHdrMin
 	rec := make([]byte, (hdrlen+len(frame)+3)&^3)
 	binary.NativeEndian.PutUint32(rec[bpfCapLenOff:], uint32(len(frame)))
 	binary.NativeEndian.PutUint16(rec[bpfHdrLenOff:], uint16(hdrlen))
