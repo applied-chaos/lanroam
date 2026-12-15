@@ -26,10 +26,11 @@ const DefaultPollInterval = 30 * time.Second
 // SyncConfig is the Bridge's link to Admin. Zero durations and ProtocolVersion
 // take their defaults; the knobs exist so tests can run fast.
 type SyncConfig struct {
-	AdminURL   string
-	Credential string
-	DataDir    string
-	Version    string
+	AdminURL    string
+	Credential  string
+	DataDir     string
+	Version     string
+	InstallMode string // native or docker; empty when unknown
 
 	Kernel Kernel
 	Config Config
@@ -130,10 +131,15 @@ func (s *Syncer) applyState(raw []byte) {
 	s.reconcile(d, "admin")
 }
 
+func (s *Syncer) hello() syncproto.Hello {
+	return syncproto.Hello{BridgeVersion: s.cfg.Version, ProtocolVersion: s.cfg.ProtocolVersion, InstallMode: s.cfg.InstallMode}
+}
+
 func (s *Syncer) status() syncproto.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{}}
+	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
+		BridgeVersion: s.cfg.Version, InstallMode: s.cfg.InstallMode}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)
@@ -194,7 +200,7 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(4 << 20)
 
-	hello, _ := syncproto.Frame(syncproto.TypeHello, syncproto.Hello{BridgeVersion: s.cfg.Version, ProtocolVersion: s.cfg.ProtocolVersion})
+	hello, _ := syncproto.Frame(syncproto.TypeHello, s.hello())
 	if err := writeTimeout(ctx, conn, hello); err != nil {
 		return fmt.Errorf("hello: %w", err)
 	}
