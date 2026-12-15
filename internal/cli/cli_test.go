@@ -21,6 +21,18 @@ type noopOS struct{}
 
 func (noopOS) Undo(context.Context, journal.Op) error { return nil }
 
+func (noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
+	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
+	return noopSession{}, err
+}
+
+type noopSession struct{}
+
+func (noopSession) Health(context.Context) daemon.Health {
+	return daemon.Health{State: daemon.SessionConnected}
+}
+func (noopSession) Close() {}
+
 type rig struct {
 	t     *testing.T
 	sock  string
@@ -124,5 +136,40 @@ func TestErrorsExitNonZero(t *testing.T) {
 	var o, e bytes.Buffer
 	if code := cli.Run(context.Background(), []string{"status"}, &o, &e, cli.Env{Socket: "/nonexistent/sock"}); code != 1 || !strings.Contains(e.String(), "cannot reach lanroamd") {
 		t.Fatalf("%d %s", code, e.String())
+	}
+}
+
+func TestUpDownAndSetMode(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+	if code, out, errs := r.run("up"); code != 0 || !strings.Contains(out, "Connected to Home") {
+		t.Fatalf("up %d %s %s", code, out, errs)
+	}
+	_, out, _ := r.run("status")
+	if !strings.Contains(out, "connected") || !strings.Contains(out, "full") {
+		t.Fatalf("status %s", out)
+	}
+	if code, out, errs := r.run("set", "mode", "Home", "subnet"); code != 0 || !strings.Contains(out, "subnet") {
+		t.Fatalf("set mode %d %s %s", code, out, errs)
+	}
+	if code, _, errs := r.run("set", "mode", "Home", "weird"); code != 1 || !strings.Contains(errs, "mode must be") {
+		t.Fatalf("bad mode %d %s", code, errs)
+	}
+	if code, out, errs := r.run("down"); code != 0 || !strings.Contains(out, "Disconnected") {
+		t.Fatalf("down %d %s %s", code, out, errs)
+	}
+	if _, out, _ = r.run("status"); strings.Contains(out, "connected") && !strings.Contains(out, "disconnected") {
+		t.Fatalf("still connected: %s", out)
+	}
+}
+
+func TestStatusSaysWhenAnUpdateIsAvailable(t *testing.T) {
+	r := newRig(t)
+	r.admin.Lock()
+	r.admin.RecClient = "10.0.0"
+	r.admin.Unlock()
+	r.run("login")
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Update available: 10.0.0") {
+		t.Fatalf("status: %s", out)
 	}
 }

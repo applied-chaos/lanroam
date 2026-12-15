@@ -1,0 +1,56 @@
+package daemon
+
+import (
+	"context"
+	"net/netip"
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/state"
+)
+
+// OS is the platform backend. Undo must be idempotent: it is retried after a crash.
+type OS interface {
+	// Connect builds the data plane and applies addresses, routes and DNS, recording each system change in spec.Journal before making it.
+	// On error it stops anything it started; the caller replays the journal.
+	Connect(ctx context.Context, spec Spec) (Session, error)
+	Undo(ctx context.Context, op journal.Op) error
+}
+
+// Spec is what a backend needs to bring one Network up.
+type Spec struct {
+	Network string
+	Device  state.Device
+	Mode    plan.Mode
+	Routes  []netip.Prefix
+	Journal *journal.Journal
+}
+
+// Session is a connected Network. Closing it stops the data plane only; the daemon then replays the journal.
+type Session interface {
+	// Health checks the connection and repairs what it can (re-pinning the endpoint, rebinding the socket).
+	Health(ctx context.Context) Health
+	Close()
+}
+
+// SessionState is what Health found.
+type SessionState string
+
+const (
+	SessionConnected SessionState = "connected"
+	// SessionUnderlayDown means the WireGuard handshake is stale; the session may recover by itself.
+	SessionUnderlayDown SessionState = "underlay_down"
+	// SessionLost means the lease or routes are gone; the daemon rebuilds the session.
+	SessionLost SessionState = "lost"
+)
+
+// Health is one check of a Session.
+type Health struct {
+	State        SessionState
+	Lease        string
+	IPv6         string
+	RxBytes      uint64
+	TxBytes      uint64
+	HandshakeAge time.Duration
+}

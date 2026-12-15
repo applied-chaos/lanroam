@@ -23,7 +23,9 @@ import (
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // DefaultAdminURL is the hosted Admin.
@@ -37,11 +39,6 @@ func ServerURL(override string) string {
 	return DefaultAdminURL
 }
 
-// OS is the platform backend. Undo must be idempotent: it is retried after a crash.
-type OS interface {
-	Undo(ctx context.Context, op journal.Op) error
-}
-
 // Config wires the daemon. Zero Cred, Allowed and Sleep get production defaults.
 type Config struct {
 	StateDir string
@@ -51,6 +48,8 @@ type Config struct {
 	Cred     func(net.Conn) (Cred, error)
 	Allowed  func(Cred) bool
 	Sleep    func(context.Context, time.Duration) error
+	// HealthInterval is how often a connected Network is checked (default 10s).
+	HealthInterval time.Duration
 }
 
 // Daemon owns the state, journal and socket API.
@@ -62,6 +61,10 @@ type Daemon struct {
 
 	mu     sync.Mutex // serialises changes to Device state
 	logins map[string]*login
+	active *active
+
+	vmu              sync.Mutex
+	seenMin, seenRec string
 }
 
 type login struct{ auth admin.DeviceAuthorization }
@@ -84,6 +87,9 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 			}
 		}
 	}
+	if cfg.HealthInterval == 0 {
+		cfg.HealthInterval = 10 * time.Second
+	}
 	st, err := state.Open(cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -95,7 +101,7 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	return &Daemon{cfg: cfg, admin: admin.New(cfg.AdminURL, nil), store: st, journal: j, logins: map[string]*login{}}, nil
+	return &Daemon{cfg: cfg, admin: admin.New(cfg.AdminURL, nil).WithVersion(version.Bare(cfg.Version)), store: st, journal: j, logins: map[string]*login{}}, nil
 }
 
 // Journal exposes the change journal for the data plane to record into.
@@ -139,7 +145,9 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	err := srv.Serve(ln)
+	_ = d.down(context.WithoutCancel(ctx))
+	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
@@ -193,7 +201,11 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		ns, err := d.networks()
-		reply(w, ipc.Status{Version: d.cfg.Version, Networks: ns}, err)
+		st := ipc.Status{Version: d.cfg.Version, Networks: ns}
+		if err == nil {
+			err = d.versions(&st)
+		}
+		reply(w, st, err)
 	})
 	mux.HandleFunc("POST /v1/networks/{ref}/refresh", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.refresh(r.Context(), r.PathValue("ref"))
@@ -201,6 +213,28 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	mux.HandleFunc("DELETE /v1/networks/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct{}{}, d.logout(r.Context(), r.PathValue("ref")))
+	})
+	mux.HandleFunc("POST /v1/up", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Network string `json:"network"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		out, err := d.up(r.Context(), in.Network)
+		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/down", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, struct{}{}, d.down(r.Context()))
+	})
+	mux.HandleFunc("PUT /v1/networks/{ref}/mode", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			reply(w, nil, fail(400, "mode is required"))
+			return
+		}
+		out, err := d.setMode(r.Context(), r.PathValue("ref"), plan.Mode(in.Mode))
+		reply(w, out, err)
 	})
 	mux.HandleFunc("GET /v1/diag", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.diag()
@@ -269,11 +303,11 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 	}
 	dev, err := d.admin.RegisterDevice(ctx, tok.AccessToken, pub)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	prof, err := d.admin.Profile(ctx, tok.AccessToken)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	if prof.Network.ID == "" {
 		return ipc.NetworkInfo{}, errors.New("admin returned a Profile without a network")
@@ -292,13 +326,14 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 }
 
 func toProfile(p admin.Profile) state.Profile {
-	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive}
+	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
+		MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	return ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Revoked: r.Revoked,
+		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Mode: string(modeOf(r)), Revoked: r.Revoked,
 	}
 }
 
@@ -364,11 +399,11 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 	}
 	at, err := d.access(ctx, &r)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	prof, err := d.admin.Profile(ctx, at)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	r.Profile = toProfile(prof)
 	if err := d.store.Save(r); err != nil {
@@ -383,6 +418,11 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 	r, err := d.resolve(ref)
 	if err != nil {
 		return err
+	}
+	if d.active != nil && d.active.network == r.NetworkID {
+		if err := d.downLocked(ctx); err != nil {
+			return fmt.Errorf("tear down: %w", err)
+		}
 	}
 	if err := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); err != nil {
 		return fmt.Errorf("tear down: %w", err)
@@ -446,4 +486,39 @@ func (d *Daemon) diag() (diagBundle, error) {
 	}
 	slices.SortFunc(b.Networks, func(a, c diagNetwork) int { return strings.Compare(a.NetworkID, c.NetworkID) })
 	return b, nil
+}
+
+// adminErr turns Admin's 426 into a clear "update required" and remembers the versions it named.
+func (d *Daemon) adminErr(err error) error {
+	e, ok := admin.IsUpdateRequired(err)
+	if !ok {
+		return err
+	}
+	d.vmu.Lock()
+	d.seenMin, d.seenRec = e.MinClientVersion, e.RecommendedClientVersion
+	d.vmu.Unlock()
+	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and Admin needs %s or newer", version.Bare(d.cfg.Version), e.MinClientVersion)
+}
+
+// versions fills in what Admin wants from the cached Profiles and the last 426.
+func (d *Daemon) versions(st *ipc.Status) error {
+	recs, err := d.store.List()
+	if err != nil {
+		return err
+	}
+	d.vmu.Lock()
+	min, rec := d.seenMin, d.seenRec
+	d.vmu.Unlock()
+	for _, r := range recs {
+		if version.Compare(r.Profile.MinClientVersion, min) > 0 || min == "" {
+			min = r.Profile.MinClientVersion
+		}
+		if version.Compare(r.Profile.RecommendedClientVersion, rec) > 0 || rec == "" {
+			rec = r.Profile.RecommendedClientVersion
+		}
+	}
+	st.MinVersion, st.RecommendedVersion = min, rec
+	st.UpdateRequired = min != "" && version.Compare(d.cfg.Version, min) < 0
+	st.UpdateAvailable = rec != "" && version.Compare(d.cfg.Version, rec) < 0
+	return nil
 }

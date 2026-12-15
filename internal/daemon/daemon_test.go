@@ -21,10 +21,46 @@ import (
 )
 
 type fakeOS struct {
-	mu    sync.Mutex
-	undos []string
-	fail  bool
+	mu       sync.Mutex
+	undos    []string
+	fail     bool
+	specs    []daemon.Spec
+	connErr  error
+	health   daemon.SessionState
+	closed   int
+	connects int
 }
+
+func (f *fakeOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.connects++
+	f.specs = append(f.specs, spec)
+	if _, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network}); err != nil {
+		return nil, err
+	}
+	if f.connErr != nil {
+		return nil, f.connErr
+	}
+	return &fakeSession{f}, nil
+}
+
+type fakeSession struct{ f *fakeOS }
+
+func (s *fakeSession) Health(context.Context) daemon.Health {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	st := s.f.health
+	if st == "" {
+		st = daemon.SessionConnected
+	}
+	if st == daemon.SessionLost {
+		s.f.health = daemon.SessionConnected
+	}
+	return daemon.Health{State: st, Lease: "192.168.161.50"}
+}
+
+func (s *fakeSession) Close() { s.f.mu.Lock(); s.f.closed++; s.f.mu.Unlock() }
 
 func (f *fakeOS) Undo(_ context.Context, op journal.Op) error {
 	f.mu.Lock()

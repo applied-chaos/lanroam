@@ -32,8 +32,16 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Build boringtun
+        if: runner.os == 'macOS'
+        run: make boringtun
       - run: go vet ./...
       - run: go test -race ./...
+      - name: macOS data plane (real feth and BPF, needs root)
+        if: runner.os == 'macOS'
+        run: |
+          go test -c -o "$RUNNER_TEMP/macos.test" ./internal/macos
+          sudo LANROAM_E2E=1 "$RUNNER_TEMP/macos.test" -test.run TestPlaneEncapsulatesFrames -test.v
   # Needs root for netns, WireGuard and VXLAN, which hosted runners allow through sudo.
   netlink:
     runs-on: ubuntu-latest
@@ -47,5 +55,22 @@ jobs:
       - name: Netlink tests
         run: |
           set -o pipefail
-          sudo -E env "PATH=$PATH" LANROAM_NETLINK_TESTS=1 go test -race -count=1 -v -run Netlink ./internal/bridge | tee out.txt
+          sudo -E env "PATH=$PATH" LANROAM_NETLINK_TESTS=1 go test -race -count=1 -v -run Netlink ./internal/bridge ./internal/linux | tee out.txt
           grep -q -e '--- PASS: TestReconcileNetlink' out.txt
+          grep -q -e '--- PASS: TestNetlinkUndoRemovesOurLink' out.txt
+  # Client against a real Bridge in network namespaces: needs root, iproute2 and dnsmasq.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dnsmasq iproute2 iputils-ping
+      - name: Namespace end-to-end
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" LANROAM_E2E=1 go test -race -count=1 -v ./internal/e2e | tee out.txt
+          grep -q -e '--- PASS: TestClientAgainstRealBridge ' out.txt
