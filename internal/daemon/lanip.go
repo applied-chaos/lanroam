@@ -43,10 +43,10 @@ func (d *Daemon) reportLANIP(ctx context.Context, at, publicKey string) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	err := d.admin.ReportLANIP(rctx, at, ip.String())
+	err := d.adm().ReportLANIP(rctx, at, ip.String())
 	if admin.IsCode(err, "not_registered") {
-		if _, err = d.admin.RegisterDevice(rctx, at, publicKey); err == nil {
-			err = d.admin.ReportLANIP(rctx, at, ip.String())
+		if _, err = d.adm().RegisterDevice(rctx, at, publicKey); err == nil {
+			err = d.adm().ReportLANIP(rctx, at, ip.String())
 		}
 	}
 	var ae *admin.Error

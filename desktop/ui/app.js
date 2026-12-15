@@ -13,6 +13,7 @@ let page = "networks";
 let settings = null;
 let logs = [];
 let notice = "";
+let serverError = "";
 let checked = "";
 const LEVELS = ["debug", "info", "warn", "error"];
 
@@ -61,7 +62,7 @@ function daemonMissing(s) {
   }
   if (s.daemon === "denied") {
     return centre(
-      card(`<h1>No permission</h1><p class="ae-help">${esc(s.daemon_message)}</p><p class="ae-help">Just installed the service? Log out and back in so your account joins the lanroam group.</p><button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`),
+      card(`<h1>No permission</h1><p class="ae-help">${esc(s.daemon_message)}</p><button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`),
       "",
       true,
     );
@@ -186,7 +187,15 @@ function settingsPage(s) {
   const updates = `<section class="ae-card" aria-labelledby="c-upd"><header class="ae-card__header"><h2 class="ae-card__title" id="c-upd">Updates</h2></header>
   <div class="ae-card__body">${toggle("auto", "Check for updates automatically", st?.auto_update_check, "Once a day.")}</div>
   <footer class="ae-card__footer"><p>Version ${esc(st?.version ?? "")}. <span id="upd" role="status">${updateStatus(st ?? {})}</span></p><div class="ae-card__actions">${install}<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="check-update">${icon("refresh")}Check now</button></div></footer></section>`;
-  return shell(s, `${header("Settings", "Changes apply straight away.")}${routing}${start}${updates}`);
+  const advanced = `<section class="ae-card" aria-labelledby="c-adv"><header class="ae-card__header"><h2 class="ae-card__title" id="c-adv">Advanced</h2></header>
+  <div class="ae-card__body ae-stack">
+    ${alert(serverError)}
+    <div class="ae-field"><label class="ae-label" for="server">Admin server</label>
+      <form class="ae-input-group" id="set-server"><input class="ae-input ae-input--mono" id="server" name="server" type="url" value="${esc(s.admin_url)}" required aria-describedby="server-h"><button class="ae-btn ae-btn--ghost" type="submit">Save</button></form>
+      <span class="ae-help" id="server-h">Where LANRoam signs in. Change it only if you were given another address. Sign out of your networks first.</span></div>
+  </div>
+</section>`;
+  return shell(s, `${header("Settings", "Changes apply straight away.")}${routing}${start}${updates}${advanced}`);
 }
 
 const logLine = (l, i) =>
@@ -292,7 +301,18 @@ root.addEventListener("change", (e) => {
   }
 });
 
-root.addEventListener("submit", (e) => {
+root.addEventListener("submit", async (e) => {
+  if (e.target.id === "set-server") {
+    e.preventDefault();
+    try {
+      await call("set_admin_server", { url: e.target.server.value });
+      serverError = "";
+    } catch (err) {
+      serverError = String(err);
+    }
+    shown = "";
+    return refresh();
+  }
   if (e.target.id !== "add-route") return;
   e.preventDefault();
   const v = e.target.route.value.trim();

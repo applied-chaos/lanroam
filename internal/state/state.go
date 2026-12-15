@@ -114,6 +114,27 @@ func (s *Store) ClearLast() error {
 	return nil
 }
 
+// Server returns the saved Admin URL, or "" when none is saved.
+func (s *Store) Server() (string, error) {
+	b, err := os.ReadFile(filepath.Join(s.dir, "server"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(bytes.TrimSpace(b)), err
+}
+
+// SetServer saves the Admin URL; "" forgets it.
+func (s *Store) SetServer(url string) error {
+	p := filepath.Join(s.dir, "server")
+	if url == "" {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return atomicfile.Write(p, []byte(url+"\n"), 0o600)
+}
+
 // Dir is the state directory.
 func (s *Store) Dir() string { return s.dir }
 

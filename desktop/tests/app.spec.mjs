@@ -72,10 +72,6 @@ for (const scheme of ["light", "dark"]) {
       expect(await calls(page)).toEqual([["install_service", {}]]);
     });
 
-    test("no permission says to log out and in", async ({ page }) => {
-      await open(page, { ...base, daemon: "denied", daemon_message: "permission denied: join the lanroam group", signed_in: false }, scheme);
-      await expect(page.getByText("Log out and back in")).toBeVisible();
-    });
 
     test("service not running shows the start commands", async ({ page }) => {
       await open(page, { ...base, daemon: "not_running", signed_in: false }, scheme);
@@ -215,6 +211,19 @@ for (const scheme of ["light", "dark"]) {
       await goTo(page, "Settings");
       await page.getByRole("button", { name: "Install update" }).click();
       expect(await calls(page)).toContainEqual(["install_update", {}]);
+    });
+
+    test("the Admin server is saved from Advanced and a refusal is shown", async ({ page }) => {
+      await open(page, { ...base, networks: [home] }, scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      const field = page.getByLabel("Admin server");
+      await expect(field).toHaveValue("https://admin.example.net");
+      await field.fill("https://admin.lanroam.dev");
+      await page.getByRole("button", { name: "Save" }).click();
+      expect(await calls(page)).toContainEqual(["set_admin_server", { url: "https://admin.lanroam.dev" }]);
+      await page.evaluate(() => (window.__fail = "sign out of your networks before changing the Admin server"));
+      await page.getByRole("button", { name: "Save" }).click();
+      await expect(page.getByRole("alert")).toContainText("sign out of your networks");
     });
 
     test("with no network the routing controls are disabled", async ({ page }) => {

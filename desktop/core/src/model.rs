@@ -116,6 +116,7 @@ impl ViewState {
                         Update::None
                     },
                     networks,
+                    admin_url: s.server,
                     ..base(DaemonState::Ok, String::new())
                 }
             }
@@ -249,6 +250,13 @@ mod tests {
     }
     fn view(s: Result<Status, DaemonError>) -> ViewState {
         ViewState::from_status(s, SignInView::Idle, false)
+    }
+
+    #[test]
+    fn view_carries_the_admin_server_the_daemon_reports() {
+        let mut s = st(vec![], false).unwrap();
+        s.server = "https://admin.lanroam.dev".into();
+        assert_eq!(view(Ok(s)).admin_url, "https://admin.lanroam.dev");
     }
 
     #[test]

@@ -68,12 +68,19 @@ impl AppState {
             },
             Phase::Failed(m) => SignInView::Failed { message: m },
         };
-        ViewState {
+        let mut v = ViewState {
             socket: self.socket.clone(),
             install: self.installer.lock().unwrap().0.clone(),
-            admin_url: install::admin_url(std::env::var("LANROAM_SERVER").ok().as_deref()),
             ..ViewState::from_status(self.daemon.status(), signin, session)
+        };
+        let cached = self.settings.lock().unwrap().admin_url.clone();
+        if v.admin_url.is_empty() {
+            v.admin_url = cached.unwrap_or_else(|| install::admin_url(std::env::var("LANROAM_SERVER").ok().as_deref()));
+        } else if cached.as_deref() != Some(&v.admin_url) {
+            let url = v.admin_url.clone();
+            let _ = self.save_settings(|s| s.admin_url = Some(url));
         }
+        v
     }
 
     fn save_settings(&self, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
@@ -251,6 +258,12 @@ struct SettingsView {
     last_checked: Option<u64>,
     version: String,
     app_update: Option<String>,
+}
+
+#[tauri::command]
+async fn set_admin_server(url: String, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let st = st.inner().clone();
+    blocking(move || st.daemon.set_server(url.trim()).map_err(daemon_err)).await
 }
 
 #[tauri::command]
@@ -546,6 +559,7 @@ pub fn run() {
             get_logs,
             export_diag,
             install_service,
+            set_admin_server,
             take_page,
             get_about,
             open_link

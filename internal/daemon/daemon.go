@@ -11,9 +11,8 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"os/user"
 	"path/filepath"
-	"strconv"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,7 +64,7 @@ type Config struct {
 // Daemon owns the state, journal and socket API.
 type Daemon struct {
 	cfg     Config
-	admin   *admin.Client
+	admin   atomic.Pointer[admin.Client]
 	store   *state.Store
 	journal *journal.Journal
 
@@ -75,6 +74,7 @@ type Daemon struct {
 	lastLANIP atomic.Pointer[netip.Addr] // address Admin last answered for
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
+	server  atomic.Pointer[string] // Admin URL in use
 	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
 	// restoring is the ID of a Network being reconnected after a restart; it is live but not yet connected.
 	restoring atomic.Pointer[string]
@@ -117,11 +117,52 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	adm := admin.New(cfg.AdminURL, nil)
-	if version.Valid(cfg.Version) {
-		adm = adm.WithVersion(version.Bare(cfg.Version))
+	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, unsaved: map[string]string{}}
+	saved, err := st.Server()
+	if err != nil {
+		return nil, err
 	}
-	return &Daemon{cfg: cfg, admin: adm, store: st, journal: j, logins: map[string]*login{}, unsaved: map[string]string{}}, nil
+	d.useServer(saved)
+	return d, nil
+}
+
+// useServer points the Admin client at url, or at the configured default when url is empty.
+func (d *Daemon) useServer(url string) {
+	if url == "" {
+		url = d.cfg.AdminURL
+	}
+	c := admin.New(url, nil)
+	if version.Valid(d.cfg.Version) {
+		c = c.WithVersion(version.Bare(d.cfg.Version))
+	}
+	d.admin.Store(c)
+	d.server.Store(&url)
+}
+
+func (d *Daemon) adm() *admin.Client { return d.admin.Load() }
+
+var serverURL = regexp.MustCompile(`^https?://[A-Za-z0-9][A-Za-z0-9.:_-]*(/[A-Za-z0-9._/-]*)?$`)
+
+// setServer saves the Admin URL. Enrolled Devices belong to one Admin, so it is refused while any exist.
+func (d *Daemon) setServer(url string) error {
+	url = strings.TrimRight(url, "/")
+	if url != "" && !serverURL.MatchString(url) {
+		return fail(http.StatusBadRequest, "the Admin server must be a plain http or https URL")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	devs, err := d.store.List()
+	if err != nil {
+		return err
+	}
+	if len(devs) > 0 {
+		return fail(http.StatusConflict, "sign out of your networks before changing the Admin server")
+	}
+	if err := d.store.SetServer(url); err != nil {
+		return err
+	}
+	d.useServer(url)
+	return nil
 }
 
 func (d *Daemon) undoer(ctx context.Context) func(journal.Op) error {
@@ -131,8 +172,9 @@ func (d *Daemon) undoer(ctx context.Context) func(journal.Op) error {
 // Journal exposes the change journal for the data plane to record into.
 func (d *Daemon) Journal() *journal.Journal { return d.journal }
 
-// Listen opens the socket at path, readable by root and group (when it exists).
-func Listen(path, group string) (net.Listener, error) {
+// Listen opens the socket at path. Any local user may connect: Handler's peer-credential check is the gate, and it
+// sees group membership as it is now, so a user added to the group needs no new login.
+func Listen(path string) (net.Listener, error) {
 	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("another lanroamd is already listening on %s", path)
@@ -142,13 +184,7 @@ func Listen(path, group string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	mode := os.FileMode(0o600)
-	if g, err := user.LookupGroup(group); err == nil {
-		if gid, err := strconv.Atoi(g.Gid); err == nil && os.Chown(path, 0, gid) == nil {
-			mode = 0o660
-		}
-	}
-	if err := os.Chmod(path, mode); err != nil {
+	if err := os.Chmod(path, 0o666); err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
@@ -259,11 +295,19 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		ns, err := d.networks()
-		st := ipc.Status{Version: d.cfg.Version, Networks: ns}
+		st := ipc.Status{Version: d.cfg.Version, Networks: ns, Server: *d.server.Load()}
 		if err == nil {
 			err = d.versions(&st)
 		}
 		reply(w, st, err)
+	})
+	mux.HandleFunc("PUT /v1/server", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.ServerRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			reply(w, nil, fail(http.StatusBadRequest, "bad request body"))
+			return
+		}
+		reply(w, struct{}{}, d.setServer(in.URL))
 	})
 	mux.HandleFunc("POST /v1/networks/{ref}/refresh", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.refresh(r.Context(), r.PathValue("ref"))
@@ -384,7 +428,7 @@ func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
 	defer cancel()
-	tok, err := d.admin.Refresh(rctx, rt)
+	tok, err := d.adm().Refresh(rctx, rt)
 	if err != nil {
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
 			r.Revoked = true
@@ -428,7 +472,7 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 	if err != nil {
 		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
-	prof, err := d.admin.Profile(ctx, at)
+	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
@@ -464,7 +508,7 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 		switch {
 		case err == nil:
 			// 401 means Admin already dropped the Device, which is what we want.
-			if err := d.admin.RevokeDevice(ctx, at); err != nil && !admin.IsUnauthorized(err) {
+			if err := d.adm().RevokeDevice(ctx, at); err != nil && !admin.IsUnauthorized(err) {
 				return err
 			}
 		case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
