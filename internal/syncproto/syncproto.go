@@ -41,6 +41,8 @@ type Hello struct {
 	ProtocolVersion int    `json:"protocol_version"`
 	// InstallMode is native or docker; empty when the Bridge doesn't know.
 	InstallMode string `json:"install_mode,omitempty"`
+	// HostName is the Bridge machine's host name; empty when unknown.
+	HostName string `json:"host_name,omitempty"`
 }
 
 type Error struct {
@@ -58,6 +60,7 @@ type Status struct {
 	// BridgeVersion is bare semver; InstallMode is native or docker. Both are omitted when unknown.
 	BridgeVersion string `json:"bridge_version,omitempty"`
 	InstallMode   string `json:"install_mode,omitempty"`
+	HostName      string `json:"host_name,omitempty"`
 }
 
 type PeerStatus struct {
