@@ -1,0 +1,15 @@
+[package]
+name = "vxnet-wg"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+boringtun = { version = "=0.7.1", default-features = false, features = ["ffi-bindings"] }
+
+# Stripping proc-macro dylibs leaves rustc unable to load them on this macOS.
+[profile.release]
+strip = false
