@@ -225,6 +225,7 @@ type session struct {
 	v6     struct {
 		addr   string
 		routes bool
+		pinGW  string // physical IPv6 router the endpoint is pinned to
 	}
 }
 
@@ -450,7 +451,6 @@ func (s *session) routeIPv6(ctx context.Context) (bool, error) {
 }
 
 // pinEndpoint6 keeps an IPv6 Bridge endpoint on the physical network, which the IPv6 default routes would otherwise swallow.
-// The pin is not moved if the physical IPv6 router changes later.
 func (s *session) pinEndpoint6(ctx context.Context, routers string) error {
 	ep := s.cfg.Endpoint.Addr()
 	if !ep.Is6() {
@@ -462,7 +462,26 @@ func (s *session) pinEndpoint6(ctx context.Context, routers string) error {
 	}
 	dest := netip.PrefixFrom(ep, 128).String()
 	op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": dest, "gateway": gw}}
-	return s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", dest, gw}})
+	if err := s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", dest, gw}}); err != nil {
+		return err
+	}
+	s.v6.pinGW = gw
+	return nil
+}
+
+// repin6 moves the IPv6 endpoint pin when the physical IPv6 router changes.
+func (s *session) repin6(ctx context.Context) {
+	if s.v6.pinGW == "" {
+		return
+	}
+	routers, _ := s.tool(ctx, cmdNdp, "-rn")
+	gw := plan.PhysicalRouter(routers)
+	if gw == "" || gw == s.v6.pinGW {
+		return
+	}
+	s.b.Logf("physical IPv6 router %s -> %s, re-pinning", s.v6.pinGW, gw)
+	_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", netip.PrefixFrom(s.cfg.Endpoint.Addr(), 128).String(), s.v6.pinGW)
+	_ = s.pinEndpoint6(ctx, routers)
 }
 
 // Health checks the session and repairs what it can: it re-pins the endpoint after a gateway change and rebinds the socket after an address change.
@@ -472,6 +491,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	out, _ := s.tool(ctx, cmdNetstat, "-rn", "-f", "inet")
 	routes := plan.ParseRoutes(out)
 	s.repin(ctx, routes)
+	s.repin6(ctx)
 	if s.plane.SourceAddressStale() {
 		s.b.Logf("local address changed, reconnecting WireGuard socket")
 		if err := s.plane.Reconnect(); err != nil {

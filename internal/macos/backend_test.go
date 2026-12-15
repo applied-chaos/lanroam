@@ -536,6 +536,28 @@ func TestIPv6EndpointIsPinnedBeforeTheIPv6Default(t *testing.T) {
 	}
 }
 
+func TestIPv6EndpointPinFollowsThePhysicalRouter(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2001:db8:113::1]:51820"
+	r.sys.ifconfig = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	feth := "fe80::5a9c:fcff:fe10:2717%feth100 if=feth100, flags=, pref=high, expire=29m\n"
+	r.sys.ndpR = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n" + feth
+	r.sys.ndpP = "2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
+	s := r.connect(plan.Full)
+	r.sys.ndpR = "fe80::2%en1 if=en1, flags=OT, pref=medium, expire=2h\n" + feth
+	s.Health(context.Background())
+	inOrder(t, r.sys.commands(),
+		"/sbin/route -n delete -inet6 2001:db8:113::1/128 fe80::1%en0",
+		"/sbin/route -n add -inet6 2001:db8:113::1/128 fe80::2%en1",
+	)
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.saw("/sbin/route -n delete -inet6 2001:db8:113::1/128 fe80::2%en1") {
+		t.Errorf("new pin not undone:\n%s", strings.Join(r.sys.commands(), "\n"))
+	}
+}
+
 func TestMACIsStablePerDevice(t *testing.T) {
 	mac := func(r *rig) string {
 		r.connect(plan.Subnet)
