@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -183,5 +186,20 @@ func TestSetModeWithRoutes(t *testing.T) {
 	}
 	if code, _, _ := r.run("set", "mode", "Home", "subnet", "--routes", "nonsense"); code != 1 {
 		t.Fatal(code)
+	}
+}
+
+func TestUpdateRunsTheInstalledUpdaterWithoutTheDaemon(t *testing.T) {
+	var o, e bytes.Buffer
+	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, w io.Writer) error {
+		fmt.Fprintln(w, "Updated")
+		return nil
+	}}
+	if code := cli.Run(context.Background(), []string{"update"}, &o, &e, env); code != 0 || o.String() != "Updated\n" {
+		t.Fatalf("code=%d out=%q err=%q", code, o.String(), e.String())
+	}
+	env.Update = func(context.Context, io.Writer) error { return errors.New("boom") }
+	if code := cli.Run(context.Background(), []string{"update"}, &o, &e, env); code != 1 || !strings.Contains(e.String(), "boom") {
+		t.Fatalf("code=%d err=%q", code, e.String())
 	}
 }
