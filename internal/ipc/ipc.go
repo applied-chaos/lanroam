@@ -83,6 +83,11 @@ type NetworkInfo struct {
 	LANIPv4      string        `json:"lan_ipv4,omitempty"`
 	LANIPv6      string        `json:"lan_ipv6,omitempty"`
 	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`
+	// ConnectPhase is the step a connect or reconnect is on; Connected is false while it is set.
+	ConnectPhase string `json:"connect_phase,omitempty"`
+	// LastError is why the last connect attempt failed; NextAttempt (RFC 3339) is when the daemon tries again.
+	LastError   string `json:"last_error,omitempty"`
+	NextAttempt string `json:"next_attempt,omitempty"`
 }
 
 // ModeRequest sets a Network's routing mode. Routes are extra IPv4 CIDRs through the Network, Subnet mode only.

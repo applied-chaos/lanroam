@@ -131,3 +131,81 @@ func TestFailedUpIsLogged(t *testing.T) {
 		t.Fatalf("log:\n%s", out)
 	}
 }
+
+func TestStatusShowsTheConnectPhaseWithoutWaitingForUp(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	gate := make(chan struct{})
+	e.os.mu.Lock()
+	e.os.gate = gate
+	e.os.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { _, err := e.client.Up(context.Background(), "Home"); done <- err }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		n := e.network()
+		if n.ConnectPhase == "waiting for the WireGuard handshake" {
+			if n.Connected {
+				t.Fatalf("connected while connecting: %+v", n)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no phase shown: %+v", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := e.network(); n.ConnectPhase != "" || !n.Connected {
+		t.Fatalf("%+v", n)
+	}
+}
+
+func TestStatusShowsTheLastUpError(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	e.os.mu.Lock()
+	e.os.connErr = errors.New("no WireGuard handshake with the Bridge within 10s")
+	e.os.mu.Unlock()
+	if _, err := e.client.Up(context.Background(), "Home"); err == nil {
+		t.Fatal("up succeeded")
+	}
+	if n := e.network(); !strings.Contains(n.LastError, "no WireGuard handshake") || n.NextAttempt != "" || n.ConnectPhase != "" {
+		t.Fatalf("%+v", n)
+	}
+	e.os.mu.Lock()
+	e.os.connErr = nil
+	e.os.mu.Unlock()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.network(); n.LastError != "" {
+		t.Fatalf("error kept after success: %+v", n)
+	}
+}
+
+func TestStatusShowsWhyAReconnectFailedAndWhenItRetries(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.os.mu.Lock()
+	e.os.connErr = errors.New("no WireGuard handshake with the Bridge within 10s")
+	e.os.mu.Unlock()
+	e.start(nil)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		n := e.network()
+		if n.Reconnecting && strings.Contains(n.LastError, "no WireGuard handshake") && n.NextAttempt != "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retry not shown: %+v", n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

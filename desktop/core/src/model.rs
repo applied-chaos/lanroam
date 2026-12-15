@@ -23,6 +23,7 @@ pub enum Update {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NetState {
+    Connecting,
     Connected,
     Offline,
     Disabled,
@@ -32,13 +33,15 @@ pub enum NetState {
 pub struct NetworkView {
     pub id: String,
     pub name: String,
-    pub address: String,
     pub state: NetState,
     pub mode: String,
     pub routes: Vec<String>,
     pub lan_ipv4: String,
     pub lan_ipv6: String,
     pub active_routes: Vec<ActiveRoute>,
+    pub connect_phase: String,
+    pub last_error: String,
+    pub next_attempt: String,
     pub latency_ms: Option<u32>,
 }
 
@@ -72,9 +75,10 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
     NetworkView {
         id: n.network_id.clone(),
         name: n.network.clone(),
-        address: n.address.clone(),
         state: if n.revoked {
             NetState::Disabled
+        } else if !n.connect_phase.is_empty() || n.reconnecting {
+            NetState::Connecting
         } else if n.connected {
             NetState::Connected
         } else {
@@ -85,6 +89,9 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
         active_routes: n.active_routes.clone(),
+        connect_phase: n.connect_phase.clone(),
+        last_error: n.last_error.clone(),
+        next_attempt: n.next_attempt.clone(),
         latency_ms: n.latency_ms,
     }
 }
@@ -144,6 +151,10 @@ impl ViewState {
             Err(DaemonError::Denied(m)) => base(DaemonState::Denied, m),
             Err(e) => base(DaemonState::NotRunning, e.to_string()),
         }
+    }
+
+    pub fn connecting(&self) -> Option<&NetworkView> {
+        self.networks.iter().find(|n| n.state == NetState::Connecting)
     }
 
     pub fn connected(&self) -> Option<&NetworkView> {
@@ -216,6 +227,15 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
             Some(ms) => format!("{} · {ms} ms", n.name),
             None => n.name.clone(),
         }));
+        m.push(action(MENU_DISCONNECT, "Disconnect"));
+    } else if let Some(n) = s.connecting() {
+        m.push(Head("LANRoam: Connecting".into()));
+        let step = if n.connect_phase.is_empty() {
+            "reconnecting"
+        } else {
+            n.connect_phase.as_str()
+        };
+        m.push(Text(format!("{} · {step}", n.name)));
         m.push(action(MENU_DISCONNECT, "Disconnect"));
     } else {
         m.push(Head("LANRoam: Disconnected".into()));
@@ -328,6 +348,39 @@ mod tests {
         assert_eq!(n.active_routes, home.active_routes);
         let json = serde_json::to_value(n).unwrap();
         assert_eq!(json["active_routes"][0]["via"], "192.168.160.1");
+    }
+
+    #[test]
+    fn a_connect_in_progress_shows_its_step_and_the_last_error() {
+        let mut home = net("a", "Home LAN", false);
+        home.connect_phase = "waiting for the WireGuard handshake".into();
+        home.last_error = "no DHCP lease".into();
+        home.next_attempt = "2026-01-02T03:04:05Z".into();
+        let v = view(st(vec![home], false));
+        let n = &v.networks[0];
+        assert_eq!(n.state, NetState::Connecting);
+        assert_eq!(
+            (n.connect_phase.as_str(), n.last_error.as_str()),
+            ("waiting for the WireGuard handshake", "no DHCP lease")
+        );
+        assert_eq!(tray_icon(&v), TrayIcon::Disconnected);
+        let t = texts(&tray_menu(&v));
+        assert_eq!(
+            &t[..3],
+            [
+                "LANRoam: Connecting",
+                "Home LAN · waiting for the WireGuard handshake",
+                "Disconnect"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_restart_reconnect_between_attempts_is_connecting() {
+        let mut home = net("a", "Home LAN", false);
+        home.reconnecting = true;
+        let t = texts(&tray_menu(&view(st(vec![home], false))));
+        assert_eq!(&t[..2], ["LANRoam: Connecting", "Home LAN · reconnecting"]);
     }
 
     #[test]

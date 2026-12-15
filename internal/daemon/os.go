@@ -26,6 +26,15 @@ type Spec struct {
 	Mode     plan.Mode
 	Routes   []netip.Prefix
 	Journal  *journal.Journal
+	// Progress, when set, is told which step of the connect is running, in words for a person.
+	Progress func(step string)
+}
+
+// Report tells the daemon which connect step is starting.
+func (s Spec) Report(step string) {
+	if s.Progress != nil {
+		s.Progress(step)
+	}
 }
 
 // Session is a connected Network. Closing it stops the data plane only; the daemon then replays the journal.

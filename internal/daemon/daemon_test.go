@@ -32,13 +32,21 @@ type fakeOS struct {
 	health   daemon.SessionState
 	closed   int
 	connects int
+	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
 }
 
 func (f *fakeOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.connects++
 	f.specs = append(f.specs, spec)
+	gate := f.gate
+	f.mu.Unlock()
+	if gate != nil {
+		spec.Report("waiting for the WireGuard handshake")
+		<-gate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if _, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network}); err != nil {
 		return nil, err
 	}

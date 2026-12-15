@@ -94,7 +94,7 @@ func TestLoginShowsCodeThenNetworksStatusAndLogout(t *testing.T) {
 	}
 
 	code, out, _ = r.run("networks")
-	if code != 0 || !strings.Contains(out, "Home") || !strings.Contains(out, "100.96.0.2") {
+	if code != 0 || !strings.Contains(out, "Home") || !strings.Contains(out, "disconnected") || strings.Contains(out, "100.96.0.2") {
 		t.Fatalf("networks %d %s", code, out)
 	}
 

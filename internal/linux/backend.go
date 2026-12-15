@@ -63,6 +63,7 @@ func (s *session) record(kind opKind, args map[string]string) error {
 }
 
 func (s *session) setup(ctx context.Context) error {
+	s.spec.Report("starting the tunnel")
 	if err := s.pinEndpoint(); err != nil {
 		return err
 	}
@@ -74,11 +75,13 @@ func (s *session) setup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.spec.Report("getting an address from the home LAN")
 	lease, err := s.acquire(ctx, vx)
 	if err != nil {
 		return err
 	}
 	s.setLease(lease)
+	s.spec.Report("setting up routes and DNS")
 	if err := s.applyLease(ctx, vx, lease); err != nil {
 		return err
 	}

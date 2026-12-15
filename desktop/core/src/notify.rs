@@ -48,13 +48,15 @@ mod tests {
         NetworkView {
             id: "a".into(),
             name: "Home LAN".into(),
-            address: "100.96.0.2".into(),
             state: if connected { NetState::Connected } else { NetState::Offline },
             mode: "full".into(),
             routes: vec![],
             lan_ipv4: "192.168.1.84".into(),
             lan_ipv6: String::new(),
             active_routes: vec![],
+            connect_phase: String::new(),
+            last_error: String::new(),
+            next_attempt: String::new(),
             latency_ms: None,
         }
     }

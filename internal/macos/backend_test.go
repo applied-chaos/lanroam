@@ -289,6 +289,20 @@ func TestConnectFullMode(t *testing.T) {
 	}
 }
 
+func TestConnectReportsItsSteps(t *testing.T) {
+	r := newRig(t)
+	var steps []string
+	spec := r.spec(plan.Full)
+	spec.Progress = func(s string) { steps = append(steps, s) }
+	if _, err := r.b.Connect(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"starting the tunnel", "waiting for the WireGuard handshake", "getting an address from the home LAN", "setting up routes and DNS", "waiting for IPv6"}
+	if !slices.Equal(steps, want) {
+		t.Fatalf("steps %q", steps)
+	}
+}
+
 func TestConnectSubnetMode(t *testing.T) {
 	r := newRig(t)
 	r.connect(plan.Subnet, "10.20.0.0/16")

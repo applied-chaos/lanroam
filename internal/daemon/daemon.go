@@ -73,6 +73,8 @@ type Daemon struct {
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
 	sess       atomic.Pointer[sessionView]
+	phase      atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
+	lastErr    atomic.Pointer[connectError]
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
@@ -369,8 +371,17 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	restoring := d.isRestoring(r.NetworkID)
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: live && !restoring, Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
+		Connected: live && !restoring && !d.connecting(r.NetworkID), Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
 		Mode: modeOf(r), Routes: r.Routes, Revoked: r.Revoked,
+	}
+	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
+		n.ConnectPhase = p.step
+	}
+	if e := d.lastErr.Load(); e != nil && e.network == r.NetworkID && !n.Connected {
+		n.LastError = e.msg
+		if !e.next.IsZero() {
+			n.NextAttempt = e.next.UTC().Format(time.RFC3339)
+		}
 	}
 	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
 		n.LANIPv4, n.LANIPv6 = v.h.Lease, v.h.IPv6
@@ -383,6 +394,11 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 		}
 	}
 	return n
+}
+
+func (d *Daemon) connecting(network string) bool {
+	p := d.phase.Load()
+	return p != nil && p.network == network
 }
 
 func (d *Daemon) isLive(network string) bool {

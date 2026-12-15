@@ -36,6 +36,14 @@ type sessionView struct {
 	h       Health
 }
 
+// connectPhase is the step a connect is on; connectError is why the last one failed and when the next is due.
+type connectPhase struct{ network, step string }
+
+type connectError struct {
+	network, msg string
+	next         time.Time
+}
+
 const (
 	retryCap       = 5 * time.Minute
 	profileTimeout = 5 * time.Second
@@ -188,13 +196,18 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	if err != nil {
 		return nil, conn, fmt.Errorf("invalid Profile from Admin: %w", err)
 	}
-	sess, err := d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, DeviceID: r.DeviceID, Conn: conn, Mode: modeOf(r), Routes: r.Routes, Journal: d.journal})
+	progress := func(step string) { d.phase.Store(&connectPhase{r.NetworkID, step}) }
+	progress("starting")
+	defer d.phase.Store(nil)
+	sess, err := d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, DeviceID: r.DeviceID, Conn: conn, Mode: modeOf(r), Routes: r.Routes, Journal: d.journal, Progress: progress})
 	if err != nil {
+		d.lastErr.Store(&connectError{network: r.NetworkID, msg: err.Error()})
 		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr != nil {
 			err = fmt.Errorf("%w (and rolling back failed: %v)", err, uerr)
 		}
 		return nil, conn, err
 	}
+	d.lastErr.Store(nil)
 	return sess, conn, nil
 }
 
@@ -266,6 +279,7 @@ func (d *Daemon) restore() {
 func (d *Daemon) downLocked(ctx context.Context) error {
 	d.live.Store(nil)
 	d.sess.Store(nil)
+	d.lastErr.Store(nil)
 	d.restoring.Store(nil)
 	if a := d.active; a != nil {
 		a.tearingDown = true
@@ -393,6 +407,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
 	if err := d.rebuildLocked(ctx, a, r); err != nil {
 		a.retryAt = time.Now().Add(backoff(d.cfg.RetryBase, a.failures))
 		a.failures++
+		d.lastErr.Store(&connectError{network: a.network, msg: err.Error(), next: a.retryAt})
 		log.Printf("%s: reconnect failed: %v; next attempt %s", r.NetworkName, err, a.retryAt.Format(time.TimeOnly))
 		return
 	}

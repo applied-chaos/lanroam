@@ -53,6 +53,15 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub active_routes: Vec<ActiveRoute>,
     #[serde(default)]
+    pub reconnecting: bool,
+    /// The step a connect is on, why the last attempt failed, and when the next one is due (RFC 3339).
+    #[serde(default)]
+    pub connect_phase: String,
+    #[serde(default)]
+    pub last_error: String,
+    #[serde(default)]
+    pub next_attempt: String,
+    #[serde(default)]
     pub latency_ms: Option<u32>,
 }
 

@@ -263,6 +263,7 @@ func (s *session) applyOut(ctx context.Context, op journal.Op, do command) (stri
 }
 
 func (s *session) establish(ctx context.Context) error {
+	s.spec.Report("starting the tunnel")
 	existing, err := s.tool(ctx, cmdIfconfig, "-l")
 	if err != nil {
 		return err
@@ -295,10 +296,12 @@ func (s *session) establish(ctx context.Context) error {
 	if err := pl.Start(); err != nil {
 		return err
 	}
+	s.spec.Report("waiting for the WireGuard handshake")
 	if err := s.waitFor(ctx, 10, func() bool { _, ok := pl.HandshakeAge(); return ok }); err != nil {
 		return fmt.Errorf("no WireGuard handshake with the Bridge within 10s: %w", err)
 	}
 
+	s.spec.Report("getting an address from the home LAN")
 	if err := s.apply(ctx, journal.Op{Kind: string(opDHCP), Args: map[string]string{"interface": hostIface}}, command{name: cmdIpconfig, args: []string{"set", hostIface, "DHCP"}}); err != nil {
 		return err
 	}
@@ -307,6 +310,7 @@ func (s *session) establish(ctx context.Context) error {
 	}
 	s.b.Logf("lease %s router %s", s.lease.Address, s.lease.Router)
 
+	s.spec.Report("setting up routes and DNS")
 	out, err := s.tool(ctx, cmdNetstat, "-rn", "-f", "inet")
 	if err != nil {
 		return err
@@ -394,6 +398,7 @@ func (s *session) addRoute(ctx context.Context, r plan.Route) error {
 }
 
 func (s *session) establishIPv6(ctx context.Context) error {
+	s.spec.Report("waiting for IPv6")
 	if _, err := s.tool(ctx, cmdIpconfig, "set", hostIface, "AUTOMATIC-V6"); err != nil {
 		return err
 	}
