@@ -1,0 +1,264 @@
+package bridge
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"syscall"
+	"time"
+
+	"github.com/vishvananda/netlink"
+	"golang.zx2c4.com/wireguard/wgctrl"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+)
+
+// Netlink drives kernel WireGuard. It only ever touches the Interface device.
+type Netlink struct {
+	nl         *netlink.Handle
+	wg         *wgctrl.Client
+	hostBridge string
+}
+
+// NewNetlink opens sockets in the calling thread's network namespace.
+func NewNetlink(hostBridge string) (*Netlink, error) {
+	nl, err := netlink.NewHandle()
+	if err != nil {
+		return nil, err
+	}
+	wg, err := wgctrl.New()
+	if err != nil {
+		nl.Close()
+		return nil, err
+	}
+	return &Netlink{nl, wg, hostBridge}, nil
+}
+
+func (n *Netlink) Close() error {
+	n.nl.Close()
+	return n.wg.Close()
+}
+
+func (n *Netlink) link() (netlink.Link, error) {
+	l, err := n.nl.LinkByName(Interface)
+	if err != nil {
+		return nil, err
+	}
+	if l.Type() != "wireguard" {
+		return nil, fmt.Errorf("%s exists but is a %s device, refusing to touch it", Interface, l.Type())
+	}
+	return l, nil
+}
+
+func (n *Netlink) Current() (Current, error) {
+	var c Current
+	if hb, err := n.nl.LinkByName(n.hostBridge); err == nil {
+		c.HostBridge = hb.Type() == "bridge"
+		as, err := n.nl.AddrList(hb, netlink.FAMILY_ALL)
+		if err != nil {
+			return Current{}, err
+		}
+		for _, a := range as {
+			if p, err := netip.ParsePrefix(a.IPNet.String()); err == nil {
+				c.LAN = append(c.LAN, p)
+			}
+		}
+	} else if !errors.As(err, new(netlink.LinkNotFoundError)) {
+		return Current{}, err
+	}
+	v, err := n.vxlanState()
+	if err != nil {
+		return Current{}, err
+	}
+	c.VXLAN = v
+	l, err := n.link()
+	if errors.As(err, new(netlink.LinkNotFoundError)) {
+		return c, nil
+	}
+	if err != nil {
+		return Current{}, err
+	}
+	c.Exists = true
+	c.Up, c.MTU, c.Peers = l.Attrs().Flags&net.FlagUp != 0, l.Attrs().MTU, map[wgtypes.Key]PeerState{}
+	addrs, err := n.nl.AddrList(l, netlink.FAMILY_V4)
+	if err != nil {
+		return Current{}, err
+	}
+	if len(addrs) == 1 {
+		c.Address, _ = netip.ParsePrefix(addrs[0].IPNet.String())
+	} else if len(addrs) > 1 {
+		// not ours: leave invalid so SetAddress replaces all of them
+		c.Address = netip.Prefix{}
+	}
+	dev, err := n.wg.Device(Interface)
+	if err != nil {
+		return Current{}, err
+	}
+	c.ListenPort = dev.ListenPort
+	if dev.PrivateKey != (wgtypes.Key{}) {
+		c.PublicKey = dev.PublicKey
+	}
+	for _, p := range dev.Peers {
+		ps := PeerState{
+			Keepalive:     int(p.PersistentKeepaliveInterval / time.Second),
+			LastHandshake: p.LastHandshakeTime,
+			Rx:            uint64(p.ReceiveBytes),
+			Tx:            uint64(p.TransmitBytes),
+		}
+		if p.Endpoint != nil {
+			if a, ok := netip.AddrFromSlice(p.Endpoint.IP); ok {
+				ps.Endpoint = a.Unmap()
+			}
+		}
+		if len(p.AllowedIPs) == 1 {
+			if pf, ok := netip.AddrFromSlice(p.AllowedIPs[0].IP.To4()); ok {
+				if ones, _ := p.AllowedIPs[0].Mask.Size(); ones == 32 {
+					ps.Address = pf
+				}
+			}
+		}
+		c.Peers[p.PublicKey] = ps
+	}
+	return c, nil
+}
+
+func (n *Netlink) vxlan() (*netlink.Vxlan, error) {
+	l, err := n.nl.LinkByName(VXLANInterface)
+	if err != nil {
+		return nil, err
+	}
+	v, ok := l.(*netlink.Vxlan)
+	if !ok {
+		return nil, fmt.Errorf("%s exists but is a %s device, refusing to touch it", VXLANInterface, l.Type())
+	}
+	return v, nil
+}
+
+func (n *Netlink) vxlanState() (VXLANState, error) {
+	v, err := n.vxlan()
+	if errors.As(err, new(netlink.LinkNotFoundError)) {
+		return VXLANState{}, nil
+	}
+	if err != nil {
+		return VXLANState{}, err
+	}
+	s := VXLANState{Exists: true, Up: v.Flags&net.FlagUp != 0, MTU: v.MTU, VNI: v.VxlanId, Port: v.Port, FDB: map[netip.Addr]bool{}}
+	s.Local, _ = netip.AddrFromSlice(v.SrcAddr.To4())
+	if v.MasterIndex != 0 {
+		m, err := n.nl.LinkByIndex(v.MasterIndex)
+		if err != nil {
+			return VXLANState{}, err
+		}
+		s.Master = m.Attrs().Name
+	}
+	ns, err := n.nl.NeighList(v.Index, syscall.AF_BRIDGE)
+	if err != nil {
+		return VXLANState{}, err
+	}
+	for _, e := range ns {
+		if e.IP == nil || !isZeroMAC(e.HardwareAddr) {
+			continue
+		}
+		if a, ok := netip.AddrFromSlice(e.IP.To4()); ok {
+			s.FDB[a] = true
+		}
+	}
+	return s, nil
+}
+
+func isZeroMAC(m net.HardwareAddr) bool {
+	return !slices.ContainsFunc(m, func(b byte) bool { return b != 0 })
+}
+
+func (n *Netlink) fdbEntry(v *netlink.Vxlan, dst netip.Addr) *netlink.Neigh {
+	return &netlink.Neigh{
+		LinkIndex:    v.Index,
+		Family:       syscall.AF_BRIDGE,
+		State:        netlink.NUD_PERMANENT,
+		Flags:        netlink.NTF_SELF,
+		IP:           dst.AsSlice(),
+		HardwareAddr: net.HardwareAddr{0, 0, 0, 0, 0, 0},
+	}
+}
+
+func (n *Netlink) applyVXLAN(a Action) (bool, error) {
+	switch a := a.(type) {
+	case CreateVXLAN:
+		return true, n.nl.LinkAdd(&netlink.Vxlan{
+			LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: a.MTU},
+			VxlanId:   VNI, Port: VXLANPort, SrcAddr: net.IP(a.Local.AsSlice()), Learning: true,
+		})
+	case DeleteVXLAN, SetVXLANMTU, EnslaveVXLAN, VXLANUp, AddFDB, DelFDB:
+		v, err := n.vxlan()
+		if err != nil {
+			return true, err
+		}
+		switch a := a.(type) {
+		case DeleteVXLAN:
+			return true, n.nl.LinkDel(v)
+		case SetVXLANMTU:
+			return true, n.nl.LinkSetMTU(v, a.MTU)
+		case EnslaveVXLAN:
+			m, err := n.nl.LinkByName(a.Master)
+			if err != nil {
+				return true, err
+			}
+			return true, n.nl.LinkSetMaster(v, m)
+		case VXLANUp:
+			return true, n.nl.LinkSetUp(v)
+		case AddFDB:
+			return true, n.nl.NeighAppend(n.fdbEntry(v, a.Dst))
+		case DelFDB:
+			return true, n.nl.NeighDel(n.fdbEntry(v, a.Dst))
+		}
+	}
+	return false, nil
+}
+
+func (n *Netlink) Apply(a Action) error {
+	if ok, err := n.applyVXLAN(a); ok {
+		return err
+	}
+	if _, ok := a.(CreateLink); ok {
+		return n.nl.LinkAdd(&netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Name: Interface}, LinkType: "wireguard"})
+	}
+	l, err := n.link()
+	if err != nil {
+		return err
+	}
+	switch a := a.(type) {
+	case SetMTU:
+		return n.nl.LinkSetMTU(l, a.MTU)
+	case SetAddress:
+		old, err := n.nl.AddrList(l, netlink.FAMILY_V4)
+		if err != nil {
+			return err
+		}
+		for i := range old {
+			if err := n.nl.AddrDel(l, &old[i]); err != nil {
+				return err
+			}
+		}
+		addr, err := netlink.ParseAddr(a.Address.String())
+		if err != nil {
+			return err
+		}
+		return n.nl.AddrAdd(l, addr)
+	case ConfigureDevice:
+		return n.wg.ConfigureDevice(Interface, wgtypes.Config{PrivateKey: &a.PrivateKey, ListenPort: &a.ListenPort})
+	case SetPeer:
+		ka := time.Duration(a.Keepalive) * time.Second
+		return n.wg.ConfigureDevice(Interface, wgtypes.Config{Peers: []wgtypes.PeerConfig{{
+			PublicKey:                   a.Key,
+			ReplaceAllowedIPs:           true,
+			AllowedIPs:                  []net.IPNet{{IP: a.Address.AsSlice(), Mask: net.CIDRMask(32, 32)}},
+			PersistentKeepaliveInterval: &ka,
+		}}})
+	case RemovePeer:
+		return n.wg.ConfigureDevice(Interface, wgtypes.Config{Peers: []wgtypes.PeerConfig{{PublicKey: a.Key, Remove: true}}})
+	case LinkUp:
+		return n.nl.LinkSetUp(l)
+	}
+	return fmt.Errorf("unknown action %T", a)
+}
