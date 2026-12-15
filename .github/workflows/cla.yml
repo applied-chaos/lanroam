@@ -22,6 +22,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           path-to-signatures: signatures/cla.json
-          path-to-document: https://github.com/applied-chaos/lanroam/blob/main/CLA.md
+          path-to-document: https://github.com/applied-chaos/lanroam/blob/develop/CLA.md
           branch: cla-signatures
           allowlist: bot*

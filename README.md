@@ -6,4 +6,5 @@ Planned layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go mo
 
 - API contract: pinned copy in [`api/`](api/README.md).
 - Contributing: pull requests need a signed [CLA](CLA.md). The CLA Assistant bot will prompt you on your first PR.
-- Releases: tags `vX.Y.Z` or `vX.Y.Z-rc.N`. Each release has `SHA256SUMS` and GitHub artifact attestations. Verify with `gh attestation verify <file> --repo applied-chaos/lanroam`.
+- Branches: `develop` is the default; `main` is for releases only.
+- Releases: semver tags, `vX.Y.Z` on `main` or `vX.Y.Z-rc.N` on `develop`. Each release has `SHA256SUMS` and GitHub artifact attestations. Verify with `gh attestation verify <file> --repo applied-chaos/lanroam`.
