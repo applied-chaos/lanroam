@@ -227,11 +227,14 @@ func (p *plane) frameLoop() {
 			return
 		}
 		s := p.fd()
+		log.Printf("DEBUG bpf read %d bytes (buf %d)", n, len(buf))
 		walkBPF(buf[:n], room, func(frame []byte) {
+			log.Printf("DEBUG frame %d bytes", len(frame))
 			vxlan.WriteInnerHeaders(inner, p.cfg.Local, p.cfg.Remote, len(frame))
 			copy(inner[vxlan.InnerHeaderLen:], frame)
 			// No session yet: boringtun queues the packet and hands back a handshake initiation instead.
 			r := p.tun.encrypt(inner[:vxlan.InnerHeaderLen+len(frame)], b.slot(queued))
+			log.Printf("DEBUG encrypt op=%d size=%d", r.op, r.size)
 			if r.op != opNetwork {
 				return
 			}
