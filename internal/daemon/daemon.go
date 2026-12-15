@@ -63,7 +63,7 @@ type Daemon struct {
 	logins map[string]*login
 	active *active
 
-	vmu              sync.Mutex // guards the versions Admin last demanded in a 426
+	vmu              sync.Mutex
 	seenMin, seenRec string
 }
 

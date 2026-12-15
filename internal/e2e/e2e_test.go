@@ -125,7 +125,6 @@ func (r *rig) topology() {
 		t.Cleanup(func() { _, _ = try("ip", "netns", "del", ns) })
 		sh(t, "ip", "-n", ns, "link", "set", "lo", "up")
 	}
-	// home LAN: lan0 <-> br-lan, the Bridge's host bridge br0 holds br-lan
 	sh(t, "ip", "link", "add", "lan0", "netns", nsLAN, "type", "veth", "peer", "name", "br-lan", "netns", nsBridge)
 	sh(t, "ip", "-n", nsLAN, "addr", "add", "192.168.160.1/24", "dev", "lan0")
 	sh(t, "ip", "-n", nsLAN, "addr", "add", "192.168.160.20/24", "dev", "lan0")
@@ -135,7 +134,6 @@ func (r *rig) topology() {
 	sh(t, "ip", "-n", nsBridge, "link", "set", "br-lan", "master", "br0")
 	sh(t, "ip", "-n", nsBridge, "link", "set", "br-lan", "up")
 	sh(t, "ip", "-n", nsBridge, "link", "set", "br0", "up")
-	// underlay: the Client reaches the Bridge's public endpoint
 	sh(t, "ip", "link", "add", "cu0", "netns", nsClient, "type", "veth", "peer", "name", "bu0", "netns", nsBridge)
 	sh(t, "ip", "-n", nsBridge, "addr", "add", "203.0.113.1/24", "dev", "bu0")
 	sh(t, "ip", "-n", nsClient, "addr", "add", "203.0.113.2/24", "dev", "cu0")
@@ -235,7 +233,6 @@ func TestClientAgainstRealBridge(t *testing.T) {
 	r.startDaemon()
 	r.mustCLI("login", "--name", "e2e-client")
 
-	// the Bridge learns the Device's key from Admin's desired state
 	regs, _, _ := r.admin.Snapshot()
 	desired := filepath.Join(r.dir, "desired.json")
 	b, _ := json.Marshal(map[string]any{"subnet": "100.96.0.0/16", "mtu": 1420, "keepalive": 25,
