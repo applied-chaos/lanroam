@@ -1,6 +1,6 @@
 use lanroam_core::daemon::{Daemon, DaemonError, LogLine, SocketDaemon};
 use lanroam_core::install::{self, InstallView, Installer, Os, Plan};
-use lanroam_core::model::{self, MenuItem, SignInView, ViewState};
+use lanroam_core::model::{self, MenuItem, SignInView, TrayIcon, ViewState};
 use lanroam_core::settings::Settings;
 use lanroam_core::{notify, signin};
 use serde::Serialize;
@@ -426,6 +426,16 @@ fn build_menu(app: &AppHandle, items: &[MenuItem]) -> tauri::Result<Menu<tauri::
     Ok(menu)
 }
 
+fn tray_image(icon: TrayIcon) -> tauri::Result<tauri::image::Image<'static>> {
+    let bytes: &[u8] = match (cfg!(target_os = "macos"), icon) {
+        (true, TrayIcon::Connected) => include_bytes!("../icons/tray.png"),
+        (true, TrayIcon::Disconnected) => include_bytes!("../icons/tray-off.png"),
+        (false, TrayIcon::Connected) => include_bytes!("../icons/tray-light.png"),
+        (false, TrayIcon::Disconnected) => include_bytes!("../icons/tray-light-off.png"),
+    };
+    tauri::image::Image::from_bytes(bytes)
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -593,12 +603,14 @@ pub fn run() {
             });
             let _ = handle.notification().request_permission();
             let first = model::tray_menu(&state.view());
+            // macOS wants a template image so the menu bar tints it for light and dark.
+            let image = tray_image(model::tray_icon(&state.view()))?;
             let builder = TrayIconBuilder::with_id("main");
-            // macOS wants a monochrome template image; Linux panels get the full-colour icon.
+            // macOS wants a template image so the menu bar tints it for light and dark.
             let builder = if cfg!(target_os = "macos") {
-                builder.icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                builder.icon_templated(image)
             } else {
-                builder.icon(tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))?)
+                builder.icon(image)
             };
             let tray = builder
                 .menu(&build_menu(&handle, &first)?)
@@ -609,6 +621,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut shown = first;
                 let mut prev = st.view();
+                let mut shown_icon = model::tray_icon(&prev);
                 loop {
                     std::thread::sleep(Duration::from_secs(2));
                     let view = st.view();
@@ -628,6 +641,17 @@ pub fn run() {
                         let _ = b.show();
                     }
                     prev = view;
+                    let icon = model::tray_icon(&prev);
+                    if icon != shown_icon {
+                        if let Ok(img) = tray_image(icon) {
+                            let _ = if cfg!(target_os = "macos") {
+                                tray.set_icon_templated(Some(img))
+                            } else {
+                                tray.set_icon(Some(img))
+                            };
+                            shown_icon = icon;
+                        }
+                    }
                     let next = model::tray_menu(&prev);
                     if next != shown {
                         if let Ok(m) = build_menu(&handle, &next) {

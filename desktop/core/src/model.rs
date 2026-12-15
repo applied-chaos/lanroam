@@ -85,6 +85,21 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
     }
 }
 
+/// Which tray glyph to show: lit while a network is connected, dim otherwise (reconnecting counts as not connected).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayIcon {
+    Connected,
+    Disconnected,
+}
+
+pub fn tray_icon(v: &ViewState) -> TrayIcon {
+    if v.connected().is_some() {
+        TrayIcon::Connected
+    } else {
+        TrayIcon::Disconnected
+    }
+}
+
 impl ViewState {
     /// `session_signed_in` keeps the empty Networks page reachable right after a sign-in that left no Device.
     pub fn from_status(st: Result<Status, DaemonError>, signin: SignInView, session_signed_in: bool) -> ViewState {
@@ -250,6 +265,16 @@ mod tests {
     }
     fn view(s: Result<Status, DaemonError>) -> ViewState {
         ViewState::from_status(s, SignInView::Idle, false)
+    }
+
+    #[test]
+    fn tray_icon_is_lit_only_while_connected() {
+        assert_eq!(tray_icon(&view(st(vec![net("a", "Home LAN", true)], false))), TrayIcon::Connected);
+        assert_eq!(tray_icon(&view(st(vec![net("a", "Home LAN", false)], false))), TrayIcon::Disconnected);
+        assert_eq!(tray_icon(&view(st(vec![], false))), TrayIcon::Disconnected);
+        for e in [DaemonError::NotInstalled, DaemonError::NotRunning, DaemonError::Denied("x".into())] {
+            assert_eq!(tray_icon(&view(Err(e))), TrayIcon::Disconnected);
+        }
     }
 
     #[test]
