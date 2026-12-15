@@ -503,7 +503,11 @@ paths:
         `authorization_pending`, `slow_down`, `access_denied`, `expired_token`
         or `invalid_grant`). A refresh token that is unknown, expired, already
         rotated, or whose Device is disabled or deleted gets 401 `invalid_grant`;
-        reuse of a rotated token also revokes the whole sign-in.
+        reuse of a rotated token also revokes the whole sign-in. The
+        `urn:lanroam:params:oauth:grant-type:enrolment_token` grant redeems a
+        pending Device's Enrolment token with `public_key`, `os` and
+        `app_version`; an unknown, expired, used or revoked token gets 400
+        `invalid_grant`.
       requestBody:
         required: true
         content:
@@ -993,9 +997,14 @@ components:
       properties:
         grant_type:
           type: string
-          enum: ["urn:ietf:params:oauth:grant-type:device_code", refresh_token]
+          enum: ["urn:ietf:params:oauth:grant-type:device_code", refresh_token, "urn:lanroam:params:oauth:grant-type:enrolment_token"]
         device_code: { type: string, minLength: 1 }
         refresh_token: { type: string, minLength: 1 }
+        enrolment_token: { type: string, minLength: 1, description: Single-use Enrolment token of a pending Device (enrolment_token grant) }
+        public_key: { type: string, description: Base64 WireGuard public key (enrolment_token grant) }
+        name: { type: string, maxLength: 100, description: Machine name (enrolment_token grant); the Device keeps the name chosen in Admin }
+        os: { type: string, maxLength: 100, description: Operating system (enrolment_token grant) }
+        app_version: { type: string, maxLength: 50, description: Client version (enrolment_token grant) }
     TokenResponse:
       type: object
       required: [access_token, token_type, expires_in, refresh_token]

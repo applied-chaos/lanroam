@@ -196,6 +196,15 @@ func (d *Daemon) Handler() http.Handler {
 		out, err := d.loginStart(r.Context(), in)
 		reply(w, out, err)
 	})
+	mux.HandleFunc("POST /v1/login/token", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.TokenLogin
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Token == "" || in.Name == "" || in.OS == "" {
+			reply(w, nil, fail(400, "token, name and os are required"))
+			return
+		}
+		out, err := d.loginToken(r.Context(), in)
+		reply(w, out, err)
+	})
 	mux.HandleFunc("POST /v1/login/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.loginWait(r.Context(), r.PathValue("id"))
 		reply(w, out, err)
@@ -254,7 +263,11 @@ func (d *Daemon) Handler() http.Handler {
 }
 
 func (d *Daemon) loginStart(ctx context.Context, in ipc.LoginRequest) (ipc.LoginStart, error) {
-	auth, err := d.admin.RequestDeviceCode(ctx, in.Name, in.OS, d.cfg.Version)
+	mid, err := d.store.MachineID()
+	if err != nil {
+		return ipc.LoginStart{}, err
+	}
+	auth, err := d.admin.RequestDeviceCode(ctx, in.Name, in.OS, d.cfg.Version, mid)
 	if err != nil {
 		return ipc.LoginStart{}, err
 	}
@@ -304,6 +317,33 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
+	return d.enrol(ctx, tok, priv, pub)
+}
+
+func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.NetworkInfo, error) {
+	mid, err := d.store.MachineID()
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	priv, pub, err := newKeypair()
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	tok, err := d.admin.ExchangeEnrolmentToken(ctx, in.Token, pub, in.Name, in.OS, d.cfg.Version, mid)
+	if err != nil {
+		switch {
+		case admin.IsCode(err, "invalid_grant"):
+			return ipc.NetworkInfo{}, fail(400, "enrolment token is expired, used or revoked; get a new one from Admin")
+		case admin.IsCode(err, "invalid_request"):
+			return ipc.NetworkInfo{}, fail(400, "Admin rejected the enrolment request")
+		}
+		return ipc.NetworkInfo{}, d.adminErr(err)
+	}
+	return d.enrol(ctx, tok, priv, pub)
+}
+
+// enrol registers pub for the session, fetches the Profile and stores the Device.
+func (d *Daemon) enrol(ctx context.Context, tok admin.Token, priv, pub string) (ipc.NetworkInfo, error) {
 	dev, err := d.admin.RegisterDevice(ctx, tok.AccessToken, pub)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.adminErr(err)
