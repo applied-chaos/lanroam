@@ -1,0 +1,28 @@
+package bridge
+
+import (
+	"net/netip"
+	"slices"
+	"testing"
+)
+
+func TestLANPrefixesMaskAndSkipLinkLocal(t *testing.T) {
+	got := LANPrefixes([]netip.Prefix{
+		netip.MustParsePrefix("192.168.1.10/24"),
+		netip.MustParsePrefix("fe80::1/64"),
+		netip.MustParsePrefix("2001:db8::5/64"),
+		netip.MustParsePrefix("192.168.1.20/24"),
+	})
+	want := []string{"192.168.1.0/24", "2001:db8::/64"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestStatusFrameCarriesHostBridgeLAN(t *testing.T) {
+	s, k, _, _ := probeRig(t)
+	k.LAN = []netip.Prefix{netip.MustParsePrefix("10.0.0.7/24")}
+	if got := s.status().LANPrefixes; !slices.Equal(got, []string{"10.0.0.0/24"}) {
+		t.Errorf("lan_prefixes %v", got)
+	}
+}
