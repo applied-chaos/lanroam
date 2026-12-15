@@ -5,6 +5,11 @@ use crate::pkce::{random_token, Pkce};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+/// True for the `lanroam://signed-in` link the browser done page opens to bring the app forward.
+pub fn is_signed_in_link(url: &str) -> bool {
+    matches!(url.strip_prefix("lanroam://"), Some(rest) if rest.trim_end_matches('/').split(['?', '#']).next() == Some("signed-in"))
+}
+
 #[derive(Debug, PartialEq)]
 pub enum SignInError {
     Daemon(DaemonError),
@@ -198,5 +203,21 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(begin(&d, "b", "linux"), Err(SignInError::Daemon(DaemonError::NotRunning))));
+    }
+
+    #[test]
+    fn only_the_signed_in_link_is_recognised() {
+        for ok in ["lanroam://signed-in", "lanroam://signed-in/", "lanroam://signed-in?x=1"] {
+            assert!(is_signed_in_link(ok), "{ok}");
+        }
+        for bad in [
+            "lanroam://other",
+            "https://signed-in",
+            "lanroam://signed-in.evil",
+            "lanroam://x/signed-in",
+            "",
+        ] {
+            assert!(!is_signed_in_link(bad), "{bad}");
+        }
     }
 }
