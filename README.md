@@ -11,3 +11,13 @@ Planned layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go mo
 - Branches: `develop` is the default; `main` is for releases only.
 - Releases: semver tags, `vX.Y.Z` on `main` or `vX.Y.Z-rc.N` on `develop`. Each release has `SHA256SUMS` and GitHub artifact attestations. Verify with `gh attestation verify <file> --repo applied-chaos/lanroam`.
 - Client (Linux): `lanroamd` drives kernel WireGuard and vxlan over netlink, runs its own DHCP client, and sets routes and DNS; `lanroam up [NETWORK]`, `down` and `set mode NETWORK full|subnet` control it, one Network at a time. `LANROAM_DNS=resolved|resolvconf` and `LANROAM_RESOLV_CONF` override DNS detection (systemd-resolved when running, else `/etc/resolv.conf`, restored on `down`). `subnet` mode with `resolvconf` leaves DNS alone, since resolv.conf cannot route by domain. IPv6 is not handled yet. The namespace end-to-end test runs with `LANROAM_E2E=1 go test ./internal/e2e` as root (needs `iproute2` and `dnsmasq`).
+
+## Releases
+
+Each tag publishes, with `SHA256SUMS` and build attestations (`gh attestation verify FILE --repo applied-chaos/lanroam`):
+
+- `lanroam_VERSION_{linux,darwin}_{amd64,arm64}.tar.gz`: `lanroam`, `lanroamd` and, on macOS, the LaunchDaemon plist.
+- `lanroam_VERSION_{amd64,arm64}.deb` and `lanroam-VERSION-1.{x86_64,aarch64}.rpm`: install the binaries and the `lanroamd` systemd unit, and create the `lanroam` group.
+- `lanroam-bridge_linux_{amd64,arm64}`: the Bridge binary.
+
+Tags are `vX.Y.Z` on `main` and `vX.Y.Z-rc.N` on `develop`. `scripts/release-build.sh OS ARCH VERSION` builds one OS and arch locally. `lanroam update` installs the latest release: it uses `dpkg` or `rpm` when the CLI came from a package, otherwise it replaces the binaries and restarts the daemon (run it with `sudo`).

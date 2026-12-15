@@ -3,12 +3,16 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime"
 
 	"github.com/applied-chaos/lanroam/internal/cli"
 	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/update"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 func main() {
@@ -19,5 +23,18 @@ func main() {
 	if socket == "" {
 		socket = ipc.DefaultSocket
 	}
-	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Env{Socket: socket, Hostname: host, OS: runtime.GOOS}))
+	exe, _ := os.Executable()
+	up := func(ctx context.Context, w io.Writer) error {
+		return update.Run(ctx, update.Options{
+			BaseURL: update.DefaultBaseURL, Current: version.String(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
+			Exe: exe, PackageDir: "/usr/bin/",
+			Exec: func(name string, args ...string) error {
+				c := exec.CommandContext(ctx, name, args...)
+				c.Stdout, c.Stderr = w, w
+				return c.Run()
+			},
+			Has: func(n string) bool { _, err := exec.LookPath(n); return err == nil },
+		}, w)
+	}
+	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Env{Socket: socket, Hostname: host, OS: runtime.GOOS, Update: up}))
 }

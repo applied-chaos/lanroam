@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ type Env struct {
 	Socket   string
 	Hostname string
 	OS       string
+	Update   func(context.Context, io.Writer) error // nil where self-update is unavailable
 }
 
 const usage = `usage: lanroam <command>
@@ -34,6 +36,7 @@ const usage = `usage: lanroam <command>
                          send all traffic (full) or only the LAN (subnet)
   logout NETWORK         forget and revoke the Device for a Network
   diag [-o FILE]         write a redacted support bundle
+  update                 install the latest release
   version
 `
 
@@ -97,6 +100,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 		}
 	case "diag":
 		err = diag(ctx, c, args[1:], stdout)
+	case "update":
+		if env.Update == nil {
+			err = errors.New("update is not available here")
+		} else {
+			err = env.Update(ctx, stdout)
+		}
 	case "version":
 		fmt.Fprintln(stdout, "lanroam", version.String())
 	default:
