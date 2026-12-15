@@ -40,7 +40,6 @@ type Backend struct {
 	LeaseTimeout time.Duration // default 30s
 }
 
-// profile is the validated connection Profile.
 type profile struct {
 	key      wgtypes.Key
 	peer     wgtypes.Key

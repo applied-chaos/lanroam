@@ -70,7 +70,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	sess, err := d.connect(ctx, r)
+	sess, err := d.connectLocked(ctx, r)
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -81,7 +81,6 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 }
 
 // refreshProfile updates the cached Profile when Admin answers, and carries on with the cache when it doesn't.
-// Caller holds d.mu.
 func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Device, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -106,8 +105,8 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	return r, d.store.Save(r)
 }
 
-// connect brings the data plane up, undoing whatever it changed if that fails. Caller holds d.mu.
-func (d *Daemon) connect(ctx context.Context, r state.Device) (Session, error) {
+// connect brings the data plane up, undoing whatever it changed if that fails.
+func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, error) {
 	sess, err := d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, Device: r, Mode: modeOf(r), Journal: d.journal})
 	if err != nil {
 		if uerr := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); uerr != nil {
@@ -155,15 +154,15 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode) (ipc.Netw
 		return ipc.NetworkInfo{}, err
 	}
 	if d.active != nil && d.active.network == r.NetworkID {
-		if err := d.rebuild(ctx, d.active, r); err != nil {
+		if err := d.rebuildLocked(ctx, d.active, r); err != nil {
 			return ipc.NetworkInfo{}, err
 		}
 	}
 	return d.info(r), nil
 }
 
-// rebuild tears the session down and connects again from the stored Device. Caller holds d.mu.
-func (d *Daemon) rebuild(ctx context.Context, a *active, r state.Device) error {
+// rebuild tears the session down and connects again from the stored Device.
+func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) error {
 	if a.sess != nil {
 		a.sess.Close()
 		a.sess = nil
@@ -171,7 +170,7 @@ func (d *Daemon) rebuild(ctx context.Context, a *active, r state.Device) error {
 	if err := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); err != nil {
 		return fmt.Errorf("tear down: %w", err)
 	}
-	sess, err := d.connect(ctx, r)
+	sess, err := d.connectLocked(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -192,7 +191,7 @@ func (d *Daemon) supervise(ctx context.Context, a *active) {
 		d.mu.Lock()
 		if ctx.Err() == nil && (a.sess == nil || a.sess.Health(ctx).State == SessionLost) {
 			if r, ok, _ := d.store.Get(a.network); ok {
-				_ = d.rebuild(ctx, a, r)
+				_ = d.rebuildLocked(ctx, a, r)
 			}
 		}
 		d.mu.Unlock()
