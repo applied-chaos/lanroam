@@ -1,0 +1,326 @@
+//! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
+use crate::daemon::{DaemonError, NetworkInfo, Status};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonState {
+    Ok,
+    NotInstalled,
+    NotRunning,
+    Denied,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Update {
+    None,
+    Available,
+    Required,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NetState {
+    Connected,
+    Offline,
+    Disabled,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct NetworkView {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub state: NetState,
+    pub mode: String,
+    pub lan_address: Option<String>,
+    pub latency_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum SignInView {
+    Idle,
+    Waiting { expires_in: u64 },
+    Failed { message: String },
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ViewState {
+    pub daemon: DaemonState,
+    pub daemon_message: String,
+    pub version: String,
+    pub min_version: String,
+    pub signed_in: bool,
+    pub networks: Vec<NetworkView>,
+    pub update: Update,
+    pub signin: SignInView,
+}
+
+fn net_view(n: &NetworkInfo) -> NetworkView {
+    NetworkView {
+        id: n.network_id.clone(),
+        name: n.network.clone(),
+        address: n.address.clone(),
+        state: if n.revoked {
+            NetState::Disabled
+        } else if n.connected {
+            NetState::Connected
+        } else {
+            NetState::Offline
+        },
+        mode: n.mode.clone(),
+        lan_address: n.lan_address.clone(),
+        latency_ms: n.latency_ms,
+    }
+}
+
+impl ViewState {
+    /// `session_signed_in` keeps the empty Networks page reachable right after a sign-in that left no Device.
+    pub fn from_status(st: Result<Status, DaemonError>, signin: SignInView, session_signed_in: bool) -> ViewState {
+        let base = |daemon, msg: String| ViewState {
+            daemon,
+            daemon_message: msg,
+            version: String::new(),
+            min_version: String::new(),
+            signed_in: false,
+            networks: vec![],
+            update: Update::None,
+            signin: signin.clone(),
+        };
+        match st {
+            Ok(s) => {
+                let networks: Vec<_> = s.networks.iter().map(net_view).collect();
+                ViewState {
+                    version: s.version,
+                    min_version: s.min_version,
+                    signed_in: !networks.is_empty() || session_signed_in,
+                    update: if s.update_required {
+                        Update::Required
+                    } else if s.update_available {
+                        Update::Available
+                    } else {
+                        Update::None
+                    },
+                    networks,
+                    ..base(DaemonState::Ok, String::new())
+                }
+            }
+            Err(DaemonError::NotInstalled) => base(DaemonState::NotInstalled, String::new()),
+            Err(DaemonError::NotRunning) => base(DaemonState::NotRunning, String::new()),
+            Err(DaemonError::Denied(m)) => base(DaemonState::Denied, m),
+            Err(e) => base(DaemonState::NotRunning, e.to_string()),
+        }
+    }
+
+    pub fn connected(&self) -> Option<&NetworkView> {
+        self.networks.iter().find(|n| n.state == NetState::Connected)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum MenuItem {
+    /// Greyed text.
+    Head(String),
+    Text(String),
+    Action {
+        id: String,
+        text: String,
+        enabled: bool,
+        checked: Option<bool>,
+    },
+    Separator,
+}
+
+fn action(id: &str, text: &str) -> MenuItem {
+    MenuItem::Action {
+        id: id.into(),
+        text: text.into(),
+        enabled: true,
+        checked: None,
+    }
+}
+
+pub const MENU_OPEN: &str = "open";
+pub const MENU_QUIT: &str = "quit";
+pub const MENU_SIGN_IN: &str = "signin";
+pub const MENU_JOIN: &str = "join";
+pub const MENU_DISCONNECT: &str = "disconnect";
+pub const MENU_UPDATE: &str = "update";
+pub const MENU_NETWORK_PREFIX: &str = "network:";
+
+/// The tray or menu-bar menu. State is in the text, not the icon.
+pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
+    use MenuItem::*;
+    let tail = || {
+        vec![
+            Separator,
+            action(MENU_OPEN, "Open LANRoam"),
+            Separator,
+            action(MENU_QUIT, "Quit LANRoam"),
+        ]
+    };
+    let mut m = vec![];
+    match s.daemon {
+        DaemonState::NotInstalled => return [vec![Head("LANRoam: Service not installed".into())], tail()].concat(),
+        DaemonState::NotRunning => return [vec![Head("LANRoam: Service not running".into())], tail()].concat(),
+        DaemonState::Denied => return [vec![Head("LANRoam: No permission".into())], tail()].concat(),
+        DaemonState::Ok => {}
+    }
+    if !s.signed_in {
+        return [vec![Head("LANRoam: Signed out".into()), action(MENU_SIGN_IN, "Sign in…")], tail()].concat();
+    }
+    let required = s.update == Update::Required;
+    if required {
+        m.push(Text("Update required to connect".into()));
+        m.push(Head(format!("Installed {}, minimum {}", s.version, s.min_version)));
+        m.push(action(MENU_UPDATE, "Update LANRoam…"));
+    } else if let Some(n) = s.connected() {
+        m.push(Head("LANRoam: Connected".into()));
+        m.push(Text(match n.latency_ms {
+            Some(ms) => format!("{} · {ms} ms", n.name),
+            None => n.name.clone(),
+        }));
+        m.push(action(MENU_DISCONNECT, "Disconnect"));
+    } else {
+        m.push(Head("LANRoam: Disconnected".into()));
+    }
+    m.push(Separator);
+    m.push(Head("Networks".into()));
+    for n in &s.networks {
+        m.push(Action {
+            id: format!("{MENU_NETWORK_PREFIX}{}", n.id),
+            text: n.name.clone(),
+            enabled: !required && n.state != NetState::Disabled,
+            checked: Some(n.state == NetState::Connected),
+        });
+    }
+    m.push(Separator);
+    m.push(action(MENU_JOIN, "Join another network…"));
+    m.extend(tail());
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use MenuItem::*;
+
+    fn st(networks: Vec<NetworkInfo>, required: bool) -> Result<Status, DaemonError> {
+        Ok(Status {
+            version: "1.0.2".into(),
+            min_version: "1.1.0".into(),
+            networks,
+            update_required: required,
+            ..Default::default()
+        })
+    }
+    fn net(id: &str, name: &str, connected: bool) -> NetworkInfo {
+        NetworkInfo {
+            network_id: id.into(),
+            network: name.into(),
+            connected,
+            ..Default::default()
+        }
+    }
+    fn texts(m: &[MenuItem]) -> Vec<String> {
+        m.iter()
+            .map(|i| match i {
+                Head(t) | Text(t) => t.clone(),
+                Action { text, checked, .. } => format!("{}{text}", if *checked == Some(true) { "✓ " } else { "" }),
+                Separator => "-".into(),
+            })
+            .collect()
+    }
+    fn view(s: Result<Status, DaemonError>) -> ViewState {
+        ViewState::from_status(s, SignInView::Idle, false)
+    }
+
+    #[test]
+    fn disconnected_menu_matches_mockup() {
+        let m = tray_menu(&view(st(vec![net("a", "Home LAN", false), net("b", "Studio", false)], false)));
+        assert_eq!(
+            texts(&m),
+            [
+                "LANRoam: Disconnected",
+                "-",
+                "Networks",
+                "Home LAN",
+                "Studio",
+                "-",
+                "Join another network…",
+                "-",
+                "Open LANRoam",
+                "-",
+                "Quit LANRoam"
+            ]
+        );
+    }
+
+    #[test]
+    fn connected_menu_shows_network_latency_and_tick() {
+        let mut home = net("a", "Home LAN", true);
+        home.latency_ms = Some(18);
+        let v = view(st(vec![home, net("b", "Studio", false)], false));
+        let t = texts(&tray_menu(&v));
+        assert_eq!(
+            &t[..6],
+            [
+                "LANRoam: Connected",
+                "Home LAN · 18 ms",
+                "Disconnect",
+                "-",
+                "Networks",
+                "✓ Home LAN"
+            ]
+        );
+    }
+
+    #[test]
+    fn update_required_disables_networks() {
+        let m = tray_menu(&view(st(vec![net("a", "Home LAN", false)], true)));
+        let t = texts(&m);
+        assert_eq!(
+            &t[..4],
+            [
+                "Update required to connect",
+                "Installed 1.0.2, minimum 1.1.0",
+                "Update LANRoam…",
+                "-"
+            ]
+        );
+        assert!(m
+            .iter()
+            .any(|i| matches!(i, Action { id, enabled: false, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn signed_out_and_daemon_states() {
+        assert_eq!(
+            texts(&tray_menu(&view(st(vec![], false)))),
+            ["LANRoam: Signed out", "Sign in…", "-", "Open LANRoam", "-", "Quit LANRoam"]
+        );
+        assert_eq!(
+            texts(&tray_menu(&view(Err(DaemonError::NotInstalled)))),
+            ["LANRoam: Service not installed", "-", "Open LANRoam", "-", "Quit LANRoam"]
+        );
+    }
+
+    #[test]
+    fn revoked_device_is_disabled_and_cannot_be_chosen() {
+        let mut n = net("a", "Studio", false);
+        n.revoked = true;
+        let v = view(st(vec![n], false));
+        assert_eq!(v.networks[0].state, NetState::Disabled);
+        assert!(tray_menu(&v)
+            .iter()
+            .any(|i| matches!(i, Action { id, enabled: false, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn signed_in_with_no_networks_only_after_a_session_sign_in() {
+        assert!(!view(st(vec![], false)).signed_in);
+        assert!(ViewState::from_status(st(vec![], false), SignInView::Idle, true).signed_in);
+    }
+}
