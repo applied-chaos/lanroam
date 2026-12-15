@@ -1,0 +1,23 @@
+# Dev Bridge against a fixture desired state: docker compose -f compose.dev-bridge.yaml up --build
+services:
+  bridge:
+    image: ghcr.io/applied-chaos/lanroam-bridge:${TAG:-dev}
+    build:
+      context: .
+      target: bridge
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      LANROAM_HOST_BRIDGE: ${LANROAM_HOST_BRIDGE:-br0}
+      LANROAM_DESIRED_STATE_FILE: /desired-state.json
+    volumes:
+      - bridgedata:/data
+      - ./testdata/desired-state.json:/desired-state.json:ro
+    healthcheck:
+      test: ["CMD", "/app", "health"]
+      interval: 10s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  bridgedata:

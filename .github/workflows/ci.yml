@@ -42,3 +42,18 @@ jobs:
         run: |
           go test -c -o "$RUNNER_TEMP/macos.test" ./internal/macos
           sudo LANROAM_E2E=1 "$RUNNER_TEMP/macos.test" -test.run TestPlaneEncapsulatesFrames -test.v
+  # Needs root for netns, WireGuard and VXLAN, which hosted runners allow through sudo.
+  netlink:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Netlink tests
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" LANROAM_NETLINK_TESTS=1 go test -race -count=1 -v -run Netlink ./internal/bridge | tee out.txt
+          grep -q -e '--- PASS: TestReconcileNetlink' out.txt
