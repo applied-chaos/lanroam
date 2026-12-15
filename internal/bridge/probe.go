@@ -11,7 +11,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
 
-// DefaultProbeInterval is the Latency probe cadence (ADR 0016).
+// DefaultProbeInterval is the Latency probe cadence.
 const DefaultProbeInterval = 2 * time.Second
 
 const probeTimeout = time.Second

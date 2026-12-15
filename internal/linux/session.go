@@ -4,6 +4,7 @@ package linux
 
 import (
 	"context"
+	"github.com/applied-chaos/lanroam/internal/clock"
 	"net/netip"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/dhcp"
+	"github.com/applied-chaos/lanroam/internal/state"
 )
 
 const (
@@ -23,7 +25,7 @@ const (
 type session struct {
 	b    *Backend
 	spec daemon.Spec
-	p    profile
+	p    state.Connection
 	nl   *netlink.Handle
 	wg   *wgctrl.Client
 
@@ -31,6 +33,7 @@ type session struct {
 	closeConn func() error
 	physGW    netip.Addr
 	endpoint  netip.Addr
+	v6Router  netip.Addr // the LAN router the IPv6 defaults currently go through
 
 	mu      sync.Mutex
 	lease   dhcp.Lease
@@ -86,16 +89,7 @@ func (s *session) renewLoop(ctx context.Context) {
 	}
 }
 
-func sleep(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
-}
+func sleep(ctx context.Context, d time.Duration) bool { return clock.Sleep(ctx, d) == nil }
 
 // handshakeAge is the time since the Bridge last answered, or -1 if it never has.
 func (s *session) handshakeAge() time.Duration {
@@ -107,10 +101,12 @@ func (s *session) handshakeAge() time.Duration {
 }
 
 func (s *session) Health(context.Context) daemon.Health {
+	s.repin()
+	s.routeIPv6()
 	s.mu.Lock()
 	lost, lease := s.lost, s.lease
 	s.mu.Unlock()
-	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String()}
+	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String(), IPv6: s.globalIPv6()}
 	if _, err := s.nl.LinkByName(VXLANInterface); err != nil || lost {
 		h.State = daemon.SessionLost
 		return h

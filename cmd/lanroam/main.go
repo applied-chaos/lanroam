@@ -24,10 +24,10 @@ func main() {
 		socket = ipc.DefaultSocket
 	}
 	exe, _ := os.Executable()
-	up := func(ctx context.Context, w io.Writer) error {
+	up := func(ctx context.Context, w io.Writer, rc bool) error {
 		return update.Run(ctx, update.Options{
 			BaseURL: update.DefaultBaseURL, Current: version.String(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-			Exe: exe, PackageDir: "/usr/bin/",
+			Exe: exe, PackageDir: "/usr/bin", Prerelease: rc,
 			Exec: func(name string, args ...string) error {
 				c := exec.CommandContext(ctx, name, args...)
 				c.Stdout, c.Stderr = w, w
@@ -36,5 +36,5 @@ func main() {
 			Has: func(n string) bool { _, err := exec.LookPath(n); return err == nil },
 		}, w)
 	}
-	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Env{Socket: socket, Hostname: host, OS: runtime.GOOS, Update: up}))
+	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Env{Socket: socket, Hostname: host, OS: runtime.GOOS, Stdin: os.Stdin, Token: os.Getenv("LANROAM_TOKEN"), Update: up}))
 }

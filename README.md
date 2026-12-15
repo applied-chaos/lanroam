@@ -2,10 +2,12 @@
 
 Open-source Client and Bridge for lanroam. Licensed under [MPL-2.0](LICENSE).
 
-Planned layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
+Layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
 
 - Bridge: `cmd/lanroam-bridge`, configured by `LANROAM_` environment variables (`LANROAM_HOST_BRIDGE`, `LANROAM_ADMIN_URL`, `LANROAM_JOIN_TOKEN`, `LANROAM_DATA_DIR`, `LANROAM_WG_LISTEN_PORT`, `LANROAM_DESIRED_STATE_FILE`). Image: `ghcr.io/applied-chaos/lanroam-bridge` (linux/amd64, linux/arm64). Try it locally with `docker compose -f compose.dev-bridge.yaml up --build`.
 
+- Access: members of the `lanroam` group (and root) may use `lanroam`. Group membership is read from `/etc/group` (the pure-Go user database), so groups that exist only in NSS or LDAP are not seen. Package upgrades restart `lanroamd` only if it is running, and a restart disconnects the Network until `lanroam up`.
+- Enrolment tokens: prefer `LANROAM_TOKEN` or `--token -` (read from stdin) over `--token TOKEN`, which is visible in `ps` and shell history.
 - API contract: pinned copy in [`api/`](api/README.md).
 - Contributing: pull requests need a signed [CLA](CLA.md). The CLA Assistant bot will prompt you on your first PR.
 - Branches: `develop` is the default; `main` is for releases only.
@@ -20,4 +22,4 @@ Each tag publishes, with `SHA256SUMS` and build attestations (`gh attestation ve
 - `lanroam_VERSION_{amd64,arm64}.deb` and `lanroam-VERSION-1.{x86_64,aarch64}.rpm`: install the binaries and the `lanroamd` systemd unit, and create the `lanroam` group.
 - `lanroam-bridge_linux_{amd64,arm64}`: the Bridge binary.
 
-Tags are `vX.Y.Z` on `main` and `vX.Y.Z-rc.N` on `develop`. `scripts/release-build.sh OS ARCH VERSION` builds one OS and arch locally. `lanroam update` installs the latest release: it uses `dpkg` or `rpm` when the CLI came from a package, otherwise it replaces the binaries and restarts the daemon (run it with `sudo`).
+Tags are `vX.Y.Z` on `main` and `vX.Y.Z-rc.N` on `develop`. `scripts/release-build.sh OS ARCH VERSION` builds one OS and arch locally; `scripts/vm-matrix.sh` tests the installers per OS in Lima VMs (see `docs/vm-matrix.md`). rc tags publish as GitHub pre-releases and are never marked latest, so installers and `lanroam update` only see stable releases; `lanroam update --rc` opts into the newest release candidate. `lanroam update` installs the latest stable release: it uses `dpkg` or `rpm` when the CLI came from a package, otherwise it replaces the binaries and restarts the daemon (run it with `sudo`).

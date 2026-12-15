@@ -3,6 +3,7 @@ package plan
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 )
@@ -19,6 +20,15 @@ const (
 
 // Valid reports whether m is a known mode.
 func (m Mode) Valid() bool { return m == Full || m == Subnet }
+
+// UnmarshalText rejects anything but "", full and subnet, so decoded modes need no re-check.
+func (m *Mode) UnmarshalText(b []byte) error {
+	if v := Mode(b); v != "" && !v.Valid() {
+		return fmt.Errorf("mode must be %q or %q", Full, Subnet)
+	}
+	*m = Mode(b)
+	return nil
+}
 
 // ErrNoPhysicalGateway means the Bridge endpoint needs pinning but no default route off the tunnel exists.
 var ErrNoPhysicalGateway = errors.New("no physical default gateway to pin the WireGuard endpoint to")

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,7 +39,7 @@ func EnsureCredential(ctx context.Context, hc *http.Client, adminURL, dataDir, j
 	if err != nil {
 		return "", err
 	}
-	if err := writeAtomic(path, []byte(cred+"\n")); err != nil {
+	if err := atomicfile.Write(path, []byte(cred+"\n"), 0o600); err != nil {
 		return "", fmt.Errorf("store credential: %w", err)
 	}
 	return cred, nil
@@ -97,19 +98,3 @@ func CheckIn(ctx context.Context, hc *http.Client, adminURL, credential string) 
 }
 
 func apiURL(adminURL, path string) string { return strings.TrimRight(adminURL, "/") + "/api/v1" + path }
-
-func writeAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".credential-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
-}

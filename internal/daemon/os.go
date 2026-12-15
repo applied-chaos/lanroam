@@ -20,11 +20,12 @@ type OS interface {
 
 // Spec is what a backend needs to bring one Network up.
 type Spec struct {
-	Network string
-	Device  state.Device
-	Mode    plan.Mode
-	Routes  []netip.Prefix
-	Journal *journal.Journal
+	Network  string
+	DeviceID string
+	Conn     state.Connection
+	Mode     plan.Mode
+	Routes   []netip.Prefix
+	Journal  *journal.Journal
 }
 
 // Session is a connected Network. Closing it stops the data plane only; the daemon then replays the journal.

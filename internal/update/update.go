@@ -15,13 +15,26 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // DefaultBaseURL is the public repository the Client updates from.
 const DefaultBaseURL = "https://github.com/applied-chaos/lanroam"
+
+const (
+	maxAsset = 256 << 20
+	maxSums  = 1 << 20
+	maxFile  = 128 << 20 // per binary in the tarball
+)
+
+var (
+	tagRe  = regexp.MustCompile(`^v\d+\.\d+\.\d+(-rc\.\d+)?$`)
+	client = &http.Client{Timeout: 5 * time.Minute}
+)
 
 // Options are the machine and release facts Run needs; tests replace Exec, Has and BaseURL.
 type Options struct {
@@ -31,13 +44,18 @@ type Options struct {
 	GOARCH     string
 	Exe        string // path of the running lanroam
 	PackageDir string // an Exe under here came from a deb or rpm
+	Prerelease bool   // also consider -rc releases
 	Exec       func(name string, args ...string) error
 	Has        func(name string) bool // is a command on PATH
 }
 
-// Run installs the latest release if it is newer than Current.
+// Run installs the latest stable release (or newest rc with Prerelease) if it is newer than Current.
 func Run(ctx context.Context, o Options, out io.Writer) error {
-	tag, err := latestTag(ctx, o.BaseURL)
+	find := latestTag
+	if o.Prerelease {
+		find = newestTag
+	}
+	tag, err := find(ctx, o.BaseURL)
 	if err != nil {
 		return err
 	}
@@ -46,12 +64,12 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 		return nil
 	}
 	dl := o.BaseURL + "/releases/download/" + tag + "/"
-	sums, err := fetch(ctx, dl+"SHA256SUMS")
+	sums, err := fetch(ctx, dl+"SHA256SUMS", maxSums)
 	if err != nil {
 		return err
 	}
 	asset, install := o.pick(version.Bare(tag))
-	body, err := fetch(ctx, dl+asset)
+	body, err := fetch(ctx, dl+asset, maxAsset)
 	if err != nil {
 		return err
 	}
@@ -66,17 +84,21 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 }
 
 func (o Options) pick(ver string) (string, func(asset string, body []byte) error) {
-	if o.GOOS == "linux" && strings.HasPrefix(o.Exe, o.PackageDir) {
+	if o.GOOS == "linux" && o.PackageDir != "" && filepath.Dir(o.Exe) == filepath.Clean(o.PackageDir) {
 		asset, tool, flag := "lanroam_"+ver+"_"+o.GOARCH+".deb", "dpkg", "-i"
 		if !o.Has("dpkg") {
 			asset, tool, flag = "lanroam-"+ver+"-1."+rpmArch[o.GOARCH]+".rpm", "rpm", "-U"
 		}
 		return asset, func(asset string, body []byte) error {
-			f := filepath.Join(os.TempDir(), asset)
+			dir, err := os.MkdirTemp("", "lanroam-update-")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = os.RemoveAll(dir) }()
+			f := filepath.Join(dir, asset)
 			if err := os.WriteFile(f, body, 0o600); err != nil {
 				return err
 			}
-			defer func() { _ = os.Remove(f) }()
 			return o.Exec(tool, flag, f)
 		}
 	}
@@ -99,7 +121,7 @@ func latestTag(ctx context.Context, base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c := &http.Client{Timeout: client.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {
 		return "", err
@@ -109,15 +131,39 @@ func latestTag(ctx context.Context, base string) (string, error) {
 	if resp.StatusCode/100 != 3 || !strings.Contains(loc, "/releases/tag/") {
 		return "", fmt.Errorf("cannot find the latest release (HTTP %d)", resp.StatusCode)
 	}
-	return loc[strings.LastIndex(loc, "/")+1:], nil
+	tag := loc[strings.LastIndex(loc, "/")+1:]
+	if !tagRe.MatchString(tag) {
+		return "", fmt.Errorf("unexpected release tag %q", tag)
+	}
+	return tag, nil
 }
 
-func fetch(ctx context.Context, url string) ([]byte, error) {
+var feedTagRe = regexp.MustCompile(`/releases/tag/(v\d+\.\d+\.\d+(?:-rc\.\d+)?)"`)
+
+// newestTag is the highest stable or rc tag in the releases feed, which lists pre-releases too.
+func newestTag(ctx context.Context, base string) (string, error) {
+	b, err := fetch(ctx, base+"/releases.atom", maxSums)
+	if err != nil {
+		return "", err
+	}
+	best := ""
+	for _, m := range feedTagRe.FindAllStringSubmatch(string(b), -1) {
+		if best == "" || version.Compare(m[1], best) > 0 {
+			best = m[1]
+		}
+	}
+	if best == "" {
+		return "", errors.New("cannot find any release")
+	}
+	return best, nil
+}
+
+func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +171,11 @@ func fetch(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		err = fmt.Errorf("download %s: larger than %d bytes", url, limit)
+	}
+	return b, err
 }
 
 func verify(sums []byte, name string, body []byte) error {
@@ -175,7 +225,10 @@ func replaceBinaries(dir string, tgz []byte) error {
 			return needRoot(err)
 		}
 		staged[n] = f.Name()
-		_, cerr := io.Copy(f, tr)
+		n2, cerr := io.Copy(f, io.LimitReader(tr, maxFile+1))
+		if cerr == nil && n2 > maxFile {
+			cerr = fmt.Errorf("%s in the release archive is too large", n)
+		}
 		if err := errors.Join(cerr, f.Chmod(0o755), f.Close()); err != nil {
 			cleanup()
 			return err
@@ -185,11 +238,29 @@ func replaceBinaries(dir string, tgz []byte) error {
 		cleanup()
 		return errors.New("release archive lacks lanroam or lanroamd")
 	}
-	for n, p := range staged {
-		if err := os.Rename(p, filepath.Join(dir, n)); err != nil {
+	// Keep the pair matched: back up each original, and restore the first if the second swap fails.
+	var swapped []string
+	rollback := func() {
+		for _, n := range swapped {
+			_ = os.Rename(filepath.Join(dir, n+".old"), filepath.Join(dir, n))
+		}
+	}
+	for _, n := range []string{"lanroamd", "lanroam"} {
+		dst := filepath.Join(dir, n)
+		if err := os.Rename(dst, dst+".old"); err != nil {
+			rollback()
 			cleanup()
 			return needRoot(err)
 		}
+		swapped = append(swapped, n)
+		if err := os.Rename(staged[n], dst); err != nil {
+			rollback()
+			cleanup()
+			return needRoot(err)
+		}
+	}
+	for _, n := range swapped {
+		_ = os.Remove(filepath.Join(dir, n+".old"))
 	}
 	return nil
 }

@@ -90,3 +90,17 @@ func ULAIPv6(out string) string {
 	}
 	return ""
 }
+
+// PhysicalRouter is the first default router in `ndp -rn` that is not on one of our feth or system utun interfaces, scoped, or "".
+func PhysicalRouter(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		c := strings.Fields(line)
+		if len(c) < 2 || !strings.HasPrefix(c[1], "if=") {
+			continue
+		}
+		if dev := strings.TrimSuffix(c[1][3:], ","); !strings.HasPrefix(dev, "feth") && !strings.HasPrefix(dev, "utun") {
+			return c[0]
+		}
+	}
+	return ""
+}
