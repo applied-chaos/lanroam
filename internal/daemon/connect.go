@@ -131,6 +131,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		return r, nil
 	}
 	r.Profile = toProfile(prof)
+	d.reportLANIP(ctx, at, r.PublicKey)
 	return r, d.store.Save(r)
 }
 
@@ -282,7 +283,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
 		return
 	}
 	lost := a.sess == nil || a.sess.Health(ctx).State == SessionLost
-	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval
+	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval || d.lanIPChanged()
 	if !lost && !stale {
 		return
 	}
