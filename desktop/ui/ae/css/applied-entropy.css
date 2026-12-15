@@ -684,7 +684,8 @@ img.ae-avatar { display: block; object-fit: cover; }
 .ae-input-group--inset-action > .ae-input { padding-inline-end: var(--ae-inset-w, 88px); }
 
 /* ---------- Search ---------- */
-.ae-search .ae-input { padding-inline-end: 46px; }
+/* Reserve room for the key hint ("Ctrl K" is wider than "⌘K"); long placeholders end in an ellipsis before it. */
+.ae-search .ae-input { padding-inline-end: 4.75em; text-overflow: ellipsis; }
 .ae-search__kbd {
   position: absolute; top: 50%; right: 9px; translate: 0 -50%; z-index: 2; pointer-events: none;
   padding: 0.1em 0.45em; font-size: var(--ae-text-micro); color: var(--ae-muted); background: var(--ae-panel-sunken);
