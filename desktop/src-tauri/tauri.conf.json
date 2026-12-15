@@ -3,15 +3,59 @@
   "productName": "LANRoam",
   "version": "0.0.0",
   "identifier": "net.lanroam.desktop",
-  "build": { "frontendDist": "../ui" },
+  "build": {
+    "frontendDist": "../ui"
+  },
   "app": {
     "withGlobalTauri": false,
-    "windows": [{ "label": "main", "title": "LANRoam", "width": 920, "height": 640, "minWidth": 480, "minHeight": 420 }],
-    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" }
+    "windows": [
+      {
+        "label": "main",
+        "title": "LANRoam",
+        "width": 920,
+        "height": 640,
+        "minWidth": 480,
+        "minHeight": 420
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'"
+    }
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "deb", "rpm"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+    "targets": [
+      "app",
+      "deb",
+      "rpm"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "lanroam"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "lanroam"
+        ]
+      }
+    },
+    "shortDescription": "LANRoam desktop app"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBBMDRBOTcxNDE5OTg3NEQKUldSTmg1bEJjYWtFQ2dSNjlRdkppeU0vVGo5dURkdU1pNzh6NzVpa2xJNWcxYkNpWGt4OU9TSlEK",
+      "endpoints": [
+        "https://github.com/applied-chaos/lanroam/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

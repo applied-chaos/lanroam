@@ -8,6 +8,9 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/release-build.sh
+      - scripts/desktop-build.sh
+      - scripts/updater-manifest.sh
+      - desktop/**
       - packaging/**
       - Makefile
       - wg/**
@@ -130,8 +133,69 @@ jobs:
           name: dist-darwin-${{ matrix.arch }}
           path: dist/lanroam*
 
+  # The Tauri desktop app. Builds are unsigned unless the signing secrets exist; see docs/desktop-release.md.
+  desktop:
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - { os: linux, arch: amd64, runner: ubuntu-latest }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+          - { os: darwin, arch: arm64, runner: macos-latest }
+          - { os: darwin, arch: amd64, runner: macos-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tauri build dependencies
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - name: Rust target
+        if: matrix.os == 'darwin'
+        run: rustup target add "$([ "${{ matrix.arch }}" = amd64 ] && echo x86_64-apple-darwin || echo aarch64-apple-darwin)"
+      # Each signing input reaches the build only when its secret is set, so a fork or a fresh repo builds unsigned.
+      - name: Signing inputs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          keep() { if [ -n "${!1}" ]; then echo "::add-mask::${!1}"; printf '%s<<EOF\n%s\nEOF\n' "$1" "${!1}" >> "$GITHUB_ENV"; fi; }
+          keep TAURI_SIGNING_PRIVATE_KEY
+          keep TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          if [ "${{ matrix.os }}" = darwin ]; then
+            for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do keep "$v"; done
+          fi
+      - name: Build
+        run: scripts/desktop-build.sh "${{ matrix.os }}" "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+      - name: Check the deb installs
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: |
+          set -euxo pipefail
+          dpkg-deb -I dist/lanroam-desktop_*_amd64.deb | grep -q 'Depends:.*lanroam'
+          dpkg-deb -c dist/lanroam-desktop_*_amd64.deb | grep -q usr/bin/
+      - name: Check the app bundle
+        if: matrix.os == 'darwin'
+        run: |
+          set -euxo pipefail
+          mkdir "$RUNNER_TEMP/app"
+          tar -C "$RUNNER_TEMP/app" -xzf dist/lanroam-desktop_*_darwin_${{ matrix.arch }}.app.tar.gz
+          want=arm64; [ "${{ matrix.arch }}" = amd64 ] && want=x86_64
+          [ "$(lipo -archs "$RUNNER_TEMP/app/LANRoam.app/Contents/MacOS/lanroam-desktop")" = "$want" ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-desktop-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/lanroam*
+
   release:
-    needs: [check, linux, darwin]
+    needs: [check, linux, darwin, desktop]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -144,6 +208,8 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: Updater manifest
+        run: scripts/updater-manifest.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
       - name: Checksums
         working-directory: dist
         run: sha256sum -- lanroam* > SHA256SUMS
@@ -152,6 +218,7 @@ jobs:
           subject-path: |
             dist/lanroam*
             dist/SHA256SUMS
+            dist/latest.json
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -159,4 +226,5 @@ jobs:
         run: |
           flags=()
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          [ -f dist/latest.json ] && flags+=(dist/latest.json)
           gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
