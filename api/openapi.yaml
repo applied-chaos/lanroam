@@ -1,0 +1,1021 @@
+openapi: 3.1.0
+info:
+  title: vxnet Admin API
+  version: 1.0.0
+  description: |
+    Authenticated operations accept the session cookie or a personal access
+    token (`Authorization: Bearer vxn_...`). A `read` token may only make safe
+    requests (GET, HEAD); every other method needs a `write` token or a session.
+    A token lacking the scope gets 403 `insufficient_scope`.
+servers:
+  - url: /api/v1
+tags:
+  - name: meta
+    description: Instance metadata
+  - name: auth
+    description: Sign-in and sessions
+  - name: networks
+    description: Networks the caller belongs to
+  - name: tokens
+    description: Personal access tokens
+  - name: metrics
+    description: Time series for a Network
+  - name: bridge
+    description: Bridge enrolment and status
+  - name: devices
+    description: Devices enrolled in a Network
+  - name: client
+    description: Device code sign-in (RFC 8628) and the Client's Profile
+paths:
+  /version:
+    get:
+      operationId: getVersion
+      tags: [meta]
+      security: []
+      summary: Admin build version and instance id
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Version"
+  /openapi.yaml:
+    get:
+      operationId: getOpenapi
+      tags: [meta]
+      security: []
+      summary: This OpenAPI 3.1 document
+      responses:
+        "200":
+          description: OK
+          content:
+            application/yaml:
+              schema:
+                type: object
+  /auth/providers:
+    get:
+      operationId: listAuthProviders
+      tags: [auth]
+      security: []
+      summary: Enabled sign-in providers, one login button each
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AuthProvider"
+  /auth/login:
+    get:
+      operationId: startLogin
+      tags: [auth]
+      security: []
+      summary: Redirect to the provider's sign-in page
+      parameters:
+        - name: provider
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/ProviderKind" }
+      responses:
+        "302":
+          description: Redirect to the provider
+          headers:
+            Location: { schema: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /auth/callback:
+    get:
+      operationId: finishLogin
+      tags: [auth]
+      security: []
+      summary: Provider redirect target; starts a session
+      parameters:
+        - name: code
+          in: query
+          schema: { type: string }
+        - name: state
+          in: query
+          schema: { type: string }
+        - name: error
+          in: query
+          schema: { type: string }
+      responses:
+        "302":
+          description: Signed in; session cookie set
+          headers:
+            Location: { schema: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /auth/logout:
+    post:
+      operationId: logout
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: Revoke the current session server-side
+      responses:
+        "204": { description: Signed out }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /me:
+    get:
+      operationId: getMe
+      tags: [auth]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The signed-in User and their Account
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401": { $ref: "#/components/responses/Error" }
+  /networks:
+    get:
+      operationId: listNetworks
+      tags: [networks]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Networks in the caller's Account
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Network"
+        "401": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}:
+    get:
+      operationId: getNetwork
+      tags: [networks]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: One Network (404 unless it is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateNetwork
+      tags: [networks]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Change the subnet (409 subnet_locked once Devices exist), MTU or keepalive
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateNetworkRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /tokens:
+    get:
+      operationId: listTokens
+      tags: [tokens]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The caller's personal access tokens (never the secret)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Token"
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createToken
+      tags: [tokens]
+      security: [{ cookieAuth: [] }]
+      summary: Create a token; the secret is returned once (session only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateToken"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedToken"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /tokens/{tokenId}:
+    delete:
+      operationId: revokeToken
+      tags: [tokens]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Revoke one of the caller's tokens (idempotent; needs write scope)
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Revoked }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/audit-events:
+    get:
+      operationId: listAuditEvents
+      tags: [audit]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Audit log of a Network, newest first (404 unless it is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: before
+          in: query
+          description: Cursor; return events with an id below this (use next_before)
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/metrics:
+    get:
+      operationId: getNetworkMetrics
+      tags: [metrics]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Connected Devices over time for a Network (404 unless it is in the caller's Account)
+      description: >-
+        One sample per Bridge status frame, stamped by Admin on receipt. The sample tier is chosen by the
+        range (10 s for 1h, 5 min for 24h, 1 h beyond). Stretches with no samples are listed in gaps and
+        must not be interpolated.
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: range
+          in: query
+          schema: { type: string, enum: ["1h", "24h", "7d", "30d", "1y"], default: "24h" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkMetrics"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  # --- Bridge enrolment (#14) ---
+  /networks/{networkId}/bridge:
+    parameters:
+      - name: networkId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getBridge
+      tags: [bridge]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Network's Bridge, or enrolled=false when none has enrolled
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bridge"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateBridge
+      tags: [bridge]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Set the Bridge's public endpoint (host:port)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BridgeUpdate"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bridge"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: revokeBridge
+      tags: [bridge]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Revoke the Bridge credential; the Bridge is disconnected and a new one may enrol
+      responses:
+        "204": { description: Revoked }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/bridge/join-tokens:
+    post:
+      operationId: createBridgeJoinToken
+      tags: [bridge]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Issue a one-time join token (1h) and the curl | sh install command
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Created; the token is shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeJoinToken"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /bridge/enrol:
+    post:
+      operationId: enrolBridge
+      tags: [bridge]
+      security: []
+      summary: Swap a join token for a long-lived Bridge credential (once)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BridgeEnrolRequest"
+      responses:
+        "201":
+          description: Enrolled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeEnrolment"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /bridge/me:
+    get:
+      operationId: getBridgeSelf
+      tags: [bridge]
+      security: [{ bridgeAuth: [] }]
+      summary: Bridge check-in; records last seen. 401 once the credential is revoked
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeSelf"
+        "401": { $ref: "#/components/responses/Error" }
+  /bridge/state:
+    get:
+      operationId: getBridgeState
+      tags: [bridge]
+      security: [{ bridgeAuth: [] }]
+      summary: Full desired state (polling fallback to the WebSocket at /bridge/ws, ADR 0008)
+      parameters:
+        - name: protocol_version
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 65535 }
+          description: Sync protocol version the Bridge speaks; 400 when unsupported
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DesiredState"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /bridge/status:
+    post:
+      operationId: postBridgeStatus
+      tags: [bridge]
+      security: [{ bridgeAuth: [] }]
+      summary: Bridge status report (polling fallback); records last seen
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BridgeStatus"
+      responses:
+        "204": { description: Recorded }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  # --- client enrolment (device code flow, ADR 0009) ---
+  /oauth/device_authorization:
+    post:
+      operationId: requestDeviceCode
+      tags: [client]
+      security: []
+      summary: Start device code sign-in (RFC 8628)
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: "#/components/schemas/DeviceAuthorizationRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceAuthorization" }
+        "400":
+          description: OAuth error (invalid_request)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
+        "429":
+          description: Too many pending codes from this address (slow_down)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
+  /oauth/token:
+    post:
+      operationId: exchangeToken
+      tags: [client]
+      security: []
+      summary: Exchange a device code or rotate a refresh token
+      description: |
+        Device code errors follow RFC 8628 (400 with `error` of
+        `authorization_pending`, `slow_down`, `access_denied`, `expired_token`
+        or `invalid_grant`). A refresh token that is unknown, expired, already
+        rotated, or whose Device is disabled or deleted gets 401 `invalid_grant`;
+        reuse of a rotated token also revokes the whole sign-in.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { $ref: "#/components/schemas/TokenRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "400":
+          description: OAuth error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
+        "401":
+          description: Refresh token rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OAuthError" }
+  /client/device:
+    put:
+      operationId: registerClientDevice
+      tags: [client]
+      security: [{ clientAuth: [] }]
+      summary: Register the Client's public key; creates the Device (idempotent for the same key)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterKeyRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /client/profile:
+    get:
+      operationId: getClientProfile
+      tags: [client]
+      security: [{ clientAuth: [] }]
+      summary: The Client's Profile; 401 once its Device is disabled or deleted
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Profile" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  # --- devices (manual) ---
+  /networks/{networkId}/devices:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+    get:
+      operationId: listDevices
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Devices in the Network
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDevice
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Add a Device from a public key the caller generated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateDeviceRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/devices/{deviceId}:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+      - name: deviceId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      operationId: updateDevice
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Rename, disable or enable a Device
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateDeviceRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteDevice
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Delete a Device
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  parameters:
+    networkId:
+      name: networkId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: vxnet_session
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Personal access token, prefixed vxn_
+    bridgeAuth:
+      type: http
+      scheme: bearer
+      description: Bridge credential, prefixed vxb_
+    clientAuth:
+      type: http
+      scheme: bearer
+      description: Client access token from the device code flow, prefixed vxa_
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, examples: [forbidden] }
+        message: { type: string }
+    AuditEvent:
+      type: object
+      required: [id, action, target, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        actor_email:
+          type: [string, "null"]
+          description: Null for system events
+        action: { type: string, examples: [signin] }
+        target: { type: string }
+        ip: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+    AuditPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AuditEvent" }
+        next_before:
+          type: integer
+          format: int64
+          description: Pass as before for the next page; absent on the last page
+    ProviderKind:
+      type: string
+      enum: [github, google, discord]
+    AuthProvider:
+      type: object
+      required: [name, kind]
+      properties:
+        name: { type: string }
+        kind: { $ref: "#/components/schemas/ProviderKind" }
+    User:
+      type: object
+      required: [id, email]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+    Account:
+      type: object
+      required: [id, name, contact_email, role]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        contact_email: { type: string, format: email }
+        role: { type: string, enum: [owner], description: The signed-in User's role in the Account }
+    Me:
+      type: object
+      required: [user, account]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        account: { $ref: "#/components/schemas/Account" }
+    Network:
+      type: object
+      required: [id, name, subnet, mtu, keepalive]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        subnet: { type: string, examples: [100.96.0.0/16] }
+        mtu: { type: integer, examples: [1420] }
+        keepalive: { type: integer, examples: [25] }
+    Version:
+      type: object
+      required: [version, instance_id]
+      properties:
+        version:
+          type: string
+          examples: [dev]
+        instance_id:
+          type: string
+          format: uuid
+    TokenScope:
+      type: string
+      enum: [read, write]
+    Token:
+      type: object
+      required: [id, name, scope, created_at, expires_at, revoked_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        scope: { $ref: "#/components/schemas/TokenScope" }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: [string, "null"], format: date-time }
+        revoked_at: { type: [string, "null"], format: date-time }
+    CreateToken:
+      type: object
+      required: [name, scope]
+      properties:
+        name: { type: string, minLength: 1, pattern: '\S', maxLength: 100 }
+        scope: { $ref: "#/components/schemas/TokenScope" }
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional; must be in the future
+    CreatedToken:
+      allOf:
+        - $ref: "#/components/schemas/Token"
+        - type: object
+          required: [token]
+          properties:
+            token:
+              type: string
+              description: The secret, shown only in this response
+              examples: [vxn_abc]
+    # --- Bridge enrolment (#14) ---
+    Bridge:
+      type: object
+      required: [enrolled, connected]
+      properties:
+        enrolled: { type: boolean }
+        connected:
+          type: boolean
+          description: Seen within the last 90s
+        endpoint:
+          type: string
+          examples: ["home.example.com:51820"]
+        endpoint_auto:
+          type: boolean
+          description: True when Admin detected the endpoint from the Bridge's public address; a set endpoint is never replaced
+        public_key: { type: string }
+        listen_port: { type: integer, minimum: 1, maximum: 65535 }
+        last_seen: { type: string, format: date-time }
+        lan_prefixes:
+          type: array
+          description: Networks on the Bridge host's LAN bridge, from its latest status frame; absent until reported
+          maxItems: 16
+          items: { type: string, examples: [192.168.1.0/24] }
+    BridgeUpdate:
+      type: object
+      required: [endpoint]
+      properties:
+        endpoint:
+          type: string
+          description: host:port Devices connect to
+          examples: ["home.example.com:51820"]
+    BridgeJoinToken:
+      type: object
+      required: [token, expires_at, install_command]
+      properties:
+        token: { type: string }
+        expires_at: { type: string, format: date-time }
+        install_command: { type: string }
+    BridgeEnrolRequest:
+      type: object
+      required: [join_token, public_key, listen_port]
+      properties:
+        join_token: { type: string }
+        public_key:
+          type: string
+          pattern: '^[A-Za-z0-9+/]{43}=$'
+          description: Base64 WireGuard public key; the private key never leaves the Bridge
+        listen_port: { type: integer, minimum: 1, maximum: 65535 }
+    BridgeEnrolment:
+      type: object
+      required: [credential, network_id]
+      properties:
+        credential:
+          type: string
+          description: Long-lived Bridge credential, returned once; Admin keeps only its hash
+        network_id: { type: string, format: uuid }
+    BridgeSelf:
+      type: object
+      required: [network_id]
+      properties:
+        network_id: { type: string, format: uuid }
+        endpoint: { type: string }
+    DesiredState:
+      type: object
+      description: The full peer list for the Bridge, never a diff. Peers are the enabled Devices.
+      required: [subnet, mtu, keepalive, peers]
+      properties:
+        subnet: { type: string, examples: [100.96.0.0/16] }
+        mtu: { type: integer }
+        keepalive: { type: integer, description: PersistentKeepalive in seconds }
+        peers:
+          type: array
+          items: { $ref: "#/components/schemas/DesiredPeer" }
+    DesiredPeer:
+      type: object
+      required: [public_key, address]
+      properties:
+        public_key: { type: string }
+        address: { type: string, examples: [100.96.0.2], description: VTEP address }
+    BridgeStatus:
+      type: object
+      required: [public_key, listen_port, peers]
+      properties:
+        public_key: { type: string }
+        listen_port: { type: integer, minimum: 1, maximum: 65535 }
+        sent_at: { type: string, format: date-time, description: "When the Bridge built the frame. Admin records status-frame lag as receipt time minus this, and none when absent" }
+        peers:
+          type: array
+          items: { $ref: "#/components/schemas/PeerStatus" }
+        lan_prefixes:
+          type: array
+          description: "Networks on the host bridge the LAN is bridged through, e.g. 192.168.1.0/24. Optional; Admin drops entries that are not CIDR prefixes"
+          maxItems: 16
+          items: { type: string, maxLength: 64, examples: [192.168.1.0/24] }
+    PeerStatus:
+      type: object
+      required: [public_key, rx_bytes, tx_bytes]
+      properties:
+        public_key: { type: string }
+        last_handshake: { type: string, format: date-time, description: Absent when there has been no handshake }
+        rx_bytes: { type: integer, format: int64, minimum: 0, maximum: 9007199254740991 }
+        tx_bytes: { type: integer, format: int64, minimum: 0, maximum: 9007199254740991 }
+        endpoint: { type: string, examples: [198.51.100.7], description: Public IP the peer's traffic arrives from (no port); absent when unknown }
+        probe: { $ref: "#/components/schemas/PeerProbe" }
+    PeerProbe:
+      type: object
+      description: Latency probe results for one status interval; absent when the peer was not probed (not Connected)
+      required: [sent, lost]
+      properties:
+        rtt_min: { type: number, format: double, minimum: 0, description: "Milliseconds; absent when every probe was lost" }
+        rtt_avg: { type: number, format: double, minimum: 0, description: "Milliseconds; absent when every probe was lost" }
+        rtt_max: { type: number, format: double, minimum: 0, description: "Milliseconds; absent when every probe was lost" }
+        sent: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        lost: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    NetworkMetrics:
+      type: object
+      required: [range, step_seconds, points, gaps]
+      properties:
+        range: { type: string, enum: ["1h", "24h", "7d", "30d", "1y"] }
+        step_seconds: { type: integer, minimum: 1, description: Spacing of points in the chosen tier }
+        points:
+          type: array
+          description: Ascending by time
+          items: { $ref: "#/components/schemas/NetworkMetricPoint" }
+        gaps:
+          type: array
+          description: Spans with no samples, which the UI shades as Bridge offline
+          items: { $ref: "#/components/schemas/MetricGap" }
+    NetworkMetricPoint:
+      type: object
+      required: [time, connected]
+      properties:
+        time: { type: string, format: date-time, description: "Sample time, or bucket start for aggregated tiers" }
+        connected: { type: number, format: double, minimum: 0, description: Connected Devices; the bucket average for aggregated tiers }
+        lag_ms: { type: integer, format: int64, minimum: 0, description: Milliseconds from the Bridge sending a status frame to Admin receiving it (bucket maximum when aggregated); absent when the frame carried no sent_at }
+    MetricGap:
+      type: object
+      required: [from, to]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+    # --- devices (manual) ---
+    Device:
+      type: object
+      required: [id, name, owner, address, public_key, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        owner: { type: string, format: email, description: Email of the User who added it }
+        address: { type: string, examples: [100.96.0.2], description: WireGuard and VTEP address }
+        public_key: { type: string }
+        os: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
+        app_version: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
+        status: { type: string, enum: [enabled, disabled] }
+        created_at: { type: string, format: date-time }
+        last_handshake: { type: string, format: date-time, description: From the Bridge status; absent when unknown or never }
+        rx_bytes: { type: integer, format: int64, description: Bytes the Bridge received from this Device; absent when no status }
+        tx_bytes: { type: integer, format: int64, description: Bytes the Bridge sent to this Device; absent when no status }
+        endpoint: { type: string, examples: [198.51.100.7], description: Public IP the Bridge last saw this Device's traffic arrive from; absent when unknown }
+        country: { type: string, examples: [GB], description: ISO 3166-1 alpha-2 of the Endpoint (IPLocate); absent when unknown }
+        country_name: { type: string, examples: [United Kingdom], description: Absent when unknown }
+        asn: { type: integer, format: int64, examples: [64500], description: Autonomous system number of the Endpoint (IPLocate); absent when unknown }
+        as_org: { type: string, examples: [Example Net], description: Organisation of the ASN; absent when unknown }
+    CreateDeviceRequest:
+      type: object
+      required: [name, public_key]
+      properties:
+        name: { type: string, minLength: 1, pattern: '\S', maxLength: 100 }
+        public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
+    UpdateNetworkRequest:
+      type: object
+      minProperties: 1
+      properties:
+        subnet: { type: string, examples: [100.96.0.0/16] }
+        mtu: { type: integer, minimum: 1280, maximum: 1500, examples: [1420] }
+        keepalive: { type: integer, minimum: 0, maximum: 3600, examples: [25] }
+    UpdateDeviceRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, pattern: '\S', maxLength: 100 }
+        disabled: { type: boolean }
+    DeviceAuthorizationRequest:
+      type: object
+      required: [name, os, app_version]
+      properties:
+        name: { type: string, minLength: 1, pattern: '\S', maxLength: 100, examples: [MacBook Pro] }
+        os: { type: string, minLength: 1, pattern: '\S', maxLength: 100, examples: [macOS 15.2] }
+        app_version: { type: string, minLength: 1, pattern: '\S', maxLength: 50, examples: [1.0.0] }
+    DeviceAuthorization:
+      type: object
+      required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
+      properties:
+        device_code: { type: string }
+        user_code: { type: string, examples: [BCDF-GHJK] }
+        verification_uri: { type: string }
+        verification_uri_complete: { type: string, description: Pre-fills the user code }
+        expires_in: { type: integer, examples: [900] }
+        interval: { type: integer, examples: [5], description: Minimum seconds between polls }
+    TokenRequest:
+      type: object
+      required: [grant_type]
+      properties:
+        grant_type:
+          type: string
+          enum: ["urn:ietf:params:oauth:grant-type:device_code", refresh_token]
+        device_code: { type: string, minLength: 1 }
+        refresh_token: { type: string, minLength: 1 }
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in, refresh_token]
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, enum: [Bearer] }
+        expires_in: { type: integer, examples: [3600] }
+        refresh_token: { type: string }
+    OAuthError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          examples: [authorization_pending]
+        error_description: { type: string }
+    RegisterKeyRequest:
+      type: object
+      required: [public_key]
+      properties:
+        public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
+    Profile:
+      type: object
+      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive]
+      properties:
+        endpoint: { type: string, examples: ["203.0.113.9:51820"], description: Bridge IPv4 host:port }
+        bridge_public_key: { type: string }
+        device_address: { type: string, examples: [100.96.0.2], description: This Device's WireGuard and VTEP address }
+        bridge_address: { type: string, examples: [100.96.0.1], description: The Bridge's WireGuard and VTEP address }
+        mtu: { type: integer, examples: [1420] }
+        keepalive: { type: integer, examples: [25] }
