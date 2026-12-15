@@ -18,6 +18,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
@@ -31,13 +32,21 @@ type fakeOS struct {
 	health   daemon.SessionState
 	closed   int
 	connects int
+	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
 }
 
 func (f *fakeOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.connects++
 	f.specs = append(f.specs, spec)
+	gate := f.gate
+	f.mu.Unlock()
+	if gate != nil {
+		spec.Report("waiting for the WireGuard handshake")
+		<-gate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if _, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network}); err != nil {
 		return nil, err
 	}
@@ -59,7 +68,14 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 	if st == daemon.SessionLost {
 		s.f.health = daemon.SessionConnected
 	}
-	return daemon.Health{State: st, Lease: "192.168.161.50"}
+	h := daemon.Health{State: st, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
+		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
+		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
+	}}
+	if st == daemon.SessionLost {
+		h.Reason = "lease changed"
+	}
+	return h
 }
 
 func (s *fakeSession) Close() { s.f.mu.Lock(); s.f.closed++; s.f.mu.Unlock() }
@@ -106,7 +122,7 @@ func (e *env) start(mod func(*daemon.Config)) {
 		Allowed:  func(daemon.Cred) bool { return true },
 		Sleep:    func(_ context.Context, d time.Duration) error { e.sleeps = append(e.sleeps, d); return nil },
 		Version:  "1.2.3",
-		LANIP:    func() netip.Addr { return netip.MustParseAddr("192.168.1.23") },
+		LANIP:    func(netip.Addr) netip.Addr { return netip.MustParseAddr("192.168.1.23") },
 	}
 	if mod != nil {
 		mod(&cfg)

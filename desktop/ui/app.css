@@ -15,3 +15,10 @@ html, body { height: 100%; margin: 0; }
 .lr-about__band p { margin: 6px 0 0; color: #9CA3AF; font-size: 13px; font-variant-numeric: tabular-nums; }
 .lr-about__panel { padding: 24px 28px; font-size: 13px; display: grid; gap: 10px; justify-items: center; }
 .lr-about__panel a { font-size: 12px; }
+
+/* One line, one size and colour: the status dot, text and separators sit on a shared centre line. */
+.net-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.4em; }
+.net-meta .ae-status { font: inherit; color: inherit; }
+.net-meta .ae-spinner { flex: none; margin-right: 0.15em; }
+.net-meta__error { color: var(--ae-danger); }
+.ae-dl code { white-space: nowrap; }

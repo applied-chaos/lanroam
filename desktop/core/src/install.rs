@@ -54,10 +54,13 @@ pub fn script(plan: &Plan) -> Result<String, InstallError> {
             s += &format!(
                 "src={src}\nplist=/Library/LaunchDaemons/com.lanroam.lanroamd.plist\n\
                  launchctl bootout system/com.lanroam.lanroamd 2>/dev/null || true\n\
+                 i=0\n\
+                 while launchctl print system/com.lanroam.lanroamd >/dev/null 2>&1 && [ \"$i\" -lt 25 ]; do sleep 0.2; i=$((i+1)); done\n\
                  mkdir -p /usr/local/bin /Library/LaunchDaemons\n\
                  install -m 0755 \"$src/lanroam\" \"$src/lanroamd\" /usr/local/bin/\n\
                  install -m 0644 \"$src/com.lanroam.lanroamd.plist\" \"$plist\"\n\
                  chown root:wheel \"$plist\"\n\
+                 xattr -c /usr/local/bin/lanroam /usr/local/bin/lanroamd \"$plist\"\n\
                  dseditgroup -o read lanroam >/dev/null 2>&1 || dseditgroup -o create lanroam >/dev/null\n\
                  dseditgroup -o edit -a {user} -t user lanroam\n\
                  launchctl bootstrap system \"$plist\"\n"
@@ -189,6 +192,12 @@ mod tests {
         assert!(at("bootout") < at("install -m 0755"));
         assert!(at("install -m 0755") < at("dseditgroup -o edit -a 'jess'"));
         assert!(at("dseditgroup -o edit") < at("bootstrap"));
+        assert!(at("bootout") < at("launchctl print system/com.lanroam.lanroamd"));
+        assert!(at("launchctl print system/com.lanroam.lanroamd") < at("bootstrap"));
+        assert!(at("install -m 0644") < at("xattr -c"));
+        assert!(at("install -m 0755") < at("xattr -c"));
+        assert!(at("xattr -c") < at("bootstrap"));
+        assert!(s.contains("xattr -c /usr/local/bin/lanroam /usr/local/bin/lanroamd \"$plist\""));
     }
 
     #[test]

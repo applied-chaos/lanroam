@@ -23,14 +23,15 @@ type Admin struct {
 	Denied        bool
 	SlowOnce      bool
 	Polls         int
-	Revoked       []string // access tokens that deleted their Device
-	Registers     []string // public keys registered
-	Refreshes     []string // refresh tokens presented
-	RejectAll     bool     // every refresh and revoke gets 401
-	FailRegister  int      // the next n device registrations get 409
-	QuotaFull     bool     // device registration gets 403 quota_exceeded
-	LanIPs        []string // lan_ip of each accepted report
-	NotRegistered int      // the next n lan-ip reports get 409 not_registered
+	Revoked       []string    // access tokens that deleted their Device
+	Registers     []string    // public keys registered
+	Refreshes     []string    // refresh tokens presented
+	RejectAll     bool        // every refresh and revoke gets 401
+	FailRegister  int         // the next n device registrations get 409
+	QuotaFull     bool        // device registration gets 403 quota_exceeded
+	LanIPs        []string    // lan_ip of each accepted report
+	NetworkIPs    [][2]string // network_ipv4 and network_ipv6 of each accepted report
+	NotRegistered int         // the next n lan-ip reports get 409 not_registered
 	issued        int
 	live          map[string]string // live refresh token -> sign-in
 	retired       map[string]string // rotated refresh token -> sign-in
@@ -177,6 +178,8 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	mux.HandleFunc("PUT /api/v1/client/lan-ip", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			LanIP string `json:"lan_ip"`
+			V4    string `json:"network_ipv4"`
+			V6    string `json:"network_ipv6"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer lra_") {
@@ -191,6 +194,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			return
 		}
 		a.LanIPs = append(a.LanIPs, in.LanIP)
+		a.NetworkIPs = append(a.NetworkIPs, [2]string{in.V4, in.V6})
 		w.WriteHeader(204)
 	}))
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {

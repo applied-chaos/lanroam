@@ -57,8 +57,9 @@ type Config struct {
 	RetryBase time.Duration
 	// Logs, when set, is served at /v1/logs.
 	Logs *LogRing
-	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP).
-	LANIP func() netip.Addr
+	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP). bridge is the
+	// connected Bridge's address, or zero when not connected.
+	LANIP func(bridge netip.Addr) netip.Addr
 }
 
 // Daemon owns the state, journal and socket API.
@@ -68,10 +69,13 @@ type Daemon struct {
 	store   *state.Store
 	journal *journal.Journal
 
-	mu        sync.Mutex // serialises changes to Device state; held across Admin calls
-	logins    map[string]*login
-	active    *active
-	lastLANIP atomic.Pointer[netip.Addr] // address Admin last answered for
+	mu         sync.Mutex // serialises changes to Device state; held across Admin calls
+	logins     map[string]*login
+	active     *active
+	lastReport atomic.Pointer[reported] // what Admin last answered for
+	sess       atomic.Pointer[sessionView]
+	phase      atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
+	lastErr    atomic.Pointer[connectError]
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
@@ -366,11 +370,36 @@ func toProfile(p admin.Profile) state.Profile {
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	live := d.isLive(r.NetworkID)
 	restoring := d.isRestoring(r.NetworkID)
-	return ipc.NetworkInfo{
+	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: live && !restoring, Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
+		Connected: live && !restoring && !d.connecting(r.NetworkID), Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
 		Mode: modeOf(r), Routes: r.Routes, Revoked: r.Revoked,
 	}
+	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
+		n.ConnectPhase = p.step
+	}
+	if e := d.lastErr.Load(); e != nil && e.network == r.NetworkID && !n.Connected {
+		n.LastError = e.msg
+		if !e.next.IsZero() {
+			n.NextAttempt = e.next.UTC().Format(time.RFC3339)
+		}
+	}
+	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
+		n.LANIPv4, n.LANIPv6 = v.h.Lease, v.h.IPv6
+		for _, ro := range v.h.Routes {
+			via := ro.Via.Interface
+			if ro.Via.Gateway.IsValid() {
+				via = ro.Via.Gateway.String()
+			}
+			n.ActiveRoutes = append(n.ActiveRoutes, ipc.ActiveRoute{Dest: ro.Dest.String(), Via: via})
+		}
+	}
+	return n
+}
+
+func (d *Daemon) connecting(network string) bool {
+	p := d.phase.Load()
+	return p != nil && p.network == network
 }
 
 func (d *Daemon) isLive(network string) bool {

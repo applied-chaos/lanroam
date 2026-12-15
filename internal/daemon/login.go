@@ -296,7 +296,7 @@ func (d *Daemon) finishEnrol(ctx context.Context, at string, p state.Pending) (i
 	if err != nil {
 		return ipc.NetworkInfo{}, d.enrolErr(err)
 	}
-	d.reportLANIP(ctx, at, p.PublicKey)
+	d.reportLANIP(ctx, at, p.PublicKey, "")
 	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.enrolErr(err)

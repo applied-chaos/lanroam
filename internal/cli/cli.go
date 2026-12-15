@@ -229,12 +229,14 @@ func networks(ctx context.Context, c *ipc.Client, args []string, out io.Writer) 
 
 func table(out io.Writer, ns []ipc.NetworkInfo) error {
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NETWORK\tADDRESS\tSTATE\tMODE")
+	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE")
 	for _, n := range ns {
 		s := "disconnected"
 		switch {
 		case n.Revoked:
 			s = "revoked"
+		case n.ConnectPhase != "":
+			s = "connecting: " + n.ConnectPhase
 		case n.Reconnecting:
 			s = "reconnecting"
 		case n.Connected:
@@ -242,7 +244,11 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		case n.Degraded:
 			s = "disconnected (cleanup pending)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", n.Network, n.Address, s, n.Mode)
+		addr := n.LANIPv4
+		if addr == "" {
+			addr = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", n.Network, addr, s, n.Mode)
 	}
 	return tw.Flush()
 }
@@ -270,7 +276,42 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 	case st.UpdateAvailable:
 		fmt.Fprintf(out, "Update available: %s\n", st.RecommendedVersion)
 	}
-	return table(out, st.Networks)
+	if err := table(out, st.Networks); err != nil {
+		return err
+	}
+	for _, n := range st.Networks {
+		details(out, n)
+	}
+	return nil
+}
+
+func details(out io.Writer, n ipc.NetworkInfo) {
+	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" {
+		return
+	}
+	fmt.Fprintf(out, "\n%s\n", n.Network)
+	if n.LastError != "" {
+		fmt.Fprintf(out, "  Error     %s\n", n.LastError)
+		if t, err := time.Parse(time.RFC3339, n.NextAttempt); err == nil {
+			fmt.Fprintf(out, "  Retry at  %s\n", t.Local().Format(time.TimeOnly))
+		}
+	}
+	if n.LANIPv4 != "" {
+		fmt.Fprintf(out, "  LAN IPv4  %s\n", n.LANIPv4)
+	}
+	if n.LANIPv6 != "" {
+		fmt.Fprintf(out, "  LAN IPv6  %s\n", n.LANIPv6)
+	}
+	for i, r := range n.ActiveRoutes {
+		label, hop := "            ", "dev "
+		if i == 0 {
+			label = "  Routes    "
+		}
+		if _, err := netip.ParseAddr(r.Via); err == nil {
+			hop = "via "
+		}
+		fmt.Fprintf(out, "%s%s %s%s\n", label, r.Dest, hop, r.Via)
+	}
 }
 
 func diag(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
