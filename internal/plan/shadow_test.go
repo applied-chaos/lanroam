@@ -24,3 +24,36 @@ func TestShadowTakesRoutesThatWouldStealHomeLANTraffic(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestPhysicalPathIgnoresOurRoutesAndThePin(t *testing.T) {
+	ep := netip.MustParseAddr("203.0.113.1")
+	own := func(i string) bool { return i == "lanroam-vx" || i == "lanroam0" }
+	rt := func(dest, dev, gw string, metric int) plan.SystemRoute {
+		r := plan.SystemRoute{Dest: netip.MustParsePrefix(dest), Interface: dev, Metric: metric}
+		if gw != "" {
+			r.Gateway = netip.MustParseAddr(gw)
+		}
+		return r
+	}
+	tunnel := rt("0.0.0.0/1", "lanroam-vx", "192.168.160.1", 0)
+	pin := rt("203.0.113.1/32", "eth0", "10.0.0.1", 0)
+
+	cases := map[string]struct {
+		routes []plan.SystemRoute
+		want   plan.SystemRoute
+		ok     bool
+	}{
+		"default":                {[]plan.SystemRoute{tunnel, pin, rt("0.0.0.0/0", "eth0", "10.0.0.1", 100)}, rt("0.0.0.0/0", "eth0", "10.0.0.1", 100), true},
+		"after the link changes": {[]plan.SystemRoute{tunnel, pin, rt("0.0.0.0/0", "wlan0", "10.1.0.1", 600)}, rt("0.0.0.0/0", "wlan0", "10.1.0.1", 600), true},
+		"lowest metric wins":     {[]plan.SystemRoute{rt("0.0.0.0/0", "wlan0", "10.1.0.1", 600), rt("0.0.0.0/0", "eth0", "10.0.0.1", 100)}, rt("0.0.0.0/0", "eth0", "10.0.0.1", 100), true},
+		"on-link beats default":  {[]plan.SystemRoute{rt("0.0.0.0/0", "eth0", "10.0.0.1", 100), rt("203.0.113.0/24", "eth1", "", 0)}, rt("203.0.113.0/24", "eth1", "", 0), true},
+		"only the tunnel":        {[]plan.SystemRoute{tunnel, pin}, plan.SystemRoute{}, false},
+		"other family ignored":   {[]plan.SystemRoute{rt("::/0", "eth0", "fe80::1", 100)}, plan.SystemRoute{}, false},
+	}
+	for name, c := range cases {
+		got, ok := plan.PhysicalPath(c.routes, ep, own)
+		if ok != c.ok || got != c.want {
+			t.Errorf("%s: got %+v %v, want %+v %v", name, got, ok, c.want, c.ok)
+		}
+	}
+}

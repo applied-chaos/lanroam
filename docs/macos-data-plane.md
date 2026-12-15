@@ -4,6 +4,7 @@
 
 - `feth100` is the host NIC. It takes a DHCP lease from the LAN with `ipconfig` and carries the routes. `feth101` is its peer.
 - The daemon reads and writes raw Ethernet frames on `feth101` through BPF, wraps them in IPv4/UDP/VXLAN (VNI 10, port 4789), encrypts them with WireGuard and sends them to the Bridge endpoint over its own UDP socket. There is no utun.
+- The Bridge endpoint may be an IPv4 or IPv6 address. An IPv6 endpoint is pinned to the physical IPv6 router before the IPv6 default routes go in; the VXLAN tunnel addresses stay IPv4.
 - The feth MTU is the Profile's WireGuard MTU (default 1420) minus 50 bytes of VXLAN overhead.
 - Full mode routes `0.0.0.0/1` and `128.0.0.0/1` through the LAN router and pins the Bridge endpoint to the physical gateway. Subnet mode routes only the LAN subnet and any `--routes`.
 - DNS goes in as an `scutil` service: the primary resolver in Full mode, a supplemental one for the lease's domain in Subnet mode.
@@ -47,7 +48,7 @@ Run on a Mac against a real Network, from a clean install, and record the result
 - [ ] **Full mode.** `lanroam set mode full`. `curl ifconfig.me` shows the home public address. The Bridge endpoint is routed via the physical gateway. `scutil --dns` lists the LAN resolver first.
 - [ ] **Subnet mode.** `lanroam set mode subnet --routes <cidr>`. Only the LAN subnet and the extra route go through the Network; `curl ifconfig.me` shows the local address. `scutil --dns` shows a supplemental resolver for the lease domain only.
 - [ ] **Down.** `lanroam down`. `netstat -rn`, `scutil --dns` and `ifconfig -l` match their state before `up`.
-- [ ] **Underlay drop and recovery.** Switch Wi-Fi off for 60 seconds. Status moves to `underlay down` and back to `connected` once Wi-Fi returns, without a manual `up`. Repeat by moving to another Wi-Fi network (new gateway and source address): the endpoint pin follows.
+- [ ] **Underlay drop and recovery.** Switch Wi-Fi off for 60 seconds. Status moves to `underlay down` and back to `connected` once Wi-Fi returns, without a manual `up`. Repeat by moving to another Wi-Fi network (new gateway and source address): the endpoint pin follows. With an IPv6 Bridge endpoint, check `netstat -rn -f inet6` shows its /128 via the physical router.
 - [ ] **Sleep and wake.** Close the lid for five minutes with the Network up. On wake the Network is `connected` within a minute, or rebuilt by the daemon.
 - [ ] **Crash replay.** `sudo kill -9 $(pgrep lanroamd)` while connected. launchd restarts the daemon; `netstat -rn`, `scutil --dns` and `ifconfig -l` show the changes undone and `lanroam status` reports `disconnected`.
 - [ ] **Switching.** With two Networks, `lanroam up B` while A is up leaves only B connected and A's routes gone.

@@ -171,6 +171,8 @@ type rig struct {
 	plane *fakePlane
 	b     *macos.Backend
 	j     *journal.Journal
+	// endpoint overrides the Bridge endpoint in the Profile
+	endpoint string
 }
 
 func newRig(t *testing.T) *rig {
@@ -194,8 +196,12 @@ func (r *rig) spec(mode plan.Mode, routes ...string) daemon.Spec {
 	for _, x := range routes {
 		ps = append(ps, netip.MustParsePrefix(x))
 	}
+	endpoint := "203.0.113.9:51820"
+	if r.endpoint != "" {
+		endpoint = r.endpoint
+	}
 	dev := state.Device{NetworkID: "n1", DeviceID: "dev-1", PrivateKey: state.Key{1}.String(), Profile: state.Profile{
-		Endpoint: "203.0.113.9:51820", BridgePublicKey: state.Key{2}.String(), DeviceAddress: "100.96.0.2", BridgeAddress: "100.96.0.1", MTU: 1420, Keepalive: 25,
+		Endpoint: endpoint, BridgePublicKey: state.Key{2}.String(), DeviceAddress: "100.96.0.2", BridgeAddress: "100.96.0.1", MTU: 1420, Keepalive: 25,
 	}}
 	conn, err := dev.Connection()
 	if err != nil {
@@ -505,6 +511,28 @@ func TestIPv6FullMode(t *testing.T) {
 	r.sys.table = slices.DeleteFunc(r.sys.table, func(x string) bool { return strings.HasPrefix(x, "v6 ") })
 	if h := s.Health(context.Background()); h.State != daemon.SessionLost {
 		t.Fatalf("lost IPv6 routes not noticed: %+v", h)
+	}
+}
+
+func TestIPv6EndpointIsPinnedBeforeTheIPv6Default(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2001:db8:113::1]:51820"
+	r.sys.ifconfig = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	r.sys.ndpR = "fe80::a0ee:1aff:febb:a664%en0 if=en0, flags=OT, pref=medium, expire=2h29m12s\nfe80::5a9c:fcff:fe10:2717%feth100 if=feth100, flags=, pref=high, expire=29m\n"
+	r.sys.ndpP = "2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
+	r.connect(plan.Full)
+	if r.plane.cfg.Endpoint != netip.MustParseAddrPort("[2001:db8:113::1]:51820") {
+		t.Fatalf("plane endpoint %s", r.plane.cfg.Endpoint)
+	}
+	inOrder(t, r.sys.commands(),
+		"/sbin/route -n add -inet6 2001:db8:113::1/128 fe80::a0ee:1aff:febb:a664%en0",
+		"/sbin/route -n add -inet6 ::/1 fe80::5a9c:fcff:fe10:2717%feth100",
+	)
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.saw("/sbin/route -n delete -inet6 2001:db8:113::1/128 fe80::a0ee:1aff:febb:a664%en0") {
+		t.Errorf("pin not undone:\n%s", strings.Join(r.sys.commands(), "\n"))
 	}
 }
 

@@ -73,3 +73,12 @@ func TestIPv6DefaultRoutes(t *testing.T) {
 		t.Fatalf("%+v", plan.IPv6Default)
 	}
 }
+
+func TestPhysicalRouter(t *testing.T) {
+	if got := plan.PhysicalRouter(ndpRouters); got != "fe80::a0ee:1aff:febb:a664%en0" {
+		t.Errorf("got %q", got)
+	}
+	if got := plan.PhysicalRouter("fe80::1%feth100 if=feth100, flags=\nfe80::%utun0 if=utun0, flags=IST\n"); got != "" {
+		t.Errorf("tunnel-only routers gave %q", got)
+	}
+}

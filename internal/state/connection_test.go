@@ -37,3 +37,12 @@ func TestConnectionRejectsBadProfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionAcceptsAnIPv6Endpoint(t *testing.T) {
+	d := testDevice()
+	d.Profile.Endpoint = "[2001:db8:113::1]:51820"
+	c, err := d.Connection()
+	if err != nil || c.Endpoint.String() != "[2001:db8:113::1]:51820" {
+		t.Fatalf("%v %v", c.Endpoint, err)
+	}
+}
