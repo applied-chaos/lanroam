@@ -32,7 +32,7 @@ func EnsureCredential(ctx context.Context, hc *http.Client, adminURL, dataDir, j
 		return "", err
 	}
 	if joinToken == "" {
-		return "", errors.New("not enrolled: set VXNET_JOIN_TOKEN (generate one in Admin)")
+		return "", errors.New("not enrolled: set LANROAM_JOIN_TOKEN (generate one in Admin)")
 	}
 	cred, err := enrol(ctx, hc, adminURL, joinToken, pub, port)
 	if err != nil {

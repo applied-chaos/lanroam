@@ -16,7 +16,7 @@ import (
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Println(version.String("bridge"))
+		fmt.Println(versionLine())
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "health" {
@@ -34,8 +34,8 @@ func main() {
 
 // health compares the kernel with the cached desired state; it never changes anything.
 func health() error {
-	dataDir := env("VXNET_DATA_DIR", "/data")
-	hostBridge := os.Getenv("VXNET_HOST_BRIDGE")
+	dataDir := env("LANROAM_DATA_DIR", "/data")
+	hostBridge := os.Getenv("LANROAM_HOST_BRIDGE")
 	d, err := bridge.LoadCachedDesired(dataDir)
 	if err != nil {
 		return err
@@ -44,9 +44,9 @@ func health() error {
 	if err != nil {
 		return err
 	}
-	port, err := strconv.Atoi(env("VXNET_WG_LISTEN_PORT", "51820"))
+	port, err := strconv.Atoi(env("LANROAM_WG_LISTEN_PORT", "51820"))
 	if err != nil {
-		return fmt.Errorf("VXNET_WG_LISTEN_PORT: %w", err)
+		return fmt.Errorf("LANROAM_WG_LISTEN_PORT: %w", err)
 	}
 	k, err := bridge.NewNetlink(hostBridge)
 	if err != nil {
@@ -57,19 +57,19 @@ func health() error {
 }
 
 func run() error {
-	dataDir := env("VXNET_DATA_DIR", "/data")
-	hostBridge := os.Getenv("VXNET_HOST_BRIDGE")
+	dataDir := env("LANROAM_DATA_DIR", "/data")
+	hostBridge := os.Getenv("LANROAM_HOST_BRIDGE")
 	if hostBridge == "" {
-		return fmt.Errorf("VXNET_HOST_BRIDGE is required: the name of the host bridge containing the LAN NIC")
+		return fmt.Errorf("LANROAM_HOST_BRIDGE is required: the name of the host bridge containing the LAN NIC")
 	}
-	desiredFile := os.Getenv("VXNET_DESIRED_STATE_FILE")
-	adminURL := os.Getenv("VXNET_ADMIN_URL")
+	desiredFile := os.Getenv("LANROAM_DESIRED_STATE_FILE")
+	adminURL := os.Getenv("LANROAM_ADMIN_URL")
 	if desiredFile == "" && adminURL == "" {
-		return fmt.Errorf("set VXNET_ADMIN_URL (enrol with Admin) or VXNET_DESIRED_STATE_FILE (local file)")
+		return fmt.Errorf("set LANROAM_ADMIN_URL (enrol with Admin) or LANROAM_DESIRED_STATE_FILE (local file)")
 	}
-	port, err := strconv.Atoi(env("VXNET_WG_LISTEN_PORT", "51820"))
+	port, err := strconv.Atoi(env("LANROAM_WG_LISTEN_PORT", "51820"))
 	if err != nil {
-		return fmt.Errorf("VXNET_WG_LISTEN_PORT: %w", err)
+		return fmt.Errorf("LANROAM_WG_LISTEN_PORT: %w", err)
 	}
 	key, err := bridge.LoadOrCreateKey(dataDir)
 	if err != nil {
@@ -91,13 +91,13 @@ func run() error {
 	done := make(chan error, 1)
 	if adminURL != "" {
 		cred, err := bridge.EnsureCredential(context.Background(), adminHTTP, adminURL, dataDir,
-			os.Getenv("VXNET_JOIN_TOKEN"), key.PublicKey(), port)
+			os.Getenv("LANROAM_JOIN_TOKEN"), key.PublicKey(), port)
 		if err != nil {
 			return fmt.Errorf("enrol: %w", err)
 		}
 		slog.Info("enrolled with Admin", "admin", adminURL)
 		sc := bridge.NewSyncer(bridge.SyncConfig{
-			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String("bridge"),
+			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(),
 			Kernel: k, Config: cfg, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
 		})
 		go func() { done <- sc.Run(context.Background()) }()
@@ -136,3 +136,5 @@ func env(name, def string) string {
 }
 
 var adminHTTP = &http.Client{Timeout: 15 * time.Second}
+
+func versionLine() string { return "lanroam-bridge " + version.String() }

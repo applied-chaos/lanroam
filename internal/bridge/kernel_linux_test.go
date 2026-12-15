@@ -25,8 +25,8 @@ func newNetns(t *testing.T, hostBridge string) (*bridge.Netlink, netns.NsHandle)
 	defer func() { _ = orig.Close() }()
 	ns, err := netns.New()
 	if err != nil {
-		if os.Getenv("VXNET_NETLINK_TESTS") == "" {
-			t.Skipf("needs CAP_SYS_ADMIN (set VXNET_NETLINK_TESTS=1 to require): %v", err)
+		if os.Getenv("LANROAM_NETLINK_TESTS") == "" {
+			t.Skipf("needs CAP_SYS_ADMIN (set LANROAM_NETLINK_TESTS=1 to require): %v", err)
 		}
 		t.Fatal(err)
 	}
