@@ -92,6 +92,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 		if err := d.downLocked(ctx); err != nil {
 			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current Network: %w", err)
 		}
+		_ = d.store.ClearLast()
 	}
 	sess, conn, err := d.connectLocked(ctx, r)
 	if err != nil {
@@ -100,6 +101,9 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 	sctx, cancel := context.WithCancel(context.Background())
 	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now()}
 	d.live.Store(&r.NetworkID)
+	if err := d.store.SetLast(r.NetworkID); err != nil {
+		log.Printf("%s: cannot remember the connected Network: %v", r.NetworkName, err)
+	}
 	go d.supervise(sctx, d.active)
 	return d.info(r), nil
 }
@@ -188,10 +192,44 @@ func (d *Daemon) down(ctx context.Context) error {
 	return d.downLocked(ctx)
 }
 
+// disconnect is the user's down: it also stops the Network coming back after a restart.
+func (d *Daemon) disconnect(ctx context.Context) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.store.ClearLast(); err != nil {
+		return err
+	}
+	return d.downLocked(ctx)
+}
+
+// restore reconnects the Network that was connected when the daemon last stopped. A failed attempt is retried by
+// supervise with the usual backoff while status shows the Network as reconnecting.
+func (d *Daemon) restore() {
+	id, err := d.store.Last()
+	if err != nil || id == "" {
+		return
+	}
+	d.mu.Lock()
+	r, ok, err := d.store.Get(id)
+	if err != nil || !ok || r.Revoked || d.active != nil {
+		d.mu.Unlock()
+		return
+	}
+	sctx, cancel := context.WithCancel(context.Background())
+	a := &active{network: id, cancel: cancel}
+	d.active = a
+	d.live.Store(&id)
+	d.restoring.Store(&id)
+	d.superviseLocked(sctx, a)
+	d.mu.Unlock()
+	go d.supervise(sctx, a)
+}
+
 // downLocked stops the active session and undoes every pending change, including leftovers of earlier failures.
 // If the undo fails the Network stays marked as tearing down, so a later up or down retries it.
 func (d *Daemon) downLocked(ctx context.Context) error {
 	d.live.Store(nil)
+	d.restoring.Store(nil)
 	if a := d.active; a != nil {
 		a.tearingDown = true
 		a.cancel()
@@ -313,6 +351,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
 		return
 	}
 	a.failures = 0
+	d.restoring.Store(nil)
 }
 
 func (d *Daemon) connectionOf(ctx context.Context, r state.Device) (state.Connection, error) {

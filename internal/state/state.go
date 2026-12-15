@@ -85,6 +85,35 @@ func (s *Store) MachineID() (string, error) {
 	return id, atomicfile.Write(p, []byte(id+"\n"), 0o600)
 }
 
+// SetLast records the Network to reconnect when the daemon next starts.
+func (s *Store) SetLast(networkID string) error {
+	if !validID.MatchString(networkID) {
+		return fmt.Errorf("invalid network id %q", networkID)
+	}
+	return atomicfile.Write(filepath.Join(s.dir, "last-network"), []byte(networkID+"\n"), 0o600)
+}
+
+// Last returns the Network to reconnect, or "" when there is none.
+func (s *Store) Last() (string, error) {
+	b, err := os.ReadFile(filepath.Join(s.dir, "last-network"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	id := string(bytes.TrimSpace(b))
+	if err != nil || !validID.MatchString(id) {
+		return "", err
+	}
+	return id, nil
+}
+
+// ClearLast forgets the Network to reconnect; absent is not an error.
+func (s *Store) ClearLast() error {
+	if err := os.Remove(filepath.Join(s.dir, "last-network")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // Dir is the state directory.
 func (s *Store) Dir() string { return s.dir }
 

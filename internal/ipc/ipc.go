@@ -67,10 +67,12 @@ type NetworkInfo struct {
 	Address   string `json:"address"`
 	Connected bool   `json:"connected"`
 	// Degraded means changes from an earlier connection are still waiting to be undone.
-	Degraded bool           `json:"degraded,omitempty"`
-	Mode     plan.Mode      `json:"mode"`
-	Routes   []netip.Prefix `json:"routes,omitempty"`
-	Revoked  bool           `json:"revoked,omitempty"`
+	Degraded bool `json:"degraded,omitempty"`
+	// Reconnecting means the daemon is bringing the Network back up after a restart.
+	Reconnecting bool           `json:"reconnecting,omitempty"`
+	Mode         plan.Mode      `json:"mode"`
+	Routes       []netip.Prefix `json:"routes,omitempty"`
+	Revoked      bool           `json:"revoked,omitempty"`
 }
 
 // ModeRequest sets a Network's routing mode. Routes are extra IPv4 CIDRs through the Network, Subnet mode only.

@@ -76,6 +76,8 @@ type Daemon struct {
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
+	// restoring is the ID of a Network being reconnected after a restart; it is live but not yet connected.
+	restoring atomic.Pointer[string]
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
@@ -171,6 +173,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
+	go d.restore()
 	err := srv.Serve(ln)
 	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {
 		log.Printf("shutdown: %v", derr)
@@ -278,7 +281,7 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, out, err)
 	})
 	mux.HandleFunc("POST /v1/down", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, struct{}{}, d.down(r.Context()))
+		reply(w, struct{}{}, d.disconnect(r.Context()))
 	})
 	mux.HandleFunc("PUT /v1/networks/{ref}/mode", func(w http.ResponseWriter, r *http.Request) {
 		var in ipc.ModeRequest
@@ -318,15 +321,21 @@ func toProfile(p admin.Profile) state.Profile {
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	live := d.isLive(r.NetworkID)
+	restoring := d.isRestoring(r.NetworkID)
 	return ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: live, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
+		Connected: live && !restoring, Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
 		Mode: modeOf(r), Routes: r.Routes, Revoked: r.Revoked,
 	}
 }
 
 func (d *Daemon) isLive(network string) bool {
 	id := d.live.Load()
+	return id != nil && *id == network
+}
+
+func (d *Daemon) isRestoring(network string) bool {
+	id := d.restoring.Load()
 	return id != nil && *id == network
 }
 
@@ -436,6 +445,11 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 	r, err := d.resolve(ref)
 	if err != nil {
 		return err
+	}
+	if last, _ := d.store.Last(); last == r.NetworkID {
+		if err := d.store.ClearLast(); err != nil {
+			return err
+		}
 	}
 	if d.active != nil && d.active.network == r.NetworkID {
 		if err := d.downLocked(ctx); err != nil {
