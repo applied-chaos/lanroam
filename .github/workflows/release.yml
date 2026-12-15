@@ -26,7 +26,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Tag rules per ADR 0017: vX.Y.Z on main, vX.Y.Z-rc.N on develop. Other triggers build 0.0.0-dev.
+      # Tag rules: vX.Y.Z on main, vX.Y.Z-rc.N on develop. Other triggers build 0.0.0-dev.
       - id: tag
         run: |
           set -euo pipefail

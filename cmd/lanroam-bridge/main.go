@@ -103,7 +103,7 @@ func run() error {
 		go func() { done <- sc.Run(context.Background()) }()
 	}
 	if desiredFile != "" {
-		// ponytail: poll the file; swap for fsnotify or the sync client when it lands
+		// TODO: poll the file; swap for fsnotify or the sync client when it lands
 		go func() {
 			for {
 				if err := reconcileFile(k, cfg, dataDir, desiredFile); err != nil {
