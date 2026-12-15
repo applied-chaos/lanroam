@@ -1,0 +1,24 @@
+//go:build !linux
+
+package main
+
+import (
+	"context"
+	"errors"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/journal"
+)
+
+// noDataPlane refuses everything until a backend exists for this OS, so no journalled change is silently dropped.
+type noDataPlane struct{}
+
+func (noDataPlane) Undo(_ context.Context, op journal.Op) error {
+	return errors.New("no data plane backend to undo " + op.Kind)
+}
+
+func (noDataPlane) Connect(context.Context, daemon.Spec) (daemon.Session, error) {
+	return nil, errors.New("no data plane backend on this OS")
+}
+
+func newOS(string) daemon.OS { return noDataPlane{} }
