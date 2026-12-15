@@ -163,7 +163,7 @@ func TestPlaneEncapsulatesFrames(t *testing.T) {
 	}
 	defer p.Stop()
 
-	tx, err := openBPF("feth190")
+	tx, _, err := openBPF("feth190")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,9 @@ func TestPlaneEncapsulatesFrames(t *testing.T) {
 		}
 		n, addr, err := bridge.ReadFromUDP(buf)
 		if err != nil {
-			t.Fatal("no datagram from plane:", err)
+			age, ok := p.HandshakeAge()
+			rx, txb := p.Stats()
+			t.Fatalf("no datagram from plane: %v (handshake %v %v, rx %d tx %d)", err, age, ok, rx, txb)
 		}
 		r := bt.decrypt(buf[:n], plain)
 		for r.op == opNetwork {

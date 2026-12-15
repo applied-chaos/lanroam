@@ -30,6 +30,7 @@ type plane struct {
 	endpoint unix.SockaddrInet4
 	tun      *wgTunnel
 	bpf      int
+	bpfLen   int // BIOCSBLEN clamps the request; reads must use the size the kernel settled on
 
 	mu  sync.Mutex // guards udp
 	udp int
@@ -50,7 +51,7 @@ func NewPlane(cfg PlaneConfig) (Plane, error) {
 		return nil, err
 	}
 	p := &plane{cfg: cfg, tun: tun, udp: -1, endpoint: unix.SockaddrInet4{Port: int(cfg.Endpoint.Port()), Addr: cfg.Endpoint.Addr().As4()}}
-	if p.bpf, err = openBPF(cfg.FrameInterface); err != nil {
+	if p.bpf, p.bpfLen, err = openBPF(cfg.FrameInterface); err != nil {
 		tun.free()
 		return nil, err
 	}
@@ -63,16 +64,15 @@ func NewPlane(cfg PlaneConfig) (Plane, error) {
 }
 
 // openBPF returns a BPF descriptor bound to iface that sees only received frames and writes frames verbatim.
-func openBPF(iface string) (int, error) {
-	fd := -1
-	var err error
+func openBPF(iface string) (fd, bufLen int, err error) {
+	fd = -1
 	for i := range 256 {
 		if fd, err = unix.Open(fmt.Sprintf("/dev/bpf%d", i), unix.O_RDWR, 0); err == nil || err != unix.EBUSY {
 			break
 		}
 	}
 	if err != nil {
-		return -1, fmt.Errorf("open bpf: %w", err)
+		return -1, 0, fmt.Errorf("open bpf: %w", err)
 	}
 	blen, one, zero := uint32(bpfBuffer), uint32(1), uint32(0)
 	var ifr [32]byte
@@ -88,10 +88,10 @@ func openBPF(iface string) (int, error) {
 	} {
 		if err := ioctl(fd, s.req, s.arg); err != nil {
 			_ = unix.Close(fd)
-			return -1, fmt.Errorf("bpf setup on %s: %w", iface, err)
+			return -1, 0, fmt.Errorf("bpf setup on %s: %w", iface, err)
 		}
 	}
-	return fd, nil
+	return fd, int(blen), nil
 }
 
 func (p *plane) fd() int {
@@ -205,7 +205,7 @@ func walkBPF(buf []byte, room int, fn func(frame []byte)) {
 }
 
 func (p *plane) frameLoop() {
-	buf := make([]byte, bpfBuffer)
+	buf := make([]byte, p.bpfLen)
 	inner := make([]byte, slotSize)
 	b := newBatch(batchSize, slotSize)
 	defer b.free()
@@ -288,8 +288,11 @@ func (p *plane) packetLoop() {
 func (p *plane) timerLoop() {
 	buf := make([]byte, 2048)
 	transmit := func(r wgResult) {
-		if r.op == opNetwork {
-			_, _ = unix.Write(p.fd(), buf[:r.size])
+		if r.op != opNetwork {
+			return
+		}
+		if _, err := unix.Write(p.fd(), buf[:r.size]); err != nil {
+			log.Printf("WireGuard send: %v", err)
 		}
 	}
 	transmit(p.tun.forceHandshake(buf))
