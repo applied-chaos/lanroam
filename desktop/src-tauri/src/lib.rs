@@ -222,7 +222,19 @@ fn reopen_browser(app: AppHandle, st: State<'_, Arc<AppState>>) {
 #[tauri::command]
 async fn connect(network: String, st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || st.daemon.up(&network).map(|_| ()).map_err(daemon_err)).await
+    // A connect takes up to ~50 s. Quick refusals come back here; after that the status poll shows the step and any error.
+    blocking(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = st.daemon.up(&network).map(|_| ()).map_err(daemon_err);
+            if let Err(e) = &r {
+                eprintln!("connect: {e}");
+            }
+            let _ = tx.send(r);
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(Ok(()))
+    })
+    .await
 }
 
 #[tauri::command]
