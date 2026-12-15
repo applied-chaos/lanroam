@@ -276,8 +276,16 @@ func TestConnectFullMode(t *testing.T) {
 	if !strings.Contains(script, "ServerAddresses * 192.168.160.1 1.1.1.1") || !strings.Contains(script, `SupplementalMatchDomains * ""`) {
 		t.Errorf("scutil script:\n%s", script)
 	}
-	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || h.Lease != "192.168.161.50" {
+	h := s.Health(context.Background())
+	if h.State != daemon.SessionConnected || h.Lease != "192.168.161.50" {
 		t.Errorf("health %+v", h)
+	}
+	var got []string
+	for _, ro := range h.Routes {
+		got = append(got, ro.Dest.String())
+	}
+	if want := []string{"203.0.113.9/32", "192.168.160.0/22", "0.0.0.0/1", "128.0.0.0/1"}; !slices.Equal(got, want) {
+		t.Errorf("routes %v, want %v", got, want)
 	}
 }
 
@@ -334,12 +342,38 @@ func TestUndoRestoresEverythingAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestUndoTreatsAGoneInterfaceAsDone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cmd, out string
+		op       journal.Op
+	}{
+		"route on destroyed feth": {"/sbin/route -n delete -net 192.168.160.0/22 -interface feth100", "route: bad address: feth100",
+			journal.Op{Kind: "route", Args: map[string]string{"dest": "192.168.160.0/22", "interface": "feth100"}}},
+		"route6 on destroyed feth": {"/sbin/route -n delete -inet6 ::/1 fe80::1%feth100", "route: bad address: fe80::1%feth100",
+			journal.Op{Kind: "route6", Args: map[string]string{"dest": "::/1", "gateway": "fe80::1%feth100"}}},
+		"dhcp on destroyed feth": {"/usr/sbin/ipconfig set feth100 NONE", "ipconfig: interface feth100 does not exist",
+			journal.Op{Kind: "dhcp", Args: map[string]string{"interface": "feth100"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.sys.fail[tc.cmd] = tc.out
+			if err := r.b.Undo(context.Background(), tc.op); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestUndoSurfacesRealFailures(t *testing.T) {
 	r := newRig(t)
 	r.sys.fail["/sbin/ifconfig"] = "ifconfig: permission denied"
 	err := r.b.Undo(context.Background(), journal.Op{Kind: "feth", Args: map[string]string{"name": "feth100"}})
 	if err == nil {
 		t.Fatal("permission error swallowed")
+	}
+	r.sys.fail["/sbin/route"] = "route: permission denied"
+	if err := r.b.Undo(context.Background(), journal.Op{Kind: "route", Args: map[string]string{"dest": "10.0.0.0/8", "interface": "feth100"}}); err == nil {
+		t.Fatal("route permission error swallowed")
 	}
 	if err := r.b.Undo(context.Background(), journal.Op{Kind: "mystery"}); err == nil {
 		t.Fatal("unknown op accepted")
@@ -452,7 +486,7 @@ func TestHealth(t *testing.T) {
 		r := newRig(t)
 		s := r.connect(plan.Full)
 		r.sys.table = slices.DeleteFunc(r.sys.table, func(x string) bool { return strings.HasPrefix(x, "0.0.0.0/1 ") })
-		if h := s.Health(ctx); h.State != daemon.SessionLost {
+		if h := s.Health(ctx); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "0.0.0.0/1") {
 			t.Fatalf("%+v", h)
 		}
 	})
@@ -460,11 +494,11 @@ func TestHealth(t *testing.T) {
 		r := newRig(t)
 		s := r.connect(plan.Full)
 		r.sys.lease = strings.Replace(getpacket, "192.168.161.50", "192.168.161.77", 1)
-		if h := s.Health(ctx); h.State != daemon.SessionLost {
+		if h := s.Health(ctx); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "192.168.161.50 to 192.168.161.77") {
 			t.Fatalf("%+v", h)
 		}
 		r.sys.lease = ""
-		if h := s.Health(ctx); h.State != daemon.SessionLost {
+		if h := s.Health(ctx); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "no DHCP lease") {
 			t.Fatalf("%+v", h)
 		}
 	})
@@ -508,8 +542,12 @@ func TestIPv6FullMode(t *testing.T) {
 	if !slices.Contains(r.kinds(), "route6") {
 		t.Errorf("IPv6 routes not journalled: %v", r.kinds())
 	}
+	h := s.Health(context.Background())
+	if v6 := h.Routes[len(h.Routes)-2:]; v6[0].Dest.String() != "::/1" || v6[1].Dest.String() != "8000::/1" || v6[0].Via.Gateway.String() != "fe80::5a9c:fcff:fe10:2717%feth100" {
+		t.Errorf("IPv6 routes not reported: %v", h.Routes)
+	}
 	r.sys.table = slices.DeleteFunc(r.sys.table, func(x string) bool { return strings.HasPrefix(x, "v6 ") })
-	if h := s.Health(context.Background()); h.State != daemon.SessionLost {
+	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "IPv6") {
 		t.Fatalf("lost IPv6 routes not noticed: %+v", h)
 	}
 }

@@ -260,6 +260,7 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 	if err := s.shadow(lease); err != nil {
 		return err
 	}
+	s.routes = pl.Routes
 	for _, r := range pl.Routes {
 		if r.Via.Interface != "" {
 			continue // the kernel added the connected route with the address

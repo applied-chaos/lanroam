@@ -68,10 +68,11 @@ type Daemon struct {
 	store   *state.Store
 	journal *journal.Journal
 
-	mu        sync.Mutex // serialises changes to Device state; held across Admin calls
-	logins    map[string]*login
-	active    *active
-	lastLANIP atomic.Pointer[netip.Addr] // address Admin last answered for
+	mu         sync.Mutex // serialises changes to Device state; held across Admin calls
+	logins     map[string]*login
+	active     *active
+	lastReport atomic.Pointer[reported] // what Admin last answered for
+	sess       atomic.Pointer[sessionView]
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
@@ -366,11 +367,22 @@ func toProfile(p admin.Profile) state.Profile {
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	live := d.isLive(r.NetworkID)
 	restoring := d.isRestoring(r.NetworkID)
-	return ipc.NetworkInfo{
+	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
 		Connected: live && !restoring, Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
 		Mode: modeOf(r), Routes: r.Routes, Revoked: r.Revoked,
 	}
+	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
+		n.LANIPv4, n.LANIPv6 = v.h.Lease, v.h.IPv6
+		for _, ro := range v.h.Routes {
+			via := ro.Via.Interface
+			if ro.Via.Gateway.IsValid() {
+				via = ro.Via.Gateway.String()
+			}
+			n.ActiveRoutes = append(n.ActiveRoutes, ipc.ActiveRoute{Dest: ro.Dest.String(), Via: via})
+		}
+	}
+	return n
 }
 
 func (d *Daemon) isLive(network string) bool {

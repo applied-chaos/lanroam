@@ -60,6 +60,12 @@ type LoginStart struct {
 	ExpiresIn               int    `json:"expires_in"`
 }
 
+// ActiveRoute is a route the connected session installed: Via is a gateway address or an interface name.
+type ActiveRoute struct {
+	Dest string `json:"dest"`
+	Via  string `json:"via"`
+}
+
 type NetworkInfo struct {
 	NetworkID string `json:"network_id"`
 	Network   string `json:"network"`
@@ -73,6 +79,10 @@ type NetworkInfo struct {
 	Mode         plan.Mode      `json:"mode"`
 	Routes       []netip.Prefix `json:"routes,omitempty"`
 	Revoked      bool           `json:"revoked,omitempty"`
+	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
+	LANIPv4      string        `json:"lan_ipv4,omitempty"`
+	LANIPv6      string        `json:"lan_ipv6,omitempty"`
+	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`
 }
 
 // ModeRequest sets a Network's routing mode. Routes are extra IPv4 CIDRs through the Network, Subnet mode only.

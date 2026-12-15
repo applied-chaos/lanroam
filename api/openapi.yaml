@@ -1516,6 +1516,8 @@ components:
       required: [lan_ip]
       properties:
         lan_ip: { type: string, maxLength: 45, description: "The Client's IPv4 or IPv6 address on the LAN it is on now", examples: [192.168.1.23] }
+        network_ipv4: { type: string, maxLength: 15, description: "The Device's IPv4 address on the Network's LAN while connected (its DHCP lease); omitted when not connected", examples: [192.168.1.57] }
+        network_ipv6: { type: string, maxLength: 45, description: "The Device's IPv6 address on the Network's LAN while connected; omitted when not connected or none", examples: ["2001:db8:1::57"] }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network]

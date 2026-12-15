@@ -18,6 +18,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
@@ -59,7 +60,14 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 	if st == daemon.SessionLost {
 		s.f.health = daemon.SessionConnected
 	}
-	return daemon.Health{State: st, Lease: "192.168.161.50"}
+	h := daemon.Health{State: st, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
+		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
+		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
+	}}
+	if st == daemon.SessionLost {
+		h.Reason = "lease changed"
+	}
+	return h
 }
 
 func (s *fakeSession) Close() { s.f.mu.Lock(); s.f.closed++; s.f.mu.Unlock() }

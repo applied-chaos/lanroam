@@ -48,9 +48,12 @@ const (
 
 // Health is one check of a Session.
 type Health struct {
-	State        SessionState
+	State SessionState
+	// Reason says which check failed when State is SessionLost.
+	Reason       string
 	Lease        string
 	IPv6         string
+	Routes       []plan.Route // routes the session installed
 	RxBytes      uint64
 	TxBytes      uint64
 	HandshakeAge time.Duration

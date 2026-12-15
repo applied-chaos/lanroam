@@ -270,7 +270,37 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 	case st.UpdateAvailable:
 		fmt.Fprintf(out, "Update available: %s\n", st.RecommendedVersion)
 	}
-	return table(out, st.Networks)
+	if err := table(out, st.Networks); err != nil {
+		return err
+	}
+	for _, n := range st.Networks {
+		details(out, n)
+	}
+	return nil
+}
+
+// details prints what a connected Network's session holds: its LAN addresses and the routes it installed.
+func details(out io.Writer, n ipc.NetworkInfo) {
+	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "\n%s\n", n.Network)
+	if n.LANIPv4 != "" {
+		fmt.Fprintf(out, "  LAN IPv4  %s\n", n.LANIPv4)
+	}
+	if n.LANIPv6 != "" {
+		fmt.Fprintf(out, "  LAN IPv6  %s\n", n.LANIPv6)
+	}
+	for i, r := range n.ActiveRoutes {
+		label, hop := "            ", "dev "
+		if i == 0 {
+			label = "  Routes    "
+		}
+		if _, err := netip.ParseAddr(r.Via); err == nil {
+			hop = "via "
+		}
+		fmt.Fprintf(out, "%s%s %s%s\n", label, r.Dest, hop, r.Via)
+	}
 }
 
 func diag(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {

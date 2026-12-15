@@ -30,6 +30,12 @@ type active struct {
 	tearingDown bool // a teardown failed part-way; the next up or down retries it
 }
 
+// sessionView is the last healthy Health of the connected Network, for status and Admin reports.
+type sessionView struct {
+	network string
+	h       Health
+}
+
 const (
 	retryCap       = 5 * time.Minute
 	profileTimeout = 5 * time.Second
@@ -89,18 +95,24 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 		return ipc.NetworkInfo{}, err
 	}
 	if d.active != nil {
+		prev := d.active.network
 		if err := d.downLocked(ctx); err != nil {
+			log.Printf("up %s: cannot disconnect the current Network: %v", r.NetworkName, err)
 			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current Network: %w", err)
 		}
+		d.reportCleared(ctx, prev)
 		_ = d.store.ClearLast()
 	}
 	sess, conn, err := d.connectLocked(ctx, r)
 	if err != nil {
+		log.Printf("%s: up failed: %v", r.NetworkName, err)
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
 	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now()}
 	d.live.Store(&r.NetworkID)
+	d.observe(sctx, d.active)
+	d.reportSession(ctx, r)
 	if err := d.store.SetLast(r.NetworkID); err != nil {
 		log.Printf("%s: cannot remember the connected Network: %v", r.NetworkName, err)
 	}
@@ -135,7 +147,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		return r, nil
 	}
 	r.Profile = toProfile(prof)
-	d.reportLANIP(ctx, at, r.PublicKey)
+	d.reportLANIP(ctx, at, r.PublicKey, r.NetworkID)
 	return r, d.store.Save(r)
 }
 
@@ -199,7 +211,31 @@ func (d *Daemon) disconnect(ctx context.Context) error {
 	if err := d.store.ClearLast(); err != nil {
 		return err
 	}
-	return d.downLocked(ctx)
+	var network string
+	if d.active != nil {
+		network = d.active.network
+	}
+	if err := d.downLocked(ctx); err != nil {
+		return err
+	}
+	d.reportCleared(ctx, network)
+	return nil
+}
+
+// reportCleared tells Admin the Device is no longer on its Network's LAN, if the last report said it was.
+func (d *Daemon) reportCleared(ctx context.Context, network string) {
+	if r, ok, _ := d.store.Get(network); ok {
+		d.reportSession(ctx, r)
+	}
+}
+
+// observe checks the session and keeps what it found for status and Admin reports. It returns the health.
+func (d *Daemon) observe(ctx context.Context, a *active) Health {
+	h := a.sess.Health(ctx)
+	if h.State == SessionConnected {
+		d.sess.Store(&sessionView{network: a.network, h: h})
+	}
+	return h
 }
 
 // restore reconnects the Network that was connected when the daemon last stopped. A failed attempt is retried by
@@ -229,6 +265,7 @@ func (d *Daemon) restore() {
 // If the undo fails the Network stays marked as tearing down, so a later up or down retries it.
 func (d *Daemon) downLocked(ctx context.Context) error {
 	d.live.Store(nil)
+	d.sess.Store(nil)
 	d.restoring.Store(nil)
 	if a := d.active; a != nil {
 		a.tearingDown = true
@@ -282,6 +319,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 
 // rebuildLocked tears the session down and connects again from the stored Device.
 func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) error {
+	d.sess.Store(nil)
 	if a.sess != nil {
 		a.sess.Close()
 		a.sess = nil
@@ -294,6 +332,7 @@ func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) e
 		return err
 	}
 	a.sess, a.conn = sess, conn
+	d.observe(ctx, a)
 	return nil
 }
 
@@ -320,13 +359,20 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
 	if !ok {
 		return
 	}
-	lost := a.sess == nil || a.sess.Health(ctx).State == SessionLost
-	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval || d.lanIPChanged()
+	lost, reason := a.sess == nil, "no session"
+	if a.sess != nil {
+		h := d.observe(ctx, a)
+		lost, reason = h.State == SessionLost, h.Reason
+	}
+	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval || d.reportChanged(a.network)
 	if !lost && !stale {
 		return
 	}
 	if time.Now().Before(a.retryAt) {
 		return
+	}
+	if lost && a.failures == 0 {
+		log.Printf("%s: session lost (%s); rebuilding", r.NetworkName, reason)
 	}
 	if lost || stale {
 		fresh, err := d.refreshProfile(ctx, r)
