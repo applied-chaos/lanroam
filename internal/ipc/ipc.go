@@ -34,6 +34,7 @@ type NetworkInfo struct {
 	DeviceID  string `json:"device_id"`
 	Address   string `json:"address"`
 	Connected bool   `json:"connected"`
+	Mode      string `json:"mode"`
 	Revoked   bool   `json:"revoked,omitempty"`
 }
 
@@ -125,4 +126,21 @@ func (c *Client) Refresh(ctx context.Context, network string) (NetworkInfo, erro
 func (c *Client) Diag(ctx context.Context) (json.RawMessage, error) {
 	var out json.RawMessage
 	return out, c.call(ctx, "GET", "/v1/diag", nil, &out)
+}
+
+// Up connects a Network (name or ID; empty picks the only one).
+func (c *Client) Up(ctx context.Context, network string) (NetworkInfo, error) {
+	var out NetworkInfo
+	return out, c.call(ctx, "POST", "/v1/up", map[string]string{"network": network}, &out)
+}
+
+// Down disconnects whichever Network is connected.
+func (c *Client) Down(ctx context.Context) error {
+	return c.call(ctx, "POST", "/v1/down", nil, nil)
+}
+
+// SetMode stores the routing mode (full or subnet) for a Network and applies it if connected.
+func (c *Client) SetMode(ctx context.Context, network, mode string) (NetworkInfo, error) {
+	var out NetworkInfo
+	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", map[string]string{"mode": mode}, &out)
 }
