@@ -1,0 +1,142 @@
+//go:build linux
+
+package linux
+
+import (
+	"context"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/vishvananda/netlink"
+	"golang.zx2c4.com/wireguard/wgctrl"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/dhcp"
+)
+
+const (
+	staleHandshake = 3 * time.Minute
+	renewRetry     = 15 * time.Second
+)
+
+type session struct {
+	b    *Backend
+	spec daemon.Spec
+	p    profile
+	nl   *netlink.Handle
+	wg   *wgctrl.Client
+
+	dhcp      *dhcp.Client
+	closeConn func() error
+	physGW    netip.Addr
+	endpoint  netip.Addr
+
+	mu      sync.Mutex
+	lease   dhcp.Lease
+	expires time.Time
+	lost    bool
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+func (s *session) setLease(l dhcp.Lease) {
+	s.mu.Lock()
+	s.lease, s.expires = l, time.Now().Add(l.Duration)
+	s.mu.Unlock()
+}
+
+func (s *session) startRenewing() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel, s.done = cancel, make(chan struct{})
+	go func() {
+		defer close(s.done)
+		s.renewLoop(ctx)
+	}()
+}
+
+// renewLoop extends the lease at T1 and marks the session lost if it cannot before expiry.
+func (s *session) renewLoop(ctx context.Context) {
+	for {
+		s.mu.Lock()
+		lease, expires := s.lease, s.expires
+		s.mu.Unlock()
+		if !sleep(ctx, lease.RenewAfter()) {
+			return
+		}
+		for {
+			nl, err := s.dhcp.Renew(ctx, lease)
+			if err == nil && nl.Address == lease.Address {
+				s.setLease(nl)
+				break
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if time.Now().After(expires) || (err == nil && nl.Address != lease.Address) {
+				s.mu.Lock()
+				s.lost = true
+				s.mu.Unlock()
+				return
+			}
+			if !sleep(ctx, renewRetry) {
+				return
+			}
+		}
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// handshakeAge is the time since the Bridge last answered, or -1 if it never has.
+func (s *session) handshakeAge() time.Duration {
+	dev, err := s.wg.Device(WGInterface)
+	if err != nil || len(dev.Peers) == 0 || dev.Peers[0].LastHandshakeTime.IsZero() {
+		return -1
+	}
+	return time.Since(dev.Peers[0].LastHandshakeTime)
+}
+
+func (s *session) Health(context.Context) daemon.Health {
+	s.mu.Lock()
+	lost, lease := s.lost, s.lease
+	s.mu.Unlock()
+	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String()}
+	if _, err := s.nl.LinkByName(VXLANInterface); err != nil || lost {
+		h.State = daemon.SessionLost
+		return h
+	}
+	if dev, err := s.wg.Device(WGInterface); err == nil && len(dev.Peers) > 0 {
+		p := dev.Peers[0]
+		h.RxBytes, h.TxBytes = uint64(p.ReceiveBytes), uint64(p.TransmitBytes)
+		if !p.LastHandshakeTime.IsZero() {
+			h.HandshakeAge = time.Since(p.LastHandshakeTime)
+		}
+		if p.LastHandshakeTime.IsZero() || h.HandshakeAge > staleHandshake {
+			h.State = daemon.SessionUnderlayDown
+		}
+	}
+	return h
+}
+
+// Close stops the renewal loop and releases handles. The daemon undoes the system changes from the journal.
+func (s *session) Close() {
+	if s.cancel != nil {
+		s.cancel()
+		<-s.done
+	}
+	if s.closeConn != nil {
+		_ = s.closeConn()
+	}
+	s.nl.Close()
+	_ = s.wg.Close()
+}

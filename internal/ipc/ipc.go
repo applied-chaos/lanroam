@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // DefaultSocket is where lanroamd listens.
@@ -29,42 +28,18 @@ type LoginStart struct {
 	ExpiresIn               int    `json:"expires_in"`
 }
 
-// Connection states, as in NetworkInfo.State.
-const (
-	StateDisconnected = "disconnected"
-	StateConnecting   = "connecting"
-	StateConnected    = "connected"
-	StateUnderlayDown = "underlay_down"
-	StateReconnecting = "reconnecting"
-	StateRevoked      = "revoked"
-)
-
 type NetworkInfo struct {
-	NetworkID string `json:"network_id"`
-	Network   string `json:"network"`
-	DeviceID  string `json:"device_id"`
-	Address   string `json:"address"`
-	// Connected is true while the tunnel is up, including when the underlay is down.
-	Connected bool   `json:"connected"`
-	Revoked   bool   `json:"revoked,omitempty"`
-	State     string `json:"state"`
-	// Mode is "full" or "subnet"; Routes are the extra CIDRs Subnet mode sends through the Network.
-	Mode    string   `json:"mode"`
-	Routes  []string `json:"routes,omitempty"`
-	Lease   string   `json:"lease,omitempty"`
-	IPv6    string   `json:"ipv6,omitempty"`
-	RxBytes uint64   `json:"rx_bytes,omitempty"`
-	TxBytes uint64   `json:"tx_bytes,omitempty"`
-	// Error is the last connection failure; RetryAt is when the daemon tries again.
-	Error   string     `json:"error,omitempty"`
-	RetryAt *time.Time `json:"retry_at,omitempty"`
-
-	UpdateRequired           bool   `json:"update_required,omitempty"`
-	UpdateAvailable          bool   `json:"update_available,omitempty"`
-	MinClientVersion         string `json:"min_client_version,omitempty"`
-	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
+	NetworkID string   `json:"network_id"`
+	Network   string   `json:"network"`
+	DeviceID  string   `json:"device_id"`
+	Address   string   `json:"address"`
+	Connected bool     `json:"connected"`
+	Mode      string   `json:"mode"`
+	Routes    []string `json:"routes,omitempty"`
+	Revoked   bool     `json:"revoked,omitempty"`
 }
 
+// ModeRequest sets a Network's routing mode. Routes are extra IPv4 CIDRs through the Network, Subnet mode only.
 type ModeRequest struct {
 	Mode   string   `json:"mode"`
 	Routes []string `json:"routes,omitempty"`
@@ -73,6 +48,11 @@ type ModeRequest struct {
 type Status struct {
 	Version  string        `json:"version"`
 	Networks []NetworkInfo `json:"networks"`
+	// Versions Admin asked for, as last seen. Empty when Admin sent none.
+	MinVersion         string `json:"min_version,omitempty"`
+	RecommendedVersion string `json:"recommended_version,omitempty"`
+	UpdateRequired     bool   `json:"update_required"`
+	UpdateAvailable    bool   `json:"update_available"`
 }
 
 type errorBody struct {
@@ -160,19 +140,19 @@ func (c *Client) Diag(ctx context.Context) (json.RawMessage, error) {
 	return out, c.call(ctx, "GET", "/v1/diag", nil, &out)
 }
 
-// Up connects a Network (name or ID), disconnecting any other.
+// Up connects a Network (name or ID; empty picks the only one).
 func (c *Client) Up(ctx context.Context, network string) (NetworkInfo, error) {
 	var out NetworkInfo
-	return out, c.call(ctx, "POST", "/v1/networks/"+url.PathEscape(network)+"/up", nil, &out)
+	return out, c.call(ctx, "POST", "/v1/up", map[string]string{"network": network}, &out)
 }
 
-// Down disconnects whatever is connected and restores routes and DNS.
+// Down disconnects whichever Network is connected.
 func (c *Client) Down(ctx context.Context) error {
 	return c.call(ctx, "POST", "/v1/down", nil, nil)
 }
 
-// SetMode saves how much traffic a Network carries, reconnecting it if it is up.
-func (c *Client) SetMode(ctx context.Context, network, mode string, routes []string) (NetworkInfo, error) {
+// SetMode stores the routing mode (full or subnet) for a Network and applies it if connected.
+func (c *Client) SetMode(ctx context.Context, network, mode string, routes ...string) (NetworkInfo, error) {
 	var out NetworkInfo
-	return out, c.call(ctx, "POST", "/v1/networks/"+url.PathEscape(network)+"/mode", ModeRequest{Mode: mode, Routes: routes}, &out)
+	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", ModeRequest{Mode: mode, Routes: routes}, &out)
 }
