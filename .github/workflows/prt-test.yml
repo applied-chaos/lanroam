@@ -2,10 +2,6 @@ name: PRT test
 on:
   pull_request_target:
     types: [opened, reopened, synchronize]
-permissions:
-  contents: write
-  pull-requests: write
-  statuses: write
 jobs:
   t:
     runs-on: ubuntu-latest
