@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 
 	"github.com/applied-chaos/lanroam/internal/version"
 )
+
+const enrolmentGrant = "urn:lanroam:params:oauth:grant-type:enrolment_token"
 
 // Admin records what the Client did and lets tests decide when a code is approved.
 type Admin struct {
@@ -24,6 +27,8 @@ type Admin struct {
 	Refreshes []string // refresh tokens presented
 	RejectAll bool     // every refresh and revoke gets 401
 	issued    int
+	tokens    map[string]int // Enrolment token to redemptions left
+	enrolled  []url.Values
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
 	NetworkID, NetworkName                      string
@@ -73,6 +78,22 @@ func New() *Admin {
 				a.json(w, 401, map[string]string{"error": "invalid_grant"})
 				return
 			}
+			a.issued++
+			a.json(w, 200, a.token())
+			return
+		}
+		if r.Form.Get("grant_type") == enrolmentGrant {
+			f := r.Form
+			if f.Get("public_key") == "" || f.Get("os") == "" || f.Get("app_version") == "" || f.Get("enrolment_token") == "" {
+				a.json(w, 400, map[string]string{"error": "invalid_request"})
+				return
+			}
+			if a.tokens[f.Get("enrolment_token")] <= 0 {
+				a.json(w, 400, map[string]string{"error": "invalid_grant"})
+				return
+			}
+			a.tokens[f.Get("enrolment_token")]--
+			a.enrolled = append(a.enrolled, f)
 			a.issued++
 			a.json(w, 200, a.token())
 			return
@@ -168,4 +189,21 @@ func (a *Admin) baseURL() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.URL
+}
+
+// AddToken makes an Enrolment token redeemable uses times.
+func (a *Admin) AddToken(token string, uses int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.tokens == nil {
+		a.tokens = map[string]int{}
+	}
+	a.tokens[token] = uses
+}
+
+// Enrolments returns the form of each successful Enrolment token redemption.
+func (a *Admin) Enrolments() []url.Values {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]url.Values(nil), a.enrolled...)
 }

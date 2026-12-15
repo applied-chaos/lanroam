@@ -167,9 +167,20 @@ func cmpOr(a, b string) string {
 }
 
 // RequestDeviceCode starts a device code sign-in (RFC 8628).
-func (c *Client) RequestDeviceCode(ctx context.Context, name, os, appVersion string) (DeviceAuthorization, error) {
+func (c *Client) RequestDeviceCode(ctx context.Context, name, os, appVersion, machineID string) (DeviceAuthorization, error) {
 	var out DeviceAuthorization
-	err := c.do(ctx, "POST", "/oauth/device_authorization", "", url.Values{"name": {name}, "os": {os}, "app_version": {appVersion}}, nil, &out)
+	err := c.do(ctx, "POST", "/oauth/device_authorization", "", url.Values{"name": {name}, "os": {os}, "app_version": {appVersion}, "machine_id": {machineID}}, nil, &out)
+	return out, err
+}
+
+const enrolmentGrant = "urn:lanroam:params:oauth:grant-type:enrolment_token"
+
+// ExchangeEnrolmentToken redeems an Enrolment token for a session, registering publicKey for the Device.
+// Errors carry invalid_grant (expired, used or revoked token) or invalid_request.
+func (c *Client) ExchangeEnrolmentToken(ctx context.Context, token, publicKey, name, os, appVersion, machineID string) (Token, error) {
+	var out Token
+	err := c.do(ctx, "POST", "/oauth/token", "", url.Values{"grant_type": {enrolmentGrant}, "enrolment_token": {token}, "public_key": {publicKey},
+		"name": {name}, "os": {os}, "app_version": {appVersion}, "machine_id": {machineID}}, nil, &out)
 	return out, err
 }
 
