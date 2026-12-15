@@ -180,6 +180,12 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 		return printJSON(out, st)
 	}
 	fmt.Fprintf(out, "lanroamd %s\n", st.Version)
+	switch {
+	case st.UpdateRequired:
+		fmt.Fprintf(out, "Update required: Admin needs %s or newer\n", st.MinVersion)
+	case st.UpdateAvailable:
+		fmt.Fprintf(out, "Update available: %s\n", st.RecommendedVersion)
+	}
 	return table(out, st.Networks)
 }
 

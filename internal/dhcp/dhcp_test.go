@@ -50,7 +50,7 @@ func msgType(p []byte) byte {
 	return 0
 }
 
-func (s *fakeServer) WriteTo(p []byte, _ netip.Addr) error {
+func (s *fakeServer) Send(p []byte) error {
 	xid := p[4:8]
 	if s.wrongXID {
 		s.wrongXID = false
@@ -124,7 +124,7 @@ func TestAcquireGivesUpWhenContextEnds(t *testing.T) {
 
 type silent struct{}
 
-func (*silent) WriteTo([]byte, netip.Addr) error { return nil }
+func (*silent) Send([]byte) error { return nil }
 func (*silent) ReadFrom([]byte, time.Time) (int, error) {
 	time.Sleep(time.Millisecond)
 	return 0, errTimeout

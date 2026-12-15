@@ -1,0 +1,109 @@
+//go:build linux
+
+package linux
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/applied-chaos/lanroam/internal/plan"
+)
+
+// DNSMode picks how DNS is applied.
+type DNSMode string
+
+const (
+	DNSAuto       DNSMode = ""
+	DNSResolved   DNSMode = "resolved"
+	DNSResolvConf DNSMode = "resolvconf"
+)
+
+func (b *Backend) dnsMode() DNSMode {
+	if b.DNS != DNSAuto {
+		return b.DNS
+	}
+	if _, err := os.Stat("/run/systemd/resolve/io.systemd.Resolve"); err == nil {
+		if _, err := exec.LookPath("resolvectl"); err == nil {
+			return DNSResolved
+		}
+	}
+	return DNSResolvConf
+}
+
+func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
+	if s.b.dnsMode() == DNSResolved {
+		return resolvectl(ctx, d)
+	}
+	return s.resolvConf(d)
+}
+
+func resolvectl(ctx context.Context, d plan.DNS) error {
+	servers := make([]string, len(d.Servers))
+	for i, a := range d.Servers {
+		servers[i] = a.String()
+	}
+	domains := d.Domains
+	if d.Primary {
+		domains = append([]string{"~."}, d.Search...)
+	} else {
+		domains = routingDomains(domains)
+	}
+	for _, args := range [][]string{
+		append([]string{"dns", VXLANInterface}, servers...),
+		append([]string{"domain", VXLANInterface}, domains...),
+		{"default-route", VXLANInterface, map[bool]string{true: "yes", false: "no"}[d.Primary]},
+	} {
+		if out, err := exec.CommandContext(ctx, "resolvectl", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("resolvectl %s: %v: %s", args[0], err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+func routingDomains(ds []string) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = "~" + d
+	}
+	return out
+}
+
+// resolvConf replaces /etc/resolv.conf after backing it up. Only a full-tunnel resolver fits there: it cannot route by domain.
+func (s *session) resolvConf(d plan.DNS) error {
+	if !d.Primary {
+		return nil
+	}
+	path := s.b.ResolvConf
+	if path == "" {
+		path = "/etc/resolv.conf"
+	}
+	backup := filepath.Join(s.b.StateDir, "resolv.conf.backup")
+	orig, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := s.record("resolvconf", map[string]string{"path": path, "backup": backup}); err != nil {
+		return err
+	}
+	if err := os.WriteFile(backup, orig, 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(resolvConfText(d.Servers, d.Search)), 0o644)
+}
+
+func resolvConfText(servers []netip.Addr, search []string) string {
+	var b strings.Builder
+	b.WriteString("# Managed by lanroam while connected; restored on down.\n")
+	for _, s := range servers {
+		b.WriteString("nameserver " + s.String() + "\n")
+	}
+	if len(search) > 0 {
+		b.WriteString("search " + strings.Join(search, " ") + "\n")
+	}
+	return b.String()
+}

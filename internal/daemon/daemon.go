@@ -25,6 +25,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // DefaultAdminURL is the hosted Admin.
@@ -61,6 +62,9 @@ type Daemon struct {
 	mu     sync.Mutex // serialises changes to Device state
 	logins map[string]*login
 	active *active
+
+	vmu              sync.Mutex // guards the versions Admin last demanded in a 426
+	seenMin, seenRec string
 }
 
 type login struct{ auth admin.DeviceAuthorization }
@@ -97,7 +101,7 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	return &Daemon{cfg: cfg, admin: admin.New(cfg.AdminURL, nil), store: st, journal: j, logins: map[string]*login{}}, nil
+	return &Daemon{cfg: cfg, admin: admin.New(cfg.AdminURL, nil).WithVersion(version.Bare(cfg.Version)), store: st, journal: j, logins: map[string]*login{}}, nil
 }
 
 // Journal exposes the change journal for the data plane to record into.
@@ -197,7 +201,11 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		ns, err := d.networks()
-		reply(w, ipc.Status{Version: d.cfg.Version, Networks: ns}, err)
+		st := ipc.Status{Version: d.cfg.Version, Networks: ns}
+		if err == nil {
+			err = d.versions(&st)
+		}
+		reply(w, st, err)
 	})
 	mux.HandleFunc("POST /v1/networks/{ref}/refresh", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.refresh(r.Context(), r.PathValue("ref"))
@@ -295,11 +303,11 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 	}
 	dev, err := d.admin.RegisterDevice(ctx, tok.AccessToken, pub)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	prof, err := d.admin.Profile(ctx, tok.AccessToken)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	if prof.Network.ID == "" {
 		return ipc.NetworkInfo{}, errors.New("admin returned a Profile without a network")
@@ -318,7 +326,8 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 }
 
 func toProfile(p admin.Profile) state.Profile {
-	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive}
+	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
+		MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
@@ -390,11 +399,11 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 	}
 	at, err := d.access(ctx, &r)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	prof, err := d.admin.Profile(ctx, at)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	r.Profile = toProfile(prof)
 	if err := d.store.Save(r); err != nil {
@@ -477,4 +486,39 @@ func (d *Daemon) diag() (diagBundle, error) {
 	}
 	slices.SortFunc(b.Networks, func(a, c diagNetwork) int { return strings.Compare(a.NetworkID, c.NetworkID) })
 	return b, nil
+}
+
+// adminErr turns Admin's 426 into a clear "update required" and remembers the versions it named.
+func (d *Daemon) adminErr(err error) error {
+	e, ok := admin.IsUpdateRequired(err)
+	if !ok {
+		return err
+	}
+	d.vmu.Lock()
+	d.seenMin, d.seenRec = e.MinClientVersion, e.RecommendedClientVersion
+	d.vmu.Unlock()
+	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and Admin needs %s or newer", version.Bare(d.cfg.Version), e.MinClientVersion)
+}
+
+// versions fills in what Admin wants from the cached Profiles and the last 426.
+func (d *Daemon) versions(st *ipc.Status) error {
+	recs, err := d.store.List()
+	if err != nil {
+		return err
+	}
+	d.vmu.Lock()
+	min, rec := d.seenMin, d.seenRec
+	d.vmu.Unlock()
+	for _, r := range recs {
+		if version.Compare(r.Profile.MinClientVersion, min) > 0 || min == "" {
+			min = r.Profile.MinClientVersion
+		}
+		if version.Compare(r.Profile.RecommendedClientVersion, rec) > 0 || rec == "" {
+			rec = r.Profile.RecommendedClientVersion
+		}
+	}
+	st.MinVersion, st.RecommendedVersion = min, rec
+	st.UpdateRequired = min != "" && version.Compare(d.cfg.Version, min) < 0
+	st.UpdateAvailable = rec != "" && version.Compare(d.cfg.Version, rec) < 0
+	return nil
 }

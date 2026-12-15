@@ -22,6 +22,9 @@ type Profile struct {
 	BridgeAddress   string `json:"bridge_address"`
 	MTU             int    `json:"mtu"`
 	Keepalive       int    `json:"keepalive"`
+
+	MinClientVersion         string `json:"min_client_version,omitempty"`
+	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
 }
 
 // Device is one machine-Network enrolment. The machine holds one per Network.

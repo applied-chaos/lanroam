@@ -90,10 +90,16 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
 			return r, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
 		}
+		if _, ok := admin.IsUpdateRequired(err); ok {
+			return r, d.adminErr(err)
+		}
 		return r, nil
 	}
 	prof, err := d.admin.Profile(ctx, at)
 	if err != nil {
+		if _, ok := admin.IsUpdateRequired(err); ok {
+			return r, d.adminErr(err)
+		}
 		return r, nil
 	}
 	r.Profile = toProfile(prof)
