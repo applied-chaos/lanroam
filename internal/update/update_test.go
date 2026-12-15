@@ -100,7 +100,7 @@ func (f fixture) read(t *testing.T, n string) string {
 }
 
 func tgz(t *testing.T, goos string) map[string][]byte {
-	name := "lanroam_" + goos + "_amd64"
+	name := "lanroam_1.3.0_" + goos + "_amd64"
 	return map[string][]byte{name + ".tar.gz": tarball(t, map[string]string{name + "/lanroam": "new-lanroam", name + "/lanroamd": "new-lanroamd", name + "/LICENSE": "x"})}
 }
 
@@ -133,7 +133,7 @@ func TestTarballUpdateReplacesBinariesAndRestartsDaemon(t *testing.T) {
 }
 
 func TestChecksumMismatchChangesNothing(t *testing.T) {
-	r := release{tag: "v1.3.0", assets: tgz(t, "linux"), sums: strings.Repeat("0", 64) + "  lanroam_linux_amd64.tar.gz\n"}
+	r := release{tag: "v1.3.0", assets: tgz(t, "linux"), sums: strings.Repeat("0", 64) + "  lanroam_1.3.0_linux_amd64.tar.gz\n"}
 	f := setup(t, "1.2.3", r, "linux", "")
 	err := update.Run(context.Background(), f.opts, f.out)
 	if err == nil || !strings.Contains(err.Error(), "checksum") {
@@ -145,7 +145,7 @@ func TestChecksumMismatchChangesNothing(t *testing.T) {
 }
 
 func TestPackageInstallUsesPackageManager(t *testing.T) {
-	for _, c := range []struct{ asset, want string }{{"lanroam_linux_amd64.deb", "dpkg -i "}, {"lanroam_linux_amd64.rpm", "rpm -U "}} {
+	for _, c := range []struct{ asset, want string }{{"lanroam_1.3.0_amd64.deb", "dpkg -i "}, {"lanroam-1.3.0-1.x86_64.rpm", "rpm -U "}} {
 		f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: map[string][]byte{c.asset: []byte("pkg")}}, "linux", "")
 		f.opts.PackageDir = f.dir + "/"
 		f.opts.Has = func(n string) bool { return strings.HasPrefix(c.want, n) }

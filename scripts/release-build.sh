@@ -1,13 +1,14 @@
 #!/bin/bash
-# Builds one OS and arch of a release into dist/: lanroam_OS_ARCH.tar.gz, plus on linux the raw
-# lanroam-bridge_linux_ARCH, lanroam_linux_ARCH.deb and .rpm. Usage: release-build.sh OS ARCH VERSION
+# Builds one OS and arch of a release into dist/: lanroam_VER_OS_ARCH.tar.gz, plus on linux the raw
+# lanroam-bridge_linux_ARCH, lanroam_VER_ARCH.deb and lanroam-VER-1.RPMARCH.rpm. Usage: release-build.sh OS ARCH VERSION
 # VERSION is a tag (v1.2.3) or any string such as 0.0.0-dev. darwin needs cgo and `make boringtun`.
 set -euo pipefail
 os=$1 arch=$2 tag=$3
 ver=${tag#v}
 ld="-s -w -X github.com/applied-chaos/lanroam/internal/version.Version=$ver"
 cd "$(dirname "$0")/.."
-out=dist/lanroam_${os}_${arch}
+name=lanroam_${ver}_${os}_${arch}
+out=dist/$name
 rm -rf "$out"
 mkdir -p "$out"
 export GOOS=$os GOARCH=$arch
@@ -21,12 +22,14 @@ if [ "$os" = linux ]; then
   mkdir -p dist/stage
   cp "$out/lanroam" "$out/lanroamd" dist/stage/
   if [ "${SKIP_PACKAGES:-}" != 1 ]; then
-    for fmt in deb rpm; do
+    rpmarch=x86_64
+    [ "$arch" = arm64 ] && rpmarch=aarch64
+    for target in "lanroam_${ver}_${arch}.deb" "lanroam-${ver}-1.${rpmarch}.rpm"; do
       GOARCH=$arch VERSION=$ver go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
-        --config packaging/linux/nfpm.yaml --packager "$fmt" --target "dist/lanroam_linux_$arch.$fmt"
+        --config packaging/linux/nfpm.yaml --packager "${target##*.}" --target "dist/$target"
     done
     rm -rf dist/stage
   fi
 fi
-tar -C dist -czf "$out.tar.gz" "lanroam_${os}_${arch}"
+tar -C dist -czf "$out.tar.gz" "$name"
 rm -rf "$out"

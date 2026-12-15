@@ -66,7 +66,7 @@ jobs:
         if: matrix.arch == 'amd64'
         run: |
           set -euxo pipefail
-          sudo dpkg -i dist/lanroam_linux_amd64.deb
+          sudo dpkg -i dist/lanroam_*_amd64.deb
           getent group lanroam
           test -x /usr/bin/lanroam && test -x /usr/bin/lanroamd
           systemctl cat lanroamd > /dev/null
@@ -77,8 +77,8 @@ jobs:
         if: matrix.arch == 'amd64'
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" fedora:41 sh -euxc '
-            rpm -qp --scripts /dist/lanroam_linux_amd64.rpm
-            rpm -i /dist/lanroam_linux_amd64.rpm
+            rpm -qp --scripts /dist/lanroam-*.x86_64.rpm
+            rpm -i /dist/lanroam-*.x86_64.rpm
             getent group lanroam
             lanroam version
             rpm -e lanroam
@@ -114,11 +114,11 @@ jobs:
       - name: Check the tarball
         run: |
           set -euxo pipefail
-          tar -tzf dist/lanroam_darwin_${{ matrix.arch }}.tar.gz > "$RUNNER_TEMP/list"
+          tar -tzf dist/lanroam_*_darwin_${{ matrix.arch }}.tar.gz > "$RUNNER_TEMP/list"
           grep -q com.lanroam.lanroamd.plist "$RUNNER_TEMP/list"
           mkdir "$RUNNER_TEMP/x"
-          tar -C "$RUNNER_TEMP/x" -xzf dist/lanroam_darwin_${{ matrix.arch }}.tar.gz
-          d="$RUNNER_TEMP/x/lanroam_darwin_${{ matrix.arch }}"
+          tar -C "$RUNNER_TEMP/x" -xzf dist/lanroam_*_darwin_${{ matrix.arch }}.tar.gz
+          d=$(echo "$RUNNER_TEMP"/x/lanroam_*_darwin_${{ matrix.arch }})
           want=arm64; [ "${{ matrix.arch }}" = amd64 ] && want=x86_64
           [ "$(lipo -archs "$d/lanroamd")" = "$want" ]
           # A cgo link without boringtun would still build; the symbols prove it is linked in.
