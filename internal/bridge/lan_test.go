@@ -50,3 +50,14 @@ func TestNonReleaseBuildsReportABareVersionOrNone(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusAndHelloReportHostName(t *testing.T) {
+	s, _, _, _ := probeRig(t)
+	if s.status().HostName != "" || s.hello().HostName != "" {
+		t.Fatal("host name reported without being set")
+	}
+	s.cfg.HostName = "pi-hole"
+	if s.status().HostName != "pi-hole" || s.hello().HostName != "pi-hole" {
+		t.Fatalf("status %+v hello %+v", s.status(), s.hello())
+	}
+}

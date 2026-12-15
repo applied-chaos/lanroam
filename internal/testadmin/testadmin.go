@@ -18,24 +18,26 @@ const enrolmentGrant = "urn:lanroam:params:oauth:grant-type:enrolment_token"
 // Admin records what the Client did and lets tests decide when a code is approved.
 type Admin struct {
 	*httptest.Server
-	mu           sync.Mutex
-	Approved     bool
-	Denied       bool
-	SlowOnce     bool
-	Polls        int
-	Revoked      []string // access tokens that deleted their Device
-	Registers    []string // public keys registered
-	Refreshes    []string // refresh tokens presented
-	RejectAll    bool     // every refresh and revoke gets 401
-	FailRegister int      // the next n device registrations get 409
-	QuotaFull    bool     // device registration gets 403 quota_exceeded
-	issued       int
-	live         map[string]string // live refresh token -> sign-in
-	retired      map[string]string // rotated refresh token -> sign-in
-	dead         map[string]bool   // sign-ins revoked by reuse of a rotated token
-	tokens       map[string]int    // Enrolment token to redemptions left
-	enrolled     []url.Values
-	codes        []url.Values
+	mu            sync.Mutex
+	Approved      bool
+	Denied        bool
+	SlowOnce      bool
+	Polls         int
+	Revoked       []string // access tokens that deleted their Device
+	Registers     []string // public keys registered
+	Refreshes     []string // refresh tokens presented
+	RejectAll     bool     // every refresh and revoke gets 401
+	FailRegister  int      // the next n device registrations get 409
+	QuotaFull     bool     // device registration gets 403 quota_exceeded
+	LanIPs        []string // lan_ip of each accepted report
+	NotRegistered int      // the next n lan-ip reports get 409 not_registered
+	issued        int
+	live          map[string]string // live refresh token -> sign-in
+	retired       map[string]string // rotated refresh token -> sign-in
+	dead          map[string]bool   // sign-ins revoked by reuse of a rotated token
+	tokens        map[string]int    // Enrolment token to redemptions left
+	enrolled      []url.Values
+	codes         []url.Values
 
 	// CodeNonce is echoed by the authorization_code grant; CodeError, when set, fails it with that OAuth error.
 	CodeNonce, CodeError string
@@ -171,6 +173,25 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		a.Registers = append(a.Registers, in.PublicKey)
 		a.mu.Unlock()
 		a.json(w, 200, map[string]string{"id": "dev-1", "name": "laptop", "owner": "owner-1", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr})
+	}))
+	mux.HandleFunc("PUT /api/v1/client/lan-ip", gate(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			LanIP string `json:"lan_ip"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer lra_") {
+			a.json(w, 401, map[string]string{"code": "unauthorized"})
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.NotRegistered > 0 {
+			a.NotRegistered--
+			a.json(w, 409, map[string]string{"code": "not_registered", "message": "register the device first"})
+			return
+		}
+		a.LanIPs = append(a.LanIPs, in.LanIP)
+		w.WriteHeader(204)
 	}))
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()

@@ -11,6 +11,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem as NativeItem, PredefinedMenuIte
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -473,6 +474,7 @@ pub fn run() {
     });
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
@@ -510,6 +512,14 @@ pub fn run() {
                 *state.settings.lock().unwrap() = Settings::load(&path);
                 let _ = state.settings_path.set(path);
             }
+            let link_handle = handle.clone();
+            handle.deep_link().on_open_url(move |e| {
+                if e.urls().iter().any(|u| signin::is_signed_in_link(u.as_str())) {
+                    show_main(&link_handle);
+                }
+            });
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            let _ = handle.deep_link().register_all();
             let _ = handle.set_menu(app_menu(&handle)?);
             handle.on_menu_event(|app, e| {
                 if e.id().as_ref() == "about" || e.id().as_ref() == model::MENU_SETTINGS {

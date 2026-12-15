@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -57,6 +58,8 @@ type Config struct {
 	RetryBase time.Duration
 	// Logs, when set, is served at /v1/logs.
 	Logs *LogRing
+	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP).
+	LANIP func() netip.Addr
 }
 
 // Daemon owns the state, journal and socket API.
@@ -66,9 +69,10 @@ type Daemon struct {
 	store   *state.Store
 	journal *journal.Journal
 
-	mu     sync.Mutex // serialises changes to Device state; held across Admin calls
-	logins map[string]*login
-	active *active
+	mu        sync.Mutex // serialises changes to Device state; held across Admin calls
+	logins    map[string]*login
+	active    *active
+	lastLANIP atomic.Pointer[netip.Addr] // address Admin last answered for
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
@@ -87,6 +91,9 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	}
 	if cfg.Sleep == nil {
 		cfg.Sleep = clock.Sleep
+	}
+	if cfg.LANIP == nil {
+		cfg.LANIP = DefaultLANIP
 	}
 	if cfg.RetryBase == 0 {
 		cfg.RetryBase = 5 * time.Second
