@@ -25,7 +25,7 @@ if [ "$os" = linux ]; then
     rpmarch=x86_64
     [ "$arch" = arm64 ] && rpmarch=aarch64
     for target in "lanroam_${ver}_${arch}.deb" "lanroam-${ver}-1.${rpmarch}.rpm"; do
-      GOARCH=$arch VERSION=$ver go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
+      env -u GOOS -u GOARCH -u CGO_ENABLED PKG_ARCH="$arch" VERSION="$ver" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
         --config packaging/linux/nfpm.yaml --packager "${target##*.}" --target "dist/$target"
     done
     rm -rf dist/stage
