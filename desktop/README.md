@@ -1,0 +1,16 @@
+# LANRoam desktop
+
+Tauri v2 tray and window app. It is unprivileged and talks to `lanroamd` over its Unix socket (`LANROAM_SOCKET` overrides `/var/run/lanroam.sock`).
+
+- `core/`: GUI-free Rust logic: PKCE, the loopback redirect listener, the daemon socket client and the view model that drives the tray menu and windows.
+- `src-tauri/`: the Tauri shell: tray, window and commands.
+- `ui/`: the window, plain HTML and JS built from the vendored Applied Entropy library (`ui/ae/`).
+- `tests/`: Playwright against `ui/` with Tauri's IPC mocked.
+
+Browser sign-in: the app creates a PKCE verifier, state and nonce, binds `127.0.0.1:PORT`, asks the daemon for the Admin authorize URL, and opens it. When the browser redirects to `/callback` with a matching state, the app hands the code, verifier and nonce to the daemon, which exchanges them and enrols the Device.
+
+```
+cargo test             # core logic
+npm ci && npx playwright install chromium && npx playwright test
+npm run dev            # needs a running lanroamd
+```

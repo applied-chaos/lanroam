@@ -30,6 +30,28 @@ type TokenLogin struct {
 	OS    string `json:"os"`
 }
 
+// AuthorizeRequest asks for the browser sign-in URL. The app owns the PKCE verifier, state and nonce.
+type AuthorizeRequest struct {
+	Name          string `json:"name"`
+	OS            string `json:"os"`
+	RedirectURI   string `json:"redirect_uri"`
+	CodeChallenge string `json:"code_challenge"`
+	State         string `json:"state"`
+	Nonce         string `json:"nonce"`
+}
+
+type AuthorizeResponse struct {
+	URL string `json:"url"`
+}
+
+// CodeLogin hands the daemon the authorization code and PKCE verifier from the browser sign-in.
+type CodeLogin struct {
+	Code         string `json:"code"`
+	CodeVerifier string `json:"code_verifier"`
+	RedirectURI  string `json:"redirect_uri"`
+	Nonce        string `json:"nonce"`
+}
+
 type LoginStart struct {
 	LoginID                 string `json:"login_id"`
 	UserCode                string `json:"user_code"`
@@ -123,6 +145,18 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 func (c *Client) LoginStart(ctx context.Context, r LoginRequest) (LoginStart, error) {
 	var out LoginStart
 	return out, c.call(ctx, "POST", "/v1/login", r, &out)
+}
+
+// LoginAuthorize returns the browser URL for a PKCE sign-in.
+func (c *Client) LoginAuthorize(ctx context.Context, r AuthorizeRequest) (AuthorizeResponse, error) {
+	var out AuthorizeResponse
+	return out, c.call(ctx, "POST", "/v1/login/authorize", r, &out)
+}
+
+// LoginCode redeems the authorization code and enrols the Device.
+func (c *Client) LoginCode(ctx context.Context, r CodeLogin) (NetworkInfo, error) {
+	var out NetworkInfo
+	return out, c.call(ctx, "POST", "/v1/login/code", r, &out)
 }
 
 // LoginWait blocks until the code is approved and the Device is enrolled.

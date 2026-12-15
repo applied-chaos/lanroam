@@ -219,6 +219,24 @@ func (d *Daemon) Handler() http.Handler {
 		out, err := d.loginToken(r.Context(), in)
 		reply(w, out, err)
 	})
+	mux.HandleFunc("POST /v1/login/authorize", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.AuthorizeRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" || in.OS == "" || in.CodeChallenge == "" || in.State == "" || in.Nonce == "" {
+			reply(w, nil, fail(400, "name, os, code_challenge, state and nonce are required"))
+			return
+		}
+		out, err := d.loginAuthorize(in)
+		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/login/code", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.CodeLogin
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Code == "" || in.CodeVerifier == "" || in.RedirectURI == "" || in.Nonce == "" {
+			reply(w, nil, fail(400, "code, code_verifier, redirect_uri and nonce are required"))
+			return
+		}
+		out, err := d.loginCode(r.Context(), in)
+		reply(w, out, err)
+	})
 	mux.HandleFunc("POST /v1/login/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.loginWait(r.Context(), r.PathValue("id"))
 		reply(w, out, err)
