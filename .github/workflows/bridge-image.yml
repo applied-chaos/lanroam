@@ -1,0 +1,59 @@
+name: Bridge image
+on:
+  push:
+    branches: [develop]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Same tag rules as release.yml (ADR 0017): vX.Y.Z on main, vX.Y.Z-rc.N on develop.
+      - id: tags
+        env:
+          REPO: ghcr.io/${{ github.repository_owner }}/lanroam-bridge
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = branch ]; then
+            tags="$REPO:develop"; version=develop
+          elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            git fetch origin main
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
+            tags="$REPO:${GITHUB_REF_NAME#v},$REPO:latest"; version=${GITHUB_REF_NAME#v}
+          elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            git fetch origin develop
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/develop || { echo "$GITHUB_REF_NAME is not on develop" >&2; exit 1; }
+            tags="$REPO:${GITHUB_REF_NAME#v}"; version=${GITHUB_REF_NAME#v}
+          else
+            echo "bad tag name: $GITHUB_REF_NAME" >&2; exit 1
+          fi
+          echo "tags=${tags,,}" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: bridge
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: VERSION=${{ steps.tags.outputs.version }}
+          provenance: mode=max

@@ -1,0 +1,8 @@
+{
+  "public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+  "listen_port": 51820,
+  "peers": [
+    {"public_key": "TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0=", "last_handshake": "2026-12-13T10:30:00Z", "rx_bytes": 2048, "tx_bytes": 10, "endpoint": "198.51.100.7", "probe": {"rtt_min": 9.5, "rtt_avg": 12.25, "rtt_max": 20, "sent": 5, "lost": 1}},
+    {"public_key": "gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=", "rx_bytes": 0, "tx_bytes": 0}
+  ]
+}
