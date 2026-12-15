@@ -1033,6 +1033,9 @@ components:
         actor_email:
           type: [string, "null"]
           description: Null for system events
+        actor_name:
+          type: string
+          description: The actor's display name, when they have set one
         action: { type: string, examples: [signin] }
         target: { type: string }
         ip: { type: [string, "null"] }
@@ -1066,6 +1069,9 @@ components:
       properties:
         id: { type: string, format: uuid }
         email: { type: string, format: email }
+        name:
+          type: string
+          description: Display name; empty until the User sets one
     Account:
       type: object
       required: [id, name, role]
