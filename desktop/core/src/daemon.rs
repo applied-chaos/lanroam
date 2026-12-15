@@ -24,6 +24,13 @@ impl std::fmt::Display for DaemonError {
     }
 }
 
+/// A route lanroamd installed: `via` is a gateway address or an interface name.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct ActiveRoute {
+    pub dest: String,
+    pub via: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct NetworkInfo {
     pub network_id: String,
@@ -38,9 +45,22 @@ pub struct NetworkInfo {
     pub routes: Vec<String>,
     #[serde(default)]
     pub revoked: bool,
-    /// Not sent by lanroamd yet; shown when it is.
+    /// The Device's addresses on the Network's LAN, and the routes the session installed. Empty unless connected.
     #[serde(default)]
-    pub lan_address: Option<String>,
+    pub lan_ipv4: String,
+    #[serde(default)]
+    pub lan_ipv6: String,
+    #[serde(default)]
+    pub active_routes: Vec<ActiveRoute>,
+    #[serde(default)]
+    pub reconnecting: bool,
+    /// The step a connect is on, why the last attempt failed, and when the next one is due (RFC 3339).
+    #[serde(default)]
+    pub connect_phase: String,
+    #[serde(default)]
+    pub last_error: String,
+    #[serde(default)]
+    pub next_attempt: String,
     #[serde(default)]
     pub latency_ms: Option<u32>,
 }
@@ -329,6 +349,23 @@ mod tests {
         assert_eq!(s.networks[0].network, "Home LAN");
         assert!(s.networks[0].connected);
         assert!(h.join().unwrap().starts_with("GET /v1/status HTTP/1.1"));
+    }
+
+    #[test]
+    fn status_carries_the_session_addresses_and_routes() {
+        let body = r#"{"networks":[{"network_id":"n1","network":"Home","connected":true,"lan_ipv4":"192.168.161.50","lan_ipv6":"2001:db8:1::57","active_routes":[{"dest":"0.0.0.0/1","via":"192.168.160.1"}]}]}"#;
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let (d, _h, _t) = serve(Box::leak(reply.into_boxed_str()));
+        let st = d.status().unwrap();
+        let n = &st.networks[0];
+        assert_eq!((n.lan_ipv4.as_str(), n.lan_ipv6.as_str()), ("192.168.161.50", "2001:db8:1::57"));
+        assert_eq!(
+            n.active_routes,
+            [ActiveRoute {
+                dest: "0.0.0.0/1".into(),
+                via: "192.168.160.1".into()
+            }]
+        );
     }
 
     #[test]

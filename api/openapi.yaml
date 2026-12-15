@@ -755,7 +755,7 @@ paths:
       operationId: reportClientLanIp
       tags: [client]
       security: [{ clientAuth: [] }]
-      summary: Report the Client's LAN IP; replaces the last one reported
+      summary: Report the Client's LAN IP and its addresses on the Network's LAN; replaces the last report, so omitted addresses are cleared
       parameters:
         - $ref: "#/components/parameters/clientVersion"
       requestBody:
@@ -1378,6 +1378,8 @@ components:
         public_key: { type: string, description: Empty while the Device is pending }
         os: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
         lan_ip: { type: string, examples: [192.168.1.23], description: "Reported by the Client (PUT /client/lan-ip); only in the Device list; absent until reported" }
+        network_ipv4: { type: string, examples: [192.168.1.57], description: "The Device's IPv4 address on the Network's LAN while connected (its DHCP lease), reported by the Client; only in the Device list; absent until reported" }
+        network_ipv6: { type: string, examples: ["2001:db8:1::57"], description: "The Device's IPv6 address on the Network's LAN while connected, reported by the Client; only in the Device list; absent until reported" }
         app_version: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
         status: { type: string, enum: [enabled, disabled, pending, suspended], description: "pending: created with an Enrolment token, no key yet; it holds an address and counts towards Quota" }
         created_at: { type: string, format: date-time }
@@ -1516,6 +1518,8 @@ components:
       required: [lan_ip]
       properties:
         lan_ip: { type: string, maxLength: 45, description: "The Client's IPv4 or IPv6 address on the LAN it is on now", examples: [192.168.1.23] }
+        network_ipv4: { type: string, maxLength: 15, description: "The Device's IPv4 address on the Network's LAN while connected (its DHCP lease); omitted when not connected", examples: [192.168.1.57] }
+        network_ipv6: { type: string, maxLength: 45, description: "The Device's IPv6 address on the Network's LAN while connected; omitted when not connected or none", examples: ["2001:db8:1::57"] }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network]

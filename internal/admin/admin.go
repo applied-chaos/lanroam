@@ -233,9 +233,16 @@ func (c *Client) RegisterDevice(ctx context.Context, access, publicKey string) (
 	return out, err
 }
 
-// ReportLANIP replaces the LAN address Admin holds for this Device.
-func (c *Client) ReportLANIP(ctx context.Context, access, ip string) error {
-	return c.do(ctx, "PUT", "/client/lan-ip", access, nil, map[string]string{"lan_ip": ip}, nil)
+// LANReport is what the Client tells Admin about its addresses. Empty Network fields clear what Admin holds.
+type LANReport struct {
+	LANIP       string `json:"lan_ip"`
+	NetworkIPv4 string `json:"network_ipv4,omitempty"`
+	NetworkIPv6 string `json:"network_ipv6,omitempty"`
+}
+
+// ReportLANIP replaces the addresses Admin holds for this Device.
+func (c *Client) ReportLANIP(ctx context.Context, access string, r LANReport) error {
+	return c.do(ctx, "PUT", "/client/lan-ip", access, nil, r, nil)
 }
 
 // Profile fetches the connection profile.

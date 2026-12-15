@@ -1,5 +1,5 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
-use crate::daemon::{DaemonError, NetworkInfo, Status};
+use crate::daemon::{ActiveRoute, DaemonError, NetworkInfo, Status};
 use crate::install::InstallView;
 use serde::Serialize;
 
@@ -23,6 +23,7 @@ pub enum Update {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NetState {
+    Connecting,
     Connected,
     Offline,
     Disabled,
@@ -32,11 +33,15 @@ pub enum NetState {
 pub struct NetworkView {
     pub id: String,
     pub name: String,
-    pub address: String,
     pub state: NetState,
     pub mode: String,
     pub routes: Vec<String>,
-    pub lan_address: Option<String>,
+    pub lan_ipv4: String,
+    pub lan_ipv6: String,
+    pub active_routes: Vec<ActiveRoute>,
+    pub connect_phase: String,
+    pub last_error: String,
+    pub next_attempt: String,
     pub latency_ms: Option<u32>,
 }
 
@@ -70,9 +75,10 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
     NetworkView {
         id: n.network_id.clone(),
         name: n.network.clone(),
-        address: n.address.clone(),
         state: if n.revoked {
             NetState::Disabled
+        } else if !n.connect_phase.is_empty() || n.reconnecting {
+            NetState::Connecting
         } else if n.connected {
             NetState::Connected
         } else {
@@ -80,7 +86,12 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         },
         mode: n.mode.clone(),
         routes: n.routes.clone(),
-        lan_address: n.lan_address.clone(),
+        lan_ipv4: n.lan_ipv4.clone(),
+        lan_ipv6: n.lan_ipv6.clone(),
+        active_routes: n.active_routes.clone(),
+        connect_phase: n.connect_phase.clone(),
+        last_error: n.last_error.clone(),
+        next_attempt: n.next_attempt.clone(),
         latency_ms: n.latency_ms,
     }
 }
@@ -140,6 +151,10 @@ impl ViewState {
             Err(DaemonError::Denied(m)) => base(DaemonState::Denied, m),
             Err(e) => base(DaemonState::NotRunning, e.to_string()),
         }
+    }
+
+    pub fn connecting(&self) -> Option<&NetworkView> {
+        self.networks.iter().find(|n| n.state == NetState::Connecting)
     }
 
     pub fn connected(&self) -> Option<&NetworkView> {
@@ -212,6 +227,15 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
             Some(ms) => format!("{} · {ms} ms", n.name),
             None => n.name.clone(),
         }));
+        m.push(action(MENU_DISCONNECT, "Disconnect"));
+    } else if let Some(n) = s.connecting() {
+        m.push(Head("LANRoam: Connecting".into()));
+        let step = if n.connect_phase.is_empty() {
+            "reconnecting"
+        } else {
+            n.connect_phase.as_str()
+        };
+        m.push(Text(format!("{} · {step}", n.name)));
         m.push(action(MENU_DISCONNECT, "Disconnect"));
     } else {
         m.push(Head("LANRoam: Disconnected".into()));
@@ -310,6 +334,56 @@ mod tests {
     }
 
     #[test]
+    fn the_session_addresses_and_routes_reach_the_view() {
+        let mut home = net("a", "Home LAN", true);
+        home.lan_ipv4 = "192.168.161.50".into();
+        home.lan_ipv6 = "2001:db8:1::57".into();
+        home.active_routes = vec![ActiveRoute {
+            dest: "0.0.0.0/1".into(),
+            via: "192.168.160.1".into(),
+        }];
+        let v = view(st(vec![home.clone()], false));
+        let n = &v.networks[0];
+        assert_eq!((n.lan_ipv4.as_str(), n.lan_ipv6.as_str()), ("192.168.161.50", "2001:db8:1::57"));
+        assert_eq!(n.active_routes, home.active_routes);
+        let json = serde_json::to_value(n).unwrap();
+        assert_eq!(json["active_routes"][0]["via"], "192.168.160.1");
+    }
+
+    #[test]
+    fn a_connect_in_progress_shows_its_step_and_the_last_error() {
+        let mut home = net("a", "Home LAN", false);
+        home.connect_phase = "waiting for the WireGuard handshake".into();
+        home.last_error = "no DHCP lease".into();
+        home.next_attempt = "2026-01-02T03:04:05Z".into();
+        let v = view(st(vec![home], false));
+        let n = &v.networks[0];
+        assert_eq!(n.state, NetState::Connecting);
+        assert_eq!(
+            (n.connect_phase.as_str(), n.last_error.as_str()),
+            ("waiting for the WireGuard handshake", "no DHCP lease")
+        );
+        assert_eq!(tray_icon(&v), TrayIcon::Disconnected);
+        let t = texts(&tray_menu(&v));
+        assert_eq!(
+            &t[..3],
+            [
+                "LANRoam: Connecting",
+                "Home LAN · waiting for the WireGuard handshake",
+                "Disconnect"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_restart_reconnect_between_attempts_is_connecting() {
+        let mut home = net("a", "Home LAN", false);
+        home.reconnecting = true;
+        let t = texts(&tray_menu(&view(st(vec![home], false))));
+        assert_eq!(&t[..2], ["LANRoam: Connecting", "Home LAN · reconnecting"]);
+    }
+
+    #[test]
     fn connected_menu_shows_network_latency_and_tick() {
         let mut home = net("a", "Home LAN", true);
         home.latency_ms = Some(18);
@@ -388,5 +462,36 @@ mod tests {
     fn signed_in_with_no_networks_only_after_a_session_sign_in() {
         assert!(!view(st(vec![], false)).signed_in);
         assert!(ViewState::from_status(st(vec![], false), SignInView::Idle, true).signed_in);
+    }
+}
+
+/// Where the macOS updater finds the manifest for the release Admin recommends. GitHub's "latest" link skips
+/// pre-releases, so a recommended release candidate is fetched by its tag. None when Admin recommends nothing.
+pub fn update_manifest_url(recommended: &str) -> Option<String> {
+    let v = recommended.trim().trim_start_matches('v');
+    let ok = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    ok.then(|| format!("https://github.com/applied-chaos/lanroam/releases/download/v{v}/latest.json"))
+}
+
+#[cfg(test)]
+mod update_manifest_tests {
+    use super::update_manifest_url;
+
+    #[test]
+    fn recommended_release_candidate_is_fetched_by_tag() {
+        assert_eq!(
+            update_manifest_url("0.1.0-rc.5").as_deref(),
+            Some("https://github.com/applied-chaos/lanroam/releases/download/v0.1.0-rc.5/latest.json")
+        );
+        assert_eq!(
+            update_manifest_url("v1.2.3").as_deref(),
+            Some("https://github.com/applied-chaos/lanroam/releases/download/v1.2.3/latest.json")
+        );
+    }
+
+    #[test]
+    fn no_or_odd_recommendation_falls_back() {
+        assert_eq!(update_manifest_url(""), None);
+        assert_eq!(update_manifest_url("1.0/../x"), None);
     }
 }

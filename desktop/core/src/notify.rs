@@ -19,7 +19,9 @@ pub fn changes(prev: &ViewState, next: &ViewState, user_disconnect: bool) -> Vec
         match (prev.connected(), next.connected()) {
             (None, Some(n)) => out.push(note(
                 format!("Connected to {}", n.name),
-                n.lan_address.as_ref().map(|a| format!("LAN address {a}")),
+                Some(n.lan_ipv4.as_str())
+                    .filter(|a| !a.is_empty())
+                    .map(|a| format!("LAN address {a}")),
             )),
             (Some(n), None) if user_disconnect => out.push(note(format!("Disconnected from {}", n.name), None)),
             (Some(n), None) => out.push(note(format!("Connection to {} lost", n.name), Some("Retrying.".into()))),
@@ -46,11 +48,15 @@ mod tests {
         NetworkView {
             id: "a".into(),
             name: "Home LAN".into(),
-            address: "100.96.0.2".into(),
             state: if connected { NetState::Connected } else { NetState::Offline },
             mode: "full".into(),
             routes: vec![],
-            lan_address: Some("192.168.1.84".into()),
+            lan_ipv4: "192.168.1.84".into(),
+            lan_ipv6: String::new(),
+            active_routes: vec![],
+            connect_phase: String::new(),
+            last_error: String::new(),
+            next_attempt: String::new(),
             latency_ms: None,
         }
     }

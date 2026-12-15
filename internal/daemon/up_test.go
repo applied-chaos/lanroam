@@ -177,12 +177,12 @@ func TestLogoutDisconnectsFirst(t *testing.T) {
 func TestLostSessionIsRebuilt(t *testing.T) {
 	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
 	e.login()
-	e.os.mu.Lock()
-	e.os.health = "lost"
-	e.os.mu.Unlock()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
 	}
+	e.os.mu.Lock()
+	e.os.health = "lost"
+	e.os.mu.Unlock()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		e.os.mu.Lock()

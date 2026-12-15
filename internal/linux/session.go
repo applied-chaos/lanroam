@@ -14,6 +14,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/dhcp"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 )
 
@@ -34,6 +35,7 @@ type session struct {
 	physGW    netip.Addr
 	endpoint  netip.Addr
 	v6Router  netip.Addr // the LAN router the IPv6 defaults currently go through
+	routes    []plan.Route
 
 	mu      sync.Mutex
 	lease   dhcp.Lease
@@ -106,9 +108,13 @@ func (s *session) Health(context.Context) daemon.Health {
 	s.mu.Lock()
 	lost, lease := s.lost, s.lease
 	s.mu.Unlock()
-	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String(), IPv6: s.globalIPv6()}
-	if _, err := s.nl.LinkByName(VXLANInterface); err != nil || lost {
-		h.State = daemon.SessionLost
+	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
+	if _, err := s.nl.LinkByName(VXLANInterface); err != nil {
+		h.State, h.Reason = daemon.SessionLost, VXLANInterface+" is gone"
+		return h
+	}
+	if lost {
+		h.State, h.Reason = daemon.SessionLost, "DHCP lease could not be renewed"
 		return h
 	}
 	if dev, err := s.wg.Device(WGInterface); err == nil && len(dev.Peers) > 0 {
@@ -122,6 +128,21 @@ func (s *session) Health(context.Context) daemon.Health {
 		}
 	}
 	return h
+}
+
+// installedRoutes is every route this session added: the endpoint pin, the lease routes and any IPv6 defaults.
+func (s *session) installedRoutes() []plan.Route {
+	var rs []plan.Route
+	if s.endpoint.IsValid() {
+		rs = append(rs, plan.Route{Dest: netip.PrefixFrom(s.endpoint, s.endpoint.BitLen()), Via: plan.NextHop{Gateway: s.physGW}})
+	}
+	rs = append(rs, s.routes...)
+	if s.v6Router.IsValid() {
+		for _, d := range plan.IPv6Default {
+			rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(d.Dest), Via: plan.NextHop{Gateway: s.v6Router}})
+		}
+	}
+	return rs
 }
 
 // Close stops the renewal loop and releases handles. The daemon undoes the system changes from the journal.

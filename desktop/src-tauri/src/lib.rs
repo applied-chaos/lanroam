@@ -18,6 +18,8 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const SIGN_IN_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// Passed by the login item so a background start shows no window or Dock icon.
+const HIDDEN_ARG: &str = "--hidden";
 const RELEASES_URL: &str = "https://github.com/applied-chaos/lanroam/releases/latest";
 
 #[derive(Clone)]
@@ -220,7 +222,19 @@ fn reopen_browser(app: AppHandle, st: State<'_, Arc<AppState>>) {
 #[tauri::command]
 async fn connect(network: String, st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || st.daemon.up(&network).map(|_| ()).map_err(daemon_err)).await
+    // A connect takes up to ~50 s. Quick refusals come back here; after that the status poll shows the step and any error.
+    blocking(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = st.daemon.up(&network).map(|_| ()).map_err(daemon_err);
+            if let Err(e) = &r {
+                eprintln!("connect: {e}");
+            }
+            let _ = tx.send(r);
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(Ok(()))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -294,7 +308,7 @@ fn set_auto_update(enabled: bool, st: State<'_, Arc<AppState>>) -> Result<(), St
 /// there Admin's "update available" flag stands in and installing opens the releases page.
 async fn find_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
     let found = if cfg!(target_os = "macos") {
-        let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+        let u = updater(app, st).await?.check().await.map_err(|e| e.to_string())?;
         u.map(|u| u.version)
     } else {
         let st = st.clone();
@@ -312,13 +326,30 @@ async fn check_update(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<Op
 }
 
 #[tauri::command]
-async fn install_update(app: AppHandle) -> Result<(), String> {
-    install(&app).await
+async fn install_update(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    install(&app, st.inner()).await
 }
 
-async fn install(app: &AppHandle) -> Result<(), String> {
+/// The updater for the release Admin recommends, else the configured "latest" endpoint.
+async fn updater(app: &AppHandle, st: &Arc<AppState>) -> Result<tauri_plugin_updater::Updater, String> {
+    let st = st.clone();
+    let recommended = blocking(move || st.daemon.status().map(|s| s.recommended_version).unwrap_or_default()).await;
+    match model::update_manifest_url(&recommended) {
+        Some(url) => {
+            let url = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
+            app.updater_builder()
+                .endpoints(vec![url])
+                .map_err(|e| e.to_string())?
+                .build()
+                .map_err(|e| e.to_string())
+        }
+        None => app.updater().map_err(|e| e.to_string()),
+    }
+}
+
+async fn install(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        if let Some(u) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? {
+        if let Some(u) = updater(app, st).await?.check().await.map_err(|e| e.to_string())? {
             u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
             app.restart();
         }
@@ -436,8 +467,22 @@ fn tray_image(icon: TrayIcon) -> tauri::Result<tauri::image::Image<'static>> {
     tauri::image::Image::from_bytes(bytes)
 }
 
+fn set_dock(app: &AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(if visible {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        set_dock(app, true);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -513,7 +558,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             let _ = st.daemon.down();
         }
         model::MENU_UPDATE => {
-            if let Err(e) = tauri::async_runtime::block_on(install(&app)) {
+            if let Err(e) = tauri::async_runtime::block_on(install(&app, &st)) {
                 eprintln!("update: {e}");
                 open(&app, RELEASES_URL);
             }
@@ -550,7 +595,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![HIDDEN_ARG])))
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -578,6 +623,9 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
                 let _ = w.hide();
+                if w.label() == "main" {
+                    set_dock(w.app_handle(), false);
+                }
             }
         })
         .setup(move |app| {
@@ -586,6 +634,11 @@ pub fn run() {
                 let path = dir.join("settings.json");
                 *state.settings.lock().unwrap() = Settings::load(&path);
                 let _ = state.settings_path.set(path);
+            }
+            if std::env::args().any(|a| a == HIDDEN_ARG) {
+                set_dock(&handle, false);
+            } else {
+                show_main(&handle);
             }
             let link_handle = handle.clone();
             handle.deep_link().on_open_url(move |e| {

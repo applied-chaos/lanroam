@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/cli"
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
 
@@ -32,7 +34,10 @@ func (noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, erro
 type noopSession struct{}
 
 func (noopSession) Health(context.Context) daemon.Health {
-	return daemon.Health{State: daemon.SessionConnected}
+	return daemon.Health{State: daemon.SessionConnected, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
+		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
+		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
+	}}
 }
 func (noopSession) Close() {}
 
@@ -89,7 +94,7 @@ func TestLoginShowsCodeThenNetworksStatusAndLogout(t *testing.T) {
 	}
 
 	code, out, _ = r.run("networks")
-	if code != 0 || !strings.Contains(out, "Home") || !strings.Contains(out, "100.96.0.2") {
+	if code != 0 || !strings.Contains(out, "Home") || !strings.Contains(out, "disconnected") || strings.Contains(out, "100.96.0.2") {
 		t.Fatalf("networks %d %s", code, out)
 	}
 
@@ -168,6 +173,26 @@ func TestUpDownAndSetMode(t *testing.T) {
 	}
 	if _, out, _ = r.run("status"); strings.Contains(out, "connected") && !strings.Contains(out, "disconnected") {
 		t.Fatalf("still connected: %s", out)
+	}
+}
+
+func TestStatusShowsTheLiveAddressesAndRoutes(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+	r.run("up")
+	_, out, _ := r.run("status")
+	for _, want := range []string{"Home\n", "LAN IPv4  192.168.161.50", "LAN IPv6  2001:db8:1::57", "Routes    192.168.160.0/22 dev feth100", "0.0.0.0/1 via 192.168.160.1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	_, out, _ = r.run("status", "--json")
+	if !strings.Contains(out, `"lan_ipv4": "192.168.161.50"`) || !strings.Contains(out, `"active_routes"`) {
+		t.Errorf("json:\n%s", out)
+	}
+	r.run("down")
+	if _, out, _ = r.run("status"); strings.Contains(out, "LAN IPv4") {
+		t.Errorf("details after down:\n%s", out)
 	}
 }
 
