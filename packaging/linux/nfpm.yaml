@@ -8,9 +8,9 @@ description: LANRoam client, the lanroam CLI and lanroamd daemon.
 homepage: https://github.com/applied-chaos/lanroam
 license: MPL-2.0
 contents:
-  - src: ${DIST}/lanroam
+  - src: dist/stage/lanroam
     dst: /usr/bin/lanroam
-  - src: ${DIST}/lanroamd
+  - src: dist/stage/lanroamd
     dst: /usr/bin/lanroamd
   - src: packaging/linux/lanroamd.service
     dst: /usr/lib/systemd/system/lanroamd.service
