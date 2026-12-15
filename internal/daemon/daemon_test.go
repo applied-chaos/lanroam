@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,50 +21,46 @@ import (
 )
 
 type fakeOS struct {
-	mu         sync.Mutex
-	undos      []string
-	fail       bool
-	specs      []daemon.Spec
-	sessions   []*fakeSession
-	connectErr error
-	next       daemon.SessionState
+	mu       sync.Mutex
+	undos    []string
+	fail     bool
+	specs    []daemon.Spec
+	connErr  error
+	health   daemon.SessionState
+	closed   int
+	connects int
 }
-
-type fakeSession struct {
-	mu     sync.Mutex
-	state  daemon.SessionState
-	closed bool
-}
-
-func (s *fakeSession) Health(context.Context) daemon.Health {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return daemon.Health{State: s.state, Lease: "192.168.161.50", RxBytes: 7, TxBytes: 9}
-}
-func (s *fakeSession) Close()                     { s.mu.Lock(); s.closed = true; s.mu.Unlock() }
-func (s *fakeSession) Closed() bool               { s.mu.Lock(); defer s.mu.Unlock(); return s.closed }
-func (s *fakeSession) set(st daemon.SessionState) { s.mu.Lock(); s.state = st; s.mu.Unlock() }
 
 func (f *fakeOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.connects++
 	f.specs = append(f.specs, spec)
-	if f.connectErr != nil {
-		_, _ = spec.Journal.Record(journal.Op{Kind: "partial", Network: spec.Network})
-		return nil, f.connectErr
+	if _, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network}); err != nil {
+		return nil, err
 	}
-	_, _ = spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
-	st := f.next
+	if f.connErr != nil {
+		return nil, f.connErr
+	}
+	return &fakeSession{f}, nil
+}
+
+type fakeSession struct{ f *fakeOS }
+
+func (s *fakeSession) Health(context.Context) daemon.Health {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	st := s.f.health
 	if st == "" {
 		st = daemon.SessionConnected
 	}
-	s := &fakeSession{state: st}
-	f.sessions = append(f.sessions, s)
-	return s, nil
+	if st == daemon.SessionLost {
+		s.f.health = daemon.SessionConnected
+	}
+	return daemon.Health{State: st, Lease: "192.168.161.50"}
 }
 
-func (f *fakeOS) session(i int) *fakeSession { f.mu.Lock(); defer f.mu.Unlock(); return f.sessions[i] }
-func (f *fakeOS) connects() int              { f.mu.Lock(); defer f.mu.Unlock(); return len(f.specs) }
+func (s *fakeSession) Close() { s.f.mu.Lock(); s.f.closed++; s.f.mu.Unlock() }
 
 func (f *fakeOS) Undo(_ context.Context, op journal.Op) error {
 	f.mu.Lock()
@@ -87,17 +82,13 @@ type env struct {
 	d      *daemon.Daemon
 	client *ipc.Client
 	sleeps []time.Duration
-	ticks  chan struct{}
-	waits  atomic.Int32
-	now    atomic.Int64
 }
 
 func rootCred(net.Conn) (daemon.Cred, error) { return daemon.Cred{UID: 0}, nil }
 
 func newEnv(t *testing.T, mod func(*daemon.Config)) *env {
 	t.Helper()
-	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}, ticks: make(chan struct{})}
-	e.now.Store(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano())
+	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
 	t.Cleanup(e.admin.Close)
 	e.start(mod)
 	return e
@@ -113,17 +104,6 @@ func (e *env) start(mod func(*daemon.Config)) {
 		Allowed:  func(daemon.Cred) bool { return true },
 		Sleep:    func(_ context.Context, d time.Duration) error { e.sleeps = append(e.sleeps, d); return nil },
 		Version:  "1.2.3",
-		Wait: func(ctx context.Context, _ time.Duration) error {
-			e.waits.Add(1)
-			select {
-			case <-e.ticks:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		},
-		Now:    func() time.Time { return time.Unix(0, e.now.Load()).UTC() },
-		Jitter: func() float64 { return 0 },
 	}
 	if mod != nil {
 		mod(&cfg)
@@ -304,7 +284,7 @@ func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
 func TestStatusAndNetworksListDevicesWithConnectedState(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
-	if _, err := e.client.Up(context.Background(), "n1"); err != nil {
+	if _, err := e.d.Journal().Record(journal.Op{Kind: "iface", Network: "n1"}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := e.client.Status(context.Background())

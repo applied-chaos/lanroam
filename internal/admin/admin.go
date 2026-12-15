@@ -11,8 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // Client talks to one Admin instance.
@@ -22,13 +20,18 @@ type Client struct {
 	version string
 }
 
+// WithVersion sends this Client's version (bare semver) as X-Client-Version on every call.
+func (c *Client) WithVersion(v string) *Client {
+	c.version = v
+	return c
+}
+
 // New returns a Client for the Admin API at base (the host URL, without /api/v1).
-// Every call carries version, with any leading "v" dropped, as X-Client-Version.
-func New(base string, h *http.Client, clientVersion string) *Client {
+func New(base string, h *http.Client) *Client {
 	if h == nil {
 		h = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Client{base: strings.TrimSuffix(base, "/") + "/api/v1", http: h, version: version.Bare(clientVersion)}
+	return &Client{base: strings.TrimSuffix(base, "/") + "/api/v1", http: h}
 }
 
 // Error is a non-2xx API answer. Code is the OAuth `error` or API error code.
@@ -36,9 +39,14 @@ type Error struct {
 	Status      int
 	Code        string
 	Description string
-	// Set on a 426: this Client is older than Admin allows.
-	MinClientVersion         string
-	RecommendedClientVersion string
+	// Set with code client_update_required (HTTP 426).
+	MinClientVersion, RecommendedClientVersion string
+}
+
+// IsUpdateRequired reports Admin refusing this Client's version, with the versions it named.
+func IsUpdateRequired(err error) (*Error, bool) {
+	var e *Error
+	return e, errors.As(err, &e) && e.Code == "client_update_required"
 }
 
 func (e *Error) Error() string {
@@ -49,15 +57,6 @@ func (e *Error) Error() string {
 func IsCode(err error, code string) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Code == code
-}
-
-// IsUpdateRequired reports a 426 client_update_required from Admin, and returns the error for its version fields.
-func IsUpdateRequired(err error) (*Error, bool) {
-	var e *Error
-	if errors.As(err, &e) && (e.Status == http.StatusUpgradeRequired || e.Code == "client_update_required") {
-		return e, true
-	}
-	return nil, false
 }
 
 // IsUnauthorized reports a 401 from Admin.
@@ -98,8 +97,8 @@ type Profile struct {
 	MTU             int        `json:"mtu"`
 	Keepalive       int        `json:"keepalive"`
 
-	MinClientVersion         string `json:"min_client_version,omitempty"`
-	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
+	MinClientVersion         string `json:"min_client_version"`
+	RecommendedClientVersion string `json:"recommended_client_version"`
 }
 
 type Device struct {
