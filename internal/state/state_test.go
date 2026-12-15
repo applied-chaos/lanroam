@@ -81,3 +81,28 @@ func TestPendingRoundTripsAndDeleteIsIdempotent(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestLastNetworkRoundTripsAndClears(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := s.Last(); id != "" || err != nil {
+		t.Fatalf("%q %v", id, err)
+	}
+	if err := s.SetLast("n1"); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := s.Last(); id != "n1" {
+		t.Fatalf("%q", id)
+	}
+	if err := s.ClearLast(); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := s.Last(); id != "" {
+		t.Fatalf("%q", id)
+	}
+	if err := s.ClearLast(); err != nil {
+		t.Fatalf("clearing twice: %v", err)
+	}
+}

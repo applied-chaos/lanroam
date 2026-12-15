@@ -1,5 +1,6 @@
 use lanroam_core::daemon::{Daemon, DaemonError, LogLine, SocketDaemon};
-use lanroam_core::model::{self, MenuItem, SignInView, ViewState};
+use lanroam_core::install::{self, InstallView, Installer, Os, Plan};
+use lanroam_core::model::{self, MenuItem, SignInView, TrayIcon, ViewState};
 use lanroam_core::settings::Settings;
 use lanroam_core::{notify, signin};
 use serde::Serialize;
@@ -45,6 +46,7 @@ struct AppState {
     daemon: Arc<dyn Daemon>,
     socket: String,
     shared: Mutex<Shared>,
+    installer: Mutex<Installer>,
     settings: Mutex<Settings>,
     settings_path: OnceLock<PathBuf>,
 }
@@ -66,10 +68,19 @@ impl AppState {
             },
             Phase::Failed(m) => SignInView::Failed { message: m },
         };
-        ViewState {
+        let mut v = ViewState {
             socket: self.socket.clone(),
+            install: self.installer.lock().unwrap().0.clone(),
             ..ViewState::from_status(self.daemon.status(), signin, session)
+        };
+        let cached = self.settings.lock().unwrap().admin_url.clone();
+        if v.admin_url.is_empty() {
+            v.admin_url = cached.unwrap_or_else(|| install::admin_url(std::env::var("LANROAM_SERVER").ok().as_deref()));
+        } else if cached.as_deref() != Some(&v.admin_url) {
+            let url = v.admin_url.clone();
+            let _ = self.save_settings(|s| s.admin_url = Some(url));
         }
+        v
     }
 
     fn save_settings(&self, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
@@ -129,6 +140,51 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 fn daemon_err(e: DaemonError) -> String {
     e.to_string()
+}
+
+const OS: Os = if cfg!(target_os = "macos") { Os::MacOs } else { Os::Linux };
+
+fn run_install(st: &AppState, bundle: Option<PathBuf>) -> Result<(), String> {
+    let user = std::process::Command::new("id").arg("-un").output().map_err(|e| e.to_string())?;
+    let user = String::from_utf8_lossy(&user.stdout).trim().to_string();
+    let script = install::script(&Plan {
+        os: OS,
+        bundle: bundle.as_deref(),
+        user: &user,
+    })
+    .map_err(|e| e.to_string())?;
+    let (prog, args) = install::elevate(OS, &script);
+    let out = std::process::Command::new(prog)
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not run {prog}: {e}"))?;
+    install::outcome(OS, out.status.code(), &String::from_utf8_lossy(&out.stderr))?;
+    // Keep the progress view up until the daemon answers, so the window does not flash "not running".
+    for _ in 0..30 {
+        if !matches!(st.daemon.status(), Err(DaemonError::NotInstalled | DaemonError::NotRunning)) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err("The service was installed but did not start. Check again, or see Diagnostics.".into())
+}
+
+#[tauri::command]
+fn install_service(app: AppHandle, st: State<'_, Arc<AppState>>) {
+    if !st.installer.lock().unwrap().begin() {
+        return;
+    }
+    let st = st.inner().clone();
+    let bundle = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|d| d.join("install"))
+        .filter(|d| d.join("lanroamd").is_file());
+    std::thread::spawn(move || {
+        let r = run_install(&st, bundle);
+        st.installer.lock().unwrap().finish(r);
+    });
 }
 
 #[tauri::command]
@@ -202,6 +258,12 @@ struct SettingsView {
     last_checked: Option<u64>,
     version: String,
     app_update: Option<String>,
+}
+
+#[tauri::command]
+async fn set_admin_server(url: String, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let st = st.inner().clone();
+    blocking(move || st.daemon.set_server(url.trim()).map_err(daemon_err)).await
 }
 
 #[tauri::command]
@@ -364,6 +426,16 @@ fn build_menu(app: &AppHandle, items: &[MenuItem]) -> tauri::Result<Menu<tauri::
     Ok(menu)
 }
 
+fn tray_image(icon: TrayIcon) -> tauri::Result<tauri::image::Image<'static>> {
+    let bytes: &[u8] = match (cfg!(target_os = "macos"), icon) {
+        (true, TrayIcon::Connected) => include_bytes!("../icons/tray.png"),
+        (true, TrayIcon::Disconnected) => include_bytes!("../icons/tray-off.png"),
+        (false, TrayIcon::Connected) => include_bytes!("../icons/tray-light.png"),
+        (false, TrayIcon::Disconnected) => include_bytes!("../icons/tray-light-off.png"),
+    };
+    tauri::image::Image::from_bytes(bytes)
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -469,6 +541,7 @@ pub fn run() {
             app_update: None,
             want_page: None,
         }),
+        installer: Mutex::new(Installer(InstallView::Idle)),
         settings: Mutex::new(Settings::default()),
         settings_path: OnceLock::new(),
     });
@@ -495,6 +568,8 @@ pub fn run() {
             install_update,
             get_logs,
             export_diag,
+            install_service,
+            set_admin_server,
             take_page,
             get_about,
             open_link
@@ -528,12 +603,14 @@ pub fn run() {
             });
             let _ = handle.notification().request_permission();
             let first = model::tray_menu(&state.view());
+            // macOS wants a template image so the menu bar tints it for light and dark.
+            let image = tray_image(model::tray_icon(&state.view()))?;
             let builder = TrayIconBuilder::with_id("main");
-            // macOS wants a monochrome template image; Linux panels get the full-colour icon.
+            // macOS wants a template image so the menu bar tints it for light and dark.
             let builder = if cfg!(target_os = "macos") {
-                builder.icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                builder.icon_templated(image)
             } else {
-                builder.icon(tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))?)
+                builder.icon(image)
             };
             let tray = builder
                 .menu(&build_menu(&handle, &first)?)
@@ -544,6 +621,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut shown = first;
                 let mut prev = st.view();
+                let mut shown_icon = model::tray_icon(&prev);
                 loop {
                     std::thread::sleep(Duration::from_secs(2));
                     let view = st.view();
@@ -563,6 +641,17 @@ pub fn run() {
                         let _ = b.show();
                     }
                     prev = view;
+                    let icon = model::tray_icon(&prev);
+                    if icon != shown_icon {
+                        if let Ok(img) = tray_image(icon) {
+                            let _ = if cfg!(target_os = "macos") {
+                                tray.set_icon_templated(Some(img))
+                            } else {
+                                tray.set_icon(Some(img))
+                            };
+                            shown_icon = icon;
+                        }
+                    }
                     let next = model::tray_menu(&prev);
                     if next != shown {
                         if let Ok(m) = build_menu(&handle, &next) {

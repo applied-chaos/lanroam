@@ -677,3 +677,24 @@ func TestBrowserLoginCodeReportsExpiredCode(t *testing.T) {
 }
 
 const verifier = "0123456789012345678901234567890123456789012"
+
+func TestListenIsConnectableByEveryone(t *testing.T) {
+	sd, err := os.MkdirTemp("/tmp", "lr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sd) })
+	sock := filepath.Join(sd, "s")
+	ln, err := daemon.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	fi, err := os.Stat(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o666 {
+		t.Fatalf("socket mode %v, want 0666: the peer check is the only gate", fi.Mode().Perm())
+	}
+}

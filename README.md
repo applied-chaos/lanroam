@@ -6,7 +6,7 @@ Layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
 
 - Bridge: `cmd/lanroam-bridge`, configured by `LANROAM_` environment variables (`LANROAM_HOST_BRIDGE`, `LANROAM_ADMIN_URL`, `LANROAM_JOIN_TOKEN`, `LANROAM_DATA_DIR`, `LANROAM_WG_LISTEN_PORT`, `LANROAM_DESIRED_STATE_FILE`). Image: `ghcr.io/applied-chaos/lanroam-bridge` (linux/amd64, linux/arm64). Try it locally with `docker compose -f compose.dev-bridge.yaml up --build`.
 
-- Access: members of the `lanroam` group (and root) may use `lanroam`. Group membership is read from `/etc/group` (the pure-Go user database), so groups that exist only in NSS or LDAP are not seen. Package upgrades restart `lanroamd` only if it is running, and a restart disconnects the Network until `lanroam up`.
+- Access: members of the `lanroam` group (and root) may use `lanroam`. Group membership is read from `/etc/group` (the pure-Go user database), so groups that exist only in NSS or LDAP are not seen. Package upgrades restart `lanroamd` only if it is running. The daemon reconnects the last connected Network when it starts, unless you ran `lanroam down` or logged out.
 - Enrolment tokens: prefer `LANROAM_TOKEN` or `--token -` (read from stdin) over `--token TOKEN`, which is visible in `ps` and shell history.
 - API contract: pinned copy in [`api/`](api/README.md).
 - Contributing: pull requests need a signed [CLA](CLA.md). The CLA Assistant bot will prompt you on your first PR.

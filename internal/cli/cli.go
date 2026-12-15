@@ -235,6 +235,8 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		switch {
 		case n.Revoked:
 			s = "revoked"
+		case n.Reconnecting:
+			s = "reconnecting"
 		case n.Connected:
 			s = "connected"
 		case n.Degraded:

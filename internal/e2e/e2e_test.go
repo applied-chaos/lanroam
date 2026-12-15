@@ -350,7 +350,7 @@ func TestClientAgainstRealBridge(t *testing.T) {
 		r.assertClean(localRoute)
 	})
 
-	t.Run("a crashed daemon is cleaned up on restart", func(t *testing.T) {
+	t.Run("a crashed daemon is cleaned up and reconnects on restart", func(t *testing.T) {
 		r.mustCLI("up", "Home")
 		if !r.ping("192.168.160.20") {
 			t.Fatal("LAN host unreachable")
@@ -360,15 +360,18 @@ func TestClientAgainstRealBridge(t *testing.T) {
 			t.Fatal("expected the tunnel to outlive the crash")
 		}
 		r.startDaemon()
+		eventually(t, "the Network to reconnect", func() bool {
+			out, _ := r.cli("status")
+			return strings.Contains(out, " connected ") && r.ping("192.168.160.20")
+		})
+		r.mustCLI("down")
+		r.assertClean(localRoute)
+		r.daemon.kill()
+		r.startDaemon()
 		r.assertClean(localRoute)
 		if out := r.mustCLI("status"); strings.Contains(out, " connected ") {
-			t.Fatalf("status after replay: %s", out)
+			t.Fatalf("reconnected after an explicit down: %s", out)
 		}
-		r.mustCLI("up", "Home")
-		if !r.ping("192.168.160.20") {
-			t.Fatal("reconnect after replay failed")
-		}
-		r.mustCLI("down")
 	})
 
 	t.Run("an IPv6 endpoint is pinned and carries the tunnel", func(t *testing.T) {
