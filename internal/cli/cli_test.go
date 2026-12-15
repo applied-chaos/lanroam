@@ -44,7 +44,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	a := testadmin.New()
+	a := testadmin.NewWith(testadmin.Contract(t))
 	t.Cleanup(a.Close)
 	d, err := daemon.New(context.Background(), daemon.Config{
 		StateDir: t.TempDir(), AdminURL: a.URL, OS: noopOS{}, Version: "9.9.9",

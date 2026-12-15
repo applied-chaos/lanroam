@@ -165,7 +165,7 @@ func (r *rig) adminInClient(bridgeKey string) {
 	if err := netns.Set(ns); err != nil {
 		t.Fatal(err)
 	}
-	r.admin = testadmin.New()
+	r.admin = testadmin.NewWith(testadmin.Contract(t))
 	t.Cleanup(r.admin.Close)
 	r.admin.Lock()
 	r.admin.Endpoint, r.admin.BridgeKey = "203.0.113.1:51820", bridgeKey
