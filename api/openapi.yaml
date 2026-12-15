@@ -631,6 +631,25 @@ paths:
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Error" }
+  /client/lan-ip:
+    put:
+      operationId: reportClientLanIp
+      tags: [client]
+      security: [{ clientAuth: [] }]
+      summary: Report the Client's LAN IP; replaces the last one reported
+      parameters:
+        - $ref: "#/components/parameters/clientVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientLanIpRequest" }
+      responses:
+        "204": { description: Stored }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/ClientUpdateRequired" }
   /client/profile:
     get:
       operationId: getClientProfile
@@ -1017,6 +1036,7 @@ components:
           maxItems: 16
           items: { type: string, examples: [192.168.1.0/24] }
         version: { type: string, description: "Bare version the Bridge last reported, e.g. 1.4.2; absent until reported", examples: [1.4.2] }
+        host_name: { type: string, description: "Host name the Bridge last reported; absent until reported", examples: [pi-hole] }
         install_mode:
           type: string
           enum: [native, docker, unknown]
@@ -1092,6 +1112,7 @@ components:
         sent_at: { type: string, format: date-time, description: "When the Bridge built the frame. Admin records status-frame lag as receipt time minus this, and none when absent" }
         bridge_version: { type: string, maxLength: 64, description: "Bare version of the Bridge, e.g. 1.4.2. Optional; absent keeps the last reported one", examples: [1.4.2] }
         install_mode: { type: string, enum: [native, docker], description: "How the Bridge was installed. Optional; absent keeps the last reported one" }
+        host_name: { type: string, maxLength: 253, description: "Host name of the machine running the Bridge. Optional; absent or invalid keeps the last reported one", examples: [pi-hole] }
         peers:
           type: array
           items: { $ref: "#/components/schemas/PeerStatus" }
@@ -1158,6 +1179,7 @@ components:
         address: { type: string, examples: [100.96.0.2], description: WireGuard and VTEP address }
         public_key: { type: string, description: Empty while the Device is pending }
         os: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
+        lan_ip: { type: string, examples: [192.168.1.23], description: "Reported by the Client (PUT /client/lan-ip); only in the Device list; absent until reported" }
         app_version: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
         status: { type: string, enum: [enabled, disabled, pending, suspended], description: "pending: created with an Enrolment token, no key yet; it holds an address and counts towards Quota" }
         created_at: { type: string, format: date-time }
@@ -1291,6 +1313,11 @@ components:
       required: [public_key]
       properties:
         public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
+    ClientLanIpRequest:
+      type: object
+      required: [lan_ip]
+      properties:
+        lan_ip: { type: string, maxLength: 45, description: "The Client's IPv4 or IPv6 address on the LAN it is on now", examples: [192.168.1.23] }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network]
