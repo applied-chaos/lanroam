@@ -1,0 +1,53 @@
+# macOS data plane
+
+`lanroamd` on macOS runs the Network as userspace VXLAN over a feth pair, carried inside an embedded WireGuard session (boringtun, linked through cgo).
+
+- `feth100` is the host NIC. It takes a DHCP lease from the LAN with `ipconfig` and carries the routes. `feth101` is its peer.
+- The daemon reads and writes raw Ethernet frames on `feth101` through BPF, wraps them in IPv4/UDP/VXLAN (VNI 10, port 4789), encrypts them with WireGuard and sends them to the Bridge endpoint over its own UDP socket. There is no utun.
+- The feth MTU is the Profile's WireGuard MTU (default 1420) minus 50 bytes of VXLAN overhead.
+- Full mode routes `0.0.0.0/1` and `128.0.0.0/1` through the LAN router and pins the Bridge endpoint to the physical gateway. Subnet mode routes only the LAN subnet and any `--routes`.
+- DNS goes in as an `scutil` service: the primary resolver in Full mode, a supplemental one for the lease's domain in Subnet mode.
+- Every change is journalled before it is made. After a crash the daemon undoes the journal on start; `lanroam down` and a clean shutdown undo it too.
+
+## Building
+
+```
+make boringtun   # Rust toolchain; builds wg/target/release/libboringtun.a
+go build ./cmd/lanroamd ./cmd/lanroam
+```
+
+macOS builds need cgo and the static library. Without cgo, `lanroamd` builds but cannot connect.
+
+## Installing the LaunchDaemon
+
+```
+sudo install -m 0755 lanroamd /usr/local/bin/lanroamd
+sudo install -m 0644 packaging/macos/com.lanroam.lanroamd.plist /Library/LaunchDaemons/
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.lanroam.lanroamd.plist
+```
+
+The socket is `/var/run/lanroam.sock`, open to root and the `lanroam` group.
+
+## Tests
+
+Everything except the real feth and BPF path runs in `go test ./...` against fake system tools and a fake data plane. `TestPlaneEncapsulatesFrames` needs root:
+
+```
+go test -c -o /tmp/macos.test ./internal/macos
+sudo LANROAM_E2E=1 /tmp/macos.test -test.run TestPlaneEncapsulatesFrames -test.v
+```
+
+## Manual release checklist
+
+Run on a Mac against a real Network, from a clean install, and record the result against the release.
+
+- [ ] **Connect and DHCP.** `lanroam login`, then `lanroam up`. `lanroam status` shows `connected` and a LAN address. `ifconfig feth100` has that address; a LAN host answers ping; `netstat -rn -f inet` shows the planned routes.
+- [ ] **Full mode.** `lanroam set mode full`. `curl ifconfig.me` shows the home public address. The Bridge endpoint is routed via the physical gateway. `scutil --dns` lists the LAN resolver first.
+- [ ] **Subnet mode.** `lanroam set mode subnet --routes <cidr>`. Only the LAN subnet and the extra route go through the Network; `curl ifconfig.me` shows the local address. `scutil --dns` shows a supplemental resolver for the lease domain only.
+- [ ] **Down.** `lanroam down`. `netstat -rn`, `scutil --dns` and `ifconfig -l` match their state before `up`.
+- [ ] **Underlay drop and recovery.** Switch Wi-Fi off for 60 seconds. Status moves to `underlay down` and back to `connected` once Wi-Fi returns, without a manual `up`. Repeat by moving to another Wi-Fi network (new gateway and source address): the endpoint pin follows.
+- [ ] **Sleep and wake.** Close the lid for five minutes with the Network up. On wake the Network is `connected` within a minute, or rebuilt by the daemon.
+- [ ] **Crash replay.** `sudo kill -9 $(pgrep lanroamd)` while connected. launchd restarts the daemon; `netstat -rn`, `scutil --dns` and `ifconfig -l` show the changes undone and `lanroam status` reports `disconnected`.
+- [ ] **Switching.** With two Networks, `lanroam up B` while A is up leaves only B connected and A's routes gone.
+- [ ] **Update gate.** With the minimum version raised above the build, `lanroam up` reports "update required" and does not connect.
+- [ ] **Throughput and CPU.** On the same Mac and Network, run `iperf3` through the Network (both directions, 60 seconds) and record daemon CPU from `top -pid $(pgrep lanroamd)`. Compare with the Swift client's numbers from the same hardware. Target: no worse than the baseline.

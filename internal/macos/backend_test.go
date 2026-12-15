@@ -1,0 +1,511 @@
+package macos_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/macos"
+	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/state"
+)
+
+const getpacket = `op = BOOTREPLY
+yiaddr = 192.168.161.50
+options:
+dhcp_message_type (uint8): ACK 0x5
+subnet_mask (ip): 255.255.252.0
+router (ip_mult): {192.168.160.1}
+domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}
+domain_name (string): home.lan
+end (none):
+`
+
+const defaultRoutes = "Internet:\nDestination Gateway Flags Netif Expire\ndefault 172.20.10.1 UGScg en0\n172.20.10/28 link#15 UCS en0\n"
+
+// system fakes the macOS tools: it records commands and keeps a routing table so route add/delete show up in netstat.
+type system struct {
+	mu       sync.Mutex
+	cmds     []string
+	stdin    map[string]string
+	base     string   // routes the Mac had before we connected
+	table    []string // "dest gateway|link iface" added since
+	lease    string
+	ifconfig string
+	ndpR     string
+	ndpP     string
+	fail     map[string]string // command prefix -> error output
+	existing map[string]string // route dest that already "exists" in add
+	routeGet string            // what `route get` says about an existing route
+}
+
+func newSystem() *system {
+	return &system{stdin: map[string]string{}, routeGet: "interface: feth100\ngateway: 192.168.160.1", lease: getpacket, base: defaultRoutes, fail: map[string]string{}, existing: map[string]string{}}
+}
+
+func (s *system) Run(_ context.Context, stdin, name string, args ...string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cmd := strings.Join(append([]string{name}, args...), " ")
+	s.cmds = append(s.cmds, cmd)
+	if stdin != "" {
+		s.stdin[cmd] = stdin
+	}
+	for prefix, out := range s.fail {
+		if strings.HasPrefix(cmd, prefix) {
+			return out, errors.New("exit status 1")
+		}
+	}
+	switch {
+	case strings.HasPrefix(cmd, "/usr/sbin/ipconfig getpacket"):
+		if s.lease == "" {
+			return "", errors.New("exit status 1")
+		}
+		return s.lease, nil
+	case strings.HasPrefix(cmd, "/usr/sbin/netstat"):
+		var b strings.Builder
+		b.WriteString(s.base)
+		for _, r := range s.table {
+			b.WriteString(r + " UGSc\n")
+		}
+		return b.String(), nil
+	case strings.HasPrefix(cmd, "/sbin/ifconfig feth100") && len(args) == 1:
+		return s.ifconfig, nil
+	case cmd == "/usr/sbin/ndp -rn":
+		return s.ndpR, nil
+	case cmd == "/usr/sbin/ndp -pn":
+		return s.ndpP, nil
+	case strings.HasPrefix(cmd, "/sbin/route -n add -net "):
+		dest := args[3]
+		if out, ok := s.existing[dest]; ok {
+			return out, errors.New("exit status 1")
+		}
+		hop := args[4]
+		if hop == "-interface" {
+			s.table = append(s.table, dest+" link#9 "+args[5])
+		} else {
+			s.table = append(s.table, dest+" "+hop+" utun9")
+		}
+	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "):
+		dest := args[3]
+		before := len(s.table)
+		s.table = slices.DeleteFunc(s.table, func(r string) bool { return strings.HasPrefix(r, dest+" ") })
+		if len(s.table) == before {
+			return "route: writing to routing socket: not in table", errors.New("exit status 1")
+		}
+	case strings.HasPrefix(cmd, "/sbin/route -n get -inet6"):
+		for _, r := range s.table {
+			if strings.HasPrefix(r, "v6 ") {
+				return "interface: feth100", nil
+			}
+		}
+		return "interface: en0", nil
+	case strings.HasPrefix(cmd, "/sbin/route -n get "):
+		return s.routeGet, nil
+	case strings.HasPrefix(cmd, "/sbin/route -n add -inet6"):
+		s.table = append(s.table, "v6 "+args[4])
+	case strings.HasPrefix(cmd, "/sbin/ifconfig ") && args[len(args)-1] == "destroy":
+		if strings.Contains(cmd, "gone") {
+			return "ifconfig: interface gone does not exist", errors.New("exit status 1")
+		}
+	}
+	return "", nil
+}
+
+func (s *system) commands() []string { s.mu.Lock(); defer s.mu.Unlock(); return slices.Clone(s.cmds) }
+
+func (s *system) saw(prefix string) bool {
+	return slices.ContainsFunc(s.commands(), func(c string) bool { return strings.HasPrefix(c, prefix) })
+}
+
+type fakePlane struct {
+	mu         sync.Mutex
+	cfg        macos.PlaneConfig
+	started    bool
+	stopped    int
+	reconnects int
+	stale      bool
+	age        time.Duration
+	handshook  bool
+	rx, tx     uint64
+	startErr   error
+}
+
+func (p *fakePlane) Start() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.started = true
+	return p.startErr
+}
+func (p *fakePlane) Stop() { p.mu.Lock(); defer p.mu.Unlock(); p.stopped++ }
+func (p *fakePlane) Reconnect() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reconnects++
+	p.stale = false
+	return nil
+}
+func (p *fakePlane) SourceAddressStale() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.stale }
+func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.age, p.handshook
+}
+func (p *fakePlane) Stats() (uint64, uint64) { p.mu.Lock(); defer p.mu.Unlock(); return p.rx, p.tx }
+
+type rig struct {
+	t     *testing.T
+	sys   *system
+	plane *fakePlane
+	b     *macos.Backend
+	j     *journal.Journal
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	j, err := journal.Open(filepath.Join(t.TempDir(), "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{t: t, sys: newSystem(), plane: &fakePlane{handshook: true, age: time.Second}, j: j}
+	r.b = &macos.Backend{
+		Runner:   r.sys,
+		NewPlane: func(cfg macos.PlaneConfig) (macos.Plane, error) { r.plane.cfg = cfg; return r.plane, nil },
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+		Logf:     func(string, ...any) {},
+	}
+	return r
+}
+
+func (r *rig) spec(mode plan.Mode, routes ...string) daemon.Spec {
+	var ps []netip.Prefix
+	for _, x := range routes {
+		ps = append(ps, netip.MustParsePrefix(x))
+	}
+	return daemon.Spec{
+		Network: "n1", Mode: mode, Routes: ps, Journal: r.j,
+		Device: state.Device{NetworkID: "n1", DeviceID: "dev-1", PrivateKey: "priv", PublicKey: "pub", Profile: state.Profile{
+			Endpoint: "203.0.113.9:51820", BridgePublicKey: "bridgekey", DeviceAddress: "100.96.0.2", BridgeAddress: "100.96.0.1", MTU: 1420, Keepalive: 25,
+		}},
+	}
+}
+
+func (r *rig) connect(mode plan.Mode, routes ...string) daemon.Session {
+	r.t.Helper()
+	s, err := r.b.Connect(context.Background(), r.spec(mode, routes...))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+func (r *rig) kinds() []string {
+	var ks []string
+	for _, op := range r.j.Pending() {
+		ks = append(ks, op.Kind)
+	}
+	return ks
+}
+
+func (r *rig) undoAll() error {
+	return r.j.Replay(func(op journal.Op) error { return r.b.Undo(context.Background(), op) })
+}
+
+// inOrder fails unless every want appears in cmds as a prefix match, each after the previous.
+func inOrder(t *testing.T, cmds []string, want ...string) {
+	t.Helper()
+	i := 0
+	for _, w := range want {
+		for i < len(cmds) && !strings.HasPrefix(cmds[i], w) {
+			i++
+		}
+		if i == len(cmds) {
+			t.Fatalf("missing or out of order: %q\ncommands:\n%s", w, strings.Join(cmds, "\n"))
+		}
+		i++
+	}
+}
+
+func TestConnectFullMode(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(plan.Full)
+	cmds := r.sys.commands()
+	inOrder(t, cmds,
+		"/sbin/ifconfig feth100 create", "/sbin/ifconfig feth101 create",
+		"/sbin/ifconfig feth100 peer feth101",
+		"/sbin/ifconfig feth100 lladdr ",
+		"/usr/sbin/ipconfig set feth100 DHCP",
+		"/usr/sbin/ipconfig getpacket feth100",
+		"/sbin/route -n add -net 203.0.113.9/32 172.20.10.1",
+		"/sbin/route -n add -net 192.168.160.0/22 -interface feth100",
+		"/sbin/route -n add -net 0.0.0.0/1 192.168.160.1",
+		"/sbin/route -n add -net 128.0.0.0/1 192.168.160.1",
+		"/usr/sbin/scutil",
+	)
+	if !r.plane.started || r.plane.cfg.FrameInterface != "feth101" || r.plane.cfg.Endpoint != netip.MustParseAddrPort("203.0.113.9:51820") ||
+		r.plane.cfg.Local != netip.MustParseAddr("100.96.0.2") || r.plane.cfg.Remote != netip.MustParseAddr("100.96.0.1") ||
+		r.plane.cfg.PrivateKey != "priv" || r.plane.cfg.PeerPublicKey != "bridgekey" || r.plane.cfg.Keepalive != 25 {
+		t.Fatalf("plane %+v started=%v", r.plane.cfg, r.plane.started)
+	}
+	if !slices.ContainsFunc(cmds, func(c string) bool {
+		return strings.HasPrefix(c, "/sbin/ifconfig feth100 lladdr ") && strings.Contains(c, " mtu 1370 up")
+	}) {
+		t.Errorf("feth MTU should be the WireGuard MTU less the VXLAN overhead:\n%s", strings.Join(cmds, "\n"))
+	}
+	script := r.sys.stdin["/usr/sbin/scutil"]
+	if !strings.Contains(script, "ServerAddresses * 192.168.160.1 1.1.1.1") || !strings.Contains(script, `SupplementalMatchDomains * ""`) {
+		t.Errorf("scutil script:\n%s", script)
+	}
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || h.Lease != "192.168.161.50" {
+		t.Errorf("health %+v", h)
+	}
+}
+
+func TestConnectSubnetMode(t *testing.T) {
+	r := newRig(t)
+	r.connect(plan.Subnet, "10.20.0.0/16")
+	cmds := strings.Join(r.sys.commands(), "\n")
+	for _, bad := range []string{"0.0.0.0/1", "203.0.113.9/32"} {
+		if strings.Contains(cmds, bad) {
+			t.Errorf("subnet mode touched %s", bad)
+		}
+	}
+	inOrder(t, r.sys.commands(), "/sbin/route -n add -net 192.168.160.0/22 -interface feth100", "/sbin/route -n add -net 10.20.0.0/16 192.168.160.1")
+	if script := r.sys.stdin["/usr/sbin/scutil"]; !strings.Contains(script, "SupplementalMatchDomains * home.lan") {
+		t.Errorf("scutil script:\n%s", script)
+	}
+}
+
+func TestUndoRestoresEverythingAndIsIdempotent(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(plan.Full)
+	s.Close()
+	if r.plane.stopped != 1 {
+		t.Fatalf("plane stopped %d times", r.plane.stopped)
+	}
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.j.Pending()) != 0 {
+		t.Fatalf("pending %v", r.j.Pending())
+	}
+	cmds := r.sys.commands()
+	undo := cmds[slices.IndexFunc(cmds, func(c string) bool { return strings.HasPrefix(c, "/usr/sbin/scutil") })+1:]
+	inOrder(t, undo,
+		"/usr/sbin/scutil",
+		"/sbin/route -n delete -net 128.0.0.0/1 192.168.160.1",
+		"/sbin/route -n delete -net 0.0.0.0/1 192.168.160.1",
+		"/sbin/route -n delete -net 192.168.160.0/22 -interface feth100",
+		"/sbin/route -n delete -net 203.0.113.9/32 172.20.10.1",
+		"/usr/sbin/ipconfig set feth100 NONE",
+		"/sbin/ifconfig feth101 destroy", "/sbin/ifconfig feth100 destroy",
+	)
+	if got := r.sys.stdin["/usr/sbin/scutil"]; got != "remove State:/Network/Service/lanroam/DNS\n" {
+		t.Errorf("DNS not removed: %q", got)
+	}
+	// Replaying ops that already took effect, as after a crash mid-teardown, must not fail.
+	for _, op := range []journal.Op{
+		{Kind: "route", Args: map[string]string{"dest": "10.0.0.0/8", "gateway": "192.168.160.1"}},
+		{Kind: "feth", Args: map[string]string{"name": "gone"}},
+	} {
+		if err := r.b.Undo(context.Background(), op); err != nil {
+			t.Errorf("%s: %v", op.Kind, err)
+		}
+	}
+}
+
+func TestUndoSurfacesRealFailures(t *testing.T) {
+	r := newRig(t)
+	r.sys.fail["/sbin/ifconfig"] = "ifconfig: permission denied"
+	err := r.b.Undo(context.Background(), journal.Op{Kind: "feth", Args: map[string]string{"name": "feth100"}})
+	if err == nil {
+		t.Fatal("permission error swallowed")
+	}
+	if err := r.b.Undo(context.Background(), journal.Op{Kind: "mystery"}); err == nil {
+		t.Fatal("unknown op accepted")
+	}
+}
+
+func TestConnectFailsWithoutHandshake(t *testing.T) {
+	r := newRig(t)
+	r.plane.handshook = false
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Full)); err == nil || !strings.Contains(err.Error(), "handshake") {
+		t.Fatalf("err %v", err)
+	}
+	if r.plane.stopped != 1 {
+		t.Error("plane left running")
+	}
+	if r.sys.saw("/usr/sbin/ipconfig set feth100 DHCP") {
+		t.Error("DHCP started without a tunnel")
+	}
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.saw("/sbin/ifconfig feth100 destroy") {
+		t.Error("feth not destroyed")
+	}
+}
+
+func TestConnectFailsWithoutLease(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease = ""
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Full)); err == nil || !strings.Contains(err.Error(), "DHCP") {
+		t.Fatalf("err %v", err)
+	}
+	if r.plane.stopped != 1 {
+		t.Error("plane left running")
+	}
+	if !slices.Contains(r.kinds(), "dhcp") {
+		t.Errorf("DHCP not journalled: %v", r.kinds())
+	}
+}
+
+func TestConnectFullModeWithoutPhysicalGateway(t *testing.T) {
+	r := newRig(t)
+	r.sys.base = "Internet:\n"
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Full)); err == nil || !strings.Contains(err.Error(), "gateway") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestConnectedSubnetRouteAlreadyAddedByKernel(t *testing.T) {
+	r := newRig(t)
+	r.sys.existing["192.168.160.0/22"] = "route: writing to routing socket: File exists"
+	r.connect(plan.Subnet)
+	if !r.sys.saw("/sbin/route -n get 192.168.160.0") {
+		t.Error("existing route not verified")
+	}
+}
+
+func TestExistingRouteOnWrongInterfaceIsAnError(t *testing.T) {
+	r := newRig(t)
+	r.sys.existing["10.20.0.0/16"] = "route: writing to routing socket: File exists"
+	r.sys.routeGet = "interface: en0\ngateway: 172.20.10.1"
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Subnet, "10.20.0.0/16")); err == nil {
+		t.Fatal("conflicting route accepted")
+	}
+}
+
+func TestBadProfile(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.Device.Profile.Endpoint = "bridge.example.com:51820"
+	if _, err := r.b.Connect(context.Background(), spec); err == nil {
+		t.Fatal("hostname endpoint accepted")
+	}
+	if r.sys.saw("/sbin/ifconfig") {
+		t.Error("touched the system before validating the profile")
+	}
+}
+
+func TestHealth(t *testing.T) {
+	ctx := context.Background()
+	t.Run("stats and stale handshake", func(t *testing.T) {
+		r := newRig(t)
+		s := r.connect(plan.Full)
+		r.plane.rx, r.plane.tx = 10, 20
+		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.RxBytes != 10 || h.TxBytes != 20 {
+			t.Fatalf("%+v", h)
+		}
+		r.plane.age = 181 * time.Second
+		if h := s.Health(ctx); h.State != daemon.SessionUnderlayDown {
+			t.Fatalf("%+v", h)
+		}
+		r.plane.age = time.Second
+		if h := s.Health(ctx); h.State != daemon.SessionConnected {
+			t.Fatalf("did not recover: %+v", h)
+		}
+	})
+	t.Run("lost route", func(t *testing.T) {
+		r := newRig(t)
+		s := r.connect(plan.Full)
+		r.sys.table = slices.DeleteFunc(r.sys.table, func(x string) bool { return strings.HasPrefix(x, "0.0.0.0/1 ") })
+		if h := s.Health(ctx); h.State != daemon.SessionLost {
+			t.Fatalf("%+v", h)
+		}
+	})
+	t.Run("lost lease", func(t *testing.T) {
+		r := newRig(t)
+		s := r.connect(plan.Full)
+		r.sys.lease = strings.Replace(getpacket, "192.168.161.50", "192.168.161.77", 1)
+		if h := s.Health(ctx); h.State != daemon.SessionLost {
+			t.Fatalf("%+v", h)
+		}
+		r.sys.lease = ""
+		if h := s.Health(ctx); h.State != daemon.SessionLost {
+			t.Fatalf("%+v", h)
+		}
+	})
+	t.Run("source address changed", func(t *testing.T) {
+		r := newRig(t)
+		s := r.connect(plan.Full)
+		r.plane.stale = true
+		s.Health(ctx)
+		if r.plane.reconnects != 1 {
+			t.Fatalf("reconnects %d", r.plane.reconnects)
+		}
+	})
+	t.Run("physical gateway moves", func(t *testing.T) {
+		r := newRig(t)
+		s := r.connect(plan.Full)
+		r.sys.mu.Lock()
+		r.sys.cmds = nil
+		r.sys.mu.Unlock()
+		r.sys.base = strings.Replace(defaultRoutes, "172.20.10.1", "10.0.0.1", 1)
+		if h := s.Health(ctx); h.State != daemon.SessionConnected {
+			t.Fatalf("%+v", h)
+		}
+		inOrder(t, r.sys.commands(), "/sbin/route -n delete -net 203.0.113.9/32 172.20.10.1", "/sbin/route -n add -net 203.0.113.9/32 ")
+	})
+}
+
+func TestIPv6FullMode(t *testing.T) {
+	r := newRig(t)
+	r.sys.ifconfig = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	r.sys.ndpR = "fe80::5a9c:fcff:fe10:2717%feth100 if=feth100, flags=, pref=high, expire=29m\n"
+	r.sys.ndpP = "2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
+	s := r.connect(plan.Full)
+	inOrder(t, r.sys.commands(),
+		"/usr/sbin/ipconfig set feth100 AUTOMATIC-V6",
+		"/sbin/route -n add -inet6 ::/1 fe80::5a9c:fcff:fe10:2717%feth100",
+		"/sbin/route -n add -inet6 8000::/1 fe80::5a9c:fcff:fe10:2717%feth100",
+	)
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || h.IPv6 != "2a0f:85c1:d91:1000:71:e678:8997:7881" {
+		t.Fatalf("%+v", h)
+	}
+	if !slices.Contains(r.kinds(), "route6") {
+		t.Errorf("IPv6 routes not journalled: %v", r.kinds())
+	}
+	r.sys.table = slices.DeleteFunc(r.sys.table, func(x string) bool { return strings.HasPrefix(x, "v6 ") })
+	if h := s.Health(context.Background()); h.State != daemon.SessionLost {
+		t.Fatalf("lost IPv6 routes not noticed: %+v", h)
+	}
+}
+
+func TestMACIsStablePerDevice(t *testing.T) {
+	mac := func(r *rig) string {
+		r.connect(plan.Subnet)
+		for _, c := range r.sys.commands() {
+			if strings.HasPrefix(c, "/sbin/ifconfig feth100 lladdr ") {
+				return strings.Fields(c)[3]
+			}
+		}
+		return ""
+	}
+	a, b := mac(newRig(t)), mac(newRig(t))
+	if a == "" || a != b {
+		t.Fatalf("%q %q", a, b)
+	}
+	if fmt.Sprintf("%c", a[1]) != "2" && a[1] != '6' && a[1] != 'a' && a[1] != 'e' {
+		t.Errorf("%s is not a locally administered unicast address", a)
+	}
+}
