@@ -13,7 +13,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
+	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
@@ -45,7 +47,10 @@ type Device struct {
 }
 
 // Store persists Devices under a root-only directory.
-type Store struct{ dir string }
+type Store struct {
+	dir string
+	mu  sync.Mutex // serialises MachineID creation
+}
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
@@ -64,18 +69,18 @@ func Open(dir string) (*Store, error) {
 
 // MachineID returns this install's stable id, creating it on first use.
 func (s *Store) MachineID() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	p := filepath.Join(s.dir, "machine-id")
 	if b, err := os.ReadFile(p); err == nil && validID.Match(bytes.TrimSpace(b)) {
 		return string(bytes.TrimSpace(b)), nil
 	}
 	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	id := hex.EncodeToString(b)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, []byte(id+"\n"), 0o600); err != nil {
+	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return id, os.Rename(tmp, p)
+	id := hex.EncodeToString(b)
+	return id, atomicfile.Write(p, []byte(id+"\n"), 0o600)
 }
 
 // Dir is the state directory.
@@ -94,24 +99,11 @@ func (s *Store) Save(d Device) error {
 	if err != nil {
 		return err
 	}
-	b, _ := json.Marshal(d)
-	tmp := p + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	b, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(b); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return atomicfile.Write(p, b, 0o600)
 }
 
 // Get returns the Device for a Network.
