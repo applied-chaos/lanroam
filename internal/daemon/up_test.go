@@ -287,3 +287,17 @@ func TestUpAfterAFailedDownRetriesTheTeardownAndReconnects(t *testing.T) {
 		t.Fatalf("%+v %v connects=%d", n, err, e.os.connects)
 	}
 }
+
+func TestUpConnectsToAnIPv6Endpoint(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.Lock()
+	e.admin.Endpoint = "[2001:db8:113::1]:51820"
+	e.admin.Unlock()
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.os.specs[0].Conn.Endpoint.String(); got != "[2001:db8:113::1]:51820" {
+		t.Fatalf("endpoint %s", got)
+	}
+}
