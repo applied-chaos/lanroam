@@ -16,7 +16,7 @@ import (
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Println(version.String("bridge"))
+		fmt.Println(versionLine())
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "health" {
@@ -97,7 +97,7 @@ func run() error {
 		}
 		slog.Info("enrolled with Admin", "admin", adminURL)
 		sc := bridge.NewSyncer(bridge.SyncConfig{
-			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String("bridge"),
+			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(),
 			Kernel: k, Config: cfg, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
 		})
 		go func() { done <- sc.Run(context.Background()) }()
@@ -136,3 +136,5 @@ func env(name, def string) string {
 }
 
 var adminHTTP = &http.Client{Timeout: 15 * time.Second}
+
+func versionLine() string { return "lanroam-bridge " + version.String() }

@@ -1,0 +1,27 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRunNamesLanroamEnvVars(t *testing.T) {
+	t.Setenv("LANROAM_HOST_BRIDGE", "")
+	err := run()
+	if err == nil || !strings.Contains(err.Error(), "LANROAM_HOST_BRIDGE") {
+		t.Fatalf("run() = %v, want error naming LANROAM_HOST_BRIDGE", err)
+	}
+	t.Setenv("LANROAM_HOST_BRIDGE", "br0")
+	t.Setenv("LANROAM_ADMIN_URL", "")
+	t.Setenv("LANROAM_DESIRED_STATE_FILE", "")
+	err = run()
+	if err == nil || !strings.Contains(err.Error(), "LANROAM_ADMIN_URL") || !strings.Contains(err.Error(), "LANROAM_DESIRED_STATE_FILE") {
+		t.Fatalf("run() = %v, want error naming LANROAM_ADMIN_URL and LANROAM_DESIRED_STATE_FILE", err)
+	}
+}
+
+func TestVersionLine(t *testing.T) {
+	if got := versionLine(); got != "lanroam-bridge dev" {
+		t.Fatalf("versionLine() = %q", got)
+	}
+}
