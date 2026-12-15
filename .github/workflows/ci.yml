@@ -31,8 +31,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           passed() {
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$1&status=success&per_page=100" \
-              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml")] | length') || return 1
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$1&per_page=100" \
+              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and .conclusion == "success")] | length') || return 1
             [ "$n" -gt 0 ]
           }
           skip=false
