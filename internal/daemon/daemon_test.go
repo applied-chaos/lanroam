@@ -362,3 +362,12 @@ func TestDiagBundleHasNoSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestServerURLDefaultsToHostedAdminAndIsOverridable(t *testing.T) {
+	if got := daemon.ServerURL(""); got != "https://admin.lanroam.com" {
+		t.Fatal(got)
+	}
+	if got := daemon.ServerURL("http://localhost:8080"); got != "http://localhost:8080" {
+		t.Fatal(got)
+	}
+}

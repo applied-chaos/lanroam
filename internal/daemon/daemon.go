@@ -26,6 +26,17 @@ import (
 	"github.com/applied-chaos/lanroam/internal/state"
 )
 
+// DefaultAdminURL is the hosted Admin.
+const DefaultAdminURL = "https://admin.lanroam.com"
+
+// ServerURL returns the LANROAM_SERVER override, or the hosted Admin.
+func ServerURL(override string) string {
+	if override != "" {
+		return override
+	}
+	return DefaultAdminURL
+}
+
 // OS is the platform backend. Undo must be idempotent: it is retried after a crash.
 type OS interface {
 	Undo(ctx context.Context, op journal.Op) error
@@ -264,10 +275,10 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	netID, netName := prof.Network.ID, prof.Network.Name
-	if netID == "" {
-		netID, netName = dev.ID, "device-"+dev.ID
+	if prof.Network.ID == "" {
+		return ipc.NetworkInfo{}, errors.New("admin returned a Profile without a network")
 	}
+	netID, netName := prof.Network.ID, prof.Network.Name
 	rec := state.Device{
 		NetworkID: netID, NetworkName: netName, DeviceID: dev.ID, PrivateKey: priv, PublicKey: pub,
 		RefreshToken: tok.RefreshToken, Profile: toProfile(prof),
