@@ -26,10 +26,13 @@ type Admin struct {
 	Registers    []string // public keys registered
 	Refreshes    []string // refresh tokens presented
 	RejectAll    bool     // every refresh and revoke gets 401
-	FailRegister int      // the next n device registrations get 503
+	FailRegister int      // the next n device registrations get 409
 	QuotaFull    bool     // device registration gets 403 quota_exceeded
 	issued       int
-	tokens       map[string]int // Enrolment token to redemptions left
+	live         map[string]string // live refresh token -> sign-in
+	retired      map[string]string // rotated refresh token -> sign-in
+	dead         map[string]bool   // sign-ins revoked by reuse of a rotated token
+	tokens       map[string]int    // Enrolment token to redemptions left
 	enrolled     []url.Values
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
@@ -42,9 +45,13 @@ type Admin struct {
 }
 
 // New starts a double. Network "n1" is called "Home".
-func New() *Admin {
+func New() *Admin { return NewWith(nil) }
+
+// NewWith is New with wrap around the API handler, for tests that watch every exchange.
+func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	a := &Admin{
 		NetworkID: "n1", NetworkName: "Home",
+		live: map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
 	mux := http.NewServeMux()
@@ -75,13 +82,22 @@ func New() *Admin {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if r.Form.Get("grant_type") == "refresh_token" {
-			a.Refreshes = append(a.Refreshes, r.Form.Get("refresh_token"))
-			if a.RejectAll || !strings.HasPrefix(r.Form.Get("refresh_token"), "lrr_") {
+			old := r.Form.Get("refresh_token")
+			a.Refreshes = append(a.Refreshes, old)
+			signin, ok := a.live[old]
+			if rs, reused := a.retired[old]; reused {
+				a.dead[rs] = true // reuse of a rotated token revokes the whole sign-in
+			}
+			if a.RejectAll || !ok || a.dead[signin] {
 				a.json(w, 401, map[string]string{"error": "invalid_grant"})
 				return
 			}
+			delete(a.live, old)
+			a.retired[old] = signin
 			a.issued++
-			a.json(w, 200, a.token())
+			t := a.token()
+			a.live[t["refresh_token"].(string)] = signin
+			a.json(w, 200, t)
 			return
 		}
 		if r.Form.Get("grant_type") == enrolmentGrant {
@@ -97,7 +113,7 @@ func New() *Admin {
 			a.tokens[f.Get("enrolment_token")]--
 			a.enrolled = append(a.enrolled, f)
 			a.issued++
-			a.json(w, 200, a.token())
+			a.json(w, 200, a.newSignIn())
 			return
 		}
 		a.Polls++
@@ -111,7 +127,7 @@ func New() *Admin {
 			a.json(w, 400, map[string]string{"error": "authorization_pending"})
 		default:
 			a.issued++
-			a.json(w, 200, a.token())
+			a.json(w, 200, a.newSignIn())
 		}
 	})
 	mux.HandleFunc("PUT /api/v1/client/device", gate(func(w http.ResponseWriter, r *http.Request) {
@@ -132,22 +148,28 @@ func New() *Admin {
 		if a.FailRegister > 0 {
 			a.FailRegister--
 			a.mu.Unlock()
-			a.json(w, 503, map[string]string{"code": "unavailable"})
+			a.json(w, 409, map[string]string{"code": "conflict", "message": "try again"})
 			return
 		}
 		a.Registers = append(a.Registers, in.PublicKey)
 		a.mu.Unlock()
-		a.json(w, 200, map[string]string{"id": "dev-1", "public_key": in.PublicKey, "address": a.DeviceAddr})
+		a.json(w, 200, map[string]string{"id": "dev-1", "name": "laptop", "owner": "owner-1", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr})
 	}))
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		a.json(w, 200, map[string]any{
+		p := map[string]any{
 			"network":  map[string]string{"id": a.NetworkID, "name": a.NetworkName},
 			"endpoint": a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25,
-			"min_client_version": a.MinClient, "recommended_client_version": a.RecClient,
-		})
+		}
+		if a.MinClient != "" {
+			p["min_client_version"] = a.MinClient
+		}
+		if a.RecClient != "" {
+			p["recommended_client_version"] = a.RecClient
+		}
+		a.json(w, 200, p)
 	}))
 	mux.HandleFunc("DELETE /api/v1/client/device", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
@@ -159,11 +181,22 @@ func New() *Admin {
 		a.Revoked = append(a.Revoked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		w.WriteHeader(204)
 	}))
-	srv := httptest.NewServer(mux)
+	var h http.Handler = mux
+	if wrap != nil {
+		h = wrap(mux)
+	}
+	srv := httptest.NewServer(h)
 	a.mu.Lock()
 	a.Server = srv
 	a.mu.Unlock()
 	return a
+}
+
+// newSignIn issues the first token pair of a sign-in. Caller holds a.mu.
+func (a *Admin) newSignIn() map[string]any {
+	t := a.token()
+	a.live[t["refresh_token"].(string)] = t["refresh_token"].(string)
+	return t
 }
 
 func (a *Admin) token() map[string]any {

@@ -88,7 +88,7 @@ func rootCred(net.Conn) (daemon.Cred, error) { return daemon.Cred{UID: 0}, nil }
 
 func newEnv(t *testing.T, mod func(*daemon.Config)) *env {
 	t.Helper()
-	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
+	e := &env{t: t, dir: t.TempDir(), admin: testadmin.NewWith(testadmin.Contract(t)), os: &fakeOS{}}
 	t.Cleanup(e.admin.Close)
 	e.start(mod)
 	return e
@@ -572,5 +572,23 @@ func TestDiagLeavesOutJournalArguments(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `"kind":"route"`) {
 		t.Fatalf("op kind missing: %s", b)
+	}
+}
+
+func TestReusingARotatedRefreshTokenRevokesTheSignIn(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	dev, _, _ := e.store().Get("n1")
+	stale := dev.RefreshToken
+	if _, err := e.client.Refresh(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	// An old copy of the state (a failed save, a restored backup) presents the rotated token.
+	dev.RefreshToken = stale
+	if err := e.store().Save(dev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.client.Refresh(context.Background(), "Home"); err == nil {
+		t.Fatal("stale token accepted")
 	}
 }

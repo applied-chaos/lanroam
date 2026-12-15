@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"errors"
+	"github.com/applied-chaos/lanroam/internal/ipc"
 	"net/netip"
 	"slices"
 	"strings"
@@ -47,11 +48,12 @@ func TestUpWithoutNetworkPicksTheOnlyDevice(t *testing.T) {
 }
 
 func secondDevice(e *env) {
-	d, _, _ := e.store().Get("n1")
-	d.NetworkID, d.NetworkName, d.DeviceID = "n2", "Office", "dev-2"
-	if err := e.store().Save(d); err != nil {
+	e.admin.AddToken("lre_second", 1)
+	e.admin.SwitchNetwork("n2", "Office")
+	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_second", Name: "box", OS: "linux"}); err != nil {
 		e.t.Fatal(err)
 	}
+	e.admin.SwitchNetwork("n1", "Home")
 }
 
 func TestUpSwitchesNetworks(t *testing.T) {
