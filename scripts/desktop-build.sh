@@ -11,6 +11,7 @@ cd "$root/desktop"
 cfg=$(jq -nc --arg v "$ver" --argjson u "$([ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && echo true || echo false)" \
   '{version: $v, bundle: {createUpdaterArtifacts: $u}}')
 mkdir -p "$root/dist"
+npm ci
 if [ "$os" = linux ]; then
   npx tauri build --ci --bundles deb,rpm --config "$cfg"
   rpmarch=x86_64
