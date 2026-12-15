@@ -30,16 +30,12 @@ func getenv(k, def string) string {
 }
 
 func main() {
-	server := os.Getenv("LANROAM_SERVER")
-	if server == "" {
-		log.Fatal("LANROAM_SERVER (Admin base URL) is required")
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	d, err := daemon.New(ctx, daemon.Config{
 		StateDir: getenv("LANROAM_STATE_DIR", "/var/lib/lanroam"),
-		AdminURL: server,
+		AdminURL: daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
 		OS:       noDataPlane{},
 		Version:  version.String(),
 	})
