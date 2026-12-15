@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // login is a device code sign-in in progress. It stays until it succeeds, fails for good or expires,
@@ -161,13 +164,66 @@ func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.Network
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	p, err := d.beginPending(pendingKey("token:" + in.Token))
+	return d.enrolWith(ctx, pendingKey("token:"+in.Token), d.tokenErr, func(pub string) (admin.Token, error) {
+		return d.admin.ExchangeEnrolmentToken(ctx, in.Token, pub, in.Name, in.OS, d.cfg.Version, mid)
+	})
+}
+
+// loopbackRedirect reports whether u is the loopback callback Admin accepts (RFC 8252): http, 127.0.0.1 or [::1], any port, path /callback.
+func loopbackRedirect(u string) bool {
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme != "http" || p.Path != "/callback" || p.RawQuery != "" || p.Fragment != "" || p.User != nil {
+		return false
+	}
+	h := p.Hostname()
+	return (h == "127.0.0.1" || h == "::1") && p.Port() != ""
+}
+
+func (d *Daemon) loginAuthorize(in ipc.AuthorizeRequest) (ipc.AuthorizeResponse, error) {
+	if !loopbackRedirect(in.RedirectURI) {
+		return ipc.AuthorizeResponse{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
+	}
+	mid, err := d.store.MachineID()
+	if err != nil {
+		return ipc.AuthorizeResponse{}, err
+	}
+	q := url.Values{
+		"response_type": {"code"}, "redirect_uri": {in.RedirectURI}, "code_challenge": {in.CodeChallenge}, "code_challenge_method": {"S256"},
+		"state": {in.State}, "nonce": {in.Nonce}, "name": {in.Name}, "os": {in.OS}, "app_version": {version.Bare(d.cfg.Version)}, "machine_id": {mid},
+	}
+	return ipc.AuthorizeResponse{URL: d.admin.AuthorizeURL(q)}, nil
+}
+
+func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.NetworkInfo, error) {
+	if !loopbackRedirect(in.RedirectURI) {
+		return ipc.NetworkInfo{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
+	}
+	mapErr := func(err error) error {
+		if admin.IsCode(err, "invalid_grant") {
+			return fail(400, "sign-in code expired or already used; sign in again")
+		}
+		return d.enrolErr(err)
+	}
+	return d.enrolWith(ctx, pendingKey("pkce:"+in.Code), mapErr, func(string) (admin.Token, error) {
+		tok, err := d.admin.ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
+		if err == nil && subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(in.Nonce)) != 1 {
+			return admin.Token{}, fail(400, "sign-in response did not match this request; sign in again")
+		}
+		return tok, err
+	})
+}
+
+// enrolWith redeems a single-use grant through redeem and enrols the Device. The key pair is saved before the grant is
+// redeemed and the pending record is resumed on a retry, so a crash or failure after the grant neither burns the
+// grant for nothing nor orphans a Device in Admin. mapErr turns Admin errors from redeem into the message to show.
+func (d *Daemon) enrolWith(ctx context.Context, key string, mapErr func(error) error, redeem func(pub string) (admin.Token, error)) (ipc.NetworkInfo, error) {
+	p, err := d.beginPending(key)
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
 	var at string
 	if p.RefreshToken != "" {
-		rerr := error(nil)
+		var rerr error
 		at, rerr = d.refreshPending(ctx, &p)
 		switch {
 		case rerr == nil:
@@ -181,13 +237,14 @@ func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.Network
 		}
 	}
 	if p.RefreshToken == "" {
-		tok, err := d.admin.ExchangeEnrolmentToken(ctx, in.Token, p.PublicKey, in.Name, in.OS, d.cfg.Version, mid)
+		tok, err := redeem(p.PublicKey)
 		if err != nil {
 			var ae *admin.Error
-			if errors.As(err, &ae) && ae.Status < 500 {
-				_ = d.store.DeletePending(p.Key) // Admin refused outright; no Device exists
+			var pe *apiErr
+			if errors.As(err, &pe) || (errors.As(err, &ae) && ae.Status < 500) {
+				_ = d.store.DeletePending(p.Key) // refused outright; no Device exists
 			}
-			return ipc.NetworkInfo{}, d.tokenErr(err)
+			return ipc.NetworkInfo{}, mapErr(err)
 		}
 		p.RefreshToken, at = tok.RefreshToken, tok.AccessToken
 		if err := d.store.SavePending(p); err != nil {

@@ -1,0 +1,16 @@
+{
+  "name": "lanroam-desktop",
+  "version": "0.0.0",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test": "playwright test"
+  },
+  "license": "MPL-2.0",
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@tauri-apps/cli": "^2.13.1"
+  },
+  "private": true
+}
