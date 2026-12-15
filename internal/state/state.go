@@ -20,18 +20,23 @@ type Profile struct {
 	BridgeAddress   string `json:"bridge_address"`
 	MTU             int    `json:"mtu"`
 	Keepalive       int    `json:"keepalive"`
+
+	MinClientVersion         string `json:"min_client_version,omitempty"`
+	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
 }
 
 // Device is one machine-Network enrolment. The machine holds one per Network.
 type Device struct {
-	NetworkID    string  `json:"network_id"`
-	NetworkName  string  `json:"network_name"`
-	DeviceID     string  `json:"device_id"`
-	PrivateKey   string  `json:"private_key"`
-	PublicKey    string  `json:"public_key"`
-	RefreshToken string  `json:"refresh_token"`
-	Revoked      bool    `json:"revoked,omitempty"`
-	Profile      Profile `json:"profile"`
+	NetworkID    string   `json:"network_id"`
+	NetworkName  string   `json:"network_name"`
+	DeviceID     string   `json:"device_id"`
+	PrivateKey   string   `json:"private_key"`
+	PublicKey    string   `json:"public_key"`
+	RefreshToken string   `json:"refresh_token"`
+	Revoked      bool     `json:"revoked,omitempty"`
+	Mode         string   `json:"mode,omitempty"`   // "full" (default) or "subnet"
+	Routes       []string `json:"routes,omitempty"` // extra CIDRs through the LAN in Subnet mode
+	Profile      Profile  `json:"profile"`
 }
 
 // Store persists Devices under a root-only directory.

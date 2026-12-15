@@ -32,5 +32,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Build boringtun
+        if: runner.os == 'macOS'
+        run: make boringtun
       - run: go vet ./...
       - run: go test -race ./...
+      - name: macOS data plane (real feth and BPF, needs root)
+        if: runner.os == 'macOS'
+        run: |
+          go test -c -o "$RUNNER_TEMP/macos.test" ./internal/macos
+          sudo LANROAM_E2E=1 "$RUNNER_TEMP/macos.test" -test.run TestPlaneEncapsulatesFrames -test.v

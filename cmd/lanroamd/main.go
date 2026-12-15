@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log"
 	"os"
 	"os/signal"
@@ -11,16 +10,8 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
-	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
-
-// noDataPlane refuses every undo until a real OS backend exists, so no journalled change is silently dropped.
-type noDataPlane struct{}
-
-func (noDataPlane) Undo(_ context.Context, op journal.Op) error {
-	return errors.New("no data plane backend to undo " + op.Kind)
-}
 
 func getenv(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -36,7 +27,7 @@ func main() {
 	d, err := daemon.New(ctx, daemon.Config{
 		StateDir: getenv("LANROAM_STATE_DIR", "/var/lib/lanroam"),
 		AdminURL: daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
-		OS:       noDataPlane{},
+		OS:       osBackend(),
 		Version:  version.String(),
 	})
 	if err != nil {
@@ -48,7 +39,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer func() { _ = os.Remove(sock) }()
-	if err := d.Serve(ctx, ln); err != nil {
-		log.Fatal(err)
+	serveErr := d.Serve(ctx, ln)
+	// ctx is done on SIGTERM; restore routes and DNS before exiting.
+	if err := d.Shutdown(context.Background()); err != nil {
+		log.Print(err)
+	}
+	if serveErr != nil {
+		log.Fatal(serveErr)
 	}
 }

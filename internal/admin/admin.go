@@ -11,20 +11,24 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // Client talks to one Admin instance.
 type Client struct {
-	base string
-	http *http.Client
+	base    string
+	http    *http.Client
+	version string
 }
 
 // New returns a Client for the Admin API at base (the host URL, without /api/v1).
-func New(base string, h *http.Client) *Client {
+// Every call carries version, with any leading "v" dropped, as X-Client-Version.
+func New(base string, h *http.Client, clientVersion string) *Client {
 	if h == nil {
 		h = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Client{base: strings.TrimSuffix(base, "/") + "/api/v1", http: h}
+	return &Client{base: strings.TrimSuffix(base, "/") + "/api/v1", http: h, version: version.Bare(clientVersion)}
 }
 
 // Error is a non-2xx API answer. Code is the OAuth `error` or API error code.
@@ -32,6 +36,9 @@ type Error struct {
 	Status      int
 	Code        string
 	Description string
+	// Set on a 426: this Client is older than Admin allows.
+	MinClientVersion         string
+	RecommendedClientVersion string
 }
 
 func (e *Error) Error() string {
@@ -42,6 +49,15 @@ func (e *Error) Error() string {
 func IsCode(err error, code string) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Code == code
+}
+
+// IsUpdateRequired reports a 426 client_update_required from Admin, and returns the error for its version fields.
+func IsUpdateRequired(err error) (*Error, bool) {
+	var e *Error
+	if errors.As(err, &e) && (e.Status == http.StatusUpgradeRequired || e.Code == "client_update_required") {
+		return e, true
+	}
+	return nil, false
 }
 
 // IsUnauthorized reports a 401 from Admin.
@@ -81,6 +97,9 @@ type Profile struct {
 	BridgeAddress   string     `json:"bridge_address"`
 	MTU             int        `json:"mtu"`
 	Keepalive       int        `json:"keepalive"`
+
+	MinClientVersion         string `json:"min_client_version,omitempty"`
+	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
 }
 
 type Device struct {
@@ -110,6 +129,9 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	req.Header.Set("Accept", "application/json")
+	if c.version != "" {
+		req.Header.Set("X-Client-Version", c.version)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -123,10 +145,13 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 			Code        string `json:"code"`
 			Description string `json:"error_description"`
 			Message     string `json:"message"`
+			Min         string `json:"min_client_version"`
+			Recommended string `json:"recommended_client_version"`
 		}
 		_ = json.Unmarshal(raw, &p)
 		e.Code = cmpOr(p.Error, p.Code)
 		e.Description = cmpOr(p.Description, p.Message)
+		e.MinClientVersion, e.RecommendedClientVersion = p.Min, p.Recommended
 		return e
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {

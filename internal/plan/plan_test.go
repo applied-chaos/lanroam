@@ -1,0 +1,192 @@
+package plan_test
+
+import (
+	"net/netip"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/applied-chaos/lanroam/internal/plan"
+)
+
+const getpacket = `op = BOOTREPLY
+yiaddr = 192.168.161.50
+options:
+Options count is 7
+dhcp_message_type (uint8): ACK 0x5
+server_identifier (ip): 192.168.160.1
+lease_time (uint32): 0xe10
+subnet_mask (ip): 255.255.252.0
+router (ip_mult): {192.168.160.1}
+domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}
+domain_name (string): home.lan
+end (none):
+`
+
+func ip(s string) netip.Addr    { return netip.MustParseAddr(s) }
+func pfx(s string) netip.Prefix { return netip.MustParsePrefix(s) }
+func pfxs(s ...string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, x := range s {
+		out = append(out, pfx(x))
+	}
+	return out
+}
+
+func TestParseLease(t *testing.T) {
+	l, ok := plan.ParseLease(getpacket)
+	want := plan.Lease{
+		Address: ip("192.168.161.50"), Subnet: pfx("192.168.160.0/22"), Router: ip("192.168.160.1"),
+		DNS: []netip.Addr{ip("192.168.160.1"), ip("1.1.1.1")}, Domain: "home.lan",
+	}
+	if !ok || !reflect.DeepEqual(l, want) {
+		t.Fatalf("got %+v ok=%v", l, ok)
+	}
+	if _, ok := plan.ParseLease(strings.Replace(getpacket, "router (ip_mult): {192.168.160.1}\n", "", 1)); ok {
+		t.Error("lease without a router accepted")
+	}
+	if _, ok := plan.ParseLease(""); ok {
+		t.Error("empty lease accepted")
+	}
+}
+
+const netstat = `Routing tables
+
+Internet:
+Destination        Gateway            Flags               Netif Expire
+0/1                link#46            UScg               utun17
+default            172.20.10.1        UGScg                 en0
+127                127.0.0.1          UCS                   lo0
+128.0/1            link#46            USc                utun17
+172.20.10/28       link#15            UCS                   en0      !
+192.168.160/22     link#46            UScg               utun17
+192.168.175        link#46            UCS                utun17
+192.168.175.3      192.168.175.3      UH                 utun17
+`
+
+func TestParseRoutes(t *testing.T) {
+	got := plan.ParseRoutes(netstat)
+	if len(got) != 8 {
+		t.Fatalf("%d routes: %+v", len(got), got)
+	}
+	for _, want := range []plan.SystemRoute{
+		{pfx("0.0.0.0/1"), "utun17", netip.Addr{}},
+		{pfx("0.0.0.0/0"), "en0", ip("172.20.10.1")},
+		{pfx("172.20.10.0/28"), "en0", netip.Addr{}},
+		{pfx("192.168.175.0/24"), "utun17", netip.Addr{}},
+		{pfx("192.168.175.3/32"), "utun17", ip("192.168.175.3")},
+	} {
+		if !contains(got, want) {
+			t.Errorf("missing %+v", want)
+		}
+	}
+}
+
+func contains(rs []plan.SystemRoute, r plan.SystemRoute) bool {
+	for _, x := range rs {
+		if x == r {
+			return true
+		}
+	}
+	return false
+}
+
+func TestPhysicalGateway(t *testing.T) {
+	rs := plan.ParseRoutes("default feth100gw UGScg feth100\ndefault 172.20.10.1 UGScg en0\n")
+	if g := plan.PhysicalGateway(rs); g != ip("172.20.10.1") {
+		t.Fatalf("gateway %v", g)
+	}
+	if g := plan.PhysicalGateway(plan.ParseRoutes(netstat)); g != ip("172.20.10.1") {
+		t.Fatalf("gateway %v", g)
+	}
+}
+
+func lease(t *testing.T) plan.Lease {
+	l, ok := plan.ParseLease(getpacket)
+	if !ok {
+		t.Fatal("lease")
+	}
+	return l
+}
+
+func TestSubnetMode(t *testing.T) {
+	p, err := plan.Make(plan.Input{
+		Mode: plan.Subnet, Routes: pfxs("10.20.0.0/16"),
+		Lease: lease(t), HostInterface: "feth100", Endpoints: []netip.Addr{ip("203.0.113.9")}, PhysicalGateway: ip("172.20.10.1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []plan.Route{
+		{pfx("192.168.160.0/22"), plan.NextHop{Interface: "feth100"}},
+		{pfx("10.20.0.0/16"), plan.NextHop{Gateway: ip("192.168.160.1")}},
+	}
+	if !reflect.DeepEqual(p.Routes, want) || len(p.Pins) != 0 {
+		t.Fatalf("%+v", p)
+	}
+	if p.DNS == nil || p.DNS.Primary || !reflect.DeepEqual(p.DNS.Domains, []string{"home.lan"}) {
+		t.Fatalf("dns %+v", p.DNS)
+	}
+}
+
+func TestFullModeRoutesEverythingAndPinsEndpoint(t *testing.T) {
+	p, err := plan.Make(plan.Input{
+		Mode: plan.Full, Lease: lease(t), HostInterface: "feth100",
+		Endpoints: []netip.Addr{ip("203.0.113.9")}, PhysicalGateway: ip("172.20.10.1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dests []netip.Prefix
+	for _, r := range p.Routes {
+		dests = append(dests, r.Dest)
+	}
+	if !reflect.DeepEqual(dests, pfxs("192.168.160.0/22", "0.0.0.0/1", "128.0.0.0/1")) {
+		t.Fatalf("routes %v", dests)
+	}
+	if !reflect.DeepEqual(p.Pins, []plan.Route{{pfx("203.0.113.9/32"), plan.NextHop{Gateway: ip("172.20.10.1")}}}) {
+		t.Fatalf("pins %+v", p.Pins)
+	}
+	if p.DNS == nil || !p.DNS.Primary || !reflect.DeepEqual(p.DNS.Search, []string{"home.lan"}) {
+		t.Fatalf("dns %+v", p.DNS)
+	}
+}
+
+func TestFullModeNeedsPhysicalGateway(t *testing.T) {
+	_, err := plan.Make(plan.Input{Mode: plan.Full, Lease: lease(t), HostInterface: "feth100", Endpoints: []netip.Addr{ip("203.0.113.9")}})
+	if err != plan.ErrNoPhysicalGateway {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestSubnetModeRouteCoveringEndpointIsPinned(t *testing.T) {
+	p, err := plan.Make(plan.Input{
+		Mode: plan.Subnet, Routes: pfxs("203.0.113.0/24"), Lease: lease(t), HostInterface: "feth100",
+		Endpoints: []netip.Addr{ip("203.0.113.9")}, PhysicalGateway: ip("172.20.10.1"),
+	})
+	if err != nil || len(p.Pins) != 1 {
+		t.Fatalf("%+v %v", p, err)
+	}
+}
+
+func TestNoDNSWithoutServers(t *testing.T) {
+	l := lease(t)
+	l.DNS = nil
+	p, _ := plan.Make(plan.Input{Mode: plan.Subnet, Lease: l, HostInterface: "feth100"})
+	if p.DNS != nil {
+		t.Fatalf("dns %+v", p.DNS)
+	}
+}
+
+func TestScutil(t *testing.T) {
+	primary := plan.DNS{Primary: true, Servers: []netip.Addr{ip("192.168.160.1"), ip("1.1.1.1")}, Search: []string{"home.lan"}}
+	if got, want := primary.Scutil("State:/Network/Service/lanroam/DNS"),
+		"d.init\nd.add ServerAddresses * 192.168.160.1 1.1.1.1\nd.add SupplementalMatchDomains * \"\"\nd.add SearchDomains * home.lan\nset State:/Network/Service/lanroam/DNS\n"; got != want {
+		t.Errorf("primary:\n%q\nwant\n%q", got, want)
+	}
+	supp := plan.DNS{Servers: []netip.Addr{ip("192.168.160.1")}, Domains: []string{"home.lan"}}
+	if got, want := supp.Scutil("K"),
+		"d.init\nd.add ServerAddresses * 192.168.160.1\nd.add SupplementalMatchDomains * home.lan\nset K\n"; got != want {
+		t.Errorf("supplemental:\n%q\nwant\n%q", got, want)
+	}
+}
