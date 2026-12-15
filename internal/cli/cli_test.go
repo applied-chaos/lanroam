@@ -203,3 +203,23 @@ func TestUpdateRunsTheInstalledUpdaterWithoutTheDaemon(t *testing.T) {
 		t.Fatalf("code=%d err=%q", code, e.String())
 	}
 }
+
+func TestLoginTokenIsHeadless(t *testing.T) {
+	r := newRig(t)
+	r.admin.AddToken("vxe_abc", 1)
+	code, out, errs := r.run("login", "--token", "vxe_abc")
+	if code != 0 || !strings.Contains(out, "Logged in to Home (100.96.0.2)") {
+		t.Fatalf("login %d\n%s\n%s", code, out, errs)
+	}
+	if strings.Contains(out, "Open ") || strings.Contains(out, "vxe_abc") {
+		t.Fatalf("output: %s", out)
+	}
+	f := r.admin.Enrolments()
+	if len(f) != 1 || f[0].Get("name") != "box" || f[0].Get("os") != "linux" {
+		t.Fatalf("%v", f)
+	}
+	code, _, errs = r.run("login", "--token", "vxe_abc")
+	if code != 1 || !strings.Contains(errs, "expired, used or revoked") {
+		t.Fatalf("reuse %d %s", code, errs)
+	}
+}

@@ -20,6 +20,13 @@ type LoginRequest struct {
 	OS   string `json:"os"`
 }
 
+// TokenLogin enrols with an Enrolment token; no browser or approval step.
+type TokenLogin struct {
+	Token string `json:"token"`
+	Name  string `json:"name"`
+	OS    string `json:"os"`
+}
+
 type LoginStart struct {
 	LoginID                 string `json:"login_id"`
 	UserCode                string `json:"user_code"`
@@ -111,6 +118,12 @@ func (c *Client) LoginStart(ctx context.Context, r LoginRequest) (LoginStart, er
 func (c *Client) LoginWait(ctx context.Context, loginID string) (NetworkInfo, error) {
 	var out NetworkInfo
 	return out, c.call(ctx, "POST", "/v1/login/"+url.PathEscape(loginID)+"/wait", nil, &out)
+}
+
+// LoginToken redeems an Enrolment token and returns the enrolled Device.
+func (c *Client) LoginToken(ctx context.Context, r TokenLogin) (NetworkInfo, error) {
+	var out NetworkInfo
+	return out, c.call(ctx, "POST", "/v1/login/token", r, &out)
 }
 
 func (c *Client) Networks(ctx context.Context) ([]NetworkInfo, error) {

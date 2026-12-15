@@ -2,6 +2,9 @@
 package state
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +60,22 @@ func Open(dir string) (*Store, error) {
 		}
 	}
 	return &Store{dir: dir}, nil
+}
+
+// MachineID returns this install's stable id, creating it on first use.
+func (s *Store) MachineID() (string, error) {
+	p := filepath.Join(s.dir, "machine-id")
+	if b, err := os.ReadFile(p); err == nil && validID.Match(bytes.TrimSpace(b)) {
+		return string(bytes.TrimSpace(b)), nil
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	id := hex.EncodeToString(b)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(id+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return id, os.Rename(tmp, p)
 }
 
 // Dir is the state directory.

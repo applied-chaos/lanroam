@@ -27,7 +27,8 @@ type Env struct {
 
 const usage = `usage: lanroam <command>
 
-  login [--name NAME]    sign in with a device code
+  login [--name NAME] [--token TOKEN]
+                         sign in with a device code, or an Enrolment token
   networks [--json]      list this machine's Devices
   status [--json]        daemon and Network state
   up [NETWORK]           connect a Network (one at a time)
@@ -128,8 +129,17 @@ func flags(name string, args []string) (*flag.FlagSet, func() error) {
 func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env Env) error {
 	fs, parse := flags("login", args)
 	name := fs.String("name", env.Hostname, "Device name")
+	token := fs.String("token", "", "Enrolment token (headless; no browser)")
 	if err := parse(); err != nil {
 		return err
+	}
+	if *token != "" {
+		n, err := c.LoginToken(ctx, ipc.TokenLogin{Token: *token, Name: *name, OS: env.OS})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Logged in to %s (%s)\n", n.Network, n.Address)
+		return nil
 	}
 	st, err := c.LoginStart(ctx, ipc.LoginRequest{Name: *name, OS: env.OS})
 	if err != nil {
