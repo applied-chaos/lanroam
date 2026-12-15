@@ -270,7 +270,10 @@ mod tests {
     #[test]
     fn tray_icon_is_lit_only_while_connected() {
         assert_eq!(tray_icon(&view(st(vec![net("a", "Home LAN", true)], false))), TrayIcon::Connected);
-        assert_eq!(tray_icon(&view(st(vec![net("a", "Home LAN", false)], false))), TrayIcon::Disconnected);
+        assert_eq!(
+            tray_icon(&view(st(vec![net("a", "Home LAN", false)], false))),
+            TrayIcon::Disconnected
+        );
         assert_eq!(tray_icon(&view(st(vec![], false))), TrayIcon::Disconnected);
         for e in [DaemonError::NotInstalled, DaemonError::NotRunning, DaemonError::Denied("x".into())] {
             assert_eq!(tray_icon(&view(Err(e))), TrayIcon::Disconnected);
