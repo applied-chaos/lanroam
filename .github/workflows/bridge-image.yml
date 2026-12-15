@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Same tag rules as release.yml: vX.Y.Z on main, vX.Y.Z-rc.N on develop.
+      # Same tag rules as release.yml: vX.Y.Z on main, vX.Y.Z-rc.N on develop or a release/* branch.
       - id: tags
         env:
           REPO: ghcr.io/${{ github.repository_owner }}/lanroam-bridge
@@ -33,8 +33,12 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
             tags="$REPO:${GITHUB_REF_NAME#v},$REPO:latest"; version=${GITHUB_REF_NAME#v}
           elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
-            git fetch origin develop
-            git merge-base --is-ancestor "$GITHUB_SHA" origin/develop || { echo "$GITHUB_REF_NAME is not on develop" >&2; exit 1; }
+            git fetch --quiet origin
+            ok=
+            for b in develop $(git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin/release/); do
+              git merge-base --is-ancestor "$GITHUB_SHA" "origin/$b" && ok=1 && break
+            done
+            [ -n "$ok" ] || { echo "$GITHUB_REF_NAME is not on develop or a release branch" >&2; exit 1; }
             tags="$REPO:${GITHUB_REF_NAME#v}"; version=${GITHUB_REF_NAME#v}
           else
             echo "bad tag name: $GITHUB_REF_NAME" >&2; exit 1

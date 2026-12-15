@@ -9,6 +9,9 @@ pub struct Settings {
     /// Unix seconds of the last update check.
     #[serde(default)]
     pub last_checked: Option<u64>,
+    /// The Admin server lanroamd last reported, kept for the install command shown while it is missing.
+    #[serde(default)]
+    pub admin_url: Option<String>,
 }
 
 fn yes() -> bool {
@@ -20,6 +23,7 @@ impl Default for Settings {
         Settings {
             auto_update_check: true,
             last_checked: None,
+            admin_url: None,
         }
     }
 }
@@ -54,6 +58,7 @@ mod tests {
         let s = Settings {
             auto_update_check: false,
             last_checked: Some(7),
+            admin_url: Some("https://admin.lanroam.dev".into()),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

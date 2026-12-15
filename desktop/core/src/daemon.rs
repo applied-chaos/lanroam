@@ -59,6 +59,9 @@ pub struct Status {
     pub update_required: bool,
     #[serde(default)]
     pub update_available: bool,
+    /// The Admin URL lanroamd talks to.
+    #[serde(default)]
+    pub server: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -99,6 +102,8 @@ pub trait Daemon: Send + Sync {
     /// The browser URL for a PKCE sign-in.
     fn authorize(&self, req: &AuthorizeRequest) -> Result<String, DaemonError>;
     fn login_code(&self, req: &CodeLogin) -> Result<NetworkInfo, DaemonError>;
+    /// Saves the Admin URL; "" goes back to the default.
+    fn set_server(&self, url: &str) -> Result<(), DaemonError>;
 }
 
 /// Talks HTTP/1.1 to lanroamd over its Unix socket.
@@ -251,6 +256,10 @@ impl Daemon for SocketDaemon {
     }
     fn login_code(&self, req: &CodeLogin) -> Result<NetworkInfo, DaemonError> {
         self.json("POST", "/v1/login/code", Some(serde_json::to_string(req).unwrap()))
+    }
+    fn set_server(&self, url: &str) -> Result<(), DaemonError> {
+        self.call("PUT", "/v1/server", Some(serde_json::json!({ "url": url }).to_string()))
+            .map(|_| ())
     }
 }
 
