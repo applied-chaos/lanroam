@@ -97,7 +97,7 @@ func run() error {
 		}
 		slog.Info("enrolled with Admin", "admin", adminURL)
 		sc := bridge.NewSyncer(bridge.SyncConfig{
-			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(),
+			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(), InstallMode: installMode(),
 			Kernel: k, Config: cfg, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
 		})
 		go func() { done <- sc.Run(context.Background()) }()
@@ -126,6 +126,15 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, dataDir, path string) err
 		slog.Info("reconciled", "actions", len(acts))
 	}
 	return err
+}
+
+// installMode is set by the installer or image; anything else is reported as unknown.
+func installMode() string {
+	switch m := os.Getenv("LANROAM_INSTALL_MODE"); m {
+	case "native", "docker":
+		return m
+	}
+	return ""
 }
 
 func env(name, def string) string {
