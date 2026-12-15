@@ -545,6 +545,14 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteClientDevice
+      tags: [client]
+      security: [{ clientAuth: [] }]
+      summary: Delete the calling Device; its Profile and refresh then return 401
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Error" }
   /client/profile:
     get:
       operationId: getClientProfile
@@ -1011,8 +1019,14 @@ components:
         public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
     Profile:
       type: object
-      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive]
+      required: [network, endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive]
       properties:
+        network:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
         endpoint: { type: string, examples: ["203.0.113.9:51820"], description: Bridge IPv4 host:port }
         bridge_public_key: { type: string }
         device_address: { type: string, examples: [100.96.0.2], description: This Device's WireGuard and VTEP address }
