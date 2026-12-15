@@ -285,7 +285,6 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 	return nil
 }
 
-// details prints what a connected Network's session holds: its LAN addresses and the routes it installed.
 func details(out io.Writer, n ipc.NetworkInfo) {
 	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" {
 		return

@@ -242,7 +242,6 @@ func (d *Daemon) reportCleared(ctx context.Context, network string) {
 	}
 }
 
-// observe checks the session and keeps what it found for status and Admin reports. It returns the health.
 func (d *Daemon) observe(ctx context.Context, a *active) Health {
 	h := a.sess.Health(ctx)
 	if h.State == SessionConnected {

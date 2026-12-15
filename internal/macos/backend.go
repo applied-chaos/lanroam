@@ -527,7 +527,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	return h
 }
 
-// lostReason says what no longer matches the session as established, or "" when nothing does not.
+// lostReason says what no longer matches the session as established, or "" when the session still matches.
 func (s *session) lostReason(ctx context.Context, table []plan.SystemRoute) (plan.Lease, string) {
 	lease, ok := s.currentLease(ctx)
 	switch {

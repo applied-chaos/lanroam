@@ -76,7 +76,6 @@ func (d *Daemon) reportLANIP(ctx context.Context, at, publicKey, network string)
 	}
 }
 
-// reportChanged says whether Admin holds something other than what network's Device should show now.
 func (d *Daemon) reportChanged(network string) bool {
 	w, last := d.wantReport(network), d.lastReport.Load()
 	return w.LANIP != "" && (last == nil || *last != w)
