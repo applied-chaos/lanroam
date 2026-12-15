@@ -2,10 +2,11 @@
 package journal
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"os"
 	"slices"
 	"sync"
@@ -33,19 +34,25 @@ type Journal struct {
 	pending []Op
 }
 
-// Open loads the journal at path, creating it root-only if absent. A torn final line is dropped.
+// Open loads the journal at path, creating it root-only if absent. A torn final line is dropped;
+// an unreadable line anywhere else is an error, because skipping it would lose undo records.
 func Open(path string) (*Journal, error) {
 	j := &Journal{path: path, next: 1}
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
+	lines := bytes.Split(data, []byte{'\n'})
+	for i, raw := range lines {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
 		var l line
-		if json.Unmarshal(sc.Bytes(), &l) != nil {
-			break
+		if err := json.Unmarshal(raw, &l); err != nil {
+			if !hasLaterContent(lines[i+1:]) {
+				break
+			}
+			return nil, fmt.Errorf("journal %s line %d is corrupt: %w", path, i+1, err)
 		}
 		switch {
 		case l.Op != nil:
@@ -61,6 +68,15 @@ func Open(path string) (*Journal, error) {
 	return j, nil
 }
 
+func hasLaterContent(rest [][]byte) bool {
+	for _, r := range rest {
+		if len(bytes.TrimSpace(r)) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // rewrite compacts the file to the pending ops, which also drops any torn tail.
 func (j *Journal) rewrite() error {
 	if j.f != nil {
@@ -68,14 +84,13 @@ func (j *Journal) rewrite() error {
 	}
 	var buf bytes.Buffer
 	for i := range j.pending {
-		b, _ := json.Marshal(line{Op: &j.pending[i]})
+		b, err := json.Marshal(line{Op: &j.pending[i]})
+		if err != nil {
+			return err
+		}
 		buf.Write(append(b, '\n'))
 	}
-	tmp := j.path + ".tmp"
-	if err := writeSynced(tmp, buf.Bytes()); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, j.path); err != nil {
+	if err := atomicfile.Write(j.path, buf.Bytes(), 0o600); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(j.path, os.O_APPEND|os.O_WRONLY, 0o600)
@@ -86,24 +101,11 @@ func (j *Journal) rewrite() error {
 	return nil
 }
 
-func writeSynced(path string, b []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+func (j *Journal) append(l line) error {
+	b, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(b); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-func (j *Journal) append(l line) error {
-	b, _ := json.Marshal(l)
 	if _, err := j.f.Write(append(b, '\n')); err != nil {
 		return err
 	}

@@ -104,3 +104,14 @@ func TestPendingForNetwork(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestCorruptLineBeforeValidOpsFailsOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	good := `{"op":{"id":1,"kind":"route"}}` + "\n"
+	if err := os.WriteFile(path, []byte(good+"garbage\n"+`{"op":{"id":2,"kind":"dns"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatal("want error: skipping the bad line would lose the dns op")
+	}
+}

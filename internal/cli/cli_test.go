@@ -44,7 +44,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	a := testadmin.New()
+	a := testadmin.NewWith(testadmin.Contract(t))
 	t.Cleanup(a.Close)
 	d, err := daemon.New(context.Background(), daemon.Config{
 		StateDir: t.TempDir(), AdminURL: a.URL, OS: noopOS{}, Version: "9.9.9",
@@ -70,8 +70,13 @@ func newRig(t *testing.T) *rig {
 }
 
 func (r *rig) run(args ...string) (code int, stdout, stderr string) {
+	return r.runEnv(cli.Env{}, args...)
+}
+
+func (r *rig) runEnv(env cli.Env, args ...string) (code int, stdout, stderr string) {
 	var o, e bytes.Buffer
-	code = cli.Run(context.Background(), args, &o, &e, cli.Env{Socket: r.sock, Hostname: "box", OS: "linux"})
+	env.Socket, env.Hostname, env.OS = r.sock, "box", "linux"
+	code = cli.Run(context.Background(), args, &o, &e, env)
 	return code, o.String(), e.String()
 }
 
@@ -206,20 +211,35 @@ func TestUpdateRunsTheInstalledUpdaterWithoutTheDaemon(t *testing.T) {
 
 func TestLoginTokenIsHeadless(t *testing.T) {
 	r := newRig(t)
-	r.admin.AddToken("vxe_abc", 1)
-	code, out, errs := r.run("login", "--token", "vxe_abc")
+	r.admin.AddToken("lre_abc", 1)
+	code, out, errs := r.run("login", "--token", "lre_abc")
 	if code != 0 || !strings.Contains(out, "Logged in to Home (100.96.0.2)") {
 		t.Fatalf("login %d\n%s\n%s", code, out, errs)
 	}
-	if strings.Contains(out, "Open ") || strings.Contains(out, "vxe_abc") {
+	if strings.Contains(out, "Open ") || strings.Contains(out, "lre_abc") {
 		t.Fatalf("output: %s", out)
 	}
 	f := r.admin.Enrolments()
 	if len(f) != 1 || f[0].Get("name") != "box" || f[0].Get("os") != "linux" {
 		t.Fatalf("%v", f)
 	}
-	code, _, errs = r.run("login", "--token", "vxe_abc")
+	code, _, errs = r.run("login", "--token", "lre_abc")
 	if code != 1 || !strings.Contains(errs, "expired, used or revoked") {
 		t.Fatalf("reuse %d %s", code, errs)
+	}
+}
+
+func TestLoginTokenFromStdinOrEnv(t *testing.T) {
+	r := newRig(t)
+	r.admin.AddToken("lre_stdin", 1)
+	r.admin.AddToken("lre_env", 1)
+	for _, env := range []cli.Env{{Stdin: strings.NewReader("lre_stdin\n")}, {Token: "lre_env"}} {
+		args := []string{"login"}
+		if env.Stdin != nil {
+			args = append(args, "--token", "-")
+		}
+		if code, out, errs := r.runEnv(env, args...); code != 0 || !strings.Contains(out, "Logged in to Home") {
+			t.Fatalf("login %d\n%s\n%s", code, out, errs)
+		}
 	}
 }

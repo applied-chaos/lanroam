@@ -4,13 +4,16 @@ package linux
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
+	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
@@ -84,16 +87,20 @@ func (s *session) resolvConf(d plan.DNS) error {
 	}
 	backup := filepath.Join(s.b.StateDir, "resolv.conf.backup")
 	orig, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
+	existed := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := s.record("resolvconf", map[string]string{"path": path, "backup": backup}); err != nil {
+	args := map[string]string{"path": path, "backup": backup, "existed": strconv.FormatBool(existed)}
+	if err := s.record(opResolvConf, args); err != nil {
 		return err
 	}
-	if err := os.WriteFile(backup, orig, 0o600); err != nil {
-		return err
+	if existed {
+		if err := atomicfile.Write(backup, orig, 0o600); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(path, []byte(resolvConfText(d.Servers, d.Search)), 0o644)
+	return atomicfile.Write(realPath(path), []byte(resolvConfText(d.Servers, d.Search)), 0o644)
 }
 
 func resolvConfText(servers []netip.Addr, search []string) string {

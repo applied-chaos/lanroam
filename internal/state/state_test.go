@@ -1,6 +1,7 @@
 package state
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,7 +14,7 @@ func TestSaveLoadAndRootOnlyModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", PrivateKey: "priv", RefreshToken: "rt", Mode: "subnet", Routes: []string{"10.0.0.0/8"}}
+	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", PrivateKey: "priv", RefreshToken: "rt", Mode: "subnet", Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
 	if err := s.Save(d); err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +56,28 @@ func TestOpenTightensLooseDirAndDeleteIsIdempotent(t *testing.T) {
 func TestNetworkIDCannotEscapeTheDirectory(t *testing.T) {
 	s, _ := Open(t.TempDir())
 	if err := s.Save(Device{NetworkID: "../x"}); err == nil {
+		t.Fatal("want error")
+	}
+}
+
+func TestPendingRoundTripsAndDeleteIsIdempotent(t *testing.T) {
+	s, _ := Open(t.TempDir())
+	if _, ok, err := s.GetPending("k1"); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	p := Pending{Key: "k1", PrivateKey: "priv", PublicKey: "pub", RefreshToken: "rt"}
+	if err := s.SavePending(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := s.GetPending("k1"); err != nil || !ok || got.RefreshToken != "rt" {
+		t.Fatalf("%+v %v %v", got, ok, err)
+	}
+	for range 2 {
+		if err := s.DeletePending("k1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SavePending(Pending{Key: "../x"}); err == nil {
 		t.Fatal("want error")
 	}
 }

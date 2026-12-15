@@ -7,7 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"io"
+	"net/netip"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -22,13 +24,17 @@ type Env struct {
 	Socket   string
 	Hostname string
 	OS       string
+	Stdin    io.Reader                              // read by `login --token -`
+	Token    string                                 // LANROAM_TOKEN
 	Update   func(context.Context, io.Writer) error // nil where self-update is unavailable
 }
 
 const usage = `usage: lanroam <command>
 
-  login [--name NAME] [--token TOKEN]
-                         sign in with a device code, or an Enrolment token
+  login [--name NAME] [--token TOKEN|-]
+                         sign in with a device code, or an Enrolment token.
+                         Prefer LANROAM_TOKEN or "--token -" (stdin): a TOKEN
+                         on the command line shows in ps and shell history.
   networks [--json]      list this machine's Devices
   status [--json]        daemon and Network state
   up [NETWORK]           connect a Network (one at a time)
@@ -70,7 +76,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			return 2
 		}
 		var n ipc.NetworkInfo
-		if n, err = c.Up(ctx, append(args[1:], "")[0]); err == nil {
+		if n, err = c.Up(ctx, argAt(args, 1)); err == nil {
 			fmt.Fprintf(stdout, "Connected to %s (%s, %s mode)\n", n.Network, n.Address, n.Mode)
 		}
 	case "down":
@@ -87,15 +93,29 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 		if err = parse(); err != nil {
 			break
 		}
-		var rs []string
+		var rs []netip.Prefix
 		if *routes != "" {
-			rs = strings.Split(*routes, ",")
+			for _, r := range strings.Split(*routes, ",") {
+				p, perr := netip.ParsePrefix(strings.TrimSpace(r))
+				if perr != nil {
+					err = fmt.Errorf("%q is not a CIDR", r)
+					break
+				}
+				rs = append(rs, p)
+			}
+			if err != nil {
+				break
+			}
 		}
 		var n ipc.NetworkInfo
-		if n, err = c.SetMode(ctx, args[2], args[3], rs...); err == nil {
+		if n, err = c.SetMode(ctx, args[2], plan.Mode(args[3]), rs...); err == nil {
 			fmt.Fprintf(stdout, "%s is in %s mode", n.Network, n.Mode)
 			if len(n.Routes) > 0 {
-				fmt.Fprintf(stdout, " (%s)", strings.Join(n.Routes, ", "))
+				ss := make([]string, len(n.Routes))
+				for i, r := range n.Routes {
+					ss[i] = r.String()
+				}
+				fmt.Fprintf(stdout, " (%s)", strings.Join(ss, ", "))
 			}
 			fmt.Fprintln(stdout)
 		}
@@ -120,6 +140,13 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 	return 0
 }
 
+func argAt(args []string, i int) string {
+	if i < len(args) {
+		return args[i]
+	}
+	return ""
+}
+
 func flags(name string, args []string) (*flag.FlagSet, func() error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -132,6 +159,22 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 	token := fs.String("token", "", "Enrolment token (headless; no browser)")
 	if err := parse(); err != nil {
 		return err
+	}
+	if *token == "-" {
+		if env.Stdin == nil {
+			return errors.New("no stdin to read the token from")
+		}
+		b, err := io.ReadAll(io.LimitReader(env.Stdin, 4096))
+		if err != nil {
+			return err
+		}
+		*token = strings.TrimSpace(string(b))
+		if *token == "" {
+			return errors.New("empty token on stdin")
+		}
+	}
+	if *token == "" {
+		*token = env.Token
 	}
 	if *token != "" {
 		n, err := c.LoginToken(ctx, ipc.TokenLogin{Token: *token, Name: *name, OS: env.OS})
@@ -190,6 +233,8 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 			s = "revoked"
 		case n.Connected:
 			s = "connected"
+		case n.Degraded:
+			s = "disconnected (cleanup pending)"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", n.Network, n.Address, s, n.Mode)
 	}

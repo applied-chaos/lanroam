@@ -5,14 +5,13 @@ package linux
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"strconv"
 	"time"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
@@ -29,7 +28,6 @@ const (
 	VXLANInterface = "lanroam-vx"
 	// Ethernet 14 + VXLAN 8 + UDP 8 + IPv4 20
 	vxlanOverhead = 50
-	defaultMTU    = 1420
 )
 
 // Backend implements daemon.OS with kernel WireGuard and vxlan. The zero value uses systemd-resolved when present.
@@ -40,60 +38,8 @@ type Backend struct {
 	LeaseTimeout time.Duration // default 30s
 }
 
-type profile struct {
-	key      wgtypes.Key
-	peer     wgtypes.Key
-	endpoint *net.UDPAddr
-	device   netip.Addr
-	bridge   netip.Addr
-	mtu      int
-	ka       time.Duration
-}
-
-func parseProfile(d daemon.Spec) (profile, error) {
-	pr := d.Device.Profile
-	var p profile
-	var err error
-	if p.key, err = wgtypes.ParseKey(d.Device.PrivateKey); err != nil {
-		return p, fmt.Errorf("device key: %w", err)
-	}
-	if p.peer, err = wgtypes.ParseKey(pr.BridgePublicKey); err != nil {
-		return p, fmt.Errorf("bridge public key: %w", err)
-	}
-	if p.endpoint, err = net.ResolveUDPAddr("udp4", pr.Endpoint); err != nil {
-		return p, fmt.Errorf("bridge endpoint %q: %w", pr.Endpoint, err)
-	}
-	if p.device, err = addrOf(pr.DeviceAddress); err != nil {
-		return p, fmt.Errorf("device address: %w", err)
-	}
-	if p.bridge, err = addrOf(pr.BridgeAddress); err != nil {
-		return p, fmt.Errorf("bridge address: %w", err)
-	}
-	p.mtu = pr.MTU
-	if p.mtu == 0 {
-		p.mtu = defaultMTU
-	}
-	p.ka = time.Duration(pr.Keepalive) * time.Second
-	return p, nil
-}
-
-func addrOf(s string) (netip.Addr, error) {
-	if pf, err := netip.ParsePrefix(s); err == nil {
-		return pf.Addr(), nil
-	}
-	a, err := netip.ParseAddr(s)
-	if err == nil && !a.Is4() {
-		err = errors.New("must be IPv4")
-	}
-	return a, err
-}
-
 // Connect brings the tunnel, DHCP lease, routes and DNS up. Every change is journalled before it is made.
 func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session, error) {
-	p, err := parseProfile(spec)
-	if err != nil {
-		return nil, err
-	}
 	nl, err := netlink.NewHandle()
 	if err != nil {
 		return nil, err
@@ -103,7 +49,7 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 		nl.Close()
 		return nil, err
 	}
-	s := &session{b: b, spec: spec, p: p, nl: nl, wg: wg}
+	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg}
 	if err := s.setup(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -111,8 +57,8 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 	return s, nil
 }
 
-func (s *session) record(kind string, args map[string]string) error {
-	_, err := s.spec.Journal.Record(journal.Op{Kind: kind, Network: s.spec.Network, Args: args})
+func (s *session) record(kind opKind, args map[string]string) error {
+	_, err := s.spec.Journal.Record(journal.Op{Kind: string(kind), Network: s.spec.Network, Args: args})
 	return err
 }
 
@@ -142,9 +88,10 @@ func (s *session) setup(ctx context.Context) error {
 
 // pinEndpoint keeps the Bridge endpoint on its current physical path, so full-tunnel routes never loop it into the tunnel.
 func (s *session) pinEndpoint() error {
-	rs, err := s.nl.RouteGet(s.p.endpoint.IP)
+	ep := s.p.Endpoint.Addr().AsSlice()
+	rs, err := s.nl.RouteGet(ep)
 	if err != nil || len(rs) == 0 {
-		return fmt.Errorf("no route to the Bridge endpoint %s: %v", s.p.endpoint.IP, err)
+		return fmt.Errorf("no route to the Bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
 	}
 	r := rs[0]
 	l, err := s.nl.LinkByIndex(r.LinkIndex)
@@ -152,33 +99,34 @@ func (s *session) pinEndpoint() error {
 		return err
 	}
 	s.physGW = netipAddr(r.Gw)
-	s.endpoint = netipAddr(s.p.endpoint.IP)
+	s.endpoint = s.p.Endpoint.Addr()
 	if l.Attrs().Flags&net.FlagLoopback != 0 {
 		return nil
 	}
-	pin := netlink.Route{Dst: hostNet(s.p.endpoint.IP), Gw: r.Gw, LinkIndex: r.LinkIndex}
+	pin := netlink.Route{Dst: hostNet(ep), Gw: r.Gw, LinkIndex: r.LinkIndex}
 	if r.Gw == nil {
 		pin.Scope = netlink.SCOPE_LINK
 	}
-	if err := s.record("route", routeArgs(pin, l.Attrs().Name)); err != nil {
+	if err := s.recordRoute(opRoute, pin, l.Attrs().Name); err != nil {
 		return err
 	}
 	return s.nl.RouteReplace(&pin)
 }
 
 func (s *session) createWireGuard() (netlink.Link, error) {
-	if err := s.record("link", map[string]string{"name": WGInterface, "type": "wireguard"}); err != nil {
+	if err := s.record(opLink, map[string]string{"name": WGInterface, "type": "wireguard"}); err != nil {
 		return nil, err
 	}
-	if err := s.nl.LinkAdd(&netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Name: WGInterface, MTU: s.p.mtu}, LinkType: "wireguard"}); err != nil {
+	if err := s.nl.LinkAdd(&netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Name: WGInterface, MTU: s.p.MTU}, LinkType: "wireguard"}); err != nil {
 		return nil, fmt.Errorf("create %s: %w", WGInterface, err)
 	}
+	key, peer, ka := wgtypes.Key(s.p.PrivateKey), wgtypes.Key(s.p.BridgeKey), time.Duration(s.p.Keepalive)*time.Second
 	if err := s.wg.ConfigureDevice(WGInterface, wgtypes.Config{
-		PrivateKey: &s.p.key, ReplacePeers: true,
+		PrivateKey: &key, ReplacePeers: true,
 		Peers: []wgtypes.PeerConfig{{
-			PublicKey: s.p.peer, Endpoint: s.p.endpoint, ReplaceAllowedIPs: true,
-			AllowedIPs:                  []net.IPNet{*hostNet(s.p.bridge.AsSlice())},
-			PersistentKeepaliveInterval: &s.p.ka,
+			PublicKey: peer, Endpoint: net.UDPAddrFromAddrPort(s.p.Endpoint), ReplaceAllowedIPs: true,
+			AllowedIPs:                  []net.IPNet{*hostNet(s.p.Bridge.AsSlice())},
+			PersistentKeepaliveInterval: &ka,
 		}},
 	}); err != nil {
 		return nil, fmt.Errorf("configure %s: %w", WGInterface, err)
@@ -187,20 +135,20 @@ func (s *session) createWireGuard() (netlink.Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.nl.AddrAdd(l, &netlink.Addr{IPNet: hostNet(s.p.device.AsSlice())}); err != nil {
+	if err := s.nl.AddrAdd(l, &netlink.Addr{IPNet: hostNet(s.p.Device.AsSlice())}); err != nil {
 		return nil, err
 	}
 	return l, s.nl.LinkSetUp(l)
 }
 
 func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
-	if err := s.record("link", map[string]string{"name": VXLANInterface, "type": "vxlan"}); err != nil {
+	if err := s.record(opLink, map[string]string{"name": VXLANInterface, "type": "vxlan"}); err != nil {
 		return nil, err
 	}
 	if err := s.nl.LinkAdd(&netlink.Vxlan{
-		LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: s.p.mtu - vxlanOverhead},
+		LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: s.p.MTU - vxlanOverhead},
 		VxlanId:   bridge.VNI, Port: bridge.VXLANPort,
-		SrcAddr: s.p.device.AsSlice(), Group: s.p.bridge.AsSlice(), VtepDevIndex: wgl.Attrs().Index,
+		SrcAddr: s.p.Device.AsSlice(), Group: s.p.Bridge.AsSlice(), VtepDevIndex: wgl.Attrs().Index,
 	}); err != nil {
 		return nil, fmt.Errorf("create %s: %w", VXLANInterface, err)
 	}
@@ -227,7 +175,7 @@ func (s *session) acquire(ctx context.Context, vx netlink.Link) (dhcp.Lease, err
 	lease, err := s.dhcp.Acquire(actx)
 	if err != nil {
 		if s.handshakeAge() < 0 {
-			return lease, fmt.Errorf("no WireGuard handshake with the Bridge at %s: check the endpoint is reachable and the Bridge is online", s.p.endpoint)
+			return lease, fmt.Errorf("no WireGuard handshake with the Bridge at %s: check the endpoint is reachable and the Bridge is online", s.p.Endpoint)
 		}
 		return lease, fmt.Errorf("the Bridge answered but the home LAN gave no DHCP lease: %w", err)
 	}
@@ -273,7 +221,7 @@ func (s *session) shadow(lease dhcp.Lease) error {
 	names := map[int]string{}
 	var existing []plan.SystemRoute
 	for _, r := range rs {
-		if r.Dst == nil || r.Table != 254 {
+		if r.Dst == nil || r.Table != unix.RT_TABLE_MAIN {
 			continue
 		}
 		if _, ok := names[r.LinkIndex]; !ok {
@@ -283,8 +231,11 @@ func (s *session) shadow(lease dhcp.Lease) error {
 			}
 			names[r.LinkIndex] = l.Attrs().Name
 		}
-		pf, _ := netip.ParsePrefix(r.Dst.String())
-		existing = append(existing, plan.SystemRoute{Dest: pf, Interface: names[r.LinkIndex], Gateway: netipAddr(r.Gw)})
+		ro, err := routeOpOf(r, names[r.LinkIndex])
+		if err != nil {
+			continue
+		}
+		existing = append(existing, plan.SystemRoute{Dest: ro.dst, Interface: ro.dev, Gateway: ro.gw})
 	}
 	keep := []netip.Addr{s.endpoint}
 	if s.physGW.IsValid() {
@@ -292,10 +243,11 @@ func (s *session) shadow(lease dhcp.Lease) error {
 	}
 	for _, sh := range plan.Shadow(lease.Subnet, VXLANInterface, keep, existing) {
 		for _, r := range rs {
-			if r.Dst == nil || r.Table != 254 || r.Dst.String() != sh.Dest.String() || names[r.LinkIndex] != sh.Interface || netipAddr(r.Gw) != sh.Gateway {
+			ro, err := routeOpOf(r, names[r.LinkIndex])
+			if err != nil || r.Table != unix.RT_TABLE_MAIN || ro.dst != sh.Dest || ro.dev != sh.Interface || ro.gw != sh.Gateway {
 				continue
 			}
-			if err := s.record("shadow", routeArgs(r, sh.Interface)); err != nil {
+			if err := s.record(opShadow, ro.args()); err != nil {
 				return err
 			}
 			if err := s.nl.RouteDel(&r); err != nil {
@@ -304,6 +256,14 @@ func (s *session) shadow(lease dhcp.Lease) error {
 		}
 	}
 	return nil
+}
+
+func (s *session) recordRoute(kind opKind, r netlink.Route, dev string) error {
+	ro, err := routeOpOf(r, dev)
+	if err != nil {
+		return err
+	}
+	return s.record(kind, ro.args())
 }
 
 func toPlanLease(l dhcp.Lease) plan.Lease {
@@ -324,18 +284,4 @@ func prefixNet(p netip.Prefix) *net.IPNet {
 func netipAddr(ip net.IP) netip.Addr {
 	a, _ := netip.AddrFromSlice(ip)
 	return a.Unmap()
-}
-
-func routeArgs(r netlink.Route, dev string) map[string]string {
-	a := map[string]string{
-		"dst": r.Dst.String(), "dev": dev, "metric": strconv.Itoa(r.Priority),
-		"scope": strconv.Itoa(int(r.Scope)), "proto": strconv.Itoa(int(r.Protocol)),
-	}
-	if r.Gw != nil {
-		a["gw"] = r.Gw.String()
-	}
-	if r.Src != nil {
-		a["src"] = r.Src.String()
-	}
-	return a
 }
