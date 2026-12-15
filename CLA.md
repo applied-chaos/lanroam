@@ -1,7 +1,5 @@
 # Individual Contributor Licence Agreement
 
-> DRAFT: pending legal review. Not yet approved for use.
-
 Thank you for contributing to lanroam (the "Project"), maintained by applied-chaos (the "Maintainer"). This agreement clarifies the terms under which you contribute.
 
 "You" means the individual who submits a Contribution. "Contribution" means any work of authorship, including code and documentation, that You intentionally submit to the Project.
