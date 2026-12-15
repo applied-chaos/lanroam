@@ -179,8 +179,10 @@ jobs:
         if: matrix.os == 'linux' && matrix.arch == 'amd64'
         run: |
           set -euxo pipefail
-          dpkg-deb -I dist/lanroam-desktop_*_amd64.deb | grep -q 'Depends:.*lanroam'
-          dpkg-deb -c dist/lanroam-desktop_*_amd64.deb | grep -q usr/bin/
+          dpkg-deb -I dist/lanroam-desktop_*_amd64.deb > "$RUNNER_TEMP/info"
+          grep -q 'Depends:.*lanroam' "$RUNNER_TEMP/info"
+          dpkg-deb -c dist/lanroam-desktop_*_amd64.deb > "$RUNNER_TEMP/list"
+          grep -q usr/bin/ "$RUNNER_TEMP/list"
       - name: Check the app bundle
         if: matrix.os == 'darwin'
         run: |
