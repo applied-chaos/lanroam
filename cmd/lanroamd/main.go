@@ -28,6 +28,15 @@ func main() {
 	logs := daemon.NewLogRing(500)
 	log.SetOutput(io.MultiWriter(os.Stderr, logs))
 
+	// Listen first: it refuses when another lanroamd is running, and New replays the journal, which would
+	// tear down that daemon's live session.
+	sock := getenv("LANROAM_SOCKET", ipc.DefaultSocket)
+	ln, err := daemon.Listen(sock)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = os.Remove(sock) }()
+
 	stateDir := getenv("LANROAM_STATE_DIR", "/var/lib/lanroam")
 	d, err := daemon.New(ctx, daemon.Config{
 		StateDir: stateDir,
@@ -37,14 +46,9 @@ func main() {
 		Logs:     logs,
 	})
 	if err != nil {
+		_ = os.Remove(sock)
 		log.Fatal(err)
 	}
-	sock := getenv("LANROAM_SOCKET", ipc.DefaultSocket)
-	ln, err := daemon.Listen(sock)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer func() { _ = os.Remove(sock) }()
 	if err := d.Serve(ctx, ln); err != nil {
 		log.Fatal(err)
 	}
