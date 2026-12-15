@@ -16,8 +16,8 @@ Planned layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go mo
 
 Each tag publishes, with `SHA256SUMS` and build attestations (`gh attestation verify FILE --repo applied-chaos/lanroam`):
 
-- `lanroam_{linux,darwin}_{amd64,arm64}.tar.gz`: `lanroam`, `lanroamd` and, on macOS, the LaunchDaemon plist.
-- `lanroam_linux_{amd64,arm64}.deb` and `.rpm`: install the binaries and the `lanroamd` systemd unit, and create the `lanroam` group.
+- `lanroam_VERSION_{linux,darwin}_{amd64,arm64}.tar.gz`: `lanroam`, `lanroamd` and, on macOS, the LaunchDaemon plist.
+- `lanroam_VERSION_{amd64,arm64}.deb` and `lanroam-VERSION-1.{x86_64,aarch64}.rpm`: install the binaries and the `lanroamd` systemd unit, and create the `lanroam` group.
 - `lanroam-bridge_linux_{amd64,arm64}`: the Bridge binary.
 
 Tags are `vX.Y.Z` on `main` and `vX.Y.Z-rc.N` on `develop`. `scripts/release-build.sh OS ARCH VERSION` builds one OS and arch locally. `lanroam update` installs the latest release: it uses `dpkg` or `rpm` when the CLI came from a package, otherwise it replaces the binaries and restarts the daemon (run it with `sudo`).

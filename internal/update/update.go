@@ -50,7 +50,7 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	asset, install := o.pick()
+	asset, install := o.pick(version.Bare(tag))
 	body, err := fetch(ctx, dl+asset)
 	if err != nil {
 		return err
@@ -65,14 +65,13 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 	return nil
 }
 
-func (o Options) pick() (string, func(asset string, body []byte) error) {
-	base := "lanroam_" + o.GOOS + "_" + o.GOARCH
+func (o Options) pick(ver string) (string, func(asset string, body []byte) error) {
 	if o.GOOS == "linux" && strings.HasPrefix(o.Exe, o.PackageDir) {
-		ext, tool, flag := ".deb", "dpkg", "-i"
+		asset, tool, flag := "lanroam_"+ver+"_"+o.GOARCH+".deb", "dpkg", "-i"
 		if !o.Has("dpkg") {
-			ext, tool, flag = ".rpm", "rpm", "-U"
+			asset, tool, flag = "lanroam-"+ver+"-1."+rpmArch[o.GOARCH]+".rpm", "rpm", "-U"
 		}
-		return base + ext, func(asset string, body []byte) error {
+		return asset, func(asset string, body []byte) error {
 			f := filepath.Join(os.TempDir(), asset)
 			if err := os.WriteFile(f, body, 0o600); err != nil {
 				return err
@@ -81,7 +80,7 @@ func (o Options) pick() (string, func(asset string, body []byte) error) {
 			return o.Exec(tool, flag, f)
 		}
 	}
-	return base + ".tar.gz", func(_ string, body []byte) error {
+	return "lanroam_" + ver + "_" + o.GOOS + "_" + o.GOARCH + ".tar.gz", func(_ string, body []byte) error {
 		dir := filepath.Dir(o.Exe)
 		if err := replaceBinaries(dir, body); err != nil {
 			return err
@@ -92,6 +91,8 @@ func (o Options) pick() (string, func(asset string, body []byte) error) {
 		return o.Exec("systemctl", "restart", "lanroamd")
 	}
 }
+
+var rpmArch = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
 
 func latestTag(ctx context.Context, base string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/releases/latest", nil)
