@@ -29,13 +29,20 @@ type LoginStart struct {
 }
 
 type NetworkInfo struct {
-	NetworkID string `json:"network_id"`
-	Network   string `json:"network"`
-	DeviceID  string `json:"device_id"`
-	Address   string `json:"address"`
-	Connected bool   `json:"connected"`
-	Mode      string `json:"mode"`
-	Revoked   bool   `json:"revoked,omitempty"`
+	NetworkID string   `json:"network_id"`
+	Network   string   `json:"network"`
+	DeviceID  string   `json:"device_id"`
+	Address   string   `json:"address"`
+	Connected bool     `json:"connected"`
+	Mode      string   `json:"mode"`
+	Routes    []string `json:"routes,omitempty"`
+	Revoked   bool     `json:"revoked,omitempty"`
+}
+
+// ModeRequest sets a Network's routing mode. Routes are extra IPv4 CIDRs through the Network, Subnet mode only.
+type ModeRequest struct {
+	Mode   string   `json:"mode"`
+	Routes []string `json:"routes,omitempty"`
 }
 
 type Status struct {
@@ -145,7 +152,7 @@ func (c *Client) Down(ctx context.Context) error {
 }
 
 // SetMode stores the routing mode (full or subnet) for a Network and applies it if connected.
-func (c *Client) SetMode(ctx context.Context, network, mode string) (NetworkInfo, error) {
+func (c *Client) SetMode(ctx context.Context, network, mode string, routes ...string) (NetworkInfo, error) {
 	var out NetworkInfo
-	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", map[string]string{"mode": mode}, &out)
+	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", ModeRequest{Mode: mode, Routes: routes}, &out)
 }

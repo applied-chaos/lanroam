@@ -40,7 +40,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer func() { _ = os.Remove(sock) }()
-	if err := d.Serve(ctx, ln); err != nil {
-		log.Fatal(err)
+	serveErr := d.Serve(ctx, ln)
+	// ctx is done on SIGTERM; restore routes and DNS before exiting.
+	if err := d.Shutdown(context.Background()); err != nil {
+		log.Print(err)
+	}
+	if serveErr != nil {
+		log.Fatal(serveErr)
 	}
 }

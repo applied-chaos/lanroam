@@ -37,6 +37,7 @@ type Device struct {
 	RefreshToken string    `json:"refresh_token"`
 	Revoked      bool      `json:"revoked,omitempty"`
 	Mode         plan.Mode `json:"mode,omitempty"`
+	Routes       []string  `json:"routes,omitempty"` // extra CIDRs through the LAN in Subnet mode
 	Profile      Profile   `json:"profile"`
 }
 

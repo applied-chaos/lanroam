@@ -173,3 +173,15 @@ func TestStatusSaysWhenAnUpdateIsAvailable(t *testing.T) {
 		t.Fatalf("status: %s", out)
 	}
 }
+
+func TestSetModeWithRoutes(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+	code, out, errs := r.run("set", "mode", "Home", "subnet", "--routes", "10.20.0.0/16,10.30.0.0/16")
+	if code != 0 || !strings.Contains(out, "subnet") || !strings.Contains(out, "10.20.0.0/16") {
+		t.Fatalf("%d %s %s", code, out, errs)
+	}
+	if code, _, _ := r.run("set", "mode", "Home", "subnet", "--routes", "nonsense"); code != 1 {
+		t.Fatal(code)
+	}
+}
