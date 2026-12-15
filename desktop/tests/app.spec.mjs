@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, networks: [], update: "none", signin: { phase: "idle" } };
+const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
 const home = { id: "a", name: "Home LAN", address: "100.96.0.2", state: "connected", mode: "full", routes: [], lan_address: "192.168.1.84", latency_ms: 18 };
 const studio = { id: "b", name: "Studio", address: "100.96.1.2", state: "disabled", mode: "full", routes: [], lan_address: null, latency_ms: null };
 const prefs = { launch_at_login: true, auto_update_check: true, last_checked: 1765703520, version: "1.0.2", app_update: null };
@@ -40,10 +40,38 @@ for (const scheme of ["light", "dark"]) {
     test("service not installed shows the install command", async ({ page }) => {
       await open(page, { ...base, daemon: "not_installed", signed_in: false }, scheme);
       await expect(page.getByRole("heading", { name: "Service not installed" })).toBeVisible();
-      await expect(page.locator("#install-cmd")).toContainText("curl -fsSL");
+      await expect(page.locator("#install-cmd")).toContainText("https://admin.example.net/install/client.sh");
       await expect(page.getByText("Only the service runs as root, not the app.")).toBeVisible();
       await page.getByRole("button", { name: "Check again" }).click();
     });
+
+    test("service not installed installs from the button", async ({ page }) => {
+      await open(page, { ...base, daemon: "not_installed", signed_in: false }, scheme);
+      await page.getByRole("button", { name: "Install service" }).click();
+      expect(await calls(page)).toEqual([["install_service", {}]]);
+    });
+
+    test("installing shows progress only", async ({ page }) => {
+      await open(page, { ...base, daemon: "not_installed", signed_in: false, install: { phase: "installing" } }, scheme);
+      await expect(page.getByRole("heading", { name: "Installing the service" })).toBeVisible();
+      await expect(page.getByRole("status")).toContainText("administrator password");
+      await expect(page.getByRole("button")).toHaveCount(0);
+    });
+
+    test("a failed install shows why and offers another try", async ({ page }) => {
+      const install = { phase: "failed", message: "The administrator prompt was cancelled." };
+      await open(page, { ...base, daemon: "not_installed", signed_in: false, install }, scheme);
+      await expect(page.getByRole("alert")).toContainText("cancelled");
+      await page.getByRole("button", { name: "Try again" }).click();
+      expect(await calls(page)).toEqual([["install_service", {}]]);
+    });
+
+    test("service not running can be repaired", async ({ page }) => {
+      await open(page, { ...base, daemon: "not_running", signed_in: false }, scheme);
+      await page.getByRole("button", { name: "Repair service" }).click();
+      expect(await calls(page)).toEqual([["install_service", {}]]);
+    });
+
 
     test("service not running shows the start commands", async ({ page }) => {
       await open(page, { ...base, daemon: "not_running", signed_in: false }, scheme);
@@ -183,6 +211,19 @@ for (const scheme of ["light", "dark"]) {
       await goTo(page, "Settings");
       await page.getByRole("button", { name: "Install update" }).click();
       expect(await calls(page)).toContainEqual(["install_update", {}]);
+    });
+
+    test("the Admin server is saved from Advanced and a refusal is shown", async ({ page }) => {
+      await open(page, { ...base, networks: [home] }, scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      const field = page.getByLabel("Admin server");
+      await expect(field).toHaveValue("https://admin.example.net");
+      await field.fill("https://admin.lanroam.dev");
+      await page.getByRole("button", { name: "Save" }).click();
+      expect(await calls(page)).toContainEqual(["set_admin_server", { url: "https://admin.lanroam.dev" }]);
+      await page.evaluate(() => (window.__fail = "sign out of your networks before changing the Admin server"));
+      await page.getByRole("button", { name: "Save" }).click();
+      await expect(page.getByRole("alert")).toContainText("sign out of your networks");
     });
 
     test("with no network the routing controls are disabled", async ({ page }) => {

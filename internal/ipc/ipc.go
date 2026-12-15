@@ -89,6 +89,13 @@ type Status struct {
 	RecommendedVersion string `json:"recommended_version,omitempty"`
 	UpdateRequired     bool   `json:"update_required"`
 	UpdateAvailable    bool   `json:"update_available"`
+	// Server is the Admin URL the daemon talks to.
+	Server string `json:"server"`
+}
+
+// ServerRequest is the body of PUT /v1/server.
+type ServerRequest struct {
+	URL string `json:"url"`
 }
 
 type errorBody struct {
@@ -181,6 +188,11 @@ func (c *Client) Networks(ctx context.Context) ([]NetworkInfo, error) {
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	var out Status
 	return out, c.call(ctx, "GET", "/v1/status", nil, &out)
+}
+
+// SetServer saves the Admin URL; "" goes back to the default. Refused while a Network is enrolled.
+func (c *Client) SetServer(ctx context.Context, url string) error {
+	return c.call(ctx, "PUT", "/v1/server", ServerRequest{URL: url}, nil)
 }
 
 // Logout tears down, revokes and forgets the Device for a Network (name or ID).

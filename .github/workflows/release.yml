@@ -135,6 +135,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: Tauri build dependencies
         if: matrix.os == 'linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
@@ -162,14 +165,22 @@ jobs:
           fi
       - name: Build
         run: scripts/desktop-build.sh "${{ matrix.os }}" "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
-      - name: Check the deb installs
+      - name: Check the deb installs the service
         if: matrix.os == 'linux' && matrix.arch == 'amd64'
         run: |
           set -euxo pipefail
-          dpkg-deb -I dist/lanroam-desktop_*_amd64.deb > "$RUNNER_TEMP/info"
-          grep -q 'Depends:.*lanroam' "$RUNNER_TEMP/info"
+          # The package must not share the CLI package's name, which it conflicts with and replaces.
+          [ "$(dpkg-deb -f dist/lanroam-desktop_*_amd64.deb Package)" != lanroam ]
           dpkg-deb -c dist/lanroam-desktop_*_amd64.deb > "$RUNNER_TEMP/list"
-          grep -q usr/bin/ "$RUNNER_TEMP/list"
+          grep -q usr/bin/lanroamd "$RUNNER_TEMP/list"
+          grep -q usr/lib/systemd/system/lanroamd.service "$RUNNER_TEMP/list"
+          sudo apt-get install -y ./dist/lanroam-desktop_*_amd64.deb
+          getent group lanroam
+          test -x /usr/bin/lanroam && test -x /usr/bin/lanroamd
+          systemctl cat lanroamd > /dev/null
+          lanroam version
+          sudo apt-get remove -y "$(dpkg-deb -f dist/lanroam-desktop_*_amd64.deb Package)"
+          ! test -e /usr/bin/lanroamd
       - name: Check the app bundle
         if: matrix.os == 'darwin'
         run: |
@@ -178,6 +189,12 @@ jobs:
           tar -C "$RUNNER_TEMP/app" -xzf dist/lanroam-desktop_*_darwin_${{ matrix.arch }}.app.tar.gz
           archs=$(lipo -archs "$RUNNER_TEMP/app/LANRoam.app/Contents/MacOS/lanroam-desktop")
           [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+          i="$RUNNER_TEMP/app/LANRoam.app/Contents/Resources/install"
+          for b in lanroam lanroamd; do
+            archs=$(lipo -archs "$i/$b")
+            [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+          done
+          test -f "$i/com.lanroam.lanroamd.plist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-desktop-${{ matrix.os }}-${{ matrix.arch }}

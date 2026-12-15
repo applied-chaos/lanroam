@@ -4,6 +4,7 @@ Tauri v2 tray and window app. It is unprivileged and talks to `lanroamd` over it
 
 - `core/`: GUI-free Rust logic: PKCE, the loopback redirect listener, the daemon socket client and the view model that drives the tray menu and windows.
 - `src-tauri/`: the Tauri shell: tray, window and commands.
+- `core/src/install.rs` builds the root install script and the elevation command (`osascript` or `pkexec`); `src-tauri/` runs it from the Install button.
 - `ui/`: the window, plain HTML and JS built from the vendored Applied Entropy library (`ui/ae/`).
 - `tests/`: Playwright against `ui/` with Tauri's IPC mocked.
 

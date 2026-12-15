@@ -123,7 +123,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	}
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	prof, err := d.admin.Profile(pctx, at)
+	prof, err := d.adm().Profile(pctx, at)
 	if err != nil {
 		var ae *admin.Error
 		switch {

@@ -1,5 +1,6 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
 use crate::daemon::{DaemonError, NetworkInfo, Status};
+use crate::install::InstallView;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -59,6 +60,10 @@ pub struct ViewState {
     pub networks: Vec<NetworkView>,
     pub update: Update,
     pub signin: SignInView,
+    /// Filled in by the shell, which runs the install.
+    pub install: InstallView,
+    /// Where the client.sh command is fetched from. Filled in by the shell.
+    pub admin_url: String,
 }
 
 fn net_view(n: &NetworkInfo) -> NetworkView {
@@ -80,6 +85,21 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
     }
 }
 
+/// Which tray glyph to show: lit while a network is connected, dim otherwise (reconnecting counts as not connected).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayIcon {
+    Connected,
+    Disconnected,
+}
+
+pub fn tray_icon(v: &ViewState) -> TrayIcon {
+    if v.connected().is_some() {
+        TrayIcon::Connected
+    } else {
+        TrayIcon::Disconnected
+    }
+}
+
 impl ViewState {
     /// `session_signed_in` keeps the empty Networks page reachable right after a sign-in that left no Device.
     pub fn from_status(st: Result<Status, DaemonError>, signin: SignInView, session_signed_in: bool) -> ViewState {
@@ -93,6 +113,8 @@ impl ViewState {
             networks: vec![],
             update: Update::None,
             signin: signin.clone(),
+            install: InstallView::Idle,
+            admin_url: String::new(),
         };
         match st {
             Ok(s) => {
@@ -109,6 +131,7 @@ impl ViewState {
                         Update::None
                     },
                     networks,
+                    admin_url: s.server,
                     ..base(DaemonState::Ok, String::new())
                 }
             }
@@ -242,6 +265,26 @@ mod tests {
     }
     fn view(s: Result<Status, DaemonError>) -> ViewState {
         ViewState::from_status(s, SignInView::Idle, false)
+    }
+
+    #[test]
+    fn tray_icon_is_lit_only_while_connected() {
+        assert_eq!(tray_icon(&view(st(vec![net("a", "Home LAN", true)], false))), TrayIcon::Connected);
+        assert_eq!(
+            tray_icon(&view(st(vec![net("a", "Home LAN", false)], false))),
+            TrayIcon::Disconnected
+        );
+        assert_eq!(tray_icon(&view(st(vec![], false))), TrayIcon::Disconnected);
+        for e in [DaemonError::NotInstalled, DaemonError::NotRunning, DaemonError::Denied("x".into())] {
+            assert_eq!(tray_icon(&view(Err(e))), TrayIcon::Disconnected);
+        }
+    }
+
+    #[test]
+    fn view_carries_the_admin_server_the_daemon_reports() {
+        let mut s = st(vec![], false).unwrap();
+        s.server = "https://admin.lanroam.dev".into();
+        assert_eq!(view(Ok(s)).admin_url, "https://admin.lanroam.dev");
     }
 
     #[test]

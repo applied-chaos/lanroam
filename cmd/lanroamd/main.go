@@ -40,7 +40,7 @@ func main() {
 		log.Fatal(err)
 	}
 	sock := getenv("LANROAM_SOCKET", ipc.DefaultSocket)
-	ln, err := daemon.Listen(sock, daemon.Group)
+	ln, err := daemon.Listen(sock)
 	if err != nil {
 		log.Fatal(err)
 	}

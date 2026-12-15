@@ -51,7 +51,7 @@ func (d *Daemon) loginStart(ctx context.Context, in ipc.LoginRequest) (ipc.Login
 	if err != nil {
 		return ipc.LoginStart{}, err
 	}
-	auth, err := d.admin.RequestDeviceCode(ctx, in.Name, in.OS, d.cfg.Version, mid)
+	auth, err := d.adm().RequestDeviceCode(ctx, in.Name, in.OS, d.cfg.Version, mid)
 	if err != nil {
 		return ipc.LoginStart{}, err
 	}
@@ -139,7 +139,7 @@ func (d *Daemon) pollCode(ctx context.Context, l *login) (admin.Token, error) {
 		if err := d.cfg.Sleep(ctx, interval); err != nil {
 			return admin.Token{}, err
 		}
-		tok, err := d.admin.ExchangeDeviceCode(ctx, l.auth.DeviceCode)
+		tok, err := d.adm().ExchangeDeviceCode(ctx, l.auth.DeviceCode)
 		if err == nil {
 			return tok, nil
 		}
@@ -165,7 +165,7 @@ func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.Network
 		return ipc.NetworkInfo{}, err
 	}
 	return d.enrolWith(ctx, pendingKey("token:"+in.Token), d.tokenErr, func(pub string) (admin.Token, error) {
-		return d.admin.ExchangeEnrolmentToken(ctx, in.Token, pub, in.Name, in.OS, d.cfg.Version, mid)
+		return d.adm().ExchangeEnrolmentToken(ctx, in.Token, pub, in.Name, in.OS, d.cfg.Version, mid)
 	})
 }
 
@@ -191,7 +191,7 @@ func (d *Daemon) loginAuthorize(in ipc.AuthorizeRequest) (ipc.AuthorizeResponse,
 		"response_type": {"code"}, "redirect_uri": {in.RedirectURI}, "code_challenge": {in.CodeChallenge}, "code_challenge_method": {"S256"},
 		"state": {in.State}, "nonce": {in.Nonce}, "name": {in.Name}, "os": {in.OS}, "app_version": {version.Bare(d.cfg.Version)}, "machine_id": {mid},
 	}
-	return ipc.AuthorizeResponse{URL: d.admin.AuthorizeURL(q)}, nil
+	return ipc.AuthorizeResponse{URL: d.adm().AuthorizeURL(q)}, nil
 }
 
 func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.NetworkInfo, error) {
@@ -205,7 +205,7 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.NetworkIn
 		return d.enrolErr(err)
 	}
 	return d.enrolWith(ctx, pendingKey("pkce:"+in.Code), mapErr, func(string) (admin.Token, error) {
-		tok, err := d.admin.ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
+		tok, err := d.adm().ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
 		if err == nil && subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(in.Nonce)) != 1 {
 			return admin.Token{}, fail(400, "sign-in response did not match this request; sign in again")
 		}
@@ -281,7 +281,7 @@ func (d *Daemon) enrolErr(err error) error {
 func (d *Daemon) refreshPending(ctx context.Context, p *state.Pending) (string, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
 	defer cancel()
-	tok, err := d.admin.Refresh(rctx, p.RefreshToken)
+	tok, err := d.adm().Refresh(rctx, p.RefreshToken)
 	if err != nil {
 		return "", err
 	}
@@ -292,12 +292,12 @@ func (d *Daemon) refreshPending(ctx context.Context, p *state.Pending) (string, 
 // finishEnrol registers the key for the session, fetches the Profile and stores the Device. Every step is safe
 // to repeat, and the pending record stays until the Device is saved.
 func (d *Daemon) finishEnrol(ctx context.Context, at string, p state.Pending) (ipc.NetworkInfo, error) {
-	dev, err := d.admin.RegisterDevice(ctx, at, p.PublicKey)
+	dev, err := d.adm().RegisterDevice(ctx, at, p.PublicKey)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.enrolErr(err)
 	}
 	d.reportLANIP(ctx, at, p.PublicKey)
-	prof, err := d.admin.Profile(ctx, at)
+	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.enrolErr(err)
 	}
@@ -334,7 +334,7 @@ func (d *Daemon) finishEnrol(ctx context.Context, at string, p state.Pending) (i
 func (d *Daemon) revokeReplaced(ctx context.Context, old state.Device) {
 	at, err := d.access(ctx, &old)
 	if err == nil {
-		err = d.admin.RevokeDevice(ctx, at)
+		err = d.adm().RevokeDevice(ctx, at)
 	}
 	if err != nil && !admin.IsUnauthorized(err) && !admin.IsCode(err, "invalid_grant") {
 		log.Printf("enrol: could not revoke the replaced Device %s: %v", old.DeviceID, err)

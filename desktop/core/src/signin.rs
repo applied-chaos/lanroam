@@ -116,6 +116,9 @@ mod tests {
         fn logs(&self) -> Result<Vec<crate::daemon::LogLine>, DaemonError> {
             unimplemented!()
         }
+        fn set_server(&self, _: &str) -> Result<(), DaemonError> {
+            unimplemented!()
+        }
         fn authorize(&self, r: &AuthorizeRequest) -> Result<String, DaemonError> {
             if let Some(e) = &self.authorize_err {
                 return Err(e.clone());
