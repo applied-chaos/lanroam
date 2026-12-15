@@ -20,7 +20,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
 
-// DefaultPollInterval is the fallback cadence while the WebSocket is down (ADR 0008).
+// DefaultPollInterval is the fallback cadence while the WebSocket is down.
 const DefaultPollInterval = 30 * time.Second
 
 // SyncConfig is the Bridge's link to Admin. Zero durations and ProtocolVersion
@@ -48,7 +48,7 @@ type SyncConfig struct {
 }
 
 // Syncer keeps the kernel at Admin's desired state, polling only while the
-// WebSocket is down; the cached last state survives restarts (ADR 0008).
+// WebSocket is down; the cached last state survives restarts.
 type Syncer struct {
 	cfg  SyncConfig
 	log  *slog.Logger

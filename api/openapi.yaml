@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
-  title: vxnet Admin API
+  title: LANRoam Admin API
   version: 1.0.0
   description: |
     Authenticated operations accept the session cookie or a personal access
-    token (`Authorization: Bearer vxn_...`). A `read` token may only make safe
+    token (`Authorization: Bearer TOKEN`). A `read` token may only make safe
     requests (GET, HEAD); every other method needs a `write` token or a session.
-    A token lacking the scope gets 403 `insufficient_scope`.
+    A token lacking the scope gets 403 `insufficient_scope`. An Account that staff
+    suspended for abuse is read-only: every unsafe request except logout gets 403
+    `account_suspended`.
 servers:
   - url: /api/v1
 tags:
@@ -135,6 +137,40 @@ paths:
               schema:
                 $ref: "#/components/schemas/Me"
         "401": { $ref: "#/components/responses/Error" }
+  /account:
+    get:
+      operationId: getAccount
+      tags: [auth]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The caller's Account
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateAccount
+      tags: [auth]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Change the Account name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateAccountRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /networks:
     get:
       operationId: listNetworks
@@ -151,6 +187,27 @@ paths:
                 items:
                   $ref: "#/components/schemas/Network"
         "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createNetwork
+      tags: [networks]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Add a Network (403 quota_exceeded naming the limit when the Account is at its Quota); without a subnet it gets the lowest free /24 from 100.96.0.0/16 (409 pool_exhausted when none is left, 409 subnet_overlap)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateNetworkRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /networks/{networkId}:
     get:
       operationId: getNetwork
@@ -310,7 +367,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-  # --- Bridge enrolment (#14) ---
+  # --- Bridge enrolment ---
   /networks/{networkId}/bridge:
     parameters:
       - name: networkId
@@ -431,7 +488,7 @@ paths:
       operationId: getBridgeState
       tags: [bridge]
       security: [{ bridgeAuth: [] }]
-      summary: Full desired state (polling fallback to the WebSocket at /bridge/ws, ADR 0008)
+      summary: Full desired state (polling fallback to the WebSocket at /bridge/ws)
       parameters:
         - name: protocol_version
           in: query
@@ -464,7 +521,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
-  # --- client enrolment (device code flow, ADR 0009) ---
+  # --- client enrolment (device code flow) ---
   /oauth/device_authorization:
     post:
       operationId: requestDeviceCode
@@ -507,7 +564,20 @@ paths:
         `urn:lanroam:params:oauth:grant-type:enrolment_token` grant redeems a
         pending Device's Enrolment token with `public_key`, `os` and
         `app_version`; an unknown, expired, used or revoked token gets 400
-        `invalid_grant`.
+        `invalid_grant`. A reusable token (see `createEnrolmentToken`) works the
+        same but creates a new Device per redemption, named after `name`; an
+        exhausted token gets `invalid_grant`, and an Account at its Quota gets
+        400 `access_denied` naming the limit.
+
+        The `authorization_code` grant (RFC 7636, RFC 8252) redeems the code
+        sent to the loopback redirect after the browser sign-in at
+        `GET /oauth/authorize` (an HTML page, not part of this API). That page
+        takes `response_type=code`, `redirect_uri` (`http://127.0.0.1:PORT/callback`
+        or `http://[::1]:PORT/callback`, any port), `state`, `nonce`,
+        `code_challenge` with `code_challenge_method=S256`, and the machine's
+        `name`, `os`, `app_version` and optional `machine_id`. A code is valid for
+        60 seconds and once; a wrong verifier, redirect_uri mismatch, expiry or
+        reuse is 400 `invalid_grant`.
       requestBody:
         required: true
         content:
@@ -535,6 +605,8 @@ paths:
       tags: [client]
       security: [{ clientAuth: [] }]
       summary: Register the Client's public key; creates the Device (idempotent for the same key)
+      parameters:
+        - $ref: "#/components/parameters/clientVersion"
       requestBody:
         required: true
         content:
@@ -548,12 +620,14 @@ paths:
               schema: { $ref: "#/components/schemas/Device" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/ClientUpdateRequired" }
     delete:
       operationId: deleteClientDevice
       tags: [client]
       security: [{ clientAuth: [] }]
-      summary: Delete the calling Device; its Profile and refresh then return 401
+      summary: Forget this Client's Device and revoke its sign-in
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Error" }
@@ -562,6 +636,8 @@ paths:
       operationId: getClientProfile
       tags: [client]
       security: [{ clientAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/clientVersion"
       summary: The Client's Profile; 401 once its Device is disabled or deleted
       responses:
         "200":
@@ -571,6 +647,7 @@ paths:
               schema: { $ref: "#/components/schemas/Profile" }
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/ClientUpdateRequired" }
   # --- devices (manual) ---
   /networks/{networkId}/devices:
     parameters:
@@ -595,7 +672,7 @@ paths:
       operationId: createDevice
       tags: [devices]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Add a Device from a public key the caller generated
+      summary: Add a Device from a public key the caller generated (403 quota_exceeded naming the limit when the Account is at its Quota)
       requestBody:
         required: true
         content:
@@ -623,7 +700,7 @@ paths:
       operationId: updateDevice
       tags: [devices]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Rename, disable or enable a Device
+      summary: Rename, disable or enable a Device (enabling is 403 quota_exceeded when the Account is at its Quota)
       requestBody:
         required: true
         content:
@@ -650,8 +727,115 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/pending-devices:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+    post:
+      operationId: createPendingDevice
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Create a pending Device and its single-use Enrolment token, valid for one hour (403 quota_exceeded when the Account is at its Quota)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreatePendingDeviceRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PendingDevice" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/devices/{deviceId}/enrolment-token:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+      - name: deviceId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: regenerateEnrolmentToken
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Replace a pending Device's Enrolment token with a new one valid for one hour (409 when the Device is no longer pending)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PendingDevice" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/enrolment-tokens:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+    get:
+      operationId: listEnrolmentTokens
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Reusable Enrolment tokens of the Network, newest first
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/EnrolmentToken" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createEnrolmentToken
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Create a reusable Enrolment token; each redemption creates a Device (400 when expires_at is past or more than 90 days away)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateEnrolmentTokenRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatedEnrolmentToken" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/enrolment-tokens/{tokenId}:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+      - name: tokenId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      operationId: revokeEnrolmentToken
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Revoke a reusable Enrolment token; Devices already enrolled stay (repeat revokes are no-ops)
+      responses:
+        "204": { description: Revoked }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 components:
   parameters:
+    clientVersion:
+      name: X-Client-Version
+      in: header
+      required: false
+      schema: { type: string, maxLength: 64, examples: [1.4.0] }
+      description: Bare Client version. Below the configured minimum the request fails with 426 client_update_required; absent or unparseable versions (dev builds) are not gated
     networkId:
       name: networkId
       in: path
@@ -661,11 +845,11 @@ components:
     cookieAuth:
       type: apiKey
       in: cookie
-      name: vxnet_session
+      name: session
     bearerAuth:
       type: http
       scheme: bearer
-      description: Personal access token, prefixed vxn_
+      description: Personal access token
     bridgeAuth:
       type: http
       scheme: bearer
@@ -675,6 +859,12 @@ components:
       scheme: bearer
       description: Client access token from the device code flow, prefixed vxa_
   responses:
+    ClientUpdateRequired:
+      description: The Client is below the minimum version
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ClientUpdateRequired"
     Error:
       description: Error
       content:
@@ -734,6 +924,11 @@ components:
         name: { type: string }
         contact_email: { type: string, format: email }
         role: { type: string, enum: [owner], description: The signed-in User's role in the Account }
+    UpdateAccountRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
     Me:
       type: object
       required: [user, account]
@@ -764,7 +959,7 @@ components:
       enum: [read, write]
     Token:
       type: object
-      required: [id, name, scope, created_at, expires_at, revoked_at]
+      required: [id, name, scope, created_at, expires_at, revoked_at, last_used_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -772,11 +967,12 @@ components:
         created_at: { type: string, format: date-time }
         expires_at: { type: [string, "null"], format: date-time }
         revoked_at: { type: [string, "null"], format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time, description: When the key last authenticated a request (updated at most once a minute) }
     CreateToken:
       type: object
       required: [name, scope]
       properties:
-        name: { type: string, minLength: 1, pattern: '\S', maxLength: 100 }
+        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
         scope: { $ref: "#/components/schemas/TokenScope" }
         expires_at:
           type: string
@@ -791,8 +987,8 @@ components:
             token:
               type: string
               description: The secret, shown only in this response
-              examples: [vxn_abc]
-    # --- Bridge enrolment (#14) ---
+              examples: [abc]
+    # --- Bridge enrolment ---
     Bridge:
       type: object
       required: [enrolled, connected]
@@ -815,6 +1011,15 @@ components:
           description: Networks on the Bridge host's LAN bridge, from its latest status frame; absent until reported
           maxItems: 16
           items: { type: string, examples: [192.168.1.0/24] }
+        version: { type: string, description: "Bare version the Bridge last reported, e.g. 1.4.2; absent until reported", examples: [1.4.2] }
+        install_mode:
+          type: string
+          enum: [native, docker, unknown]
+          description: How the Bridge was installed, as it reported; unknown until reported
+        update_status:
+          type: string
+          enum: [current, available, required, unknown]
+          description: "required: below the configured minimum; available: below the recommended version; unknown: no version reported or no version configured"
     BridgeUpdate:
       type: object
       required: [endpoint]
@@ -865,6 +1070,8 @@ components:
         peers:
           type: array
           items: { $ref: "#/components/schemas/DesiredPeer" }
+        min_bridge_version: { type: string, description: Minimum Bridge version Admin accepts; absent when none is configured, examples: [1.3.0] }
+        recommended_bridge_version: { type: string, description: Bridge version Admin recommends; absent when none is configured, examples: [1.5.0] }
     DesiredPeer:
       type: object
       required: [public_key, address]
@@ -878,6 +1085,8 @@ components:
         public_key: { type: string }
         listen_port: { type: integer, minimum: 1, maximum: 65535 }
         sent_at: { type: string, format: date-time, description: "When the Bridge built the frame. Admin records status-frame lag as receipt time minus this, and none when absent" }
+        bridge_version: { type: string, maxLength: 64, description: "Bare version of the Bridge, e.g. 1.4.2. Optional; absent keeps the last reported one", examples: [1.4.2] }
+        install_mode: { type: string, enum: [native, docker], description: "How the Bridge was installed. Optional; absent keeps the last reported one" }
         peers:
           type: array
           items: { $ref: "#/components/schemas/PeerStatus" }
@@ -942,10 +1151,10 @@ components:
         name: { type: string }
         owner: { type: string, format: email, description: Email of the User who added it }
         address: { type: string, examples: [100.96.0.2], description: WireGuard and VTEP address }
-        public_key: { type: string }
+        public_key: { type: string, description: Empty while the Device is pending }
         os: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
         app_version: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
-        status: { type: string, enum: [enabled, disabled] }
+        status: { type: string, enum: [enabled, disabled, pending, suspended], description: "pending: created with an Enrolment token, no key yet; it holds an address and counts towards Quota" }
         created_at: { type: string, format: date-time }
         last_handshake: { type: string, format: date-time, description: From the Bridge status; absent when unknown or never }
         rx_bytes: { type: integer, format: int64, description: Bytes the Bridge received from this Device; absent when no status }
@@ -959,8 +1168,14 @@ components:
       type: object
       required: [name, public_key]
       properties:
-        name: { type: string, minLength: 1, pattern: '\S', maxLength: 100 }
+        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
         public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
+    CreateNetworkRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, examples: [Home LAN] }
+        subnet: { type: string, description: "Optional; must lie in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10 and not overlap the Account's other Networks", examples: [100.96.4.0/24] }
     UpdateNetworkRequest:
       type: object
       minProperties: 1
@@ -972,15 +1187,16 @@ components:
       type: object
       minProperties: 1
       properties:
-        name: { type: string, minLength: 1, pattern: '\S', maxLength: 100 }
+        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
         disabled: { type: boolean }
     DeviceAuthorizationRequest:
       type: object
       required: [name, os, app_version]
       properties:
-        name: { type: string, minLength: 1, pattern: '\S', maxLength: 100, examples: [MacBook Pro] }
-        os: { type: string, minLength: 1, pattern: '\S', maxLength: 100, examples: [macOS 15.2] }
-        app_version: { type: string, minLength: 1, pattern: '\S', maxLength: 50, examples: [1.0.0] }
+        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, examples: [MacBook Pro] }
+        os: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, examples: [macOS 15.2] }
+        app_version: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 50, examples: [1.0.0] }
+        machine_id: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, description: Stable id for this machine; the approval page marks Networks it has already joined }
     DeviceAuthorization:
       type: object
       required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
@@ -997,14 +1213,57 @@ components:
       properties:
         grant_type:
           type: string
-          enum: ["urn:ietf:params:oauth:grant-type:device_code", refresh_token, "urn:lanroam:params:oauth:grant-type:enrolment_token"]
+          enum: ["urn:ietf:params:oauth:grant-type:device_code", refresh_token, "urn:lanroam:params:oauth:grant-type:enrolment_token", authorization_code]
         device_code: { type: string, minLength: 1 }
         refresh_token: { type: string, minLength: 1 }
-        enrolment_token: { type: string, minLength: 1, description: Single-use Enrolment token of a pending Device (enrolment_token grant) }
+        enrolment_token: { type: string, minLength: 1, description: Enrolment token of a pending Device (single-use) or a reusable one (enrolment_token grant) }
         public_key: { type: string, description: Base64 WireGuard public key (enrolment_token grant) }
-        name: { type: string, maxLength: 100, description: Machine name (enrolment_token grant); the Device keeps the name chosen in Admin }
+        name: { type: string, maxLength: 100, description: Machine name (enrolment_token grant); a pending Device keeps the name chosen in Admin and a reusable token names the new Device after it }
         os: { type: string, maxLength: 100, description: Operating system (enrolment_token grant) }
         app_version: { type: string, maxLength: 50, description: Client version (enrolment_token grant) }
+        machine_id: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, description: Stable id for this machine (enrolment_token grant); recorded on the sign-in }
+        code: { type: string, minLength: 1, description: Authorization code from the browser sign-in (grant authorization_code) }
+        code_verifier: { type: string, minLength: 43, maxLength: 128, description: PKCE verifier whose S256 hash is the code_challenge sent to /oauth/authorize }
+        redirect_uri: { type: string, minLength: 1, description: Must equal the redirect_uri sent to /oauth/authorize }
+    PendingDevice:
+      type: object
+      required: [device, enrolment_token, expires_at, install_command]
+      properties:
+        device: { $ref: "#/components/schemas/Device" }
+        enrolment_token: { type: string, description: Shown once; only its hash is stored }
+        expires_at: { type: string, format: date-time }
+        install_command: { type: string, description: Shell-quoted one-liner that installs the Client and enrols with the token }
+    CreatePendingDeviceRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
+    EnrolmentToken:
+      type: object
+      required: [id, name, status, expires_at, use_count, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        status: { type: string, enum: [active, used_up, expired, revoked] }
+        expires_at: { type: string, format: date-time }
+        max_uses: { type: integer, description: Absent when there is no limit }
+        use_count: { type: integer }
+        created_by: { type: string, format: email }
+        created_at: { type: string, format: date-time }
+    CreatedEnrolmentToken:
+      type: object
+      required: [token, enrolment_token, install_command]
+      properties:
+        token: { $ref: "#/components/schemas/EnrolmentToken" }
+        enrolment_token: { type: string, description: Shown once; only its hash is stored }
+        install_command: { type: string, description: Shell-quoted one-liner that installs the Client and enrols with the token }
+    CreateEnrolmentTokenRequest:
+      type: object
+      required: [name, expires_at]
+      properties:
+        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
+        expires_at: { type: string, format: date-time, description: No more than 90 days from now }
+        max_uses: { type: integer, minimum: 1, maximum: 10000, description: Omit for no limit }
     TokenResponse:
       type: object
       required: [access_token, token_type, expires_in, refresh_token]
@@ -1013,6 +1272,7 @@ components:
         token_type: { type: string, enum: [Bearer] }
         expires_in: { type: integer, examples: [3600] }
         refresh_token: { type: string }
+        nonce: { type: string, description: The nonce sent to /oauth/authorize; present for the authorization_code grant }
     OAuthError:
       type: object
       required: [error]
@@ -1028,7 +1288,7 @@ components:
         public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
     Profile:
       type: object
-      required: [network, endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive]
+      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network]
       properties:
         network:
           type: object
@@ -1042,3 +1302,14 @@ components:
         bridge_address: { type: string, examples: [100.96.0.1], description: The Bridge's WireGuard and VTEP address }
         mtu: { type: integer, examples: [1420] }
         keepalive: { type: integer, examples: [25] }
+        min_client_version: { type: string, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
+        recommended_client_version: { type: string, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
+    ClientUpdateRequired:
+      type: object
+      description: The Client sent X-Client-Version below the configured minimum
+      required: [code, message, min_client_version]
+      properties:
+        code: { type: string, examples: [client_update_required] }
+        message: { type: string }
+        min_client_version: { type: string, examples: [1.2.0] }
+        recommended_client_version: { type: string, examples: [1.4.0] }

@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Same tag rules as release.yml (ADR 0017): vX.Y.Z on main, vX.Y.Z-rc.N on develop.
+      # Same tag rules as release.yml: vX.Y.Z on main, vX.Y.Z-rc.N on develop.
       - id: tags
         env:
           REPO: ghcr.io/${{ github.repository_owner }}/lanroam-bridge

@@ -1,4 +1,4 @@
-// Package syncproto is the Admin to Bridge WebSocket protocol (ADR 0008).
+// Package syncproto is the Admin to Bridge WebSocket protocol.
 // The state and status payloads are the DesiredState and BridgeStatus schemas
 // in api/openapi.yaml, so the WebSocket and the polling fallback carry the same JSON.
 package syncproto
