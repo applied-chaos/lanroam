@@ -7,6 +7,8 @@ Tauri v2 tray and window app. It is unprivileged and talks to `lanroamd` over it
 - `ui/`: the window, plain HTML and JS built from the vendored Applied Entropy library (`ui/ae/`).
 - `tests/`: Playwright against `ui/` with Tauri's IPC mocked.
 
+Settings, Diagnostics (logs and diagnostics export) and About are windows of the same UI. Notifications and the tray come from `core/src/notify.rs` and `core/src/model.rs`. Releases and signing: `docs/desktop-release.md`.
+
 Browser sign-in: the app creates a PKCE verifier, state and nonce, binds `127.0.0.1:PORT`, asks the daemon for the Admin authorize URL, and opens it. When the browser redirects to `/callback` with a matching state, the app hands the code, verifier and nonce to the daemon, which exchanges them and enrols the Device.
 
 ```

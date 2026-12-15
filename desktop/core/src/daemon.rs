@@ -35,6 +35,8 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub mode: String,
     #[serde(default)]
+    pub routes: Vec<String>,
+    #[serde(default)]
     pub revoked: bool,
     /// Not sent by lanroamd yet; shown when it is.
     #[serde(default)]
@@ -57,6 +59,13 @@ pub struct Status {
     pub update_required: bool,
     #[serde(default)]
     pub update_available: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct LogLine {
+    pub time: String,
+    pub level: String,
+    pub msg: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -82,6 +91,11 @@ pub trait Daemon: Send + Sync {
     fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError>;
     fn down(&self) -> Result<(), DaemonError>;
     fn logout(&self, network: &str) -> Result<(), DaemonError>;
+    /// `mode` is "full" or "subnet"; `routes` only apply in subnet mode.
+    fn set_mode(&self, network: &str, mode: &str, routes: &[String]) -> Result<NetworkInfo, DaemonError>;
+    /// The redacted support bundle, as JSON text.
+    fn diag(&self) -> Result<String, DaemonError>;
+    fn logs(&self) -> Result<Vec<LogLine>, DaemonError>;
     /// The browser URL for a PKCE sign-in.
     fn authorize(&self, req: &AuthorizeRequest) -> Result<String, DaemonError>;
     fn login_code(&self, req: &CodeLogin) -> Result<NetworkInfo, DaemonError>;
@@ -215,6 +229,16 @@ impl Daemon for SocketDaemon {
     }
     fn logout(&self, network: &str) -> Result<(), DaemonError> {
         self.call("DELETE", &format!("/v1/networks/{}", enc(network)), None).map(|_| ())
+    }
+    fn set_mode(&self, network: &str, mode: &str, routes: &[String]) -> Result<NetworkInfo, DaemonError> {
+        let body = serde_json::json!({ "mode": mode, "routes": routes }).to_string();
+        self.json("PUT", &format!("/v1/networks/{}/mode", enc(network)), Some(body))
+    }
+    fn diag(&self) -> Result<String, DaemonError> {
+        self.call("GET", "/v1/diag", None)
+    }
+    fn logs(&self) -> Result<Vec<LogLine>, DaemonError> {
+        self.json("GET", "/v1/logs", None)
     }
     fn authorize(&self, req: &AuthorizeRequest) -> Result<String, DaemonError> {
         #[derive(Deserialize)]
@@ -355,5 +379,30 @@ mod tests {
         let (d, h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}\n");
         d.logout("Home LAN/x").unwrap();
         assert!(h.join().unwrap().starts_with("DELETE /v1/networks/Home%20LAN%2Fx HTTP/1.1"));
+    }
+
+    #[test]
+    fn set_mode_puts_mode_and_routes() {
+        let body = "{\"network_id\":\"n\",\"network\":\"Home\",\"mode\":\"subnet\",\"routes\":[\"10.0.0.0/8\"]}";
+        let (d, h, _t) = serve(Box::leak(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
+        ));
+        let n = d.set_mode("Home", "subnet", &["10.0.0.0/8".into()]).unwrap();
+        assert_eq!(n.routes, ["10.0.0.0/8"]);
+        let req = h.join().unwrap();
+        assert!(req.starts_with("PUT /v1/networks/Home/mode HTTP/1.1"));
+        assert!(req.contains("\"mode\":\"subnet\"") && req.contains("\"routes\":[\"10.0.0.0/8\"]"));
+    }
+
+    #[test]
+    fn logs_and_diag_are_read_from_the_daemon() {
+        let body = "[{\"time\":\"09:12:01\",\"level\":\"info\",\"msg\":\"up\"}]";
+        let (d, h, _t) = serve(Box::leak(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
+        ));
+        assert_eq!(d.logs().unwrap()[0].msg, "up");
+        assert!(h.join().unwrap().starts_with("GET /v1/logs HTTP/1.1"));
+        let (d, _h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"os\":\"x\"}\n");
+        assert_eq!(d.diag().unwrap().trim(), "{\"os\":\"x\"}");
     }
 }

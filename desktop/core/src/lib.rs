@@ -2,5 +2,7 @@
 pub mod daemon;
 pub mod loopback;
 pub mod model;
+pub mod notify;
 pub mod pkce;
+pub mod settings;
 pub mod signin;

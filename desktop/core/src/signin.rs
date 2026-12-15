@@ -102,6 +102,15 @@ mod tests {
         fn logout(&self, _: &str) -> Result<(), DaemonError> {
             unimplemented!()
         }
+        fn set_mode(&self, _: &str, _: &str, _: &[String]) -> Result<NetworkInfo, DaemonError> {
+            unimplemented!()
+        }
+        fn diag(&self) -> Result<String, DaemonError> {
+            unimplemented!()
+        }
+        fn logs(&self) -> Result<Vec<crate::daemon::LogLine>, DaemonError> {
+            unimplemented!()
+        }
         fn authorize(&self, r: &AuthorizeRequest) -> Result<String, DaemonError> {
             if let Some(e) = &self.authorize_err {
                 return Err(e.clone());

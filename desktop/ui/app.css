@@ -8,3 +8,10 @@ html, body { height: 100%; margin: 0; }
   .lr-app { grid-template-columns: 1fr; --ae-sidebar: 100%; }
   .lr-main { padding-inline: var(--ae-space-4); }
 }
+.lr-about { text-align: center; }
+.lr-about__band .ae-brand { color: inherit; }
+.lr-about__band { background: var(--ae-ink); color: var(--ae-canvas); padding: 28px 24px; }
+.lr-about__band h1 { margin: 14px 0 0; font: var(--ae-weight-display) 24px/1.1 var(--ae-font-display); letter-spacing: -0.025em; }
+.lr-about__band p { margin: 6px 0 0; color: #9CA3AF; font-size: 13px; font-variant-numeric: tabular-nums; }
+.lr-about__panel { padding: 24px 28px; font-size: 13px; display: grid; gap: 10px; justify-items: center; }
+.lr-about__panel a { font-size: 12px; }

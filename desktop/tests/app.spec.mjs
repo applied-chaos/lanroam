@@ -1,24 +1,37 @@
 import { expect, test } from "@playwright/test";
 
-const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", signed_in: true, networks: [], update: "none", signin: { phase: "idle" } };
-const home = { id: "a", name: "Home LAN", address: "100.96.0.2", state: "connected", mode: "full", lan_address: "192.168.1.84", latency_ms: 18 };
-const studio = { id: "b", name: "Studio", address: "100.96.1.2", state: "disabled", mode: "full", lan_address: null, latency_ms: null };
+const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, networks: [], update: "none", signin: { phase: "idle" } };
+const home = { id: "a", name: "Home LAN", address: "100.96.0.2", state: "connected", mode: "full", routes: [], lan_address: "192.168.1.84", latency_ms: 18 };
+const studio = { id: "b", name: "Studio", address: "100.96.1.2", state: "disabled", mode: "full", routes: [], lan_address: null, latency_ms: null };
+const prefs = { launch_at_login: true, auto_update_check: true, last_checked: 1765703520, version: "1.0.2", app_update: null };
+const logLines = [
+  { time: "09:12:01", level: "info", msg: "update check: 1.0.2 is current" },
+  { time: "09:40:13", level: "error", msg: "home: reconnect failed: timeout" },
+];
 
-// Mocks Tauri's IPC: get_state returns window.__state; every other command is recorded in window.__calls.
-async function open(page, state, scheme = "light") {
+// Mocks Tauri's IPC: get_state returns window.__state, other reads come from window.__replies and every
+// command that changes something is recorded in window.__calls.
+const READS = ["get_state", "take_page", "get_settings", "get_logs", "get_about"];
+async function open(page, state, scheme = "light", replies = {}, url = "/") {
   await page.emulateMedia({ colorScheme: scheme });
-  await page.addInitScript((s) => {
-    window.__state = s;
-    window.__calls = [];
-    window.__TAURI_INTERNALS__ = {
-      invoke: async (cmd, args) => {
-        if (cmd === "get_state") return window.__state;
-        window.__calls.push([cmd, args]);
-        if (window.__fail) throw window.__fail;
-      },
-    };
-  }, state);
-  await page.goto("/");
+  await page.addInitScript(
+    ([s, r, reads]) => {
+      window.__state = s;
+      window.__replies = { get_settings: null, get_logs: [], take_page: null, ...r };
+      window.__calls = [];
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd, args) => {
+          if (cmd === "get_state") return window.__state;
+          if (reads.includes(cmd)) return window.__replies[cmd];
+          window.__calls.push([cmd, args]);
+          if (window.__fail) throw window.__fail;
+          return window.__replies[cmd];
+        },
+      };
+    },
+    [state, replies, READS],
+  );
+  await page.goto(url);
 }
 const calls = (page) => page.evaluate(() => window.__calls);
 
@@ -103,6 +116,133 @@ for (const scheme of ["light", "dark"]) {
     });
   });
 }
+
+const goTo = (page, name) => page.getByRole("link", { name }).click();
+
+for (const scheme of ["light", "dark"]) {
+  test.describe(`settings ${scheme}`, () => {
+    const withNet = (n = {}) => ({ ...base, networks: [{ ...home, ...n }] });
+
+    test("mode and routes call the daemon and Subnet mode takes routes", async ({ page }) => {
+      await open(page, withNet(), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+      await expect(page.getByRole("textbox", { name: "Extra routes" })).toBeDisabled();
+      await expect(page.getByText("Switch to Subnet mode to add routes.")).toBeVisible();
+      await page.getByRole("radio", { name: "Subnet" }).click();
+      expect(await calls(page)).toEqual([["set_mode", { mode: "subnet", routes: [] }]]);
+    });
+
+    test("subnet routes are listed, added and removed", async ({ page }) => {
+      await open(page, withNet({ mode: "subnet", routes: ["10.20.0.0/16", "172.16.5.0/24"] }), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      await expect(page.getByRole("radio", { name: "Subnet" })).toBeChecked();
+      await expect(page.getByText("172.16.5.0/24")).toBeVisible();
+      await page.getByRole("textbox", { name: "Extra routes" }).fill("192.168.50.0/24");
+      await page.getByRole("button", { name: "Add route" }).click();
+      await page.getByRole("button", { name: "Remove 10.20.0.0/16" }).click();
+      expect(await calls(page)).toEqual([
+        ["set_mode", { mode: "subnet", routes: ["10.20.0.0/16", "172.16.5.0/24", "192.168.50.0/24"] }],
+        ["set_mode", { mode: "subnet", routes: ["172.16.5.0/24"] }],
+      ]);
+    });
+
+    test("a route the daemon refuses shows why", async ({ page }) => {
+      await open(page, withNet({ mode: "subnet" }), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      await page.evaluate(() => (window.__fail = '"nope" is not an IPv4 CIDR'));
+      await page.getByRole("textbox", { name: "Extra routes" }).fill("nope");
+      await page.getByRole("button", { name: "Add route" }).click();
+      await expect(page.getByRole("alert")).toContainText("is not an IPv4 CIDR");
+    });
+
+    test("a half-typed route survives the next refresh", async ({ page }) => {
+      await open(page, withNet({ mode: "subnet" }), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      const box = page.getByRole("textbox", { name: "Extra routes" });
+      await box.fill("10.9.");
+      await page.evaluate(() => (window.__state = { ...window.__state, networks: [{ ...window.__state.networks[0], latency_ms: 99 }] }));
+      await page.waitForTimeout(2000);
+      await expect(box).toBeFocused();
+      await expect(box).toHaveValue("10.9.");
+    });
+
+    test("launch at login, auto updates and check now", async ({ page }) => {
+      await open(page, withNet(), scheme, { get_settings: prefs, check_update: "1.2.0" });
+      await goTo(page, "Settings");
+      await expect(page.getByText("Version 1.0.2. Up to date, checked 14 Dec 2025")).toBeVisible();
+      await page.getByRole("switch", { name: "Launch at login" }).click();
+      await page.getByRole("switch", { name: /Check for updates automatically/ }).click();
+      await page.getByRole("button", { name: "Check now" }).click();
+      expect(await calls(page)).toEqual([["set_launch_at_login", { enabled: false }], ["set_auto_update", { enabled: false }], ["check_update", {}]]);
+      await expect(page.getByRole("status").filter({ hasText: "update is available" })).toBeVisible();
+    });
+
+    test("an available update can be installed", async ({ page }) => {
+      await open(page, withNet(), scheme, { get_settings: { ...prefs, app_update: "1.2.0" } });
+      await goTo(page, "Settings");
+      await page.getByRole("button", { name: "Install update" }).click();
+      expect(await calls(page)).toContainEqual(["install_update", {}]);
+    });
+
+    test("with no network the routing controls are disabled", async ({ page }) => {
+      await open(page, base, scheme, { get_settings: prefs });
+      await page.getByRole("button", { name: "Join a network" }).waitFor();
+      await goTo(page, "Settings");
+      await expect(page.getByText("Join a network to change its routing.")).toBeVisible();
+      await expect(page.getByRole("radio", { name: "Full" })).toBeDisabled();
+    });
+
+    test("the tray can open the Settings page", async ({ page }) => {
+      await open(page, withNet(), scheme, { get_settings: prefs, take_page: "settings" });
+      await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+    });
+  });
+
+  test.describe(`diagnostics ${scheme}`, () => {
+    const state = { ...base, networks: [home] };
+
+    test("lists status, filters logs and exports", async ({ page }) => {
+      await open(page, state, scheme, { get_logs: logLines, export_diag: "/Users/me/Downloads/lanroam-diagnostics-1.json" });
+      await goTo(page, "Diagnostics");
+      await expect(page.getByText("lanroamd 1.0.2 · /var/run/lanroam.sock")).toBeVisible();
+      await expect(page.getByText("LAN 192.168.1.84 · WireGuard 100.96.0.2")).toBeVisible();
+      await expect(page.getByText("update check: 1.0.2 is current")).toBeVisible();
+      await page.getByRole("button", { name: "Info" }).click();
+      await expect(page.getByText("update check: 1.0.2 is current")).toBeHidden();
+      await page.getByRole("button", { name: "Export diagnostics" }).click();
+      await expect(page.getByRole("status")).toContainText("Saved to /Users/me/Downloads/lanroam-diagnostics-1.json");
+    });
+
+    test("a log filter survives new lines", async ({ page }) => {
+      await open(page, state, scheme, { get_logs: logLines });
+      await goTo(page, "Diagnostics");
+      await page.getByRole("searchbox", { name: "Search logs" }).fill("reconnect");
+      await page.evaluate(() => (window.__replies.get_logs = [...window.__replies.get_logs, { time: "09:41:00", level: "info", msg: "later line" }]));
+      await expect(page.locator(".ae-log__line", { hasText: "later line" })).toHaveCount(1);
+      await expect(page.getByText("later line")).toBeHidden();
+      await expect(page.getByRole("searchbox", { name: "Search logs" })).toHaveValue("reconnect");
+    });
+  });
+}
+
+test("update required shows what to do and offers the update", async ({ page }) => {
+  await open(page, { ...base, update: "required", networks: [{ ...home, state: "offline" }] });
+  await expect(page.getByRole("alert")).toContainText("Home LAN needs 1.1.0 or later. You have 1.0.2.");
+  await page.getByRole("button", { name: "Update LANRoam…" }).click();
+  expect(await calls(page)).toEqual([["install_update", {}]]);
+});
+
+test("about shows the version and sends links to the system browser", async ({ page }) => {
+  await open(page, base, "light", { get_about: { version: "1.0.2" } }, "/about.html");
+  await expect(page.getByText("Version 1.0.2")).toBeVisible();
+  await page.getByRole("link", { name: "Source" }).click();
+  await page.getByRole("link", { name: "An Applied Entropy project" }).click();
+  expect(await calls(page)).toEqual([
+    ["open_link", { url: "https://github.com/applied-chaos/lanroam" }],
+    ["open_link", { url: "https://appliedentropy.dev" }],
+  ]);
+});
 
 test("names from the daemon are escaped", async ({ page }) => {
   await open(page, { ...base, networks: [{ ...home, name: "<img src=x onerror=alert(1)>" }] });
