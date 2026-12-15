@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
-const home = { id: "a", name: "Home LAN", address: "100.96.0.2", state: "connected", mode: "full", routes: [], lan_address: "192.168.1.84", latency_ms: 18 };
-const studio = { id: "b", name: "Studio", address: "100.96.1.2", state: "disabled", mode: "full", routes: [], lan_address: null, latency_ms: null };
+const home = { id: "a", name: "Home LAN", address: "100.96.0.2", state: "connected", mode: "full", routes: [], lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }], latency_ms: 18 };
+const studio = { id: "b", name: "Studio", address: "100.96.1.2", state: "disabled", mode: "full", routes: [], lan_ipv4: "", lan_ipv6: "", active_routes: [], latency_ms: null };
 const prefs = { launch_at_login: true, auto_update_check: true, last_checked: 1765703520, version: "1.0.2", app_update: null };
 const logLines = [
   { time: "09:12:01", level: "info", msg: "update check: 1.0.2 is current" },
@@ -117,6 +117,18 @@ for (const scheme of ["light", "dark"]) {
       await rows.nth(0).getByRole("button", { name: "Disconnect" }).click();
       await page.getByRole("button", { name: "Join another network" }).click();
       expect(await calls(page)).toEqual([["connect", { network: "c" }], ["disconnect", { network: "a" }], ["sign_in", {}]]);
+    });
+
+    test("a connected network shows its addresses and routes", async ({ page }) => {
+      await open(page, { ...base, networks: [home, studio] }, scheme);
+      const card = page.getByRole("region", { name: "Home LAN connection" });
+      await expect(card.getByText("LAN IPv4")).toBeVisible();
+      await expect(card.getByText("192.168.1.84")).toBeVisible();
+      await expect(card.getByText("2001:db8:1::57")).toBeVisible();
+      await expect(card.getByText("100.96.0.2")).toBeVisible();
+      await expect(card.getByText("192.168.0.0/24 via interface feth100")).toBeVisible();
+      await expect(card.getByText("0.0.0.0/1 via 192.168.0.1")).toBeVisible();
+      await expect(page.getByRole("region", { name: "Studio connection" })).toHaveCount(0);
     });
 
     test("update required disables connecting", async ({ page }) => {
@@ -289,5 +301,5 @@ test("about shows the version and sends links to the system browser", async ({ p
 
 test("names from the daemon are escaped", async ({ page }) => {
   await open(page, { ...base, networks: [{ ...home, name: "<img src=x onerror=alert(1)>" }] });
-  await expect(page.getByText("<img src=x onerror=alert(1)>")).toBeVisible();
+  await expect(page.getByText("<img src=x onerror=alert(1)>", { exact: true })).toBeVisible();
 });

@@ -1,5 +1,5 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
-use crate::daemon::{DaemonError, NetworkInfo, Status};
+use crate::daemon::{ActiveRoute, DaemonError, NetworkInfo, Status};
 use crate::install::InstallView;
 use serde::Serialize;
 
@@ -36,7 +36,9 @@ pub struct NetworkView {
     pub state: NetState,
     pub mode: String,
     pub routes: Vec<String>,
-    pub lan_address: Option<String>,
+    pub lan_ipv4: String,
+    pub lan_ipv6: String,
+    pub active_routes: Vec<ActiveRoute>,
     pub latency_ms: Option<u32>,
 }
 
@@ -80,7 +82,9 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         },
         mode: n.mode.clone(),
         routes: n.routes.clone(),
-        lan_address: n.lan_address.clone(),
+        lan_ipv4: n.lan_ipv4.clone(),
+        lan_ipv6: n.lan_ipv6.clone(),
+        active_routes: n.active_routes.clone(),
         latency_ms: n.latency_ms,
     }
 }
@@ -307,6 +311,23 @@ mod tests {
                 "Quit LANRoam"
             ]
         );
+    }
+
+    #[test]
+    fn the_session_addresses_and_routes_reach_the_view() {
+        let mut home = net("a", "Home LAN", true);
+        home.lan_ipv4 = "192.168.161.50".into();
+        home.lan_ipv6 = "2001:db8:1::57".into();
+        home.active_routes = vec![ActiveRoute {
+            dest: "0.0.0.0/1".into(),
+            via: "192.168.160.1".into(),
+        }];
+        let v = view(st(vec![home.clone()], false));
+        let n = &v.networks[0];
+        assert_eq!((n.lan_ipv4.as_str(), n.lan_ipv6.as_str()), ("192.168.161.50", "2001:db8:1::57"));
+        assert_eq!(n.active_routes, home.active_routes);
+        let json = serde_json::to_value(n).unwrap();
+        assert_eq!(json["active_routes"][0]["via"], "192.168.160.1");
     }
 
     #[test]

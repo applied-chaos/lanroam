@@ -92,7 +92,7 @@ function waiting(s) {
 const meta = (n) => {
   if (n.state === "disabled") return `<span class="ae-status ae-status--unknown">Disabled</span> · Enable this device in Admin to connect.`;
   const bits = [];
-  if (n.state === "connected") bits.push(n.lan_address ? `LAN ${esc(n.lan_address)}` : esc(n.address));
+  if (n.state === "connected") bits.push(n.lan_ipv4 ? `LAN ${esc(n.lan_ipv4)}` : esc(n.address));
   if (n.state === "connected" && n.latency_ms != null) bits.push(`${n.latency_ms} ms`);
   const label = n.state === "connected" ? `<span class="ae-status ae-status--online">Connected</span>` : `<span class="ae-status ae-status--down">Offline</span>`;
   return [label, ...bits].join(" · ");
@@ -133,9 +133,18 @@ const updateRequired = (s) => {
   return `<div class="ae-alert ae-alert--warning" role="alert">${icon("alert-triangle").replace("ae-i ", "ae-i ae-alert__icon ")}<div class="ae-alert__body"><p><strong>Update required to connect</strong></p><p>${esc(who)} needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.</p></div><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="install-update">Update LANRoam…</button></div>`;
 };
 
+const addrRow = (term, value) => (value ? `<div><dt>${term}</dt><dd><code>${esc(value)}</code></dd></div>` : "");
+
+const connection = (n) => {
+  const routes = n.active_routes?.length
+    ? `<div><dt>Routes</dt><dd>${n.active_routes.map((r) => `<code>${esc(r.dest)} via ${/[.:]/.test(r.via) ? "" : "interface "}${esc(r.via)}</code>`).join("<br>")}</dd></div>`
+    : "";
+  return `<section class="ae-card" aria-labelledby="conn-${esc(n.id)}"><header class="ae-card__header"><h2 class="ae-card__title" id="conn-${esc(n.id)}">${esc(n.name)} connection</h2></header><div class="ae-card__body"><dl class="ae-dl ae-dl--cols">${addrRow("LAN IPv4", n.lan_ipv4)}${addrRow("LAN IPv6", n.lan_ipv6)}${addrRow("WireGuard address", n.address)}${routes}</dl></div></section>`;
+};
+
 function networks(s) {
   const body = s.networks.length
-    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${updateRequired(s)}${alert(error)}<ul class="ae-list" aria-label="Networks">${s.networks.map(networkRow).join("")}</ul>`
+    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${updateRequired(s)}${alert(error)}<ul class="ae-list" aria-label="Networks">${s.networks.map(networkRow).join("")}</ul>${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
     : `${header("Networks")}${updateRequired(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
   return shell(s, body);
 }
@@ -198,7 +207,7 @@ function diagnostics(s) {
     `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">Daemon</span><span class="ae-list__meta">lanroamd ${esc(s.version)} · ${esc(s.socket)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--online">Running</span></span></div></li>`,
     ...s.networks.map(
       (n) =>
-        `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta">${n.lan_address ? `LAN ${esc(n.lan_address)} · ` : ""}WireGuard ${esc(n.address)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--${n.state === "connected" ? "online" : n.state === "disabled" ? "unknown" : "down"}">${n.state === "connected" ? "Connected" : n.state === "disabled" ? "Disabled" : "Offline"}</span></span></div></li>`,
+        `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta">${n.lan_ipv4 ? `LAN ${esc(n.lan_ipv4)} · ` : ""}WireGuard ${esc(n.address)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--${n.state === "connected" ? "online" : n.state === "disabled" ? "unknown" : "down"}">${n.state === "connected" ? "Connected" : n.state === "disabled" ? "Disabled" : "Offline"}</span></span></div></li>`,
     ),
   ].join("");
   const log = `<div class="ae-log" data-ae-log${ui.wrap ? ` data-wrap="true"` : ""} style="--log-height:340px" role="region" aria-label="Log viewer">
