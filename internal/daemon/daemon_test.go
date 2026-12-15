@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"encoding/base64"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -105,6 +106,7 @@ func (e *env) start(mod func(*daemon.Config)) {
 		Allowed:  func(daemon.Cred) bool { return true },
 		Sleep:    func(_ context.Context, d time.Duration) error { e.sleeps = append(e.sleeps, d); return nil },
 		Version:  "1.2.3",
+		LANIP:    func() netip.Addr { return netip.MustParseAddr("192.168.1.23") },
 	}
 	if mod != nil {
 		mod(&cfg)

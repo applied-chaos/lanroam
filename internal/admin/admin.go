@@ -233,6 +233,11 @@ func (c *Client) RegisterDevice(ctx context.Context, access, publicKey string) (
 	return out, err
 }
 
+// ReportLANIP replaces the LAN address Admin holds for this Device.
+func (c *Client) ReportLANIP(ctx context.Context, access, ip string) error {
+	return c.do(ctx, "PUT", "/client/lan-ip", access, nil, map[string]string{"lan_ip": ip}, nil)
+}
+
 // Profile fetches the connection profile.
 func (c *Client) Profile(ctx context.Context, access string) (Profile, error) {
 	var out Profile
