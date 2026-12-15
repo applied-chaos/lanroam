@@ -1,0 +1,100 @@
+// Package syncproto is the Admin to Bridge WebSocket protocol (ADR 0008).
+// The state and status payloads are the DesiredState and BridgeStatus schemas
+// in api/openapi.yaml, so the WebSocket and the polling fallback carry the same JSON.
+package syncproto
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// MaxLANPrefixes caps the LAN prefixes a Bridge reports and Admin keeps.
+const MaxLANPrefixes = 16
+
+// Version is bumped for incompatible protocol changes; Admin rejects others.
+const Version = 1
+
+// WireGuard MTU bounds, shared by Admin's validation and the Bridge's.
+const (
+	MinMTU = 1280
+	MaxMTU = 1500
+)
+
+// WSPath is relative to the Admin origin.
+const WSPath = "/api/v1/bridge/ws"
+
+const (
+	TypeHello  = "hello"  // Bridge to Admin, first frame
+	TypeStatus = "status" // Bridge to Admin
+	TypeState  = "state"  // Admin to Bridge: the full desired state
+	TypeError  = "error"  // Admin to Bridge, before it closes
+)
+
+type Envelope struct {
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data,omitempty"`
+}
+
+type Hello struct {
+	BridgeVersion   string `json:"bridge_version"`
+	ProtocolVersion int    `json:"protocol_version"`
+}
+
+type Error struct {
+	Message string `json:"message"`
+}
+
+// Status mirrors the BridgeStatus schema.
+type Status struct {
+	PublicKey  string       `json:"public_key"`
+	ListenPort int          `json:"listen_port"`
+	SentAt     time.Time    `json:"sent_at"`
+	Peers      []PeerStatus `json:"peers"`
+	// LANPrefixes are the networks on the host bridge, e.g. 192.168.1.0/24.
+	LANPrefixes []string `json:"lan_prefixes,omitempty"`
+}
+
+type PeerStatus struct {
+	PublicKey     string     `json:"public_key"`
+	LastHandshake *time.Time `json:"last_handshake,omitempty"`
+	RxBytes       uint64     `json:"rx_bytes"`
+	TxBytes       uint64     `json:"tx_bytes"`
+	Endpoint      string     `json:"endpoint,omitempty"` // IP only; absent when unknown
+	Probe         *Probe     `json:"probe,omitempty"`    // absent when the peer was not probed
+}
+
+// Probe mirrors the PeerProbe schema: one status interval of Latency probes, RTTs in ms.
+type Probe struct {
+	RttMin float64 `json:"rtt_min,omitempty"`
+	RttAvg float64 `json:"rtt_avg,omitempty"`
+	RttMax float64 `json:"rtt_max,omitempty"`
+	Sent   int     `json:"sent"`
+	Lost   int     `json:"lost"`
+}
+
+// ConnectedWithin is how recent a handshake makes a Device Connected (GLOSSARY).
+const ConnectedWithin = 3 * time.Minute
+
+// Frame encodes a typed frame.
+func Frame(typ string, data any) ([]byte, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(Envelope{Type: typ, Data: raw})
+}
+
+// Decode splits a frame into its type and payload.
+func Decode(b []byte) (Envelope, error) {
+	var e Envelope
+	if err := json.Unmarshal(b, &e); err != nil {
+		return Envelope{}, fmt.Errorf("bad frame: %w", err)
+	}
+	return e, nil
+}
+
+// Unsupported is the message sent for a protocol version this side does not speak.
+func Unsupported(got int) string {
+	return fmt.Sprintf("unsupported protocol version %d: this Admin speaks version %d; upgrade or downgrade the Bridge to match", got, Version)
+}

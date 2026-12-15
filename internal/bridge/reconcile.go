@@ -1,0 +1,264 @@
+package bridge
+
+import (
+	"bytes"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+)
+
+// Interface is the only kernel device the Bridge owns.
+const Interface = "wg0"
+
+// Fixed VXLAN parameters (ADR 0006).
+const (
+	VXLANInterface = "vxlan10"
+	VNI            = 10
+	VXLANPort      = 4789
+	// vxlan over IPv4 adds 50 bytes to the inner Ethernet frame
+	vxlanOverhead = 50
+)
+
+type Config struct {
+	PrivateKey wgtypes.Key
+	ListenPort int
+	HostBridge string
+}
+
+// VXLANState is the kernel state of the shared vxlan device.
+type VXLANState struct {
+	Exists bool
+	Up     bool
+	MTU    int
+	VNI    int
+	Port   int
+	Local  netip.Addr
+	Master string
+	FDB    map[netip.Addr]bool // head-end replication entries by remote VTEP
+}
+
+type PeerState struct {
+	Address   netip.Addr // invalid if the peer's allowed IPs are not a single /32
+	Keepalive int
+
+	// Counters for status reports; the reconciler ignores them.
+	LastHandshake time.Time // zero if never
+	Rx, Tx        uint64
+	Endpoint      netip.Addr // invalid if unknown
+}
+
+// Current is the kernel state of the owned device.
+type Current struct {
+	Exists     bool
+	Up         bool
+	MTU        int
+	Address    netip.Prefix // invalid if none
+	ListenPort int
+	PublicKey  wgtypes.Key // zero if no private key set
+	Peers      map[wgtypes.Key]PeerState
+	HostBridge bool           // the configured host bridge exists
+	LAN        []netip.Prefix // addresses on the host bridge, as configured
+	VXLAN      VXLANState
+}
+
+type Action interface{ action() }
+
+type (
+	CreateLink      struct{}
+	SetMTU          struct{ MTU int }
+	SetAddress      struct{ Address netip.Prefix }
+	ConfigureDevice Config
+	SetPeer         struct {
+		Key       wgtypes.Key
+		Address   netip.Addr
+		Keepalive int
+	}
+	RemovePeer struct{ Key wgtypes.Key }
+	LinkUp     struct{}
+
+	CreateVXLAN struct {
+		Local netip.Addr
+		MTU   int
+	}
+	DeleteVXLAN  struct{}
+	SetVXLANMTU  struct{ MTU int }
+	EnslaveVXLAN struct{ Master string }
+	VXLANUp      struct{}
+	AddFDB       struct{ Dst netip.Addr }
+	DelFDB       struct{ Dst netip.Addr }
+)
+
+func (CreateLink) action()      {}
+func (SetMTU) action()          {}
+func (SetAddress) action()      {}
+func (ConfigureDevice) action() {}
+func (SetPeer) action()         {}
+func (RemovePeer) action()      {}
+func (LinkUp) action()          {}
+func (CreateVXLAN) action()     {}
+func (DeleteVXLAN) action()     {}
+func (SetVXLANMTU) action()     {}
+func (EnslaveVXLAN) action()    {}
+func (VXLANUp) action()         {}
+func (AddFDB) action()          {}
+func (DelFDB) action()          {}
+
+// Kernel is the netlink port: the real implementation and an in-memory fake.
+type Kernel interface {
+	Current() (Current, error)
+	Apply(Action) error
+}
+
+// Plan returns the actions that move cur to the desired state.
+func Plan(cfg Config, d Desired, cur Current) []Action {
+	var acts []Action
+	if !cur.Exists {
+		acts = append(acts, CreateLink{})
+		cur = Current{Exists: true, VXLAN: cur.VXLAN}
+	}
+	if cur.MTU != d.MTU {
+		acts = append(acts, SetMTU{d.MTU})
+	}
+	if cur.Address != d.Address() {
+		acts = append(acts, SetAddress{d.Address()})
+	}
+	if cur.PublicKey != cfg.PrivateKey.PublicKey() || cur.ListenPort != cfg.ListenPort {
+		acts = append(acts, ConfigureDevice(cfg))
+	}
+	want := map[wgtypes.Key]bool{}
+	for _, p := range d.Peers {
+		want[p.Key] = true
+		if got, ok := cur.Peers[p.Key]; !ok || got.Address != p.Address || got.Keepalive != d.Keepalive {
+			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive})
+		}
+	}
+	var stale []wgtypes.Key
+	for k := range cur.Peers {
+		if !want[k] {
+			stale = append(stale, k)
+		}
+	}
+	slices.SortFunc(stale, func(a, b wgtypes.Key) int { return bytes.Compare(a[:], b[:]) })
+	for _, k := range stale {
+		acts = append(acts, RemovePeer{k})
+	}
+	if !cur.Up {
+		acts = append(acts, LinkUp{})
+	}
+	return append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
+}
+
+func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
+	var acts []Action
+	local, mtu := d.Address().Addr(), d.MTU-vxlanOverhead
+	if v.Exists && (v.VNI != VNI || v.Port != VXLANPort || v.Local != local) {
+		acts = append(acts, DeleteVXLAN{})
+		v = VXLANState{}
+	}
+	if !v.Exists {
+		acts = append(acts, CreateVXLAN{local, mtu})
+		v = VXLANState{Exists: true, MTU: mtu}
+	}
+	if v.MTU != mtu {
+		acts = append(acts, SetVXLANMTU{mtu})
+	}
+	if v.Master != cfg.HostBridge {
+		acts = append(acts, EnslaveVXLAN{cfg.HostBridge})
+	}
+	want := map[netip.Addr]bool{}
+	for _, p := range d.Peers {
+		want[p.Address] = true
+		if !v.FDB[p.Address] {
+			acts = append(acts, AddFDB{p.Address})
+		}
+	}
+	var stale []netip.Addr
+	for a := range v.FDB {
+		if !want[a] {
+			stale = append(stale, a)
+		}
+	}
+	slices.SortFunc(stale, netip.Addr.Compare)
+	for _, a := range stale {
+		acts = append(acts, DelFDB{a})
+	}
+	if !v.Up {
+		acts = append(acts, VXLANUp{})
+	}
+	return acts
+}
+
+// Check returns the actions still needed, refusing if the host bridge is missing.
+func Check(k Kernel, cfg Config, d Desired) ([]Action, error) {
+	cur, err := k.Current()
+	if err != nil {
+		return nil, err
+	}
+	if !cur.HostBridge {
+		return nil, fmt.Errorf("host bridge %q does not exist: create it and add the LAN NIC before starting the Bridge", cfg.HostBridge)
+	}
+	return Plan(cfg, d, cur), nil
+}
+
+// Health errors unless the kernel already matches the desired state.
+func Health(k Kernel, cfg Config, d Desired) error {
+	acts, err := Check(k, cfg, d)
+	if err != nil {
+		return err
+	}
+	if len(acts) > 0 {
+		return fmt.Errorf("kernel state differs from desired: %d pending actions, first %T", len(acts), acts[0])
+	}
+	return nil
+}
+
+// Reconcile applies Plan and returns the actions taken (none when converged).
+func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
+	acts, err := Check(k, cfg, d)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range acts {
+		if err := k.Apply(a); err != nil {
+			return acts, fmt.Errorf("apply %T: %w", a, err)
+		}
+	}
+	return acts, nil
+}
+
+// LoadOrCreateKey returns the Bridge's WireGuard key, creating it on first run.
+// It is only ever stored in dir.
+func LoadOrCreateKey(dir string) (wgtypes.Key, error) {
+	path := filepath.Join(dir, "wg.key")
+	if b, err := os.ReadFile(path); err == nil {
+		return wgtypes.ParseKey(string(bytes.TrimSpace(b)))
+	} else if !os.IsNotExist(err) {
+		return wgtypes.Key{}, err
+	}
+	k, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		return wgtypes.Key{}, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return wgtypes.Key{}, err
+	}
+	// O_EXCL: never overwrite a key another run just created
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if os.IsExist(err) {
+		return LoadOrCreateKey(dir)
+	}
+	if err != nil {
+		return wgtypes.Key{}, err
+	}
+	if _, err := f.WriteString(k.String() + "\n"); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return wgtypes.Key{}, err
+	}
+	return k, f.Close()
+}
