@@ -24,9 +24,9 @@ type Env struct {
 	Socket   string
 	Hostname string
 	OS       string
-	Stdin    io.Reader                              // read by `login --token -`
-	Token    string                                 // LANROAM_TOKEN
-	Update   func(context.Context, io.Writer) error // nil where self-update is unavailable
+	Stdin    io.Reader                                                     // read by `login --token -`
+	Token    string                                                        // LANROAM_TOKEN
+	Update   func(ctx context.Context, w io.Writer, prerelease bool) error // nil where self-update is unavailable
 }
 
 const usage = `usage: lanroam <command>
@@ -43,7 +43,7 @@ const usage = `usage: lanroam <command>
                          send all traffic (full) or only the LAN (subnet)
   logout NETWORK         forget and revoke the Device for a Network
   diag [-o FILE]         write a redacted support bundle
-  update                 install the latest release
+  update [--rc]          install the latest stable release (--rc: newest release candidate)
   version
 `
 
@@ -122,10 +122,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 	case "diag":
 		err = diag(ctx, c, args[1:], stdout)
 	case "update":
-		if env.Update == nil {
+		rc := len(args) == 2 && args[1] == "--rc"
+		switch {
+		case env.Update == nil:
 			err = errors.New("update is not available here")
-		} else {
-			err = env.Update(ctx, stdout)
+		case len(args) > 2 || (len(args) == 2 && !rc):
+			err = errors.New("usage: lanroam update [--rc]")
+		default:
+			err = env.Update(ctx, stdout, rc)
 		}
 	case "version":
 		fmt.Fprintln(stdout, "lanroam", version.String())
