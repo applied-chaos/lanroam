@@ -25,3 +25,12 @@ func TestVersionLine(t *testing.T) {
 		t.Fatalf("versionLine() = %q", got)
 	}
 }
+
+func TestInstallMode(t *testing.T) {
+	for in, want := range map[string]string{"": "", "native": "native", "docker": "docker", "snap": ""} {
+		t.Setenv("LANROAM_INSTALL_MODE", in)
+		if got := installMode(); got != want {
+			t.Errorf("LANROAM_INSTALL_MODE=%q: got %q, want %q", in, got, want)
+		}
+	}
+}

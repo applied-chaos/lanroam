@@ -26,3 +26,14 @@ func TestStatusFrameCarriesHostBridgeLAN(t *testing.T) {
 		t.Errorf("lan_prefixes %v", got)
 	}
 }
+
+func TestStatusAndHelloReportVersionAndInstallMode(t *testing.T) {
+	s, _, _, _ := probeRig(t)
+	s.cfg.Version, s.cfg.InstallMode = "1.4.2", "docker"
+	if st := s.status(); st.BridgeVersion != "1.4.2" || st.InstallMode != "docker" {
+		t.Fatalf("status: %+v", st)
+	}
+	if h := s.hello(); h.BridgeVersion != "1.4.2" || h.InstallMode != "docker" {
+		t.Fatalf("hello: %+v", h)
+	}
+}
