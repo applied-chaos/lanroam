@@ -37,10 +37,11 @@ const calls = (page) => page.evaluate(() => window.__calls);
 
 for (const scheme of ["light", "dark"]) {
   test.describe(scheme, () => {
-    test("service not installed shows the install command", async ({ page }) => {
+    test("service not installed shows no terminal commands", async ({ page }) => {
       await open(page, { ...base, daemon: "not_installed", signed_in: false }, scheme);
       await expect(page.getByRole("heading", { name: "Service not installed" })).toBeVisible();
-      await expect(page.locator("#install-cmd")).toContainText("https://admin.example.net/install/client.sh");
+      await expect(page.getByText("client.sh")).toHaveCount(0);
+      await expect(page.getByText("terminal")).toHaveCount(0);
       await expect(page.getByText("Only the service runs as root, not the app.")).toBeVisible();
       await page.getByRole("button", { name: "Check again" }).click();
     });
@@ -72,11 +73,12 @@ for (const scheme of ["light", "dark"]) {
       expect(await calls(page)).toEqual([["install_service", {}]]);
     });
 
-
-    test("service not running shows the start commands", async ({ page }) => {
+    test("service not running shows no terminal commands", async ({ page }) => {
       await open(page, { ...base, daemon: "not_running", signed_in: false }, scheme);
       await expect(page.getByRole("heading", { name: "Service not running" })).toBeVisible();
-      await expect(page.locator("#start-cmd")).toHaveText("sudo systemctl start lanroamd");
+      await expect(page.getByText("Repair it here.")).toBeVisible();
+      await expect(page.getByText("systemctl")).toHaveCount(0);
+      await expect(page.getByText("launchctl")).toHaveCount(0);
     });
 
     test("signed out offers browser sign-in and the token hint", async ({ page }) => {

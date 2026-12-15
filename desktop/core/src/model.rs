@@ -62,7 +62,7 @@ pub struct ViewState {
     pub signin: SignInView,
     /// Filled in by the shell, which runs the install.
     pub install: InstallView,
-    /// Where the client.sh command is fetched from. Filled in by the shell.
+    /// The Admin server in use. Filled in by the shell.
     pub admin_url: String,
 }
 

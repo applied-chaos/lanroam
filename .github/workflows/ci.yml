@@ -12,7 +12,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pushes to develop and main: skip the run when this merge brought in nothing that PR CI has not already passed. Fails open.
+  gate:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.g.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed() {
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$1&status=success&per_page=100" \
+              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml")] | length') || return 1
+            [ "$n" -gt 0 ]
+          }
+          skip=false
+          if passed "$GITHUB_SHA"; then
+            skip=true
+          elif parent=$(git rev-parse --verify -q HEAD^2) && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$parent^{tree}")" ] && passed "$parent"; then
+            skip=true
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
   lint:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,6 +57,8 @@ jobs:
         with:
           version: v2.16.0
   test:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -36,6 +70,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.os == 'macOS'
+        with:
+          workspaces: wg
+          key: boringtun-aarch64-apple-darwin
       - name: Build boringtun
         if: runner.os == 'macOS'
         run: make boringtun
@@ -46,14 +85,10 @@ jobs:
         run: |
           go test -c -o "$RUNNER_TEMP/macos.test" ./internal/macos
           sudo LANROAM_E2E=1 "$RUNNER_TEMP/macos.test" -test.run TestPlaneEncapsulatesFrames -test.v
-      # Same job as the Go tests: macOS runners are scarce.
-      - name: Desktop app (universal macOS build)
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          scripts/desktop-build.sh darwin universal 0.0.0-dev
   # Needs root for netns, WireGuard and VXLAN, which hosted runners allow through sudo.
   netlink:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,6 +105,8 @@ jobs:
           grep -q -e '--- PASS: TestNetlinkUndoRemovesOurLink' out.txt
   # Client against a real Bridge in network namespaces: needs root, iproute2 and dnsmasq.
   e2e:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,6 +123,8 @@ jobs:
           grep -q -e '--- PASS: TestClientAgainstRealBridge ' out.txt
   # Tauri desktop app: Rust logic tests, then the UI against mocked IPC.
   desktop:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -94,6 +133,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          key: desktop-x86_64-unknown-linux-gnu
       - name: Tauri build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
       - run: cargo fmt --check

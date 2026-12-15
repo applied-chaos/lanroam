@@ -29,16 +29,12 @@ const brand = `<span class="ae-auth__brand">${LOGO.replaceAll("SIZE", 40)}<span>
 const alert = (m) =>
   m ? `<div class="ae-alert ae-alert--danger" role="alert">${icon("alert-circle").replace("ae-i ", "ae-i ae-alert__icon ")}<div class="ae-alert__body"><p>${esc(m)}</p></div></div>` : "";
 
-const terminal = (id, lines) =>
-  `<figure class="ae-code ae-code--terminal"><figcaption class="ae-code__head">${icon("terminal-2").replace("ae-i ", "ae-i ae-i--sm ")}<span class="ae-code__name">Terminal</span><button class="ae-btn ae-btn--icon ae-btn--quiet ae-btn--sm ae-code__copy" type="button" data-ae-copy="${id}" aria-label="Copy command"><i class="ae-i ae-code__idle ae-i-copy" aria-hidden="true"></i><i class="ae-i ae-code__done ae-i-check" aria-hidden="true"></i></button></figcaption><pre tabindex="0">${lines}</pre></figure>`;
-
 const installBtn = (label, ic) =>
   `<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="install-service">${icon(ic)}${label}</button>`;
 const checkBtn = `<button class="ae-btn ae-btn--ghost ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`;
 const ROOT_NOTE = "Only the service runs as root, not the app.";
 
 function daemonMissing(s) {
-  const prompt = `<span class="ae-code__prompt">$</span> `;
   const card = (body) => `<section class="ae-card"><div class="ae-card__body ae-stack">${body}</div></section>`;
   if (s.install.phase === "installing") {
     return centre(
@@ -51,10 +47,7 @@ function daemonMissing(s) {
   if (s.daemon === "not_installed") {
     return centre(
       card(
-        `<h1>Service not installed</h1>${failed || `<p class="ae-help">LANRoam needs its background service. Install it here and enter your administrator password when asked.</p>`}${installBtn(failed ? "Try again" : "Install service", "download")}<p class="ae-help">Or install it from a terminal, for example on a machine without a screen.</p>${terminal(
-          "install-cmd",
-          `<span class="ae-code__comment"># Linux and macOS</span>\n${prompt}<code id="install-cmd">curl -fsSL \\\n  ${esc(s.admin_url)}/install/client.sh \\\n  | sudo sh</code>`,
-        )}${checkBtn}`,
+        `<h1>Service not installed</h1>${failed || `<p class="ae-help">LANRoam needs its background service. Install it here and enter your administrator password when asked.</p>`}${installBtn(failed ? "Try again" : "Install service", "download")}${checkBtn}`,
       ),
       ROOT_NOTE,
       true,
@@ -69,10 +62,7 @@ function daemonMissing(s) {
   }
   return centre(
     card(
-      `<h1>Service not running</h1>${failed || `<p class="ae-help">The service is installed but stopped. Repair it here, or start it from a terminal.</p>`}${installBtn(failed ? "Try again" : "Repair service", "refresh")}${terminal(
-        "start-cmd",
-        `<span class="ae-code__comment"># Linux</span>\n${prompt}<code id="start-cmd">sudo systemctl start lanroamd</code>\n<span class="ae-code__comment"># macOS</span>\n${prompt}<code>sudo launchctl kickstart -k system/com.lanroam.lanroamd</code>`,
-      )}${checkBtn}`,
+      `<h1>Service not running</h1>${failed || `<p class="ae-help">The service is installed but stopped. Repair it here.</p>`}${installBtn(failed ? "Try again" : "Repair service", "refresh")}${checkBtn}`,
     ),
     "",
     true,
