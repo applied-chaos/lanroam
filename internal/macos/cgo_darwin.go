@@ -40,7 +40,8 @@ import (
 const (
 	bpfCapLenOff  = int(unsafe.Offsetof(C.struct_bpf_hdr{}.bh_caplen))
 	bpfHdrLenOff  = int(unsafe.Offsetof(C.struct_bpf_hdr{}.bh_hdrlen))
-	bpfHdrSize    = int(unsafe.Sizeof(C.struct_bpf_hdr{}))
+	// The kernel writes an 18-byte header, shorter than sizeof(struct bpf_hdr), which pads to 20.
+	bpfHdrMin     = bpfHdrLenOff + 2
 	udpNoChecksum = int(C.UDP_NOCKSUM)
 
 	opDone      = C.WIREGUARD_DONE
