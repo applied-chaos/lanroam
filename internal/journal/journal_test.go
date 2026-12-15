@@ -1,0 +1,106 @@
+package journal
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func open(t *testing.T, path string) *Journal {
+	t.Helper()
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func kinds(ops []Op) []string {
+	var k []string
+	for _, o := range ops {
+		k = append(k, o.Kind)
+	}
+	return k
+}
+
+func TestPendingSurvivesReopenAndCompletedAreDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	j := open(t, path)
+	a, _ := j.Record(Op{Kind: "route", Network: "n1"})
+	_, _ = j.Record(Op{Kind: "dns", Network: "n1"})
+	if err := j.Complete(a); err != nil {
+		t.Fatal(err)
+	}
+
+	got := open(t, path).Pending()
+	if !reflect.DeepEqual(kinds(got), []string{"dns"}) {
+		t.Fatalf("pending = %v", kinds(got))
+	}
+}
+
+func TestTornTrailingLineIsIgnored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	j := open(t, path)
+	_, _ = j.Record(Op{Kind: "route"})
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	_, _ = f.WriteString(`{"op":{"kind":"dn`)
+	_ = f.Close()
+
+	j2 := open(t, path)
+	if n := len(j2.Pending()); n != 1 {
+		t.Fatalf("pending = %d", n)
+	}
+	if _, err := j2.Record(Op{Kind: "dns"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(open(t, path).Pending()); n != 2 {
+		t.Fatalf("after record, pending = %d", n)
+	}
+}
+
+func TestReplayUndoesNewestFirstAndRetriesFailures(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	j := open(t, path)
+	_, _ = j.Record(Op{Kind: "iface"})
+	_, _ = j.Record(Op{Kind: "route"})
+	_, _ = j.Record(Op{Kind: "dns"})
+
+	var order []string
+	fail := true
+	err := j.Replay(func(o Op) error {
+		if o.Kind == "route" && fail {
+			return os.ErrPermission
+		}
+		order = append(order, o.Kind)
+		return nil
+	})
+	if err == nil {
+		t.Fatal("want error")
+	}
+	if !reflect.DeepEqual(order, []string{"dns"}) {
+		t.Fatalf("order = %v", order)
+	}
+
+	fail = false
+	order = nil
+	j = open(t, path)
+	if err := j.Replay(func(o Op) error { order = append(order, o.Kind); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(order, []string{"route", "iface"}) {
+		t.Fatalf("order = %v", order)
+	}
+	if len(j.Pending()) != 0 {
+		t.Fatal("pending after replay")
+	}
+}
+
+func TestPendingForNetwork(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "journal"))
+	_, _ = j.Record(Op{Kind: "a", Network: "n1"})
+	_, _ = j.Record(Op{Kind: "b", Network: "n2"})
+	if got := kinds(j.PendingFor("n2")); !reflect.DeepEqual(got, []string{"b"}) {
+		t.Fatal(got)
+	}
+}

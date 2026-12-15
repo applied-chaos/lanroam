@@ -1,0 +1,438 @@
+// Package daemon implements lanroamd: the root-owned socket API, per-Device state and crash replay.
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/admin"
+	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/state"
+)
+
+// OS is the platform backend. Undo must be idempotent: it is retried after a crash.
+type OS interface {
+	Undo(ctx context.Context, op journal.Op) error
+}
+
+// Config wires the daemon. Zero Cred, Allowed and Sleep get production defaults.
+type Config struct {
+	StateDir string
+	AdminURL string
+	OS       OS
+	Version  string
+	Cred     func(net.Conn) (Cred, error)
+	Allowed  func(Cred) bool
+	Sleep    func(context.Context, time.Duration) error
+}
+
+// Daemon owns the state, journal and socket API.
+type Daemon struct {
+	cfg     Config
+	admin   *admin.Client
+	store   *state.Store
+	journal *journal.Journal
+
+	mu     sync.Mutex // serialises changes to Device state
+	logins map[string]*login
+}
+
+type login struct{ auth admin.DeviceAuthorization }
+
+// New opens state, then undoes whatever a previous run left in the journal. A failed undo is returned so the caller retries.
+func New(ctx context.Context, cfg Config) (*Daemon, error) {
+	if cfg.Cred == nil {
+		cfg.Cred = connCred
+	}
+	if cfg.Allowed == nil {
+		cfg.Allowed = RootOrGroup("lanroam", SystemIsMember)
+	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-time.After(d):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	st, err := state.Open(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	j, err := journal.Open(filepath.Join(cfg.StateDir, "journal"))
+	if err != nil {
+		return nil, err
+	}
+	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
+		return nil, fmt.Errorf("replay journal: %w", err)
+	}
+	return &Daemon{cfg: cfg, admin: admin.New(cfg.AdminURL, nil), store: st, journal: j, logins: map[string]*login{}}, nil
+}
+
+// Journal exposes the change journal for the data plane to record into.
+func (d *Daemon) Journal() *journal.Journal { return d.journal }
+
+// Listen opens the socket at path, readable by root and group (when it exists).
+func Listen(path, group string) (net.Listener, error) {
+	_ = os.Remove(path)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	mode := os.FileMode(0o600)
+	if g, err := user.LookupGroup(group); err == nil {
+		if gid, err := strconv.Atoi(g.Gid); err == nil && os.Chown(path, 0, gid) == nil {
+			mode = 0o660
+		}
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+type credKey struct{}
+
+type credResult struct {
+	cred Cred
+	err  error
+}
+
+// Serve answers socket API requests on ln until ctx ends.
+func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler: d.Handler(),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			cred, err := d.cfg.Cred(c)
+			return context.WithValue(ctx, credKey{}, credResult{cred, err})
+		},
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() { <-ctx.Done(); _ = srv.Close() }()
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+type apiErr struct {
+	status int
+	msg    string
+}
+
+func (e *apiErr) Error() string { return e.msg }
+
+func fail(status int, format string, a ...any) error {
+	return &apiErr{status, fmt.Sprintf(format, a...)}
+}
+
+func reply(w http.ResponseWriter, v any, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		status := http.StatusBadGateway
+		var ae *apiErr
+		if errors.As(err, &ae) {
+			status = ae.status
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// Handler is the socket API with the peer-credential check in front.
+func (d *Daemon) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/login", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.LoginRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" || in.OS == "" {
+			reply(w, nil, fail(400, "name and os are required"))
+			return
+		}
+		out, err := d.loginStart(r.Context(), in)
+		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/login/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
+		out, err := d.loginWait(r.Context(), r.PathValue("id"))
+		reply(w, out, err)
+	})
+	mux.HandleFunc("GET /v1/networks", func(w http.ResponseWriter, r *http.Request) {
+		out, err := d.networks()
+		reply(w, out, err)
+	})
+	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
+		ns, err := d.networks()
+		reply(w, ipc.Status{Version: d.cfg.Version, Networks: ns}, err)
+	})
+	mux.HandleFunc("POST /v1/networks/{ref}/refresh", func(w http.ResponseWriter, r *http.Request) {
+		out, err := d.refresh(r.Context(), r.PathValue("ref"))
+		reply(w, out, err)
+	})
+	mux.HandleFunc("DELETE /v1/networks/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, struct{}{}, d.logout(r.Context(), r.PathValue("ref")))
+	})
+	mux.HandleFunc("GET /v1/diag", func(w http.ResponseWriter, r *http.Request) {
+		out, err := d.diag()
+		reply(w, out, err)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cr, _ := r.Context().Value(credKey{}).(credResult)
+		if cr.err != nil || !d.cfg.Allowed(cr.cred) {
+			reply(w, nil, fail(http.StatusForbidden, "permission denied: run as root or join the lanroam group"))
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (d *Daemon) loginStart(ctx context.Context, in ipc.LoginRequest) (ipc.LoginStart, error) {
+	auth, err := d.admin.RequestDeviceCode(ctx, in.Name, in.OS, d.cfg.Version)
+	if err != nil {
+		return ipc.LoginStart{}, err
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	id := hex.EncodeToString(b)
+	d.mu.Lock()
+	d.logins[id] = &login{auth: auth}
+	d.mu.Unlock()
+	return ipc.LoginStart{LoginID: id, UserCode: auth.UserCode, VerificationURI: auth.VerificationURI, VerificationURIComplete: auth.VerificationURIComplete, ExpiresIn: auth.ExpiresIn}, nil
+}
+
+func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, error) {
+	d.mu.Lock()
+	l, ok := d.logins[id]
+	if ok {
+		delete(d.logins, id)
+	}
+	d.mu.Unlock()
+	if !ok {
+		return ipc.NetworkInfo{}, fail(404, "unknown or finished login")
+	}
+	interval := time.Duration(max(l.auth.Interval, 1)) * time.Second
+	var tok admin.Token
+	for {
+		if err := d.cfg.Sleep(ctx, interval); err != nil {
+			return ipc.NetworkInfo{}, err
+		}
+		var err error
+		tok, err = d.admin.ExchangeDeviceCode(ctx, l.auth.DeviceCode)
+		if err == nil {
+			break
+		}
+		switch {
+		case admin.IsCode(err, "authorization_pending"):
+		case admin.IsCode(err, "slow_down"):
+			interval += 5 * time.Second
+		case admin.IsCode(err, "access_denied"):
+			return ipc.NetworkInfo{}, fail(403, "sign-in denied")
+		case admin.IsCode(err, "expired_token"):
+			return ipc.NetworkInfo{}, fail(410, "code expired; run login again")
+		default:
+			return ipc.NetworkInfo{}, err
+		}
+	}
+	priv, pub, err := newKeypair()
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	dev, err := d.admin.RegisterDevice(ctx, tok.AccessToken, pub)
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	prof, err := d.admin.Profile(ctx, tok.AccessToken)
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	netID, netName := prof.Network.ID, prof.Network.Name
+	if netID == "" {
+		netID, netName = dev.ID, "device-"+dev.ID
+	}
+	rec := state.Device{
+		NetworkID: netID, NetworkName: netName, DeviceID: dev.ID, PrivateKey: priv, PublicKey: pub,
+		RefreshToken: tok.RefreshToken, Profile: toProfile(prof),
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.store.Save(rec); err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	return d.info(rec), nil
+}
+
+func toProfile(p admin.Profile) state.Profile {
+	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive}
+}
+
+func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
+	return ipc.NetworkInfo{
+		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
+		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Revoked: r.Revoked,
+	}
+}
+
+func (d *Daemon) networks() ([]ipc.NetworkInfo, error) {
+	recs, err := d.store.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ipc.NetworkInfo, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, d.info(r))
+	}
+	return out, nil
+}
+
+// resolve finds a Device by Network ID or (case-insensitive) name.
+func (d *Daemon) resolve(ref string) (state.Device, error) {
+	recs, err := d.store.List()
+	if err != nil {
+		return state.Device{}, err
+	}
+	var hits []state.Device
+	for _, r := range recs {
+		if r.NetworkID == ref || strings.EqualFold(r.NetworkName, ref) {
+			hits = append(hits, r)
+		}
+	}
+	switch len(hits) {
+	case 0:
+		return state.Device{}, fail(404, "no such network: %s", ref)
+	case 1:
+		return hits[0], nil
+	}
+	return state.Device{}, fail(409, "network name %q is ambiguous; use its ID", ref)
+}
+
+// access rotates the refresh token, persisting the new one before it is used, and returns an access token.
+// Caller holds d.mu.
+func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
+	tok, err := d.admin.Refresh(ctx, r.RefreshToken)
+	if err != nil {
+		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
+			r.Revoked = true
+			if serr := d.store.Save(*r); serr != nil {
+				return "", serr
+			}
+		}
+		return "", err
+	}
+	r.RefreshToken, r.Revoked = tok.RefreshToken, false
+	if err := d.store.Save(*r); err != nil {
+		return "", err
+	}
+	return tok.AccessToken, nil
+}
+
+func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	r, err := d.resolve(ref)
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	at, err := d.access(ctx, &r)
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	prof, err := d.admin.Profile(ctx, at)
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	r.Profile = toProfile(prof)
+	if err := d.store.Save(r); err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	return d.info(r), nil
+}
+
+func (d *Daemon) logout(ctx context.Context, ref string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	r, err := d.resolve(ref)
+	if err != nil {
+		return err
+	}
+	if err := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); err != nil {
+		return fmt.Errorf("tear down: %w", err)
+	}
+	if !r.Revoked {
+		at, err := d.access(ctx, &r)
+		switch {
+		case err == nil:
+			// 401 means Admin already dropped the Device, which is what we want.
+			if err := d.admin.RevokeDevice(ctx, at); err != nil && !admin.IsUnauthorized(err) {
+				return err
+			}
+		case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
+		default:
+			return err
+		}
+	}
+	return d.store.Delete(r.NetworkID)
+}
+
+type diagBundle struct {
+	Version  string         `json:"version"`
+	OS       string         `json:"os"`
+	Arch     string         `json:"arch"`
+	Time     time.Time      `json:"time"`
+	Networks []diagNetwork  `json:"networks"`
+	Journal  []journal.Op   `json:"pending_journal"`
+	Notes    map[string]any `json:"notes"`
+}
+
+type diagNetwork struct {
+	NetworkID string `json:"network_id"`
+	Network   string `json:"network"`
+	DeviceID  string `json:"device_id"`
+	Address   string `json:"address"`
+	Endpoint  string `json:"endpoint"`
+	MTU       int    `json:"mtu"`
+	Keepalive int    `json:"keepalive"`
+	Revoked   bool   `json:"revoked"`
+	Connected bool   `json:"connected"`
+}
+
+// diag builds a support bundle with keys, tokens and the Bridge endpoint left out.
+func (d *Daemon) diag() (diagBundle, error) {
+	recs, err := d.store.List()
+	if err != nil {
+		return diagBundle{}, err
+	}
+	b := diagBundle{Version: d.cfg.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Time: time.Now().UTC(), Journal: d.journal.Pending(),
+		Notes: map[string]any{"redacted": []string{"private keys", "refresh and access tokens", "bridge endpoint address"}}}
+	for _, r := range recs {
+		port := ""
+		if _, p, err := net.SplitHostPort(r.Profile.Endpoint); err == nil {
+			port = p
+		}
+		b.Networks = append(b.Networks, diagNetwork{
+			NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
+			Endpoint: "<redacted>:" + port, MTU: r.Profile.MTU, Keepalive: r.Profile.Keepalive, Revoked: r.Revoked,
+			Connected: len(d.journal.PendingFor(r.NetworkID)) > 0,
+		})
+	}
+	slices.SortFunc(b.Networks, func(a, c diagNetwork) int { return strings.Compare(a.NetworkID, c.NetworkID) })
+	return b, nil
+}

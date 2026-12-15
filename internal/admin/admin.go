@@ -1,0 +1,183 @@
+// Package admin is the Client's view of the Admin API (device code sign-in, Device and Profile).
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Client talks to one Admin instance.
+type Client struct {
+	base string
+	http *http.Client
+}
+
+// New returns a Client for the Admin API at base (the host URL, without /api/v1).
+func New(base string, h *http.Client) *Client {
+	if h == nil {
+		h = &http.Client{Timeout: 30 * time.Second}
+	}
+	return &Client{base: strings.TrimSuffix(base, "/") + "/api/v1", http: h}
+}
+
+// Error is a non-2xx API answer. Code is the OAuth `error` or API error code.
+type Error struct {
+	Status      int
+	Code        string
+	Description string
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("admin: %d %s %s", e.Status, e.Code, e.Description)
+}
+
+// IsCode reports whether err is an *Error with the given code.
+func IsCode(err error, code string) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == code
+}
+
+// IsUnauthorized reports a 401 from Admin.
+func IsUnauthorized(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
+}
+
+type DeviceAuthorization struct {
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
+}
+
+type Token struct {
+	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
+	RefreshToken string `json:"refresh_token"`
+}
+
+// NetworkRef names the Network a Device belongs to.
+type NetworkRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Profile is the connection profile. Network is not in the pinned contract yet.
+type Profile struct {
+	Network         NetworkRef `json:"network"`
+	Endpoint        string     `json:"endpoint"`
+	BridgePublicKey string     `json:"bridge_public_key"`
+	DeviceAddress   string     `json:"device_address"`
+	BridgeAddress   string     `json:"bridge_address"`
+	MTU             int        `json:"mtu"`
+	Keepalive       int        `json:"keepalive"`
+}
+
+type Device struct {
+	ID        string `json:"id"`
+	PublicKey string `json:"public_key"`
+	Address   string `json:"address"`
+}
+
+func (c *Client) do(ctx context.Context, method, path string, bearer string, form url.Values, body any, out any) error {
+	var rd io.Reader
+	ctype := ""
+	switch {
+	case form != nil:
+		rd, ctype = strings.NewReader(form.Encode()), "application/x-www-form-urlencoded"
+	case body != nil:
+		b, _ := json.Marshal(body)
+		rd, ctype = strings.NewReader(string(b)), "application/json"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	if err != nil {
+		return err
+	}
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		e := &Error{Status: resp.StatusCode}
+		var p struct {
+			Error       string `json:"error"`
+			Code        string `json:"code"`
+			Description string `json:"error_description"`
+			Message     string `json:"message"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		e.Code = cmpOr(p.Error, p.Code)
+		e.Description = cmpOr(p.Description, p.Message)
+		return e
+	}
+	if out == nil || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// RequestDeviceCode starts a device code sign-in (RFC 8628).
+func (c *Client) RequestDeviceCode(ctx context.Context, name, os, appVersion string) (DeviceAuthorization, error) {
+	var out DeviceAuthorization
+	err := c.do(ctx, "POST", "/oauth/device_authorization", "", url.Values{"name": {name}, "os": {os}, "app_version": {appVersion}}, nil, &out)
+	return out, err
+}
+
+// ExchangeDeviceCode polls once. Errors carry authorization_pending, slow_down, access_denied or expired_token.
+func (c *Client) ExchangeDeviceCode(ctx context.Context, deviceCode string) (Token, error) {
+	var out Token
+	err := c.do(ctx, "POST", "/oauth/token", "", url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {deviceCode}}, nil, &out)
+	return out, err
+}
+
+// Refresh rotates a refresh token. The old one is dead after a successful call.
+func (c *Client) Refresh(ctx context.Context, refreshToken string) (Token, error) {
+	var out Token
+	err := c.do(ctx, "POST", "/oauth/token", "", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}}, nil, &out)
+	return out, err
+}
+
+// RegisterDevice registers the Client's public key, creating the Device (idempotent for the same key).
+func (c *Client) RegisterDevice(ctx context.Context, access, publicKey string) (Device, error) {
+	var out Device
+	err := c.do(ctx, "PUT", "/client/device", access, nil, map[string]string{"public_key": publicKey}, &out)
+	return out, err
+}
+
+// Profile fetches the connection profile.
+func (c *Client) Profile(ctx context.Context, access string) (Profile, error) {
+	var out Profile
+	err := c.do(ctx, "GET", "/client/profile", access, nil, nil, &out)
+	return out, err
+}
+
+// RevokeDevice deletes the calling Device. Not in the pinned contract yet.
+func (c *Client) RevokeDevice(ctx context.Context, access string) error {
+	return c.do(ctx, "DELETE", "/client/device", access, nil, nil, nil)
+}
