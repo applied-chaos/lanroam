@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -24,6 +23,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
@@ -39,7 +39,7 @@ func ServerURL(override string) string {
 	return DefaultAdminURL
 }
 
-// Config wires the daemon. Zero Cred, Allowed, Sleep, Wait, Now and Jitter get production defaults.
+// Config wires the daemon. Zero Cred, Allowed and Sleep get production defaults.
 type Config struct {
 	StateDir string
 	AdminURL string
@@ -47,10 +47,9 @@ type Config struct {
 	Version  string
 	Cred     func(net.Conn) (Cred, error)
 	Allowed  func(Cred) bool
-	Sleep    func(context.Context, time.Duration) error // between sign-in polls
-	Wait     func(context.Context, time.Duration) error // between connection health checks
-	Now      func() time.Time
-	Jitter   func() float64 // fraction in [-0.2, 0.2] applied to reconnect delays
+	Sleep    func(context.Context, time.Duration) error
+	// HealthInterval is how often a connected Network is checked (default 10s).
+	HealthInterval time.Duration
 }
 
 // Daemon owns the state, journal and socket API.
@@ -60,14 +59,12 @@ type Daemon struct {
 	store   *state.Store
 	journal *journal.Journal
 
-	base context.Context
-
-	life sync.Mutex // serialises connect, disconnect and reconnect; taken before mu
-	mu   sync.Mutex // serialises changes to Device state
-	cmu  sync.Mutex // guards active
-	// active is the Network being connected or held up, if any.
-	active *conn
+	mu     sync.Mutex // serialises changes to Device state
 	logins map[string]*login
+	active *active
+
+	vmu              sync.Mutex
+	seenMin, seenRec string
 }
 
 type login struct{ auth admin.DeviceAuthorization }
@@ -81,16 +78,17 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 		cfg.Allowed = RootOrGroup("lanroam", SystemIsMember)
 	}
 	if cfg.Sleep == nil {
-		cfg.Sleep = sleep
+		cfg.Sleep = func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-time.After(d):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 	}
-	if cfg.Wait == nil {
-		cfg.Wait = sleep
-	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
-	if cfg.Jitter == nil {
-		cfg.Jitter = func() float64 { return mrand.Float64()*0.4 - 0.2 }
+	if cfg.HealthInterval == 0 {
+		cfg.HealthInterval = 10 * time.Second
 	}
 	st, err := state.Open(cfg.StateDir)
 	if err != nil {
@@ -103,16 +101,7 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	return &Daemon{cfg: cfg, base: ctx, admin: admin.New(cfg.AdminURL, nil, cfg.Version), store: st, journal: j, logins: map[string]*login{}}, nil
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-time.After(d):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return &Daemon{cfg: cfg, admin: admin.New(cfg.AdminURL, nil).WithVersion(version.Bare(cfg.Version)), store: st, journal: j, logins: map[string]*login{}}, nil
 }
 
 // Journal exposes the change journal for the data plane to record into.
@@ -156,7 +145,9 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	err := srv.Serve(ln)
+	_ = d.down(context.WithoutCancel(ctx))
+	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
@@ -210,30 +201,40 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		ns, err := d.networks()
-		reply(w, ipc.Status{Version: d.cfg.Version, Networks: ns}, err)
+		st := ipc.Status{Version: d.cfg.Version, Networks: ns}
+		if err == nil {
+			err = d.versions(&st)
+		}
+		reply(w, st, err)
 	})
 	mux.HandleFunc("POST /v1/networks/{ref}/refresh", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.refresh(r.Context(), r.PathValue("ref"))
 		reply(w, out, err)
 	})
-	mux.HandleFunc("POST /v1/networks/{ref}/up", func(w http.ResponseWriter, r *http.Request) {
-		out, err := d.up(r.Context(), r.PathValue("ref"))
-		reply(w, out, err)
+	mux.HandleFunc("DELETE /v1/networks/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, struct{}{}, d.logout(r.Context(), r.PathValue("ref")))
 	})
-	mux.HandleFunc("POST /v1/networks/{ref}/mode", func(w http.ResponseWriter, r *http.Request) {
-		var in ipc.ModeRequest
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			reply(w, nil, fail(400, "mode and routes are required"))
-			return
+	mux.HandleFunc("POST /v1/up", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Network string `json:"network"`
 		}
-		out, err := d.setMode(r.Context(), r.PathValue("ref"), in)
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		out, err := d.up(r.Context(), in.Network)
 		reply(w, out, err)
 	})
 	mux.HandleFunc("POST /v1/down", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct{}{}, d.down(r.Context()))
 	})
-	mux.HandleFunc("DELETE /v1/networks/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, struct{}{}, d.logout(r.Context(), r.PathValue("ref")))
+	mux.HandleFunc("PUT /v1/networks/{ref}/mode", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			reply(w, nil, fail(400, "mode is required"))
+			return
+		}
+		out, err := d.setMode(r.Context(), r.PathValue("ref"), plan.Mode(in.Mode))
+		reply(w, out, err)
 	})
 	mux.HandleFunc("GET /v1/diag", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.diag()
@@ -302,11 +303,11 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 	}
 	dev, err := d.admin.RegisterDevice(ctx, tok.AccessToken, pub)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	prof, err := d.admin.Profile(ctx, tok.AccessToken)
 	if err != nil {
-		return ipc.NetworkInfo{}, err
+		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	if prof.Network.ID == "" {
 		return ipc.NetworkInfo{}, errors.New("admin returned a Profile without a network")
@@ -325,31 +326,15 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 }
 
 func toProfile(p admin.Profile) state.Profile {
-	return state.Profile{
-		Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
-		MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion,
-	}
+	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
+		MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
-	n := ipc.NetworkInfo{
+	return ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Revoked: r.Revoked, State: ipc.StateDisconnected, Mode: modeOf(r), Routes: r.Routes,
-		MinClientVersion: r.Profile.MinClientVersion, RecommendedClientVersion: r.Profile.RecommendedClientVersion,
+		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Mode: string(modeOf(r)), Revoked: r.Revoked,
 	}
-	if r.Revoked {
-		n.State = ipc.StateRevoked
-	}
-	if c := d.current(); c != nil && c.network == r.NetworkID {
-		c.fill(&n)
-	}
-	if cmp, ok := version.Compare(d.cfg.Version, r.Profile.MinClientVersion); ok && cmp < 0 {
-		n.UpdateRequired = true
-	}
-	if cmp, ok := version.Compare(d.cfg.Version, r.Profile.RecommendedClientVersion); ok && cmp < 0 {
-		n.UpdateAvailable = true
-	}
-	return n
 }
 
 func (d *Daemon) networks() ([]ipc.NetworkInfo, error) {
@@ -412,45 +397,31 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	if err := d.syncProfile(ctx, &r); err != nil {
+	at, err := d.access(ctx, &r)
+	if err != nil {
+		return ipc.NetworkInfo{}, d.adminErr(err)
+	}
+	prof, err := d.admin.Profile(ctx, at)
+	if err != nil {
+		return ipc.NetworkInfo{}, d.adminErr(err)
+	}
+	r.Profile = toProfile(prof)
+	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
 	return d.info(r), nil
 }
 
-// syncProfile rotates the refresh token and stores the current Profile. Caller holds d.mu.
-// A 426 from Admin is recorded on the Device so status can say why, and returned as "update required".
-func (d *Daemon) syncProfile(ctx context.Context, r *state.Device) error {
-	at, err := d.access(ctx, r)
-	if err == nil {
-		var prof admin.Profile
-		if prof, err = d.admin.Profile(ctx, at); err == nil {
-			r.Profile = toProfile(prof)
-			return d.store.Save(*r)
-		}
-	}
-	if ae, ok := admin.IsUpdateRequired(err); ok {
-		r.Profile.MinClientVersion, r.Profile.RecommendedClientVersion = ae.MinClientVersion, ae.RecommendedClientVersion
-		if serr := d.store.Save(*r); serr != nil {
-			return serr
-		}
-		return fail(http.StatusUpgradeRequired, "update required: lanroam %s is older than the minimum %s; run `lanroam update`", d.cfg.Version, ae.MinClientVersion)
-	}
-	return err
-}
-
 func (d *Daemon) logout(ctx context.Context, ref string) error {
-	d.life.Lock()
-	defer d.life.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r, err := d.resolve(ref)
 	if err != nil {
 		return err
 	}
-	if c := d.current(); c != nil && c.network == r.NetworkID {
-		if err := d.disconnect(ctx); err != nil {
-			return err
+	if d.active != nil && d.active.network == r.NetworkID {
+		if err := d.downLocked(ctx); err != nil {
+			return fmt.Errorf("tear down: %w", err)
 		}
 	}
 	if err := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); err != nil {
@@ -515,4 +486,39 @@ func (d *Daemon) diag() (diagBundle, error) {
 	}
 	slices.SortFunc(b.Networks, func(a, c diagNetwork) int { return strings.Compare(a.NetworkID, c.NetworkID) })
 	return b, nil
+}
+
+// adminErr turns Admin's 426 into a clear "update required" and remembers the versions it named.
+func (d *Daemon) adminErr(err error) error {
+	e, ok := admin.IsUpdateRequired(err)
+	if !ok {
+		return err
+	}
+	d.vmu.Lock()
+	d.seenMin, d.seenRec = e.MinClientVersion, e.RecommendedClientVersion
+	d.vmu.Unlock()
+	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and Admin needs %s or newer", version.Bare(d.cfg.Version), e.MinClientVersion)
+}
+
+// versions fills in what Admin wants from the cached Profiles and the last 426.
+func (d *Daemon) versions(st *ipc.Status) error {
+	recs, err := d.store.List()
+	if err != nil {
+		return err
+	}
+	d.vmu.Lock()
+	min, rec := d.seenMin, d.seenRec
+	d.vmu.Unlock()
+	for _, r := range recs {
+		if version.Compare(r.Profile.MinClientVersion, min) > 0 || min == "" {
+			min = r.Profile.MinClientVersion
+		}
+		if version.Compare(r.Profile.RecommendedClientVersion, rec) > 0 || rec == "" {
+			rec = r.Profile.RecommendedClientVersion
+		}
+	}
+	st.MinVersion, st.RecommendedVersion = min, rec
+	st.UpdateRequired = min != "" && version.Compare(d.cfg.Version, min) < 0
+	st.UpdateAvailable = rec != "" && version.Compare(d.cfg.Version, rec) < 0
+	return nil
 }

@@ -20,14 +20,16 @@ import (
 type noopOS struct{}
 
 func (noopOS) Undo(context.Context, journal.Op) error { return nil }
-func (noopOS) Connect(context.Context, daemon.Spec) (daemon.Session, error) {
-	return noopSession{}, nil
+
+func (noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
+	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
+	return noopSession{}, err
 }
 
 type noopSession struct{}
 
 func (noopSession) Health(context.Context) daemon.Health {
-	return daemon.Health{State: daemon.SessionConnected, Lease: "192.168.161.50"}
+	return daemon.Health{State: daemon.SessionConnected}
 }
 func (noopSession) Close() {}
 
@@ -137,74 +139,37 @@ func TestErrorsExitNonZero(t *testing.T) {
 	}
 }
 
-func TestUpSetModeAndDown(t *testing.T) {
+func TestUpDownAndSetMode(t *testing.T) {
 	r := newRig(t)
 	r.run("login")
-
-	code, out, errs := r.run("up")
-	if code != 0 || !strings.Contains(out, "Connected to Home") || !strings.Contains(out, "192.168.161.50") {
-		t.Fatalf("up %d\n%s\n%s", code, out, errs)
+	if code, out, errs := r.run("up"); code != 0 || !strings.Contains(out, "Connected to Home") {
+		t.Fatalf("up %d %s %s", code, out, errs)
 	}
-	_, out, _ = r.run("networks")
+	_, out, _ := r.run("status")
 	if !strings.Contains(out, "connected") || !strings.Contains(out, "full") {
-		t.Fatalf("networks: %s", out)
-	}
-
-	code, out, errs = r.run("set", "mode", "subnet", "--routes", "10.20.0.0/16,10.30.0.0/16")
-	if code != 0 || !strings.Contains(out, "subnet") {
-		t.Fatalf("set mode %d\n%s\n%s", code, out, errs)
-	}
-	_, out, _ = r.run("status", "--json")
-	var st struct {
-		Networks []struct {
-			State  string
-			Mode   string
-			Routes []string
-		}
-	}
-	if err := json.Unmarshal([]byte(out), &st); err != nil || st.Networks[0].State != "connected" || st.Networks[0].Mode != "subnet" || len(st.Networks[0].Routes) != 2 {
 		t.Fatalf("status %s", out)
 	}
-
-	if code, out, errs = r.run("down"); code != 0 || !strings.Contains(out, "Disconnected") {
-		t.Fatalf("down %d\n%s\n%s", code, out, errs)
+	if code, out, errs := r.run("set", "mode", "Home", "subnet"); code != 0 || !strings.Contains(out, "subnet") {
+		t.Fatalf("set mode %d %s %s", code, out, errs)
 	}
-	_, out, _ = r.run("networks")
-	if !strings.Contains(out, "disconnected") {
-		t.Fatalf("networks: %s", out)
+	if code, _, errs := r.run("set", "mode", "Home", "weird"); code != 1 || !strings.Contains(errs, "mode must be") {
+		t.Fatalf("bad mode %d %s", code, errs)
 	}
-}
-
-func TestUpWithoutNetworksSaysSo(t *testing.T) {
-	r := newRig(t)
-	if code, _, errs := r.run("up"); code != 1 || !strings.Contains(errs, "lanroam login") {
-		t.Fatalf("%d %s", code, errs)
+	if code, out, errs := r.run("down"); code != 0 || !strings.Contains(out, "Disconnected") {
+		t.Fatalf("down %d %s %s", code, out, errs)
 	}
-	if code, _, _ := r.run("set", "mode", "sideways"); code != 1 {
-		t.Fatal(code)
-	}
-	if code, _, _ := r.run("set"); code != 2 {
-		t.Fatal(code)
+	if _, out, _ = r.run("status"); strings.Contains(out, "connected") && !strings.Contains(out, "disconnected") {
+		t.Fatalf("still connected: %s", out)
 	}
 }
 
-func TestUpdateRequiredAndAvailable(t *testing.T) {
+func TestStatusSaysWhenAnUpdateIsAvailable(t *testing.T) {
 	r := newRig(t)
+	r.admin.Lock()
+	r.admin.RecClient = "10.0.0"
+	r.admin.Unlock()
 	r.run("login")
-	r.admin.Gate("1.0.0", "10.0.0")
-	if code, out, _ := r.run("up"); code != 0 || !strings.Contains(out, "update available: 10.0.0") {
-		t.Fatalf("up: %d %s", code, out)
-	}
-	if _, out, _ := r.run("status"); !strings.Contains(out, "update available: 10.0.0") {
-		t.Fatalf("status: %s", out)
-	}
-	r.run("down")
-	r.admin.Gate("10.0.0", "10.0.0")
-	code, _, errs := r.run("up")
-	if code != 1 || !strings.Contains(errs, "update required") {
-		t.Fatalf("up %d %s", code, errs)
-	}
-	if _, out, _ := r.run("status"); !strings.Contains(out, "update required") {
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Update available: 10.0.0") {
 		t.Fatalf("status: %s", out)
 	}
 }

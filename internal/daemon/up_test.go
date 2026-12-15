@@ -1,0 +1,180 @@
+package daemon_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/state"
+)
+
+func TestUpConnectsWithTheDeviceAndDownTearsDown(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+	n, err := e.client.Up(ctx, "Home")
+	if err != nil || !n.Connected || n.Mode != "full" {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if len(e.os.specs) != 1 || e.os.specs[0].Network != "n1" || e.os.specs[0].Mode != plan.Full ||
+		e.os.specs[0].Device.Profile.Endpoint != "203.0.113.9:51820" || e.os.specs[0].Device.PrivateKey == "" {
+		t.Fatalf("%+v", e.os.specs)
+	}
+	if err := e.client.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := e.client.Networks(ctx)
+	if ns[0].Connected || !slices.Equal(e.os.Undone(), []string{"iface"}) || e.os.closed != 1 {
+		t.Fatalf("%+v undone=%v closed=%d", ns, e.os.Undone(), e.os.closed)
+	}
+	if err := e.client.Down(ctx); err != nil {
+		t.Fatalf("down when already down: %v", err)
+	}
+}
+
+func TestUpWithoutNetworkPicksTheOnlyDevice(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	if _, err := e.client.Up(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func secondDevice(e *env) {
+	d, _, _ := e.store().Get("n1")
+	d.NetworkID, d.NetworkName, d.DeviceID = "n2", "Office", "dev-2"
+	if err := e.store().Save(d); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestOnlyOneNetworkIsConnectedAtATime(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	secondDevice(e)
+	ctx := context.Background()
+	if _, err := e.client.Up(ctx, ""); err == nil || !strings.Contains(err.Error(), "more than one") {
+		t.Fatalf("ambiguous up: %v", err)
+	}
+	if _, err := e.client.Up(ctx, "Home"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.client.Up(ctx, "Office"); err == nil || !strings.Contains(err.Error(), "Home is connected") {
+		t.Fatalf("second up: %v", err)
+	}
+	if e.os.connects != 1 {
+		t.Fatalf("connects %d", e.os.connects)
+	}
+	if _, err := e.client.Up(ctx, "Home"); err != nil {
+		t.Fatalf("up again on the connected Network: %v", err)
+	}
+	if e.os.connects != 1 {
+		t.Fatalf("reconnected an already connected Network: %d", e.os.connects)
+	}
+}
+
+func TestFailedUpRollsBackWhatItChanged(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	e.os.connErr = errors.New("no handshake")
+	if _, err := e.client.Up(context.Background(), "Home"); err == nil || !strings.Contains(err.Error(), "no handshake") {
+		t.Fatalf("err %v", err)
+	}
+	if !slices.Equal(e.os.Undone(), []string{"iface"}) {
+		t.Fatalf("undone %v", e.os.Undone())
+	}
+	ns, _ := e.client.Networks(context.Background())
+	if ns[0].Connected {
+		t.Fatal("still connected")
+	}
+}
+
+func TestUpRefusesARevokedDevice(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	d, _, _ := e.store().Get("n1")
+	d.Revoked = true
+	_ = e.store().Save(d)
+	if _, err := e.client.Up(context.Background(), "Home"); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestUpUsesCachedProfileWhenAdminIsUnreachable(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	e.admin.Close()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetModeIsKeptAndAppliedToAConnectedNetwork(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+	if _, err := e.client.SetMode(ctx, "Home", "bogus"); err == nil {
+		t.Fatal("accepted a bad mode")
+	}
+	if n, err := e.client.SetMode(ctx, "Home", "subnet"); err != nil || n.Mode != "subnet" || n.Connected {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if _, err := e.client.Up(ctx, "Home"); err != nil || e.os.specs[0].Mode != plan.Subnet {
+		t.Fatalf("%v %+v", err, e.os.specs)
+	}
+	n, err := e.client.SetMode(ctx, "Home", "full")
+	if err != nil || n.Mode != "full" || !n.Connected {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if len(e.os.specs) != 2 || e.os.specs[1].Mode != plan.Full || !slices.Equal(e.os.Undone(), []string{"iface"}) {
+		t.Fatalf("specs=%+v undone=%v", e.os.specs, e.os.Undone())
+	}
+	var dev state.Device
+	dev, _, _ = e.store().Get("n1")
+	if dev.Mode != plan.Full {
+		t.Fatalf("stored %q", dev.Mode)
+	}
+}
+
+func TestLogoutDisconnectsFirst(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	_, _ = e.client.Up(context.Background(), "Home")
+	if err := e.client.Logout(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	if e.os.closed != 1 || !slices.Equal(e.os.Undone(), []string{"iface"}) {
+		t.Fatalf("closed=%d undone=%v", e.os.closed, e.os.Undone())
+	}
+}
+
+func TestLostSessionIsRebuilt(t *testing.T) {
+	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
+	e.login()
+	e.os.mu.Lock()
+	e.os.health = "lost"
+	e.os.mu.Unlock()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		e.os.mu.Lock()
+		n := e.os.connects
+		e.os.mu.Unlock()
+		if n >= 2 {
+			ns, _ := e.client.Networks(context.Background())
+			if !ns[0].Connected {
+				t.Fatal("not connected after rebuild")
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("session was not rebuilt")
+}

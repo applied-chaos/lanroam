@@ -3,7 +3,6 @@ package state
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 )
 
@@ -13,13 +12,13 @@ func TestSaveLoadAndRootOnlyModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", PrivateKey: "priv", RefreshToken: "rt", Mode: "subnet", Routes: []string{"10.0.0.0/8"}}
+	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", PrivateKey: "priv", RefreshToken: "rt"}
 	if err := s.Save(d); err != nil {
 		t.Fatal(err)
 	}
 
 	got, err := s.List()
-	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], d) {
+	if err != nil || len(got) != 1 || got[0] != d {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {

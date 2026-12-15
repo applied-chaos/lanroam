@@ -24,10 +24,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	stateDir := getenv("LANROAM_STATE_DIR", "/var/lib/lanroam")
 	d, err := daemon.New(ctx, daemon.Config{
-		StateDir: getenv("LANROAM_STATE_DIR", "/var/lib/lanroam"),
+		StateDir: stateDir,
 		AdminURL: daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
-		OS:       osBackend(),
+		OS:       newOS(stateDir),
 		Version:  version.String(),
 	})
 	if err != nil {
@@ -39,12 +40,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer func() { _ = os.Remove(sock) }()
-	serveErr := d.Serve(ctx, ln)
-	// ctx is done on SIGTERM; restore routes and DNS before exiting.
-	if err := d.Shutdown(context.Background()); err != nil {
-		log.Print(err)
-	}
-	if serveErr != nil {
-		log.Fatal(serveErr)
+	if err := d.Serve(ctx, ln); err != nil {
+		log.Fatal(err)
 	}
 }
