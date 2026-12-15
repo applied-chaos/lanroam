@@ -607,10 +607,9 @@ pub fn run() {
                 let _ = state.settings_path.set(path);
             }
             if std::env::args().any(|a| a == HIDDEN_ARG) {
-                if let Some(w) = handle.get_webview_window("main") {
-                    let _ = w.hide();
-                }
                 set_dock(&handle, false);
+            } else {
+                show_main(&handle);
             }
             let link_handle = handle.clone();
             handle.deep_link().on_open_url(move |e| {
