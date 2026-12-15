@@ -2,14 +2,17 @@
 package ipc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
-	"strings"
+
+	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 // DefaultSocket is where lanroamd listens.
@@ -58,20 +61,22 @@ type LoginStart struct {
 }
 
 type NetworkInfo struct {
-	NetworkID string   `json:"network_id"`
-	Network   string   `json:"network"`
-	DeviceID  string   `json:"device_id"`
-	Address   string   `json:"address"`
-	Connected bool     `json:"connected"`
-	Mode      string   `json:"mode"`
-	Routes    []string `json:"routes,omitempty"`
-	Revoked   bool     `json:"revoked,omitempty"`
+	NetworkID string `json:"network_id"`
+	Network   string `json:"network"`
+	DeviceID  string `json:"device_id"`
+	Address   string `json:"address"`
+	Connected bool   `json:"connected"`
+	// Degraded means changes from an earlier connection are still waiting to be undone.
+	Degraded bool           `json:"degraded,omitempty"`
+	Mode     plan.Mode      `json:"mode"`
+	Routes   []netip.Prefix `json:"routes,omitempty"`
+	Revoked  bool           `json:"revoked,omitempty"`
 }
 
 // ModeRequest sets a Network's routing mode. Routes are extra IPv4 CIDRs through the Network, Subnet mode only.
 type ModeRequest struct {
-	Mode   string   `json:"mode"`
-	Routes []string `json:"routes,omitempty"`
+	Mode   plan.Mode      `json:"mode"`
+	Routes []netip.Prefix `json:"routes,omitempty"`
 }
 
 type Status struct {
@@ -105,8 +110,11 @@ func Dial(path string) *Client {
 func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
-		b, _ := json.Marshal(in)
-		body = strings.NewReader(string(b))
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://lanroamd"+path, body)
 	if err != nil {
@@ -117,7 +125,10 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 		return fmt.Errorf("cannot reach lanroamd: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read lanroamd reply: %w", err)
+	}
 	if resp.StatusCode/100 != 2 {
 		var e errorBody
 		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
@@ -199,7 +210,7 @@ func (c *Client) Down(ctx context.Context) error {
 }
 
 // SetMode stores the routing mode (full or subnet) for a Network and applies it if connected.
-func (c *Client) SetMode(ctx context.Context, network, mode string, routes ...string) (NetworkInfo, error) {
+func (c *Client) SetMode(ctx context.Context, network string, mode plan.Mode, routes ...netip.Prefix) (NetworkInfo, error) {
 	var out NetworkInfo
 	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", ModeRequest{Mode: mode, Routes: routes}, &out)
 }

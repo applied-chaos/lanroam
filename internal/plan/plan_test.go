@@ -70,11 +70,11 @@ func TestParseRoutes(t *testing.T) {
 		t.Fatalf("%d routes: %+v", len(got), got)
 	}
 	for _, want := range []plan.SystemRoute{
-		{pfx("0.0.0.0/1"), "utun17", netip.Addr{}},
-		{pfx("0.0.0.0/0"), "en0", ip("172.20.10.1")},
-		{pfx("172.20.10.0/28"), "en0", netip.Addr{}},
-		{pfx("192.168.175.0/24"), "utun17", netip.Addr{}},
-		{pfx("192.168.175.3/32"), "utun17", ip("192.168.175.3")},
+		{pfx("0.0.0.0/1"), "utun17", netip.Addr{}, 0},
+		{pfx("0.0.0.0/0"), "en0", ip("172.20.10.1"), 0},
+		{pfx("172.20.10.0/28"), "en0", netip.Addr{}, 0},
+		{pfx("192.168.175.0/24"), "utun17", netip.Addr{}, 0},
+		{pfx("192.168.175.3/32"), "utun17", ip("192.168.175.3"), 0},
 	} {
 		if !contains(got, want) {
 			t.Errorf("missing %+v", want)

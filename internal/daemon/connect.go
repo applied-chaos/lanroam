@@ -2,30 +2,38 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/ipc"
-	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 )
 
 // active is the one connected Network. sess is nil while a rebuild is failing.
 type active struct {
-	network  string
-	sess     Session
-	cancel   context.CancelFunc
-	failures int       // consecutive failed rebuilds
-	retryAt  time.Time // no rebuild before this
+	network     string
+	sess        Session
+	conn        state.Connection // what sess was built from
+	cancel      context.CancelFunc
+	failures    int       // consecutive failed rebuilds
+	retryAt     time.Time // no rebuild before this
+	lastProfile time.Time
+	tearingDown bool // a teardown failed part-way; the next up or down retries it
 }
 
-const retryCap = 5 * time.Minute
+const (
+	retryCap       = 5 * time.Minute
+	profileTimeout = 5 * time.Second
+)
 
 // backoff is the wait after the nth consecutive failure: base, 2*base, ... capped, with 20% jitter either way.
 func backoff(base time.Duration, failures int) time.Duration {
@@ -38,16 +46,6 @@ func modeOf(r state.Device) plan.Mode {
 		return plan.Full
 	}
 	return r.Mode
-}
-
-func routesOf(r state.Device) []netip.Prefix {
-	var out []netip.Prefix
-	for _, s := range r.Routes {
-		if p, err := netip.ParsePrefix(s); err == nil {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 // pick finds the Device to connect: the named one, or the only one.
@@ -72,6 +70,7 @@ func (d *Daemon) pick(ref string) (state.Device, error) {
 	return state.Device{}, fail(409, "more than one network (%s); name one", strings.Join(names, ", "))
 }
 
+// up connects a Network. Any other connected Network is disconnected first, so one command switches LANs.
 func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -82,31 +81,32 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 	if r.Revoked {
 		return ipc.NetworkInfo{}, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
 	}
-	if d.active != nil {
-		if d.active.network == r.NetworkID {
-			return d.info(r), nil
-		}
-		other, _, _ := d.store.Get(d.active.network)
-		return ipc.NetworkInfo{}, fail(409, "%s is connected; run lanroam down first", other.NetworkName)
+	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
+		return d.info(r), nil
 	}
 	r, err = d.refreshProfile(ctx, r)
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	sess, err := d.connectLocked(ctx, r)
+	if d.active != nil {
+		if err := d.downLocked(ctx); err != nil {
+			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current Network: %w", err)
+		}
+	}
+	sess, conn, err := d.connectLocked(ctx, r)
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
-	d.active = &active{network: r.NetworkID, sess: sess, cancel: cancel}
+	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now()}
+	d.live.Store(&r.NetworkID)
 	go d.supervise(sctx, d.active)
 	return d.info(r), nil
 }
 
-// refreshProfile updates the cached Profile when Admin answers, and carries on with the cache when it doesn't.
+// refreshProfile updates the cached Profile when Admin answers, and carries on with the cache when it can't be reached.
+// Admin saying the Device is gone, suspended or must update is returned.
 func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Device, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	at, err := d.access(ctx, &r)
 	if err != nil {
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
@@ -117,9 +117,15 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		}
 		return r, nil
 	}
-	prof, err := d.admin.Profile(ctx, at)
+	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
+	defer cancel()
+	prof, err := d.admin.Profile(pctx, at)
 	if err != nil {
-		if _, ok := admin.IsUpdateRequired(err); ok {
+		var ae *admin.Error
+		switch {
+		case errors.As(err, &ae) && ae.Status == http.StatusForbidden:
+			return r, fail(http.StatusForbidden, "Admin has suspended this Device or the account is over its Quota")
+		case errors.As(err, &ae) && ae.Code == "client_update_required":
 			return r, d.adminErr(err)
 		}
 		return r, nil
@@ -128,20 +134,52 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	return r, d.store.Save(r)
 }
 
-// connect brings the data plane up, undoing whatever it changed if that fails.
-func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, error) {
-	sess, err := d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, Device: r, Mode: modeOf(r), Routes: routesOf(r), Journal: d.journal})
+// resolveEndpoint turns a host:port Bridge endpoint into an IP literal, preferring IPv4.
+func resolveEndpoint(ctx context.Context, endpoint string) (string, error) {
+	host, port, err := net.SplitHostPort(endpoint)
 	if err != nil {
-		if uerr := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); uerr != nil {
-			err = fmt.Errorf("%w (and rolling back failed: %v)", err, uerr)
-		}
-		return nil, err
+		return "", fmt.Errorf("bridge endpoint %q: %w", endpoint, err)
 	}
-	return sess, nil
+	if _, err := netip.ParseAddr(host); err == nil {
+		return endpoint, nil
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		return "", fmt.Errorf("cannot resolve the Bridge endpoint %q: %v", host, err)
+	}
+	return net.JoinHostPort(pickEndpoint(addrs).String(), port), nil
 }
 
-// Shutdown disconnects, restoring routes and DNS. Call it when the daemon is stopping.
-func (d *Daemon) Shutdown(ctx context.Context) error { return d.down(ctx) }
+// pickEndpoint takes the first IPv4 address, else the first address: a dual-stack Bridge keeps the IPv4 underlay.
+func pickEndpoint(addrs []netip.Addr) netip.Addr {
+	for _, a := range addrs {
+		if a.Unmap().Is4() {
+			return a.Unmap()
+		}
+	}
+	return addrs[0]
+}
+
+// connectLocked parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
+func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, state.Connection, error) {
+	ep, err := resolveEndpoint(ctx, r.Profile.Endpoint)
+	if err != nil {
+		return nil, state.Connection{}, err
+	}
+	r.Profile.Endpoint = ep
+	conn, err := r.Connection()
+	if err != nil {
+		return nil, conn, fmt.Errorf("invalid Profile from Admin: %w", err)
+	}
+	sess, err := d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, DeviceID: r.DeviceID, Conn: conn, Mode: modeOf(r), Routes: r.Routes, Journal: d.journal})
+	if err != nil {
+		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr != nil {
+			err = fmt.Errorf("%w (and rolling back failed: %v)", err, uerr)
+		}
+		return nil, conn, err
+	}
+	return sess, conn, nil
+}
 
 func (d *Daemon) down(ctx context.Context) error {
 	d.mu.Lock()
@@ -150,35 +188,37 @@ func (d *Daemon) down(ctx context.Context) error {
 }
 
 // downLocked stops the active session and undoes every pending change, including leftovers of earlier failures.
+// If the undo fails the Network stays marked as tearing down, so a later up or down retries it.
 func (d *Daemon) downLocked(ctx context.Context) error {
+	d.live.Store(nil)
 	if a := d.active; a != nil {
+		a.tearingDown = true
 		a.cancel()
 		if a.sess != nil {
 			a.sess.Close()
 			a.sess = nil
 		}
 	}
-	if err := d.journal.Replay(func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); err != nil {
+	if err := d.journal.Replay(d.undoer(ctx)); err != nil {
 		return err
 	}
 	d.active = nil
 	return nil
 }
 
-func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []string) (ipc.NetworkInfo, error) {
+func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []netip.Prefix) (ipc.NetworkInfo, error) {
 	if !m.Valid() {
 		return ipc.NetworkInfo{}, fail(400, "mode must be %q or %q", plan.Full, plan.Subnet)
 	}
 	if m == plan.Full && len(routes) > 0 {
 		return ipc.NetworkInfo{}, fail(400, "routes only apply in %s mode", plan.Subnet)
 	}
-	var norm []string
-	for _, s := range routes {
-		p, err := netip.ParsePrefix(s)
-		if err != nil || !p.Addr().Is4() {
-			return ipc.NetworkInfo{}, fail(400, "%q is not an IPv4 CIDR", s)
+	norm := make([]netip.Prefix, 0, len(routes))
+	for _, p := range routes {
+		if !p.IsValid() || !p.Addr().Is4() {
+			return ipc.NetworkInfo{}, fail(400, "%q is not an IPv4 CIDR", p)
 		}
-		norm = append(norm, p.Masked().String())
+		norm = append(norm, p.Masked())
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -187,10 +227,13 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		return ipc.NetworkInfo{}, err
 	}
 	r.Mode, r.Routes = m, norm
+	if len(norm) == 0 {
+		r.Routes = nil
+	}
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	if d.active != nil && d.active.network == r.NetworkID {
+	if d.active != nil && d.active.network == r.NetworkID && !d.active.tearingDown {
 		if err := d.rebuildLocked(ctx, d.active, r); err != nil {
 			return ipc.NetworkInfo{}, err
 		}
@@ -198,24 +241,24 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	return d.info(r), nil
 }
 
-// rebuild tears the session down and connects again from the stored Device.
+// rebuildLocked tears the session down and connects again from the stored Device.
 func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) error {
 	if a.sess != nil {
 		a.sess.Close()
 		a.sess = nil
 	}
-	if err := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); err != nil {
+	if err := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); err != nil {
 		return fmt.Errorf("tear down: %w", err)
 	}
-	sess, err := d.connectLocked(ctx, r)
+	sess, conn, err := d.connectLocked(ctx, r)
 	if err != nil {
 		return err
 	}
-	a.sess = sess
+	a.sess, a.conn = sess, conn
 	return nil
 }
 
-// supervise checks the session and rebuilds it when it is lost, until the Network goes down.
+// supervise checks the session and rebuilds it when it is lost or its Profile changed, until the Network goes down.
 func (d *Daemon) supervise(ctx context.Context, a *active) {
 	t := time.NewTicker(d.cfg.HealthInterval)
 	defer t.Stop()
@@ -226,17 +269,56 @@ func (d *Daemon) supervise(ctx context.Context, a *active) {
 		case <-t.C:
 		}
 		d.mu.Lock()
-		if ctx.Err() == nil && time.Now().After(a.retryAt) && (a.sess == nil || a.sess.Health(ctx).State == SessionLost) {
-			if r, ok, _ := d.store.Get(a.network); ok {
-				if err := d.rebuildLocked(ctx, a, r); err != nil {
-					a.retryAt = time.Now().Add(backoff(d.cfg.RetryBase, a.failures))
-					a.failures++
-					log.Printf("%s: reconnect failed: %v; next attempt %s", r.NetworkName, err, a.retryAt.Format(time.TimeOnly))
-				} else {
-					a.failures = 0
-				}
-			}
+		if ctx.Err() == nil {
+			d.superviseLocked(ctx, a)
 		}
 		d.mu.Unlock()
 	}
+}
+
+func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
+	r, ok, _ := d.store.Get(a.network)
+	if !ok {
+		return
+	}
+	lost := a.sess == nil || a.sess.Health(ctx).State == SessionLost
+	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval
+	if !lost && !stale {
+		return
+	}
+	if time.Now().Before(a.retryAt) {
+		return
+	}
+	if lost || stale {
+		fresh, err := d.refreshProfile(ctx, r)
+		a.lastProfile = time.Now()
+		if err != nil {
+			log.Printf("%s: %v", r.NetworkName, err)
+		} else {
+			r = fresh
+		}
+	}
+	if !lost {
+		conn, err := d.connectionOf(ctx, r)
+		if err != nil || conn == a.conn {
+			return
+		}
+		log.Printf("%s: Profile changed; reconnecting", r.NetworkName)
+	}
+	if err := d.rebuildLocked(ctx, a, r); err != nil {
+		a.retryAt = time.Now().Add(backoff(d.cfg.RetryBase, a.failures))
+		a.failures++
+		log.Printf("%s: reconnect failed: %v; next attempt %s", r.NetworkName, err, a.retryAt.Format(time.TimeOnly))
+		return
+	}
+	a.failures = 0
+}
+
+func (d *Daemon) connectionOf(ctx context.Context, r state.Device) (state.Connection, error) {
+	ep, err := resolveEndpoint(ctx, r.Profile.Endpoint)
+	if err != nil {
+		return state.Connection{}, err
+	}
+	r.Profile.Endpoint = ep
+	return r.Connection()
 }

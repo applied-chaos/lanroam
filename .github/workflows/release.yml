@@ -29,7 +29,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Tag rules per ADR 0017: vX.Y.Z on main, vX.Y.Z-rc.N on develop. Other triggers build 0.0.0-dev.
+      # Tag rules: vX.Y.Z on main, vX.Y.Z-rc.N on develop. Other triggers build 0.0.0-dev.
       - id: tag
         run: |
           set -euo pipefail
@@ -226,7 +226,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRERELEASE: ${{ needs.check.outputs.prerelease }}
         run: |
-          flags=()
-          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          # rc tags never become "latest", which installers and `lanroam update` resolve.
+          flags=(--latest)
+          [ "$PRERELEASE" = true ] && flags=(--prerelease --latest=false)
           [ -f dist/latest.json ] && flags+=(dist/latest.json)
           gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"

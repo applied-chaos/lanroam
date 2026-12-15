@@ -41,6 +41,7 @@ type system struct {
 	table    []string // "dest gateway|link iface" added since
 	lease    string
 	ifconfig string
+	ifaces   string // what `ifconfig -l` lists
 	ndpR     string
 	ndpP     string
 	fail     map[string]string // command prefix -> error output
@@ -80,6 +81,8 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		return b.String(), nil
 	case strings.HasPrefix(cmd, "/sbin/ifconfig feth100") && len(args) == 1:
 		return s.ifconfig, nil
+	case cmd == "/sbin/ifconfig -l":
+		return s.ifaces, nil
 	case cmd == "/usr/sbin/ndp -rn":
 		return s.ndpR, nil
 	case cmd == "/usr/sbin/ndp -pn":
@@ -168,6 +171,8 @@ type rig struct {
 	plane *fakePlane
 	b     *macos.Backend
 	j     *journal.Journal
+	// endpoint overrides the Bridge endpoint in the Profile
+	endpoint string
 }
 
 func newRig(t *testing.T) *rig {
@@ -191,12 +196,18 @@ func (r *rig) spec(mode plan.Mode, routes ...string) daemon.Spec {
 	for _, x := range routes {
 		ps = append(ps, netip.MustParsePrefix(x))
 	}
-	return daemon.Spec{
-		Network: "n1", Mode: mode, Routes: ps, Journal: r.j,
-		Device: state.Device{NetworkID: "n1", DeviceID: "dev-1", PrivateKey: "priv", PublicKey: "pub", Profile: state.Profile{
-			Endpoint: "203.0.113.9:51820", BridgePublicKey: "bridgekey", DeviceAddress: "100.96.0.2", BridgeAddress: "100.96.0.1", MTU: 1420, Keepalive: 25,
-		}},
+	endpoint := "203.0.113.9:51820"
+	if r.endpoint != "" {
+		endpoint = r.endpoint
 	}
+	dev := state.Device{NetworkID: "n1", DeviceID: "dev-1", PrivateKey: state.Key{1}.String(), Profile: state.Profile{
+		Endpoint: endpoint, BridgePublicKey: state.Key{2}.String(), DeviceAddress: "100.96.0.2", BridgeAddress: "100.96.0.1", MTU: 1420, Keepalive: 25,
+	}}
+	conn, err := dev.Connection()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return daemon.Spec{Network: "n1", DeviceID: dev.DeviceID, Conn: conn, Mode: mode, Routes: ps, Journal: r.j}
 }
 
 func (r *rig) connect(mode plan.Mode, routes ...string) daemon.Session {
@@ -253,7 +264,7 @@ func TestConnectFullMode(t *testing.T) {
 	)
 	if !r.plane.started || r.plane.cfg.FrameInterface != "feth101" || r.plane.cfg.Endpoint != netip.MustParseAddrPort("203.0.113.9:51820") ||
 		r.plane.cfg.Local != netip.MustParseAddr("100.96.0.2") || r.plane.cfg.Remote != netip.MustParseAddr("100.96.0.1") ||
-		r.plane.cfg.PrivateKey != "priv" || r.plane.cfg.PeerPublicKey != "bridgekey" || r.plane.cfg.Keepalive != 25 {
+		r.plane.cfg.PrivateKey != (state.Key{1}).String() || r.plane.cfg.PeerPublicKey != (state.Key{2}).String() || r.plane.cfg.Keepalive != 25 {
 		t.Fatalf("plane %+v started=%v", r.plane.cfg, r.plane.started)
 	}
 	if !slices.ContainsFunc(cmds, func(c string) bool {
@@ -395,15 +406,27 @@ func TestExistingRouteOnWrongInterfaceIsAnError(t *testing.T) {
 	}
 }
 
-func TestBadProfile(t *testing.T) {
+func TestConnectRefusesAnInterfaceItDidNotCreate(t *testing.T) {
 	r := newRig(t)
-	spec := r.spec(plan.Full)
-	spec.Device.Profile.Endpoint = "bridge.example.com:51820"
-	if _, err := r.b.Connect(context.Background(), spec); err == nil {
-		t.Fatal("hostname endpoint accepted")
+	r.sys.ifaces = "lo0 en0 feth100"
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Full)); err == nil || !strings.Contains(err.Error(), "feth100") {
+		t.Fatalf("err %v", err)
 	}
-	if r.sys.saw("/sbin/ifconfig") {
-		t.Error("touched the system before validating the profile")
+	if r.sys.saw("/sbin/ifconfig feth100 destroy") {
+		t.Error("destroyed an interface it did not create")
+	}
+}
+
+func TestUndoRejectsMalformedOps(t *testing.T) {
+	r := newRig(t)
+	for _, op := range []journal.Op{
+		{Kind: "route", Args: map[string]string{"dest": "nonsense", "gateway": "10.0.0.1"}},
+		{Kind: "route", Args: map[string]string{"dest": "10.0.0.0/8", "gateway": "nonsense"}},
+		{Kind: "feth"},
+	} {
+		if err := r.b.Undo(context.Background(), op); err == nil {
+			t.Errorf("accepted %+v", op)
+		}
 	}
 }
 
@@ -488,6 +511,50 @@ func TestIPv6FullMode(t *testing.T) {
 	r.sys.table = slices.DeleteFunc(r.sys.table, func(x string) bool { return strings.HasPrefix(x, "v6 ") })
 	if h := s.Health(context.Background()); h.State != daemon.SessionLost {
 		t.Fatalf("lost IPv6 routes not noticed: %+v", h)
+	}
+}
+
+func TestIPv6EndpointIsPinnedBeforeTheIPv6Default(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2001:db8:113::1]:51820"
+	r.sys.ifconfig = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	r.sys.ndpR = "fe80::a0ee:1aff:febb:a664%en0 if=en0, flags=OT, pref=medium, expire=2h29m12s\nfe80::5a9c:fcff:fe10:2717%feth100 if=feth100, flags=, pref=high, expire=29m\n"
+	r.sys.ndpP = "2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
+	r.connect(plan.Full)
+	if r.plane.cfg.Endpoint != netip.MustParseAddrPort("[2001:db8:113::1]:51820") {
+		t.Fatalf("plane endpoint %s", r.plane.cfg.Endpoint)
+	}
+	inOrder(t, r.sys.commands(),
+		"/sbin/route -n add -inet6 2001:db8:113::1/128 fe80::a0ee:1aff:febb:a664%en0",
+		"/sbin/route -n add -inet6 ::/1 fe80::5a9c:fcff:fe10:2717%feth100",
+	)
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.saw("/sbin/route -n delete -inet6 2001:db8:113::1/128 fe80::a0ee:1aff:febb:a664%en0") {
+		t.Errorf("pin not undone:\n%s", strings.Join(r.sys.commands(), "\n"))
+	}
+}
+
+func TestIPv6EndpointPinFollowsThePhysicalRouter(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2001:db8:113::1]:51820"
+	r.sys.ifconfig = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	feth := "fe80::5a9c:fcff:fe10:2717%feth100 if=feth100, flags=, pref=high, expire=29m\n"
+	r.sys.ndpR = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n" + feth
+	r.sys.ndpP = "2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
+	s := r.connect(plan.Full)
+	r.sys.ndpR = "fe80::2%en1 if=en1, flags=OT, pref=medium, expire=2h\n" + feth
+	s.Health(context.Background())
+	inOrder(t, r.sys.commands(),
+		"/sbin/route -n delete -inet6 2001:db8:113::1/128 fe80::1%en0",
+		"/sbin/route -n add -inet6 2001:db8:113::1/128 fe80::2%en1",
+	)
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.saw("/sbin/route -n delete -inet6 2001:db8:113::1/128 fe80::2%en1") {
+		t.Errorf("new pin not undone:\n%s", strings.Join(r.sys.commands(), "\n"))
 	}
 }
 

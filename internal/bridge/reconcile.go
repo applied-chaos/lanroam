@@ -15,7 +15,7 @@ import (
 // Interface is the only kernel device the Bridge owns.
 const Interface = "wg0"
 
-// Fixed VXLAN parameters (ADR 0006).
+// Fixed VXLAN parameters.
 const (
 	VXLANInterface = "vxlan10"
 	VNI            = 10

@@ -1,5 +1,5 @@
 [package]
-name = "vxnet-wg"
+name = "lanroam-wg"
 version = "0.0.0"
 edition = "2021"
 publish = false

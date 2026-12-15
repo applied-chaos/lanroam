@@ -193,3 +193,25 @@ func TestPlaneEncapsulatesFrames(t *testing.T) {
 	}
 	t.Fatal("the Bridge never received the VXLAN frame")
 }
+
+func TestDialUDPUsesTheEndpointsFamily(t *testing.T) {
+	for _, network := range []string{"udp4", "udp6"} {
+		lo := map[string]net.IP{"udp4": net.IPv4(127, 0, 0, 1), "udp6": net.IPv6loopback}[network]
+		l, err := net.ListenUDP(network, &net.UDPAddr{IP: lo})
+		if err != nil {
+			t.Skipf("%s loopback unavailable: %v", network, err)
+		}
+		defer func() { _ = l.Close() }()
+		fd, err := dialUDP(l.LocalAddr().(*net.UDPAddr).AddrPort())
+		if err != nil {
+			t.Fatalf("%s: %v", network, err)
+		}
+		if got := sourceOf(fd); got != netip.AddrFrom16([16]byte(lo.To16())).Unmap() {
+			t.Errorf("%s: source %v", network, got)
+		}
+		if _, err := unix.Write(fd, []byte("x")); err != nil {
+			t.Errorf("%s: write: %v", network, err)
+		}
+		_ = unix.Close(fd)
+	}
+}

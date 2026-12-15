@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 )
 
@@ -61,6 +62,38 @@ func TestStatusShowsUpdateAvailableFromTheProfile(t *testing.T) {
 	e.login()
 	st, err := e.client.Status(context.Background())
 	if err != nil || st.UpdateRequired || !st.UpdateAvailable || st.RecommendedVersion != "1.5.0" {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+func TestDevBuildsSendNoVersionAndAreNeverGated(t *testing.T) {
+	e := newEnv(t, func(c *daemon.Config) { c.Version = "dev" })
+	e.admin.Lock()
+	e.admin.MinClient, e.admin.RecClient = "2.0.0", "3.0.0"
+	e.admin.Unlock()
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatalf("dev build gated: %v", err)
+	}
+	st, err := e.client.Status(context.Background())
+	if err != nil || st.UpdateRequired || st.UpdateAvailable {
+		t.Fatalf("%+v %v", st, err)
+	}
+	e.admin.Lock()
+	defer e.admin.Unlock()
+	if slices.ContainsFunc(e.admin.Versions, func(v string) bool { return v != "" }) {
+		t.Fatalf("dev build sent a version: %v", e.admin.Versions)
+	}
+}
+
+func TestReleaseCandidateBelowTheReleaseIsOfferedIt(t *testing.T) {
+	e := newEnv(t, func(c *daemon.Config) { c.Version = "1.2.3-rc.1" })
+	e.admin.Lock()
+	e.admin.RecClient = "1.2.3"
+	e.admin.Unlock()
+	e.login()
+	st, err := e.client.Status(context.Background())
+	if err != nil || !st.UpdateAvailable || st.UpdateRequired {
 		t.Fatalf("%+v %v", st, err)
 	}
 }
