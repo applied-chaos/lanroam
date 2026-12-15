@@ -33,6 +33,7 @@ type SyncConfig struct {
 	DataDir     string
 	Version     string
 	InstallMode string // native or docker; empty when unknown
+	HostName    string // valid DNS name; empty when unknown
 
 	Kernel Kernel
 	Config Config
@@ -134,14 +135,14 @@ func (s *Syncer) applyState(raw []byte) {
 }
 
 func (s *Syncer) hello() syncproto.Hello {
-	return syncproto.Hello{BridgeVersion: version.Bare(s.cfg.Version), ProtocolVersion: s.cfg.ProtocolVersion, InstallMode: s.cfg.InstallMode}
+	return syncproto.Hello{BridgeVersion: version.Bare(s.cfg.Version), ProtocolVersion: s.cfg.ProtocolVersion, InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName}
 }
 
 func (s *Syncer) status() syncproto.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
-		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode}
+		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)
