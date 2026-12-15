@@ -34,6 +34,7 @@ pub struct NetworkView {
     pub address: String,
     pub state: NetState,
     pub mode: String,
+    pub routes: Vec<String>,
     pub lan_address: Option<String>,
     pub latency_ms: Option<u32>,
 }
@@ -52,6 +53,8 @@ pub struct ViewState {
     pub daemon_message: String,
     pub version: String,
     pub min_version: String,
+    /// Filled in by the shell, which knows the socket path.
+    pub socket: String,
     pub signed_in: bool,
     pub networks: Vec<NetworkView>,
     pub update: Update,
@@ -71,6 +74,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
             NetState::Offline
         },
         mode: n.mode.clone(),
+        routes: n.routes.clone(),
         lan_address: n.lan_address.clone(),
         latency_ms: n.latency_ms,
     }
@@ -84,6 +88,7 @@ impl ViewState {
             daemon_message: msg,
             version: String::new(),
             min_version: String::new(),
+            socket: String::new(),
             signed_in: false,
             networks: vec![],
             update: Update::None,
@@ -147,6 +152,7 @@ pub const MENU_QUIT: &str = "quit";
 pub const MENU_SIGN_IN: &str = "signin";
 pub const MENU_JOIN: &str = "join";
 pub const MENU_DISCONNECT: &str = "disconnect";
+pub const MENU_SETTINGS: &str = "settings";
 pub const MENU_UPDATE: &str = "update";
 pub const MENU_NETWORK_PREFIX: &str = "network:";
 
@@ -157,6 +163,7 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         vec![
             Separator,
             action(MENU_OPEN, "Open LANRoam"),
+            action(MENU_SETTINGS, "Settings…"),
             Separator,
             action(MENU_QUIT, "Quit LANRoam"),
         ]
@@ -252,6 +259,7 @@ mod tests {
                 "Join another network…",
                 "-",
                 "Open LANRoam",
+                "Settings…",
                 "-",
                 "Quit LANRoam"
             ]
@@ -299,11 +307,26 @@ mod tests {
     fn signed_out_and_daemon_states() {
         assert_eq!(
             texts(&tray_menu(&view(st(vec![], false)))),
-            ["LANRoam: Signed out", "Sign in…", "-", "Open LANRoam", "-", "Quit LANRoam"]
+            [
+                "LANRoam: Signed out",
+                "Sign in…",
+                "-",
+                "Open LANRoam",
+                "Settings…",
+                "-",
+                "Quit LANRoam"
+            ]
         );
         assert_eq!(
             texts(&tray_menu(&view(Err(DaemonError::NotInstalled)))),
-            ["LANRoam: Service not installed", "-", "Open LANRoam", "-", "Quit LANRoam"]
+            [
+                "LANRoam: Service not installed",
+                "-",
+                "Open LANRoam",
+                "Settings…",
+                "-",
+                "Quit LANRoam"
+            ]
         );
     }
 

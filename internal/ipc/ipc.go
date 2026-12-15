@@ -214,3 +214,16 @@ func (c *Client) SetMode(ctx context.Context, network string, mode plan.Mode, ro
 	var out NetworkInfo
 	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", ModeRequest{Mode: mode, Routes: routes}, &out)
 }
+
+// LogLine is one recent lanroamd log line.
+type LogLine struct {
+	Time  string `json:"time"`
+	Level string `json:"level"`
+	Msg   string `json:"msg"`
+}
+
+// Logs returns the daemon's recent log lines.
+func (c *Client) Logs(ctx context.Context) ([]LogLine, error) {
+	var out []LogLine
+	return out, c.call(ctx, "GET", "/v1/logs", nil, &out)
+}

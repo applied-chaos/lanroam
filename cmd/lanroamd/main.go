@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -24,12 +25,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	logs := daemon.NewLogRing(500)
+	log.SetOutput(io.MultiWriter(os.Stderr, logs))
+
 	stateDir := getenv("LANROAM_STATE_DIR", "/var/lib/lanroam")
 	d, err := daemon.New(ctx, daemon.Config{
 		StateDir: stateDir,
 		AdminURL: daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
 		OS:       newOS(stateDir),
 		Version:  version.String(),
+		Logs:     logs,
 	})
 	if err != nil {
 		log.Fatal(err)

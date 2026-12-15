@@ -9,6 +9,17 @@ const rule = `<hr class="ae-spectrum-rule">`;
 let state = null;
 let error = "";
 let shown = "";
+let page = "networks";
+let settings = null;
+let logs = [];
+let notice = "";
+let checked = "";
+const LEVELS = ["debug", "info", "warn", "error"];
+
+const current = (s) => s.networks.find((n) => n.state === "connected") ?? s.networks[0];
+const when = (sec) => new Date(sec * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const note = (m) =>
+  m ? `<div class="ae-alert ae-alert--success" role="status">${icon("circle-check").replace("ae-i ", "ae-i ae-alert__icon ")}<div class="ae-alert__body"><p>${esc(m)}</p></div></div>` : "";
 
 const win = (body) => `<div class="lr-win">${rule}${body}</div>`;
 const centre = (card, foot = "", wide = false, top = "") =>
@@ -81,14 +92,21 @@ const meta = (n) => {
 const networkRow = (n) =>
   `<li><div class="ae-list__item ae-list__item--tall"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta">${meta(n)}</span></span><span class="ae-list__trail"><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" ${n.state === "disabled" || state.update === "required" ? "disabled" : ""} data-act="${n.state === "connected" ? "disconnect" : "connect"}" data-id="${esc(n.id)}">${n.state === "connected" ? "Disconnect" : "Connect"}</button></span></div></li>`;
 
-function networks(s) {
-  const body = s.networks.length
-    ? `<header class="ae-page-header"><div class="ae-page-header__main"><div class="ae-page-header__heading"><h1 class="ae-page-header__title">Networks</h1><p class="ae-page-header__desc">Connect to one network at a time.</p></div><div class="ae-page-header__actions"><button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button></div></div></header>${alert(error)}<ul class="ae-list" aria-label="Networks">${s.networks.map(networkRow).join("")}</ul>`
-    : `<header class="ae-page-header"><div class="ae-page-header__main"><div class="ae-page-header__heading"><h1 class="ae-page-header__title">Networks</h1></div></div></header>${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
+const PAGES = [
+  ["networks", "Networks", "network"],
+  ["settings", "Settings", "settings"],
+  ["diagnostics", "Diagnostics", "terminal-2"],
+];
+
+function shell(s, body) {
+  const links = PAGES.map(
+    ([id, label, ic]) =>
+      `<li><a class="ae-sidebar__link" href="#" data-act="page" data-id="${id}"${page === id ? ` aria-current="page"` : ""}>${icon(ic).replace("ae-i ", "ae-i ae-sidebar__icon ")}<span class="ae-sidebar__label">${label}</span></a></li>`,
+  ).join("");
   return win(`<div class="lr-app">
   <nav class="ae-sidebar" aria-label="Main">
     <div class="ae-sidebar__top"><span class="ae-sidebar__brand">${LOGO.replaceAll("SIZE", 28)}<span class="ae-sidebar__brand-name">LANRoam</span></span></div>
-    <div class="ae-sidebar__body"><ul class="ae-sidebar__list"><li><a class="ae-sidebar__link" href="#" aria-current="page">${icon("network").replace("ae-i ", "ae-i ae-sidebar__icon ")}<span class="ae-sidebar__label">Networks</span></a></li></ul></div>
+    <div class="ae-sidebar__body"><ul class="ae-sidebar__list">${links}</ul></div>
     <div class="ae-sidebar__footer">
       <button class="ae-sidebar__user" type="button" popovertarget="um" aria-haspopup="menu" aria-label="Account menu"><span class="ae-sidebar__user-text"><span class="ae-sidebar__user-name">Account</span></span>${icon("selector").replace("ae-i ", "ae-i ae-sidebar__chevron ")}</button>
       <div class="ae-menu ae-popover--top" id="um" popover role="menu" aria-label="Account"><button class="ae-menu__item" role="menuitem" type="button" data-act="sign-out">${icon("logout").replace("ae-i ", "ae-i ae-menu__icon ")}Sign out</button></div>
@@ -97,38 +115,171 @@ function networks(s) {
   <div class="lr-main">${body}</div></div>`);
 }
 
+const header = (title, desc = "", actions = "") =>
+  `<header class="ae-page-header"><div class="ae-page-header__main"><div class="ae-page-header__heading"><h1 class="ae-page-header__title">${title}</h1>${desc ? `<p class="ae-page-header__desc">${desc}</p>` : ""}</div>${actions ? `<div class="ae-page-header__actions">${actions}</div>` : ""}</div></header>`;
+
+const updateRequired = (s) => {
+  if (s.update !== "required") return "";
+  const who = s.networks[0]?.name ?? "LANRoam";
+  return `<div class="ae-alert ae-alert--warning" role="alert">${icon("alert-triangle").replace("ae-i ", "ae-i ae-alert__icon ")}<div class="ae-alert__body"><p><strong>Update required to connect</strong></p><p>${esc(who)} needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.</p></div><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="install-update">Update LANRoam…</button></div>`;
+};
+
+function networks(s) {
+  const body = s.networks.length
+    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${updateRequired(s)}${alert(error)}<ul class="ae-list" aria-label="Networks">${s.networks.map(networkRow).join("")}</ul>`
+    : `${header("Networks")}${updateRequired(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
+  return shell(s, body);
+}
+
+const route = (c) =>
+  `<li><div class="ae-list__item"><span class="ae-list__body"><code>${esc(c)}</code></span><span class="ae-list__trail"><button class="ae-btn ae-btn--quiet ae-btn--sm ae-btn--icon" type="button" data-act="remove-route" data-id="${esc(c)}" aria-label="Remove ${esc(c)}"><i class="ae-i ae-i-trash" aria-hidden="true"></i></button></span></div></li>`;
+
+const toggle = (key, label, on, help = "") =>
+  `<label class="ae-switch ae-switch--spread"><input type="checkbox" role="switch" data-setting="${key}"${on ? " checked" : ""}><span class="ae-switch__text">${label}${help ? `<span class="ae-help">${help}</span>` : ""}</span></label>`;
+
+function updateStatus(st) {
+  if (checked) return esc(checked);
+  if (st.app_update) return "An update is available.";
+  return st.last_checked ? `Up to date, checked ${when(st.last_checked)}.` : "Not checked yet.";
+}
+
+function settingsPage(s) {
+  const n = current(s);
+  const st = settings;
+  const subnet = n?.mode === "subnet";
+  const off = !n || !subnet ? " disabled" : "";
+  const mode = (v, label) => `<label><input type="radio" name="mode" value="${v}"${n?.mode === v || (!n && v === "full") ? " checked" : ""}${n ? "" : " disabled"}> ${label}</label>`;
+  const routes = n?.routes ?? [];
+  const routing = `<section class="ae-card" aria-labelledby="c-routing">
+  <header class="ae-card__header"><h2 class="ae-card__title" id="c-routing">Routing</h2></header>
+  <div class="ae-card__body ae-stack">
+    ${alert(error)}
+    <div class="ae-field"><span class="ae-label" id="mode-l">Routing mode</span>
+      <div class="ae-segmented" role="radiogroup" aria-labelledby="mode-l">${mode("full", "Full")}${mode("subnet", "Subnet")}</div>
+      <span class="ae-help">${n ? "Full sends all traffic through the network. Subnet sends only the network's LAN and your extra routes." : "Join a network to change its routing."}</span></div>
+    <div class="ae-field"><label class="ae-label" for="route">Extra routes</label>
+      ${routes.length ? `<ul class="ae-list" aria-label="Extra routes">${routes.map(route).join("")}</ul>` : ""}
+      <form class="ae-input-group" id="add-route"><input class="ae-input ae-input--mono" id="route" name="route" placeholder="192.168.50.0/24" required aria-describedby="route-h"${off}><button class="ae-btn ae-btn--ghost" type="submit"${off}>Add route</button></form>
+      <span class="ae-help" id="route-h">${n && !subnet ? "Switch to Subnet mode to add routes." : "Used in Subnet mode, in CIDR form."}</span></div>
+  </div>
+</section>`;
+  const start = `<section class="ae-card" aria-labelledby="c-start"><header class="ae-card__header"><h2 class="ae-card__title" id="c-start">Startup</h2></header><div class="ae-card__body">${toggle("launch", "Launch at login", st?.launch_at_login)}</div></section>`;
+  const install = st?.app_update ? `<button class="ae-btn ae-btn--primary ae-btn--sm" type="button" data-act="install-update">Install update</button>` : "";
+  const updates = `<section class="ae-card" aria-labelledby="c-upd"><header class="ae-card__header"><h2 class="ae-card__title" id="c-upd">Updates</h2></header>
+  <div class="ae-card__body">${toggle("auto", "Check for updates automatically", st?.auto_update_check, "Once a day.")}</div>
+  <footer class="ae-card__footer"><p>Version ${esc(st?.version ?? "")}. <span id="upd" role="status">${updateStatus(st ?? {})}</span></p><div class="ae-card__actions">${install}<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="check-update">${icon("refresh")}Check now</button></div></footer></section>`;
+  return shell(s, `${header("Settings", "Changes apply straight away.")}${routing}${start}${updates}`);
+}
+
+const logLine = (l, i) =>
+  `<div class="ae-log__line" data-level="${esc(l.level)}" data-n="${i + 1}"><span class="ae-log__time">${esc(l.time)}</span><span class="ae-log__level">${esc(l.level)}</span><span class="ae-log__src">lanroamd</span><span class="ae-log__msg">${esc(l.msg)}</span></div>`;
+
+function diagnostics(s) {
+  const ui = logUi ?? { levels: LEVELS, q: "", wrap: true };
+  const chips = LEVELS.map((l) => `<button class="ae-log__chip" type="button" data-ae-log-level="${l}" aria-pressed="${ui.levels.includes(l)}">${l[0].toUpperCase()}${l.slice(1)}</button>`).join("");
+  const rows = [
+    `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">Daemon</span><span class="ae-list__meta">lanroamd ${esc(s.version)} · ${esc(s.socket)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--online">Running</span></span></div></li>`,
+    ...s.networks.map(
+      (n) =>
+        `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta">${n.lan_address ? `LAN ${esc(n.lan_address)} · ` : ""}WireGuard ${esc(n.address)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--${n.state === "connected" ? "online" : n.state === "disabled" ? "unknown" : "down"}">${n.state === "connected" ? "Connected" : n.state === "disabled" ? "Disabled" : "Offline"}</span></span></div></li>`,
+    ),
+  ].join("");
+  const log = `<div class="ae-log" data-ae-log${ui.wrap ? ` data-wrap="true"` : ""} style="--log-height:340px" role="region" aria-label="Log viewer">
+  <div class="ae-log__bar"><div class="ae-log__filters" role="group" aria-label="Levels">${chips}</div>
+  <input class="ae-input ae-input--sm ae-log__search" type="search" placeholder="Search logs" aria-label="Search logs" data-ae-log-search value="${esc(ui.q)}">
+  <div class="ae-log__tools"><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" aria-pressed="${ui.wrap}" data-ae-log-wrap>Wrap</button></div></div>
+  <div class="ae-log__body" tabindex="0" role="log" aria-label="Log lines">${logs.map(logLine).join("")}</div></div>`;
+  return shell(s, `${header("Diagnostics", "", `<button class="ae-btn ae-btn--ghost" type="button" data-act="export-diag">${icon("download")}Export diagnostics</button>`)}${note(notice)}${alert(error)}<ul class="ae-list" aria-label="Status">${rows}</ul>${log}`);
+}
+
 function view(s) {
   if (s.daemon !== "ok") return win(daemonMissing(s));
   if (s.signin.phase === "waiting") return win(waiting(s));
   if (!s.signed_in) return win(signIn(s));
+  if (page === "settings") return settingsPage(s);
+  if (page === "diagnostics") return diagnostics(s);
   return networks(s);
+}
+
+// What the person has typed or filtered lives in the DOM; read it before a re-render replaces it.
+let logUi = null;
+function snapshot() {
+  const log = root.querySelector("[data-ae-log]");
+  logUi = log && {
+    levels: [...log.querySelectorAll("[data-ae-log-level][aria-pressed=true]")].map((b) => b.dataset.aeLogLevel),
+    q: log.querySelector("[data-ae-log-search]").value,
+    wrap: log.querySelector("[data-ae-log-wrap]").getAttribute("aria-pressed") === "true",
+  };
+  const a = document.activeElement;
+  return a && a.id === "route" ? { id: a.id, value: a.value } : null;
 }
 
 function render() {
   if (!state) return;
   const html = view(state);
   if (html === shown) return;
+  const keep = snapshot();
   shown = html;
   root.innerHTML = html;
+  if (keep) {
+    const el = document.getElementById(keep.id);
+    if (el && !el.disabled) {
+      el.value = keep.value;
+      el.focus();
+    }
+  }
+  window.AE?.init?.();
 }
 
 async function refresh() {
   state = await call("get_state");
+  const want = await call("take_page");
+  if (want) page = want;
+  if (state.daemon === "ok" && page === "settings") settings = await call("get_settings");
+  if (state.daemon === "ok" && page === "diagnostics") logs = await call("get_logs");
   render();
 }
 
-async function act(name, id) {
+async function act(name, id, fn) {
   error = "";
   try {
+    if (fn) await fn();
     if (name === "refresh") return await refresh();
-    const cmd = { "sign-in": "sign_in", cancel: "cancel_sign_in", reopen: "reopen_browser", connect: "connect", disconnect: "disconnect", "sign-out": "sign_out" }[name];
-    await call(cmd, id ? { network: id } : {});
+    if (name === "page") {
+      page = id;
+      notice = checked = "";
+      return await refresh();
+    }
+    if (name === "set-mode") await call("set_mode", { mode: id.mode, routes: id.routes });
+    else if (name === "remove-route") await call("set_mode", { mode: "subnet", routes: current(state).routes.filter((r) => r !== id) });
+    else if (name === "check-update") {
+      const v = await call("check_update");
+      checked = v ? "An update is available." : "";
+    } else if (name === "export-diag") notice = `Saved to ${await call("export_diag")}`;
+    const cmd = { "sign-in": "sign_in", cancel: "cancel_sign_in", reopen: "reopen_browser", connect: "connect", disconnect: "disconnect", "sign-out": "sign_out", "install-update": "install_update" }[name];
+    if (cmd) await call(cmd, id ? { network: id } : {});
   } catch (e) {
     error = String(e);
   }
   shown = "";
   await refresh();
 }
+
+root.addEventListener("change", (e) => {
+  const el = e.target;
+  if (el.name === "mode") act("set-mode", { mode: el.value, routes: [] });
+  else if (el.dataset.setting) {
+    const cmd = el.dataset.setting === "launch" ? "set_launch_at_login" : "set_auto_update";
+    act("noop", null, () => call(cmd, { enabled: el.checked }));
+  }
+});
+
+root.addEventListener("submit", (e) => {
+  if (e.target.id !== "add-route") return;
+  e.preventDefault();
+  const v = e.target.route.value.trim();
+  if (v) act("set-mode", { mode: "subnet", routes: [...current(state).routes, v] });
+});
 
 root.addEventListener("click", (e) => {
   const el = e.target.closest("[data-act]");
