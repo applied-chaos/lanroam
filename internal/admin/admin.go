@@ -15,8 +15,15 @@ import (
 
 // Client talks to one Admin instance.
 type Client struct {
-	base string
-	http *http.Client
+	base    string
+	http    *http.Client
+	version string
+}
+
+// WithVersion sends this Client's version (bare semver) as X-Client-Version on every call.
+func (c *Client) WithVersion(v string) *Client {
+	c.version = v
+	return c
 }
 
 // New returns a Client for the Admin API at base (the host URL, without /api/v1).
@@ -32,6 +39,14 @@ type Error struct {
 	Status      int
 	Code        string
 	Description string
+	// Set with code client_update_required (HTTP 426).
+	MinClientVersion, RecommendedClientVersion string
+}
+
+// IsUpdateRequired reports Admin refusing this Client's version, with the versions it named.
+func IsUpdateRequired(err error) (*Error, bool) {
+	var e *Error
+	return e, errors.As(err, &e) && e.Code == "client_update_required"
 }
 
 func (e *Error) Error() string {
@@ -81,6 +96,9 @@ type Profile struct {
 	BridgeAddress   string     `json:"bridge_address"`
 	MTU             int        `json:"mtu"`
 	Keepalive       int        `json:"keepalive"`
+
+	MinClientVersion         string `json:"min_client_version"`
+	RecommendedClientVersion string `json:"recommended_client_version"`
 }
 
 type Device struct {
@@ -110,6 +128,9 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	req.Header.Set("Accept", "application/json")
+	if c.version != "" {
+		req.Header.Set("X-Client-Version", c.version)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -123,10 +144,13 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 			Code        string `json:"code"`
 			Description string `json:"error_description"`
 			Message     string `json:"message"`
+			Min         string `json:"min_client_version"`
+			Recommended string `json:"recommended_client_version"`
 		}
 		_ = json.Unmarshal(raw, &p)
 		e.Code = cmpOr(p.Error, p.Code)
 		e.Description = cmpOr(p.Description, p.Message)
+		e.MinClientVersion, e.RecommendedClientVersion = p.Min, p.Recommended
 		return e
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
