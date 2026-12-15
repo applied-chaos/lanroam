@@ -44,13 +44,18 @@ type Options struct {
 	GOARCH     string
 	Exe        string // path of the running lanroam
 	PackageDir string // an Exe under here came from a deb or rpm
+	Prerelease bool   // also consider -rc releases
 	Exec       func(name string, args ...string) error
 	Has        func(name string) bool // is a command on PATH
 }
 
-// Run installs the latest release if it is newer than Current.
+// Run installs the latest stable release (or newest rc with Prerelease) if it is newer than Current.
 func Run(ctx context.Context, o Options, out io.Writer) error {
-	tag, err := latestTag(ctx, o.BaseURL)
+	find := latestTag
+	if o.Prerelease {
+		find = newestTag
+	}
+	tag, err := find(ctx, o.BaseURL)
 	if err != nil {
 		return err
 	}
@@ -131,6 +136,26 @@ func latestTag(ctx context.Context, base string) (string, error) {
 		return "", fmt.Errorf("unexpected release tag %q", tag)
 	}
 	return tag, nil
+}
+
+var feedTagRe = regexp.MustCompile(`/releases/tag/(v\d+\.\d+\.\d+(?:-rc\.\d+)?)"`)
+
+// newestTag is the highest stable or rc tag in the releases feed, which lists pre-releases too.
+func newestTag(ctx context.Context, base string) (string, error) {
+	b, err := fetch(ctx, base+"/releases.atom", maxSums)
+	if err != nil {
+		return "", err
+	}
+	best := ""
+	for _, m := range feedTagRe.FindAllStringSubmatch(string(b), -1) {
+		if best == "" || version.Compare(m[1], best) > 0 {
+			best = m[1]
+		}
+	}
+	if best == "" {
+		return "", errors.New("cannot find any release")
+	}
+	return best, nil
 }
 
 func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
