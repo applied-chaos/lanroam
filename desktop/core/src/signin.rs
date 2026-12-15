@@ -210,7 +210,13 @@ mod tests {
         for ok in ["lanroam://signed-in", "lanroam://signed-in/", "lanroam://signed-in?x=1"] {
             assert!(is_signed_in_link(ok), "{ok}");
         }
-        for bad in ["lanroam://other", "https://signed-in", "lanroam://signed-in.evil", "lanroam://x/signed-in", ""] {
+        for bad in [
+            "lanroam://other",
+            "https://signed-in",
+            "lanroam://signed-in.evil",
+            "lanroam://x/signed-in",
+            "",
+        ] {
             assert!(!is_signed_in_link(bad), "{bad}");
         }
     }
