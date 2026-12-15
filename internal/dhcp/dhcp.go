@@ -11,10 +11,11 @@ import (
 	"time"
 )
 
-// Conn carries DHCP datagrams for one link. WriteTo sends to dst on the server port;
-// ReadFrom returns the next datagram, or an error at the deadline.
+// Conn carries DHCP payloads for one link. Send broadcasts to the server port from 0.0.0.0, which is how a
+// client without an address (or one renewing) reaches any server; ReadFrom returns the next payload sent to
+// the client port, or an error at the deadline.
 type Conn interface {
-	WriteTo(p []byte, dst netip.Addr) error
+	Send(p []byte) error
 	ReadFrom(p []byte, deadline time.Time) (int, error)
 }
 
@@ -54,10 +55,7 @@ const (
 	headerLen    = 240
 )
 
-var (
-	broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
-	magic     = [4]byte{99, 130, 83, 99}
-)
+var magic = [4]byte{99, 130, 83, 99}
 
 func (c *Client) timeout() time.Duration {
 	if c.Timeout > 0 {
@@ -191,7 +189,7 @@ func (c *Client) Acquire(ctx context.Context) (Lease, error) {
 	for ctx.Err() == nil {
 		var xid [4]byte
 		_, _ = rand.Read(xid[:])
-		if err := c.Conn.WriteTo(c.build(typeDiscover, xid, netip.Addr{}, true), broadcast); err != nil {
+		if err := c.Conn.Send(c.build(typeDiscover, xid, netip.Addr{}, true)); err != nil {
 			return Lease{}, err
 		}
 		offer, ok, err := c.wait(ctx, xid, typeOffer)
@@ -202,7 +200,7 @@ func (c *Client) Acquire(ctx context.Context) (Lease, error) {
 			continue
 		}
 		req := c.build(typeRequest, xid, netip.Addr{}, true, ipOpt(50, offer.yiaddr), ipOpt(54, offer.lease.Server))
-		if err := c.Conn.WriteTo(req, broadcast); err != nil {
+		if err := c.Conn.Send(req); err != nil {
 			return Lease{}, err
 		}
 		ack, ok, err := c.wait(ctx, xid, typeAck, typeNak)
@@ -223,24 +221,21 @@ func finish(m msg) (Lease, error) {
 	return m.lease, nil
 }
 
-// Renew extends l with the server that granted it, falling back to broadcast.
+// Renew extends l. The request is broadcast with the lease address in ciaddr, so any server that knows the lease can answer.
 func (c *Client) Renew(ctx context.Context, l Lease) (Lease, error) {
 	var xid [4]byte
 	_, _ = rand.Read(xid[:])
-	for _, dst := range []netip.Addr{l.Server, broadcast} {
-		if err := c.Conn.WriteTo(c.build(typeRequest, xid, l.Address, false), dst); err != nil {
-			return Lease{}, err
-		}
-		ack, ok, err := c.wait(ctx, xid, typeAck, typeNak)
-		if err != nil {
-			return Lease{}, err
-		}
-		if ok && ack.typ == typeNak {
-			return Lease{}, errors.New("DHCP server refused to renew the lease")
-		}
-		if ok {
-			return finish(ack)
-		}
+	if err := c.Conn.Send(c.build(typeRequest, xid, l.Address, false)); err != nil {
+		return Lease{}, err
 	}
-	return Lease{}, errors.New("DHCP server did not answer the renewal")
+	ack, ok, err := c.wait(ctx, xid, typeAck, typeNak)
+	switch {
+	case err != nil:
+		return Lease{}, err
+	case !ok:
+		return Lease{}, errors.New("DHCP server did not answer the renewal")
+	case ack.typ == typeNak:
+		return Lease{}, errors.New("DHCP server refused to renew the lease")
+	}
+	return finish(ack)
 }

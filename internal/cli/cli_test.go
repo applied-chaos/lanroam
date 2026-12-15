@@ -162,3 +162,14 @@ func TestUpDownAndSetMode(t *testing.T) {
 		t.Fatalf("still connected: %s", out)
 	}
 }
+
+func TestStatusSaysWhenAnUpdateIsAvailable(t *testing.T) {
+	r := newRig(t)
+	r.admin.Lock()
+	r.admin.RecClient = "10.0.0"
+	r.admin.Unlock()
+	r.run("login")
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Update available: 10.0.0") {
+		t.Fatalf("status: %s", out)
+	}
+}

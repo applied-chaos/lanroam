@@ -41,6 +41,11 @@ type NetworkInfo struct {
 type Status struct {
 	Version  string        `json:"version"`
 	Networks []NetworkInfo `json:"networks"`
+	// Versions Admin asked for, as last seen. Empty when Admin sent none.
+	MinVersion         string `json:"min_version,omitempty"`
+	RecommendedVersion string `json:"recommended_version,omitempty"`
+	UpdateRequired     bool   `json:"update_required"`
+	UpdateAvailable    bool   `json:"update_available"`
 }
 
 type errorBody struct {
