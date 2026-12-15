@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: |
     Authenticated operations accept the session cookie or a personal access
-    token (`Authorization: Bearer TOKEN`). A `read` token may only make safe
+    token (`Authorization: Bearer lrk_...`). A `read` token may only make safe
     requests (GET, HEAD); every other method needs a `write` token or a session.
     A token lacking the scope gets 403 `insufficient_scope`. An Account that staff
     suspended for abuse is read-only: every unsafe request except logout gets 403
@@ -488,7 +488,7 @@ paths:
       operationId: getBridgeState
       tags: [bridge]
       security: [{ bridgeAuth: [] }]
-      summary: Full desired state (polling fallback to the WebSocket at /bridge/ws)
+      summary: Full desired state (polling fallback to the WebSocket at /bridge/ws, ADR 0008)
       parameters:
         - name: protocol_version
           in: query
@@ -521,7 +521,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
-  # --- client enrolment (device code flow) ---
+  # --- client enrolment (device code flow, ADR 0009) ---
   /oauth/device_authorization:
     post:
       operationId: requestDeviceCode
@@ -845,19 +845,19 @@ components:
     cookieAuth:
       type: apiKey
       in: cookie
-      name: session
+      name: lanroam_session
     bearerAuth:
       type: http
       scheme: bearer
-      description: Personal access token
+      description: Personal access token, prefixed lrk_ (older keys start vxn_ and still work)
     bridgeAuth:
       type: http
       scheme: bearer
-      description: Bridge credential
+      description: Bridge credential, prefixed lrb_ (older credentials start vxb_ and still work)
     clientAuth:
       type: http
       scheme: bearer
-      description: Client access token from the device code flow
+      description: Client access token from the device code flow, prefixed lra_ (older tokens start vxa_ and still work)
   responses:
     ClientUpdateRequired:
       description: The Client is below the minimum version
@@ -872,6 +872,11 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    Label:
+      description: A short name that has at least one visible character.
+      type: string
+      minLength: 1
+      pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
     Error:
       type: object
       required: [code, message]
@@ -928,7 +933,7 @@ components:
       type: object
       required: [name]
       properties:
-        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
     Me:
       type: object
       required: [user, account]
@@ -972,7 +977,7 @@ components:
       type: object
       required: [name, scope]
       properties:
-        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
         scope: { $ref: "#/components/schemas/TokenScope" }
         expires_at:
           type: string
@@ -987,7 +992,7 @@ components:
             token:
               type: string
               description: The secret, shown only in this response
-              examples: [abc]
+              examples: [lrk_abc]
     # --- Bridge enrolment ---
     Bridge:
       type: object
@@ -1168,13 +1173,13 @@ components:
       type: object
       required: [name, public_key]
       properties:
-        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
         public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
     CreateNetworkRequest:
       type: object
       required: [name]
       properties:
-        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, examples: [Home LAN] }
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, examples: [Home LAN] }
         subnet: { type: string, description: "Optional; must lie in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10 and not overlap the Account's other Networks", examples: [100.96.4.0/24] }
     UpdateNetworkRequest:
       type: object
@@ -1187,16 +1192,16 @@ components:
       type: object
       minProperties: 1
       properties:
-        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
         disabled: { type: boolean }
     DeviceAuthorizationRequest:
       type: object
       required: [name, os, app_version]
       properties:
-        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, examples: [MacBook Pro] }
-        os: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, examples: [macOS 15.2] }
-        app_version: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 50, examples: [1.0.0] }
-        machine_id: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, description: Stable id for this machine; the approval page marks Networks it has already joined }
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, examples: [MacBook Pro] }
+        os: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, examples: [macOS 15.2] }
+        app_version: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 50, examples: [1.0.0] }
+        machine_id: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, description: Stable id for this machine; the approval page marks Networks it has already joined }
     DeviceAuthorization:
       type: object
       required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
@@ -1221,7 +1226,7 @@ components:
         name: { type: string, maxLength: 100, description: Machine name (enrolment_token grant); a pending Device keeps the name chosen in Admin and a reusable token names the new Device after it }
         os: { type: string, maxLength: 100, description: Operating system (enrolment_token grant) }
         app_version: { type: string, maxLength: 50, description: Client version (enrolment_token grant) }
-        machine_id: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100, description: Stable id for this machine (enrolment_token grant); recorded on the sign-in }
+        machine_id: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, description: Stable id for this machine (enrolment_token grant); recorded on the sign-in }
         code: { type: string, minLength: 1, description: Authorization code from the browser sign-in (grant authorization_code) }
         code_verifier: { type: string, minLength: 43, maxLength: 128, description: PKCE verifier whose S256 hash is the code_challenge sent to /oauth/authorize }
         redirect_uri: { type: string, minLength: 1, description: Must equal the redirect_uri sent to /oauth/authorize }
@@ -1237,7 +1242,7 @@ components:
       type: object
       required: [name]
       properties:
-        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
     EnrolmentToken:
       type: object
       required: [id, name, status, expires_at, use_count, created_by, created_at]
@@ -1261,7 +1266,7 @@ components:
       type: object
       required: [name, expires_at]
       properties:
-        name: { type: string, minLength: 1, pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]", maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
         expires_at: { type: string, format: date-time, description: No more than 90 days from now }
         max_uses: { type: integer, minimum: 1, maximum: 10000, description: Omit for no limit }
     TokenResponse:

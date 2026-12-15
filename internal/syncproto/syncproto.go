@@ -1,6 +1,5 @@
-// Package syncproto is the Admin to Bridge WebSocket protocol.
-// The state and status payloads are the DesiredState and BridgeStatus schemas
-// in api/openapi.yaml, so the WebSocket and the polling fallback carry the same JSON.
+// Package syncproto is the Admin to Bridge WebSocket protocol (ADR 0008); its state and status payloads are
+// the DesiredState and BridgeStatus schemas in api/openapi.yaml.
 package syncproto
 
 import (
@@ -55,9 +54,6 @@ type Status struct {
 	Peers      []PeerStatus `json:"peers"`
 	// LANPrefixes are the networks on the host bridge, e.g. 192.168.1.0/24.
 	LANPrefixes []string `json:"lan_prefixes,omitempty"`
-	// BridgeVersion is bare semver; InstallMode is native or docker. Both are omitted when unknown.
-	BridgeVersion string `json:"bridge_version,omitempty"`
-	InstallMode   string `json:"install_mode,omitempty"`
 }
 
 type PeerStatus struct {
