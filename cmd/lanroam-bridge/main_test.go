@@ -34,3 +34,12 @@ func TestInstallMode(t *testing.T) {
 		}
 	}
 }
+
+func TestValidHostName(t *testing.T) {
+	long := strings.Repeat("a", 254)
+	for in, want := range map[string]string{"pi-hole": "pi-hole", " pi.lan\n": "pi.lan", "": "", "bad name": "", "-x": "", "a..b": "", long: ""} {
+		if got := validHostName(in); got != want {
+			t.Errorf("validHostName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

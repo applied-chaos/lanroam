@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
@@ -119,7 +121,7 @@ func run() error {
 		}
 		slog.Info("enrolled with Admin", "admin", adminURL)
 		sc := bridge.NewSyncer(bridge.SyncConfig{
-			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(), InstallMode: installMode(),
+			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(), InstallMode: installMode(), HostName: hostName(),
 			Kernel: k, Config: cfg, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
 		})
 		go func() { done <- sc.Run(context.Background()) }()
@@ -157,6 +159,22 @@ func installMode() string {
 		return m
 	}
 	return ""
+}
+
+var dnsName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+
+// validHostName returns the trimmed name, or empty when it isn't a valid DNS name.
+func validHostName(h string) string {
+	h = strings.TrimSpace(h)
+	if len(h) > 253 || !dnsName.MatchString(h) {
+		return ""
+	}
+	return h
+}
+
+func hostName() string {
+	h, _ := os.Hostname()
+	return validHostName(h)
 }
 
 func env(name, def string) string {

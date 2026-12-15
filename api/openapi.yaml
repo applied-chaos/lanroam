@@ -171,6 +171,77 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+  /account/usage:
+    get:
+      operationId: getAccountUsage
+      tags: [auth]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Account's Plan, its effective Quota and current usage
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountUsage"
+        "401": { $ref: "#/components/responses/Error" }
+  /account/terms-acceptances:
+    post:
+      operationId: acceptTerms
+      tags: [auth]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Accept the latest Terms for the Account (idempotent; 409 stale_terms when version is not the latest)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AcceptTermsRequest" }
+      responses:
+        "201":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TermsAcceptance"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /account/sign-in-events:
+    get:
+      operationId: listSignInEvents
+      tags: [auth]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Sign-in events of the Account's Users, newest first (the owner sees every User, others only themselves)
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: [24h, 7d, 30d] }
+        - name: provider
+          in: query
+          schema: { $ref: "#/components/schemas/ProviderKind" }
+        - name: result
+          in: query
+          schema: { type: string, enum: [success, refused] }
+        - name: ip
+          in: query
+          description: Matches the start of the address
+          schema: { type: string, maxLength: 45 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInEventPage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
   /networks:
     get:
       operationId: listNetworks
@@ -256,6 +327,27 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteNetwork
+      tags: [networks]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Delete a Network with its Devices, Bridge and tokens; owner only, frees Quota (needs write scope)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: confirm
+          in: query
+          required: true
+          description: The Network's name, typed exactly; a mismatch is 400 and deletes nothing.
+          schema: { type: string, maxLength: 200 }
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /tokens:
     get:
       operationId: listTokens
@@ -295,6 +387,33 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /tokens/{tokenId}:
+    patch:
+      operationId: updateToken
+      tags: [tokens]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Change a live token's name, scope and expiry (needs write scope; 404 once revoked)
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateToken" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Token"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
     delete:
       operationId: revokeToken
       tags: [tokens]
@@ -631,6 +750,25 @@ paths:
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Error" }
+  /client/lan-ip:
+    put:
+      operationId: reportClientLanIp
+      tags: [client]
+      security: [{ clientAuth: [] }]
+      summary: Report the Client's LAN IP; replaces the last one reported
+      parameters:
+        - $ref: "#/components/parameters/clientVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientLanIpRequest" }
+      responses:
+        "204": { description: Stored }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/ClientUpdateRequired" }
   /client/profile:
     get:
       operationId: getClientProfile
@@ -877,6 +1015,10 @@ components:
       type: string
       minLength: 1
       pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+    TokenName:
+      description: Letters, numbers and dashes, 1 to 64 characters.
+      type: string
+      pattern: "^[A-Za-z0-9-]{1,64}$"
     Error:
       type: object
       required: [code, message]
@@ -923,17 +1065,83 @@ components:
         email: { type: string, format: email }
     Account:
       type: object
-      required: [id, name, contact_email, role]
+      required: [id, name, role]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        contact_email: { type: string, format: email }
         role: { type: string, enum: [owner], description: The signed-in User's role in the Account }
     UpdateAccountRequest:
       type: object
       required: [name]
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
+    UpdateToken:
+      type: object
+      required: [name, scope]
+      properties:
+        name: { $ref: "#/components/schemas/TokenName" }
+        scope: { $ref: "#/components/schemas/TokenScope" }
+        expires_at:
+          type: string
+          format: date-time
+          description: Must be in the future; absent clears the expiry
+    AccountUsage:
+      type: object
+      required: [plan, quota, usage]
+      properties:
+        plan:
+          type: object
+          required: [key, name]
+          properties:
+            key: { type: string, examples: [free] }
+            name: { type: string, examples: [Free] }
+        quota:
+          type: object
+          description: Effective limits, including any staff override
+          required: [networks, devices, devices_per_network]
+          properties:
+            networks: { type: integer }
+            devices: { type: integer }
+            devices_per_network: { type: integer }
+        usage:
+          type: object
+          required: [networks, devices, busiest_network_devices]
+          properties:
+            networks: { type: integer, format: int64 }
+            devices: { type: integer, format: int64 }
+            busiest_network_devices: { type: integer, format: int64 }
+        over_quota_since: { type: [string, "null"], format: date-time }
+    AcceptTermsRequest:
+      type: object
+      required: [version]
+      properties:
+        version: { type: string, minLength: 1, maxLength: 100, description: The latest Terms version }
+    TermsAcceptance:
+      type: object
+      required: [version, url]
+      properties:
+        version: { type: string }
+        url: { type: string }
+    SignInEvent:
+      type: object
+      required: [id, occurred_at, provider, result, ip, user_agent]
+      properties:
+        id: { type: integer, format: int64 }
+        user_id: { type: [string, "null"], format: uuid }
+        occurred_at: { type: string, format: date-time }
+        provider: { type: string }
+        result: { type: string, enum: [success, refused] }
+        reason: { type: [string, "null"], description: Why a refused sign-in failed }
+        ip: { type: string }
+        user_agent: { type: string }
+    SignInEventPage:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SignInEvent" }
+        total: { type: integer, format: int64, description: "Events matching the filters, across all pages" }
     Me:
       type: object
       required: [user, account]
@@ -977,7 +1185,7 @@ components:
       type: object
       required: [name, scope]
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
+        name: { $ref: "#/components/schemas/TokenName" }
         scope: { $ref: "#/components/schemas/TokenScope" }
         expires_at:
           type: string
@@ -1017,6 +1225,7 @@ components:
           maxItems: 16
           items: { type: string, examples: [192.168.1.0/24] }
         version: { type: string, description: "Bare version the Bridge last reported, e.g. 1.4.2; absent until reported", examples: [1.4.2] }
+        host_name: { type: string, description: "Host name the Bridge last reported; absent until reported", examples: [pi-hole] }
         install_mode:
           type: string
           enum: [native, docker, unknown]
@@ -1092,6 +1301,7 @@ components:
         sent_at: { type: string, format: date-time, description: "When the Bridge built the frame. Admin records status-frame lag as receipt time minus this, and none when absent" }
         bridge_version: { type: string, maxLength: 64, description: "Bare version of the Bridge, e.g. 1.4.2. Optional; absent keeps the last reported one", examples: [1.4.2] }
         install_mode: { type: string, enum: [native, docker], description: "How the Bridge was installed. Optional; absent keeps the last reported one" }
+        host_name: { type: string, maxLength: 253, description: "Host name of the machine running the Bridge. Optional; absent or invalid keeps the last reported one", examples: [pi-hole] }
         peers:
           type: array
           items: { $ref: "#/components/schemas/PeerStatus" }
@@ -1158,6 +1368,7 @@ components:
         address: { type: string, examples: [100.96.0.2], description: WireGuard and VTEP address }
         public_key: { type: string, description: Empty while the Device is pending }
         os: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
+        lan_ip: { type: string, examples: [192.168.1.23], description: "Reported by the Client (PUT /client/lan-ip); only in the Device list; absent until reported" }
         app_version: { type: string, description: Reported by the Client at sign-in; absent for manually added Devices }
         status: { type: string, enum: [enabled, disabled, pending, suspended], description: "pending: created with an Enrolment token, no key yet; it holds an address and counts towards Quota" }
         created_at: { type: string, format: date-time }
@@ -1291,6 +1502,11 @@ components:
       required: [public_key]
       properties:
         public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
+    ClientLanIpRequest:
+      type: object
+      required: [lan_ip]
+      properties:
+        lan_ip: { type: string, maxLength: 45, description: "The Client's IPv4 or IPv6 address on the LAN it is on now", examples: [192.168.1.23] }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network]
