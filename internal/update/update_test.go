@@ -147,7 +147,7 @@ func TestChecksumMismatchChangesNothing(t *testing.T) {
 func TestPackageInstallUsesPackageManager(t *testing.T) {
 	for _, c := range []struct{ asset, want string }{{"lanroam_1.3.0_amd64.deb", "dpkg -i "}, {"lanroam-1.3.0-1.x86_64.rpm", "rpm -U "}} {
 		f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: map[string][]byte{c.asset: []byte("pkg")}}, "linux", "")
-		f.opts.PackageDir = f.dir + "/"
+		f.opts.PackageDir = f.dir
 		f.opts.Has = func(n string) bool { return strings.HasPrefix(c.want, n) }
 		if err := update.Run(context.Background(), f.opts, f.out); err != nil {
 			t.Fatal(err)
@@ -173,6 +173,56 @@ func TestUnwritableDirSuggestsSudo(t *testing.T) {
 	}
 	err := update.Run(context.Background(), f.opts, f.out)
 	if err == nil || !strings.Contains(err.Error(), "sudo") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestPrereleaseIsOfferedTheRelease(t *testing.T) {
+	f := setup(t, "1.3.0-rc.1", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+		t.Fatal(err)
+	}
+	if f.read(t, "lanroam") != "new-lanroam" {
+		t.Fatal("rc was not updated to the release")
+	}
+}
+
+func TestBadTagRejected(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0..%2F..", assets: tgz(t, "linux")}, "linux", "")
+	if err := update.Run(context.Background(), f.opts, f.out); err == nil {
+		t.Fatal("accepted a malformed tag")
+	}
+	if len(*f.ran) != 0 {
+		t.Fatalf("ran %v", *f.ran)
+	}
+}
+
+func TestEmptyPackageDirNeverMeansPackaged(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	f.opts.PackageDir = ""
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+		t.Fatal(err)
+	}
+	if f.read(t, "lanroam") != "new-lanroam" {
+		t.Fatal("empty PackageDir routed to the package manager")
+	}
+}
+
+func TestPackageDirMustBeExactParent(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	f.opts.PackageDir = filepath.Dir(f.dir)
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+		t.Fatal(err)
+	}
+	if f.read(t, "lanroam") != "new-lanroam" {
+		t.Fatal("a parent directory counted as the package directory")
+	}
+}
+
+func TestOversizedSumsRejected(t *testing.T) {
+	r := release{tag: "v1.3.0", assets: tgz(t, "linux"), sums: strings.Repeat("a", 2<<20)}
+	f := setup(t, "1.2.3", r, "linux", "")
+	if err := update.Run(context.Background(), f.opts, f.out); err == nil || f.read(t, "lanroam") != "old-lanroam" {
 		t.Fatalf("err=%v", err)
 	}
 }
