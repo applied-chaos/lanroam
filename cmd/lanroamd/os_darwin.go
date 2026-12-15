@@ -5,4 +5,4 @@ import (
 	"github.com/applied-chaos/lanroam/internal/macos"
 )
 
-func osBackend() daemon.OS { return macos.New() }
+func newOS(string) daemon.OS { return macos.New() }

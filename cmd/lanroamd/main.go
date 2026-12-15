@@ -24,10 +24,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	stateDir := getenv("LANROAM_STATE_DIR", "/var/lib/lanroam")
 	d, err := daemon.New(ctx, daemon.Config{
-		StateDir: getenv("LANROAM_STATE_DIR", "/var/lib/lanroam"),
+		StateDir: stateDir,
 		AdminURL: daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
-		OS:       osBackend(),
+		OS:       newOS(stateDir),
 		Version:  version.String(),
 	})
 	if err != nil {

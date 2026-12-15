@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !linux && !darwin
 
 package main
 
@@ -10,7 +10,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/journal"
 )
 
-// noDataPlane refuses every undo until a real OS backend exists, so no journalled change is silently dropped.
+// noDataPlane refuses everything until a backend exists for this OS, so no journalled change is silently dropped.
 type noDataPlane struct{}
 
 func (noDataPlane) Undo(_ context.Context, op journal.Op) error {
@@ -21,4 +21,4 @@ func (noDataPlane) Connect(context.Context, daemon.Spec) (daemon.Session, error)
 	return nil, errors.New("no data plane backend on this OS")
 }
 
-func osBackend() daemon.OS { return noDataPlane{} }
+func newOS(string) daemon.OS { return noDataPlane{} }

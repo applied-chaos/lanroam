@@ -10,5 +10,4 @@ Planned layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go mo
 - Contributing: pull requests need a signed [CLA](CLA.md). The CLA Assistant bot will prompt you on your first PR.
 - Branches: `develop` is the default; `main` is for releases only.
 - Releases: semver tags, `vX.Y.Z` on `main` or `vX.Y.Z-rc.N` on `develop`. Each release has `SHA256SUMS` and GitHub artifact attestations. Verify with `gh attestation verify <file> --repo applied-chaos/lanroam`.
-
-The macOS data plane is documented in [`docs/macos-data-plane.md`](docs/macos-data-plane.md), including how to build it and the manual release checklist.
+- Client (Linux): `lanroamd` drives kernel WireGuard and vxlan over netlink, runs its own DHCP client, and sets routes and DNS; `lanroam up [NETWORK]`, `down` and `set mode NETWORK full|subnet` control it, one Network at a time. `LANROAM_DNS=resolved|resolvconf` and `LANROAM_RESOLV_CONF` override DNS detection (systemd-resolved when running, else `/etc/resolv.conf`, restored on `down`). `subnet` mode with `resolvconf` leaves DNS alone, since resolv.conf cannot route by domain. IPv6 is not handled yet. The namespace end-to-end test runs with `LANROAM_E2E=1 go test ./internal/e2e` as root (needs `iproute2` and `dnsmasq`).
