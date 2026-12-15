@@ -18,6 +18,8 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const SIGN_IN_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// Passed by the login item so a background start shows no window or Dock icon.
+const HIDDEN_ARG: &str = "--hidden";
 const RELEASES_URL: &str = "https://github.com/applied-chaos/lanroam/releases/latest";
 
 #[derive(Clone)]
@@ -436,8 +438,22 @@ fn tray_image(icon: TrayIcon) -> tauri::Result<tauri::image::Image<'static>> {
     tauri::image::Image::from_bytes(bytes)
 }
 
+fn set_dock(app: &AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(if visible {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        set_dock(app, true);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -550,7 +566,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![HIDDEN_ARG])))
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -578,6 +594,9 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
                 let _ = w.hide();
+                if w.label() == "main" {
+                    set_dock(w.app_handle(), false);
+                }
             }
         })
         .setup(move |app| {
@@ -586,6 +605,12 @@ pub fn run() {
                 let path = dir.join("settings.json");
                 *state.settings.lock().unwrap() = Settings::load(&path);
                 let _ = state.settings_path.set(path);
+            }
+            if std::env::args().any(|a| a == HIDDEN_ARG) {
+                if let Some(w) = handle.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+                set_dock(&handle, false);
             }
             let link_handle = handle.clone();
             handle.deep_link().on_open_url(move |e| {
