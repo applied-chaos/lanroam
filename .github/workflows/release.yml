@@ -93,6 +93,8 @@ jobs:
 
   darwin:
     needs: check
+    # macOS runners are scarce: PRs build one macOS desktop app (arm64); tags build everything.
+    if: github.event_name != 'pull_request'
     # The daemon links boringtun through cgo, so it is built natively (amd64 is cross-compiled on arm64).
     runs-on: macos-latest
     strategy:
@@ -139,11 +141,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        include:
-          - { os: linux, arch: amd64, runner: ubuntu-latest }
-          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
-          - { os: darwin, arch: arm64, runner: macos-latest }
-          - { os: darwin, arch: amd64, runner: macos-latest }
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"linux","arch":"amd64","runner":"ubuntu-latest"},{"os":"linux","arch":"arm64","runner":"ubuntu-24.04-arm"},{"os":"darwin","arch":"arm64","runner":"macos-latest"}]' || '[{"os":"linux","arch":"amd64","runner":"ubuntu-latest"},{"os":"linux","arch":"arm64","runner":"ubuntu-24.04-arm"},{"os":"darwin","arch":"arm64","runner":"macos-latest"},{"os":"darwin","arch":"amd64","runner":"macos-latest"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
