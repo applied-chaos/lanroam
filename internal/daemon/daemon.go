@@ -57,8 +57,9 @@ type Config struct {
 	RetryBase time.Duration
 	// Logs, when set, is served at /v1/logs.
 	Logs *LogRing
-	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP).
-	LANIP func() netip.Addr
+	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP). bridge is the
+	// connected Bridge's address, or zero when not connected.
+	LANIP func(bridge netip.Addr) netip.Addr
 }
 
 // Daemon owns the state, journal and socket API.

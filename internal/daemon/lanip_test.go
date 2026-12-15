@@ -26,7 +26,7 @@ func TestLoginReportsTheLANIP(t *testing.T) {
 }
 
 func TestNoLANIPMeansNoReport(t *testing.T) {
-	e := newEnv(t, func(c *daemon.Config) { c.LANIP = func() netip.Addr { return netip.Addr{} } })
+	e := newEnv(t, func(c *daemon.Config) { c.LANIP = func(netip.Addr) netip.Addr { return netip.Addr{} } })
 	e.login()
 	if got := e.lanIPs(); len(got) != 0 {
 		t.Fatalf("reported %v", got)
@@ -50,7 +50,7 @@ func TestLANIPChangeIsReportedWhileConnected(t *testing.T) {
 	ip.Store(netip.MustParseAddr("192.168.1.23"))
 	e := newEnv(t, func(c *daemon.Config) {
 		c.HealthInterval = 5 * time.Millisecond
-		c.LANIP = func() netip.Addr { return ip.Load().(netip.Addr) }
+		c.LANIP = func(netip.Addr) netip.Addr { return ip.Load().(netip.Addr) }
 	})
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -65,4 +65,36 @@ func TestLANIPChangeIsReportedWhileConnected(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("not reported: %v", e.lanIPs())
+}
+
+// In Full mode the default route runs through the tunnel; the local address must come from the route to the Bridge.
+func TestLANIPWhileConnectedIsAskedViaTheBridge(t *testing.T) {
+	var asked atomic.Value
+	e := newEnv(t, func(c *daemon.Config) {
+		c.HealthInterval = 5 * time.Millisecond
+		c.LANIP = func(bridge netip.Addr) netip.Addr {
+			if bridge.IsValid() {
+				asked.Store(bridge)
+			}
+			return netip.MustParseAddr("192.168.1.23")
+		}
+	})
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, _ := asked.Load().(netip.Addr); b == netip.MustParseAddr("203.0.113.9") {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("LANIP was never asked via the Bridge: %v", asked.Load())
+}
+
+func TestDefaultLANIPViaABridgeUsesThatRoute(t *testing.T) {
+	if got := daemon.DefaultLANIP(netip.MustParseAddr("127.0.0.1")); got != netip.MustParseAddr("127.0.0.1") {
+		t.Fatalf("got %v, want the loopback source for a loopback Bridge", got)
+	}
 }

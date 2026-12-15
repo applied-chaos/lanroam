@@ -33,6 +33,7 @@ type active struct {
 // sessionView is the last healthy Health of the connected Network, for status and Admin reports.
 type sessionView struct {
 	network string
+	bridge  netip.Addr // the Bridge endpoint, whose route stays on the physical network
 	h       Health
 }
 
@@ -245,7 +246,7 @@ func (d *Daemon) reportCleared(ctx context.Context, network string) {
 func (d *Daemon) observe(ctx context.Context, a *active) Health {
 	h := a.sess.Health(ctx)
 	if h.State == SessionConnected {
-		d.sess.Store(&sessionView{network: a.network, h: h})
+		d.sess.Store(&sessionView{network: a.network, bridge: a.conn.Endpoint.Addr(), h: h})
 	}
 	return h
 }

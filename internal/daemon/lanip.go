@@ -11,9 +11,13 @@ import (
 	"github.com/applied-chaos/lanroam/internal/state"
 )
 
-// DefaultLANIP is the address of the default-route interface: a private IPv4, else a global unicast IPv6.
-// Dialling UDP sends nothing; it only makes the OS pick the source address.
-func DefaultLANIP() netip.Addr {
+// DefaultLANIP is the Client's address on the network it is physically on: a private IPv4, else a global unicast
+// IPv6. While connected the default route runs through the tunnel, so it asks the route to the Bridge, which stays
+// pinned to the physical network. Dialling UDP sends nothing; it only makes the OS pick the source address.
+func DefaultLANIP(bridge netip.Addr) netip.Addr {
+	if bridge.IsValid() {
+		return routeSource("udp", netip.AddrPortFrom(bridge, 9).String())
+	}
 	if a := routeSource("udp4", "192.0.2.1:9"); a.IsPrivate() {
 		return a
 	}
@@ -46,7 +50,11 @@ type reported struct {
 // addresses on the Network's LAN while that Network is connected.
 func (d *Daemon) wantReport(network string) reported {
 	w := reported{network: network}
-	if ip := d.cfg.LANIP(); ip.IsValid() {
+	var bridge netip.Addr
+	if v := d.sess.Load(); v != nil {
+		bridge = v.bridge
+	}
+	if ip := d.cfg.LANIP(bridge); ip.IsValid() {
 		w.LANIP = ip.String()
 	}
 	if v := d.sess.Load(); v != nil && v.network == network {
