@@ -29,10 +29,10 @@ func (f *fakeAdmin) server(t *testing.T) *httptest.Server {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"credential":"vxb_secret","network_id":"00000000-0000-0000-0000-000000000001"}`))
+		_, _ = w.Write([]byte(`{"credential":"lrb_secret","network_id":"00000000-0000-0000-0000-000000000001"}`))
 	})
 	mux.HandleFunc("GET /api/v1/bridge/me", func(w http.ResponseWriter, r *http.Request) {
-		if f.revoked || r.Header.Get("Authorization") != "Bearer vxb_secret" {
+		if f.revoked || r.Header.Get("Authorization") != "Bearer lrb_secret" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -58,7 +58,7 @@ func TestEnrolSwapsTokenForCredentialAndStoresIt(t *testing.T) {
 	key := newKey(t)
 
 	cred, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "jointok", key.PublicKey(), 51820)
-	if err != nil || cred != "vxb_secret" {
+	if err != nil || cred != "lrb_secret" {
 		t.Fatalf("cred %q err %v", cred, err)
 	}
 	if f.lastBody["join_token"] != "jointok" || f.lastBody["public_key"] != key.PublicKey().String() || f.lastBody["listen_port"] != float64(51820) {
@@ -82,7 +82,7 @@ func TestEnsureCredentialReusesStoredCredentialWithoutToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	cred, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "", key, 51820)
-	if err != nil || cred != "vxb_secret" || f.enrols != 1 {
+	if err != nil || cred != "lrb_secret" || f.enrols != 1 {
 		t.Fatalf("restart: %q %v enrols=%d", cred, err, f.enrols)
 	}
 }
@@ -114,11 +114,11 @@ func TestEnrolMapsRefusals(t *testing.T) {
 func TestCheckInReportsRevocation(t *testing.T) {
 	f := &fakeAdmin{}
 	s := f.server(t)
-	if err := CheckIn(t.Context(), s.Client(), s.URL, "vxb_secret"); err != nil {
+	if err := CheckIn(t.Context(), s.Client(), s.URL, "lrb_secret"); err != nil {
 		t.Fatal(err)
 	}
 	f.revoked = true
-	if err := CheckIn(t.Context(), s.Client(), s.URL, "vxb_secret"); !errors.Is(err, ErrRevoked) {
+	if err := CheckIn(t.Context(), s.Client(), s.URL, "lrb_secret"); !errors.Is(err, ErrRevoked) {
 		t.Fatalf("got %v, want ErrRevoked", err)
 	}
 }

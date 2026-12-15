@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/plan"
@@ -34,16 +36,16 @@ type Profile struct {
 
 // Device is one machine-Network enrolment. The machine holds one per Network.
 type Device struct {
-	NetworkID    string    `json:"network_id"`
-	NetworkName  string    `json:"network_name"`
-	DeviceID     string    `json:"device_id"`
-	PrivateKey   string    `json:"private_key"`
-	PublicKey    string    `json:"public_key"`
-	RefreshToken string    `json:"refresh_token"`
-	Revoked      bool      `json:"revoked,omitempty"`
-	Mode         plan.Mode `json:"mode,omitempty"`
-	Routes       []string  `json:"routes,omitempty"` // extra CIDRs through the LAN in Subnet mode
-	Profile      Profile   `json:"profile"`
+	NetworkID    string         `json:"network_id"`
+	NetworkName  string         `json:"network_name"`
+	DeviceID     string         `json:"device_id"`
+	PrivateKey   string         `json:"private_key"`
+	PublicKey    string         `json:"public_key"`
+	RefreshToken string         `json:"refresh_token"`
+	Revoked      bool           `json:"revoked,omitempty"`
+	Mode         plan.Mode      `json:"mode,omitempty"`
+	Routes       []netip.Prefix `json:"routes,omitempty"` // extra CIDRs through the LAN in Subnet mode
+	Profile      Profile        `json:"profile"`
 }
 
 // Store persists Devices under a root-only directory.
@@ -54,9 +56,9 @@ type Store struct {
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// Open creates dir (and its devices subdirectory) as 0700, tightening it if it already exists looser.
+// Open creates dir (and its devices and pending subdirectories) as 0700, tightening it if it already exists looser.
 func Open(dir string) (*Store, error) {
-	for _, d := range []string{dir, filepath.Join(dir, "devices")} {
+	for _, d := range []string{dir, filepath.Join(dir, "devices"), filepath.Join(dir, "pending")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, err
 		}
@@ -153,6 +155,65 @@ func (s *Store) Delete(networkID string) error {
 		return err
 	}
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Pending is an enrolment in flight. It is saved before the enrolment token or device code is redeemed, so a crash or
+// retry resumes with the same key instead of orphaning a Device in Admin.
+type Pending struct {
+	Key          string    `json:"key"` // identifies the grant being redeemed
+	PrivateKey   string    `json:"private_key"`
+	PublicKey    string    `json:"public_key"`
+	RefreshToken string    `json:"refresh_token,omitempty"` // set once the grant is redeemed
+	Created      time.Time `json:"created"`
+}
+
+func (s *Store) pendingPath(key string) (string, error) {
+	if !validID.MatchString(key) {
+		return "", fmt.Errorf("invalid pending key %q", key)
+	}
+	return filepath.Join(s.dir, "pending", key+".json"), nil
+}
+
+// SavePending writes p atomically and durably.
+func (s *Store) SavePending(p Pending) error {
+	path, err := s.pendingPath(p.Key)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(path, b, 0o600)
+}
+
+// GetPending returns the enrolment in flight for key, if any.
+func (s *Store) GetPending(key string) (Pending, bool, error) {
+	path, err := s.pendingPath(key)
+	if err != nil {
+		return Pending{}, false, err
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Pending{}, false, nil
+	}
+	if err != nil {
+		return Pending{}, false, err
+	}
+	var p Pending
+	return p, true, json.Unmarshal(b, &p)
+}
+
+// DeletePending removes the enrolment record; absent is not an error.
+func (s *Store) DeletePending(key string) error {
+	path, err := s.pendingPath(key)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

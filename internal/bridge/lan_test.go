@@ -37,3 +37,16 @@ func TestStatusAndHelloReportVersionAndInstallMode(t *testing.T) {
 		t.Fatalf("hello: %+v", h)
 	}
 }
+
+func TestNonReleaseBuildsReportABareVersionOrNone(t *testing.T) {
+	s, _, _, _ := probeRig(t)
+	for in, want := range map[string][2]string{"v1.4.2": {"1.4.2", "1.4.2"}, "1.4.2-rc.1": {"1.4.2-rc.1", "1.4.2-rc.1"}, "develop": {"", "0.0.0-dev"}, "dev": {"", "0.0.0-dev"}} {
+		s.cfg.Version = in
+		if got := s.status().BridgeVersion; got != want[0] {
+			t.Errorf("status(%q) = %q, want %q", in, got, want[0])
+		}
+		if got := s.hello().BridgeVersion; got != want[1] {
+			t.Errorf("hello(%q) = %q, want %q", in, got, want[1])
+		}
+	}
+}

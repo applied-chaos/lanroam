@@ -7,7 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"io"
+	"net/netip"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -91,15 +93,29 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 		if err = parse(); err != nil {
 			break
 		}
-		var rs []string
+		var rs []netip.Prefix
 		if *routes != "" {
-			rs = strings.Split(*routes, ",")
+			for _, r := range strings.Split(*routes, ",") {
+				p, perr := netip.ParsePrefix(strings.TrimSpace(r))
+				if perr != nil {
+					err = fmt.Errorf("%q is not a CIDR", r)
+					break
+				}
+				rs = append(rs, p)
+			}
+			if err != nil {
+				break
+			}
 		}
 		var n ipc.NetworkInfo
-		if n, err = c.SetMode(ctx, args[2], args[3], rs...); err == nil {
+		if n, err = c.SetMode(ctx, args[2], plan.Mode(args[3]), rs...); err == nil {
 			fmt.Fprintf(stdout, "%s is in %s mode", n.Network, n.Mode)
 			if len(n.Routes) > 0 {
-				fmt.Fprintf(stdout, " (%s)", strings.Join(n.Routes, ", "))
+				ss := make([]string, len(n.Routes))
+				for i, r := range n.Routes {
+					ss[i] = r.String()
+				}
+				fmt.Fprintf(stdout, " (%s)", strings.Join(ss, ", "))
 			}
 			fmt.Fprintln(stdout)
 		}
@@ -217,6 +233,8 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 			s = "revoked"
 		case n.Connected:
 			s = "connected"
+		case n.Degraded:
+			s = "disconnected (cleanup pending)"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", n.Network, n.Address, s, n.Mode)
 	}
