@@ -39,6 +39,7 @@ pub fn changes(prev: &ViewState, next: &ViewState, user_disconnect: bool) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::install::InstallView;
     use crate::model::{NetState, NetworkView, SignInView};
 
     fn net(connected: bool) -> NetworkView {
@@ -64,6 +65,8 @@ mod tests {
             networks: vec![net(connected)],
             update,
             signin: SignInView::Idle,
+            install: InstallView::Idle,
+            admin_url: String::new(),
         }
     }
     fn titles(n: Vec<Note>) -> Vec<String> {

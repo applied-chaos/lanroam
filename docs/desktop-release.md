@@ -2,11 +2,15 @@
 
 `.github/workflows/release.yml` builds the desktop app next to the daemon on every `v*` tag, with `scripts/desktop-build.sh`:
 
-- Linux: `lanroam-desktop_VER_ARCH.deb` and `lanroam-desktop-VER-1.ARCH.rpm`, both depending on the `lanroam` package.
-- macOS: `lanroam-desktop_VER_darwin_universal.app.tar.gz`, one universal arm64 + x86_64 bundle; the updater manifest points both darwin platforms at it.
+- Linux: `lanroam-desktop_VER_ARCH.deb` and `lanroam-desktop-VER-1.ARCH.rpm`, each carrying `lanroam`, `lanroamd` and the systemd unit, with the `lanroam` package's postinst and prerm, so installing one starts the service. They conflict with and replace the `lanroam` package, so install one or the other.
+- macOS: `lanroam-desktop_VER_darwin_universal.app.tar.gz`, one universal arm64 + x86_64 bundle that also holds lanroam, lanroamd and the launchd plist in `Contents/Resources/install`; the updater manifest points both darwin platforms at it.
 - `latest.json`, the updater manifest the app reads from the latest release, once the updater key is set.
 
 The files are in `SHA256SUMS` and attested like the daemon builds.
+
+## Installing the service
+
+The app is unprivileged. Its Install button (shown when the service is missing, and as Repair when it is stopped) runs one script as root through the OS prompt: `osascript` with administrator privileges on macOS, `pkexec` on Linux. On macOS the script copies the bundled binaries to `/usr/local/bin`, writes the launchd plist, creates the `lanroam` group, adds the current user and bootstraps the daemon. On Linux it adds the user, enables and restarts `lanroamd`, and copies bundled binaries first if the app ships them (a tarball install). It is safe to run again, so it upgrades and repairs too. A new group membership applies after the next log in, so the app may show "No permission" until then.
 
 ## Signing
 

@@ -38,14 +38,34 @@
     ],
     "linux": {
       "deb": {
-        "depends": [
+        "conflicts": [
           "lanroam"
-        ]
+        ],
+        "replaces": [
+          "lanroam"
+        ],
+        "files": {
+          "/usr/bin/lanroam": "../../dist/desktop-bin/lanroam",
+          "/usr/bin/lanroamd": "../../dist/desktop-bin/lanroamd",
+          "/usr/lib/systemd/system/lanroamd.service": "../../packaging/linux/lanroamd.service"
+        },
+        "postInstallScript": "../../packaging/linux/postinst.sh",
+        "preRemoveScript": "../../packaging/linux/prerm.sh"
       },
       "rpm": {
-        "depends": [
+        "conflicts": [
           "lanroam"
-        ]
+        ],
+        "obsoletes": [
+          "lanroam"
+        ],
+        "files": {
+          "/usr/bin/lanroam": "../../dist/desktop-bin/lanroam",
+          "/usr/bin/lanroamd": "../../dist/desktop-bin/lanroamd",
+          "/usr/lib/systemd/system/lanroamd.service": "../../packaging/linux/lanroamd.service"
+        },
+        "postInstallScript": "../../packaging/linux/postinst.sh",
+        "preRemoveScript": "../../packaging/linux/prerm.sh"
       }
     },
     "shortDescription": "LANRoam desktop app"

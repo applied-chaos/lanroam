@@ -1,4 +1,5 @@
 use lanroam_core::daemon::{Daemon, DaemonError, LogLine, SocketDaemon};
+use lanroam_core::install::{self, InstallView, Installer, Os, Plan};
 use lanroam_core::model::{self, MenuItem, SignInView, ViewState};
 use lanroam_core::settings::Settings;
 use lanroam_core::{notify, signin};
@@ -45,6 +46,7 @@ struct AppState {
     daemon: Arc<dyn Daemon>,
     socket: String,
     shared: Mutex<Shared>,
+    installer: Mutex<Installer>,
     settings: Mutex<Settings>,
     settings_path: OnceLock<PathBuf>,
 }
@@ -68,6 +70,8 @@ impl AppState {
         };
         ViewState {
             socket: self.socket.clone(),
+            install: self.installer.lock().unwrap().0.clone(),
+            admin_url: install::admin_url(std::env::var("LANROAM_SERVER").ok().as_deref()),
             ..ViewState::from_status(self.daemon.status(), signin, session)
         }
     }
@@ -129,6 +133,51 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 fn daemon_err(e: DaemonError) -> String {
     e.to_string()
+}
+
+const OS: Os = if cfg!(target_os = "macos") { Os::MacOs } else { Os::Linux };
+
+fn run_install(st: &AppState, bundle: Option<PathBuf>) -> Result<(), String> {
+    let user = std::process::Command::new("id").arg("-un").output().map_err(|e| e.to_string())?;
+    let user = String::from_utf8_lossy(&user.stdout).trim().to_string();
+    let script = install::script(&Plan {
+        os: OS,
+        bundle: bundle.as_deref(),
+        user: &user,
+    })
+    .map_err(|e| e.to_string())?;
+    let (prog, args) = install::elevate(OS, &script);
+    let out = std::process::Command::new(prog)
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not run {prog}: {e}"))?;
+    install::outcome(OS, out.status.code(), &String::from_utf8_lossy(&out.stderr))?;
+    // Keep the progress view up until the daemon answers, so the window does not flash "not running".
+    for _ in 0..30 {
+        if !matches!(st.daemon.status(), Err(DaemonError::NotInstalled | DaemonError::NotRunning)) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err("The service was installed but did not start. Check again, or see Diagnostics.".into())
+}
+
+#[tauri::command]
+fn install_service(app: AppHandle, st: State<'_, Arc<AppState>>) {
+    if !st.installer.lock().unwrap().begin() {
+        return;
+    }
+    let st = st.inner().clone();
+    let bundle = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|d| d.join("install"))
+        .filter(|d| d.join("lanroamd").is_file());
+    std::thread::spawn(move || {
+        let r = run_install(&st, bundle);
+        st.installer.lock().unwrap().finish(r);
+    });
 }
 
 #[tauri::command]
@@ -469,6 +518,7 @@ pub fn run() {
             app_update: None,
             want_page: None,
         }),
+        installer: Mutex::new(Installer(InstallView::Idle)),
         settings: Mutex::new(Settings::default()),
         settings_path: OnceLock::new(),
     });
@@ -495,6 +545,7 @@ pub fn run() {
             install_update,
             get_logs,
             export_diag,
+            install_service,
             take_page,
             get_about,
             open_link

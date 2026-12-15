@@ -1,5 +1,6 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
 use crate::daemon::{DaemonError, NetworkInfo, Status};
+use crate::install::InstallView;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -59,6 +60,10 @@ pub struct ViewState {
     pub networks: Vec<NetworkView>,
     pub update: Update,
     pub signin: SignInView,
+    /// Filled in by the shell, which runs the install.
+    pub install: InstallView,
+    /// Where the client.sh command is fetched from. Filled in by the shell.
+    pub admin_url: String,
 }
 
 fn net_view(n: &NetworkInfo) -> NetworkView {
@@ -93,6 +98,8 @@ impl ViewState {
             networks: vec![],
             update: Update::None,
             signin: signin.clone(),
+            install: InstallView::Idle,
+            admin_url: String::new(),
         };
         match st {
             Ok(s) => {

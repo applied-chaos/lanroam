@@ -31,30 +31,48 @@ const alert = (m) =>
 const terminal = (id, lines) =>
   `<figure class="ae-code ae-code--terminal"><figcaption class="ae-code__head">${icon("terminal-2").replace("ae-i ", "ae-i ae-i--sm ")}<span class="ae-code__name">Terminal</span><button class="ae-btn ae-btn--icon ae-btn--quiet ae-btn--sm ae-code__copy" type="button" data-ae-copy="${id}" aria-label="Copy command"><i class="ae-i ae-code__idle ae-i-copy" aria-hidden="true"></i><i class="ae-i ae-code__done ae-i-check" aria-hidden="true"></i></button></figcaption><pre tabindex="0">${lines}</pre></figure>`;
 
+const installBtn = (label, ic) =>
+  `<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="install-service">${icon(ic)}${label}</button>`;
+const checkBtn = `<button class="ae-btn ae-btn--ghost ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`;
+const ROOT_NOTE = "Only the service runs as root, not the app.";
+
 function daemonMissing(s) {
   const prompt = `<span class="ae-code__prompt">$</span> `;
+  const card = (body) => `<section class="ae-card"><div class="ae-card__body ae-stack">${body}</div></section>`;
+  if (s.install.phase === "installing") {
+    return centre(
+      card(`<h1>Installing the service</h1><p class="ae-help" role="status"><span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span> Waiting for your administrator password, then starting the service.</p>`),
+      ROOT_NOTE,
+      true,
+    );
+  }
+  const failed = s.install.phase === "failed" ? alert(s.install.message) : "";
   if (s.daemon === "not_installed") {
     return centre(
-      `<section class="ae-card"><div class="ae-card__body ae-stack"><h1>Service not installed</h1><p class="ae-help">Install <code>lanroamd</code> from a terminal.</p>${terminal(
-        "install-cmd",
-        `<span class="ae-code__comment"># Linux and macOS</span>\n${prompt}<code id="install-cmd">curl -fsSL \\\n  https://app.lanroam.net/install/client.sh \\\n  | sudo sh</code>`,
-      )}<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button></div></section>`,
-      "Only the service runs as root, not the app.",
+      card(
+        `<h1>Service not installed</h1>${failed || `<p class="ae-help">LANRoam needs its background service. Install it here and enter your administrator password when asked.</p>`}${installBtn(failed ? "Try again" : "Install service", "download")}<p class="ae-help">Or install it from a terminal, for example on a machine without a screen.</p>${terminal(
+          "install-cmd",
+          `<span class="ae-code__comment"># Linux and macOS</span>\n${prompt}<code id="install-cmd">curl -fsSL \\\n  ${esc(s.admin_url)}/install/client.sh \\\n  | sudo sh</code>`,
+        )}${checkBtn}`,
+      ),
+      ROOT_NOTE,
       true,
     );
   }
   if (s.daemon === "denied") {
     return centre(
-      `<section class="ae-card"><div class="ae-card__body ae-stack"><h1>No permission</h1><p class="ae-help">${esc(s.daemon_message)}</p><button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button></div></section>`,
+      card(`<h1>No permission</h1><p class="ae-help">${esc(s.daemon_message)}</p><p class="ae-help">Just installed the service? Log out and back in so your account joins the lanroam group.</p><button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`),
       "",
       true,
     );
   }
   return centre(
-    `<section class="ae-card"><div class="ae-card__body ae-stack"><h1>Service not running</h1><p class="ae-help">Start <code>lanroamd</code> from a terminal.</p>${terminal(
-      "start-cmd",
-      `<span class="ae-code__comment"># Linux</span>\n${prompt}<code id="start-cmd">sudo systemctl start lanroamd</code>\n<span class="ae-code__comment"># macOS</span>\n${prompt}<code>sudo launchctl kickstart -k system/lanroamd</code>`,
-    )}<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button></div></section>`,
+    card(
+      `<h1>Service not running</h1>${failed || `<p class="ae-help">The service is installed but stopped. Repair it here, or start it from a terminal.</p>`}${installBtn(failed ? "Try again" : "Repair service", "refresh")}${terminal(
+        "start-cmd",
+        `<span class="ae-code__comment"># Linux</span>\n${prompt}<code id="start-cmd">sudo systemctl start lanroamd</code>\n<span class="ae-code__comment"># macOS</span>\n${prompt}<code>sudo launchctl kickstart -k system/com.lanroam.lanroamd</code>`,
+      )}${checkBtn}`,
+    ),
     "",
     true,
   );
@@ -256,7 +274,7 @@ async function act(name, id, fn) {
       const v = await call("check_update");
       checked = v ? "An update is available." : "";
     } else if (name === "export-diag") notice = `Saved to ${await call("export_diag")}`;
-    const cmd = { "sign-in": "sign_in", cancel: "cancel_sign_in", reopen: "reopen_browser", connect: "connect", disconnect: "disconnect", "sign-out": "sign_out", "install-update": "install_update" }[name];
+    const cmd = { "sign-in": "sign_in", cancel: "cancel_sign_in", reopen: "reopen_browser", connect: "connect", disconnect: "disconnect", "sign-out": "sign_out", "install-update": "install_update", "install-service": "install_service" }[name];
     if (cmd) await call(cmd, id ? { network: id } : {});
   } catch (e) {
     error = String(e);

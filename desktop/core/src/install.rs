@@ -1,0 +1,298 @@
+//! Installs lanroamd from the files bundled in the app: one elevated shell script per OS.
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    MacOs,
+    Linux,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan<'a> {
+    pub os: Os,
+    /// Directory holding lanroam, lanroamd and the service definition. None when a package already installed them.
+    pub bundle: Option<&'a Path>,
+    /// The account to add to the lanroam group.
+    pub user: &'a str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct InstallError(pub String);
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Single-quotes `s` for sh.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+fn safe_user(u: &str) -> bool {
+    !u.is_empty() && u != "root" && u.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// The root script. Safe to run again: it installs, repairs and upgrades alike.
+pub fn script(plan: &Plan) -> Result<String, InstallError> {
+    if !safe_user(plan.user) {
+        return Err(InstallError("cannot tell which account to add to the lanroam group".into()));
+    }
+    let user = sh_quote(plan.user);
+    let src = match plan.bundle {
+        Some(p) => Some(sh_quote(
+            p.to_str().ok_or_else(|| InstallError("the app path is not valid text".into()))?,
+        )),
+        None => None,
+    };
+    let mut s = String::from("set -eu\n");
+    match plan.os {
+        Os::MacOs => {
+            let src = src.ok_or_else(|| InstallError("this build does not bundle the service".into()))?;
+            s += &format!(
+                "src={src}\nplist=/Library/LaunchDaemons/com.lanroam.lanroamd.plist\n\
+                 launchctl bootout system/com.lanroam.lanroamd 2>/dev/null || true\n\
+                 mkdir -p /usr/local/bin /Library/LaunchDaemons\n\
+                 install -m 0755 \"$src/lanroam\" \"$src/lanroamd\" /usr/local/bin/\n\
+                 install -m 0644 \"$src/com.lanroam.lanroamd.plist\" \"$plist\"\n\
+                 chown root:wheel \"$plist\"\n\
+                 dseditgroup -o read lanroam >/dev/null 2>&1 || dseditgroup -o create lanroam >/dev/null\n\
+                 dseditgroup -o edit -a {user} -t user lanroam\n\
+                 launchctl bootstrap system \"$plist\"\n"
+            );
+        }
+        Os::Linux => {
+            if let Some(src) = src {
+                s += &format!(
+                    "src={src}\ninstall -m 0755 \"$src/lanroam\" \"$src/lanroamd\" /usr/bin/\n\
+                     install -m 0644 \"$src/lanroamd.service\" /usr/lib/systemd/system/lanroamd.service\n"
+                );
+            }
+            s += &format!(
+                "getent group lanroam >/dev/null || groupadd --system lanroam\n\
+                 usermod -aG lanroam {user}\n\
+                 systemctl daemon-reload\n\
+                 systemctl enable lanroamd\n\
+                 systemctl restart lanroamd\n"
+            );
+        }
+    }
+    Ok(s)
+}
+
+/// The program and arguments that run `script` as root through the OS's own prompt. No shell is involved.
+pub fn elevate(os: Os, script: &str) -> (&'static str, Vec<String>) {
+    match os {
+        Os::MacOs => {
+            let esc = script.replace('\\', "\\\\").replace('"', "\\\"");
+            (
+                "osascript",
+                vec!["-e".into(), format!("do shell script \"{esc}\" with administrator privileges")],
+            )
+        }
+        Os::Linux => ("pkexec", vec!["/bin/sh".into(), "-c".into(), script.into()]),
+    }
+}
+
+/// Turns the elevation program's exit into a message for the window.
+pub fn outcome(os: Os, code: Option<i32>, stderr: &str) -> Result<(), String> {
+    if code == Some(0) {
+        return Ok(());
+    }
+    let cancelled = match os {
+        Os::MacOs => stderr.contains("(-128)"),
+        Os::Linux => code == Some(126),
+    };
+    if cancelled {
+        return Err("The administrator prompt was cancelled.".into());
+    }
+    if os == Os::Linux && code == Some(127) {
+        return Err("The administrator password was not accepted.".into());
+    }
+    let detail = stderr.trim().lines().last().unwrap_or("");
+    Err(if detail.is_empty() {
+        "The install did not finish.".into()
+    } else {
+        format!("The install did not finish: {detail}")
+    })
+}
+
+pub const DEFAULT_ADMIN_URL: &str = "https://admin.lanroam.com";
+
+/// The Admin the daemon talks to: LANROAM_SERVER when it is a plain http(s) URL, else the hosted one.
+pub fn admin_url(server: Option<&str>) -> String {
+    let u = server.unwrap_or("").trim_end_matches('/');
+    let plain =
+        (u.starts_with("https://") || u.starts_with("http://")) && u.bytes().all(|b| b.is_ascii_alphanumeric() || b".:/_-".contains(&b));
+    if plain {
+        u.into()
+    } else {
+        DEFAULT_ADMIN_URL.into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum InstallView {
+    Idle,
+    Installing,
+    Failed { message: String },
+}
+
+/// Allows one install at a time.
+#[derive(Debug, Clone)]
+pub struct Installer(pub InstallView);
+
+impl Installer {
+    pub fn begin(&mut self) -> bool {
+        if self.0 == InstallView::Installing {
+            return false;
+        }
+        self.0 = InstallView::Installing;
+        true
+    }
+
+    pub fn finish(&mut self, r: Result<(), String>) {
+        self.0 = match r {
+            Ok(()) => InstallView::Idle,
+            Err(message) => InstallView::Failed { message },
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn mac<'a>(bundle: &'a Path, user: &'a str) -> Plan<'a> {
+        Plan {
+            os: Os::MacOs,
+            bundle: Some(bundle),
+            user,
+        }
+    }
+
+    #[test]
+    fn quotes_single_quotes() {
+        assert_eq!(sh_quote("a'b c"), r"'a'\''b c'");
+    }
+
+    #[test]
+    fn mac_script_installs_in_order() {
+        let s = script(&mac(Path::new("/Applications/LANRoam.app/Contents/Resources/install"), "jess")).unwrap();
+        let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+        assert!(s.starts_with("set -eu\n"));
+        assert!(s.contains("src='/Applications/LANRoam.app/Contents/Resources/install'"));
+        assert!(at("bootout") < at("install -m 0755"));
+        assert!(at("install -m 0755") < at("dseditgroup -o edit -a 'jess'"));
+        assert!(at("dseditgroup -o edit") < at("bootstrap"));
+    }
+
+    #[test]
+    fn app_path_with_a_quote_cannot_break_out() {
+        let s = script(&mac(Path::new("/tmp/it's $(x)"), "jess")).unwrap();
+        assert!(s.contains(r"src='/tmp/it'\''s $(x)'"));
+    }
+
+    #[test]
+    fn rejects_odd_users() {
+        for u in ["", "root", "a b", "a;b", "$(x)"] {
+            assert!(script(&mac(Path::new("/x"), u)).is_err(), "{u}");
+        }
+    }
+
+    #[test]
+    fn mac_needs_a_bundle() {
+        assert!(script(&Plan {
+            os: Os::MacOs,
+            bundle: None,
+            user: "jess"
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn linux_package_install_only_repairs_the_service() {
+        let s = script(&Plan {
+            os: Os::Linux,
+            bundle: None,
+            user: "jess",
+        })
+        .unwrap();
+        assert!(!s.contains("install -m"));
+        assert!(s.contains("usermod -aG lanroam 'jess'"));
+        assert!(s.ends_with("systemctl restart lanroamd\n"));
+    }
+
+    #[test]
+    fn linux_tarball_copies_the_bundle() {
+        let s = script(&Plan {
+            os: Os::Linux,
+            bundle: Some(Path::new("/opt/lanroam/install")),
+            user: "jess",
+        })
+        .unwrap();
+        assert!(s.contains("install -m 0755 \"$src/lanroam\" \"$src/lanroamd\" /usr/bin/"));
+        assert!(s.contains("lanroamd.service"));
+    }
+
+    #[test]
+    fn macos_command_escapes_for_applescript() {
+        let (prog, args) = elevate(Os::MacOs, "echo \"a\\b\"\n");
+        assert_eq!(prog, "osascript");
+        assert_eq!(args[0], "-e");
+        assert_eq!(args[1], "do shell script \"echo \\\"a\\\\b\\\"\n\" with administrator privileges");
+    }
+
+    #[test]
+    fn linux_command_passes_the_script_as_one_argument() {
+        let (prog, args) = elevate(Os::Linux, "a b");
+        assert_eq!((prog, args), ("pkexec", vec!["/bin/sh".to_string(), "-c".into(), "a b".into()]));
+    }
+
+    #[test]
+    fn outcomes() {
+        assert_eq!(outcome(Os::MacOs, Some(0), ""), Ok(()));
+        assert_eq!(
+            outcome(Os::MacOs, Some(1), "execution error: User canceled. (-128)"),
+            Err("The administrator prompt was cancelled.".into())
+        );
+        assert_eq!(
+            outcome(Os::Linux, Some(126), ""),
+            Err("The administrator prompt was cancelled.".into())
+        );
+        assert_eq!(
+            outcome(Os::Linux, Some(127), ""),
+            Err("The administrator password was not accepted.".into())
+        );
+        assert_eq!(
+            outcome(Os::MacOs, Some(1), "x\nlaunchctl: boom\n"),
+            Err("The install did not finish: launchctl: boom".into())
+        );
+        assert_eq!(outcome(Os::Linux, None, ""), Err("The install did not finish.".into()));
+    }
+
+    #[test]
+    fn admin_url_uses_the_override_only_when_plain() {
+        assert_eq!(admin_url(None), "https://admin.lanroam.com");
+        assert_eq!(admin_url(Some("https://admin.example.net/")), "https://admin.example.net");
+        for bad in ["", "ftp://x", "https://x; rm -rf /", "https://x'y", "https://x y"] {
+            assert_eq!(admin_url(Some(bad)), "https://admin.lanroam.com", "{bad}");
+        }
+    }
+
+    #[test]
+    fn installer_allows_one_run_and_reports_failure() {
+        let mut i = Installer(InstallView::Idle);
+        assert!(i.begin());
+        assert!(!i.begin());
+        i.finish(Err("no".into()));
+        assert_eq!(i.0, InstallView::Failed { message: "no".into() });
+        assert!(i.begin());
+        i.finish(Ok(()));
+        assert_eq!(i.0, InstallView::Idle);
+    }
+}
