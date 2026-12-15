@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // Admin records what the Client did and lets tests decide when a code is approved.
@@ -21,6 +23,9 @@ type Admin struct {
 	Registers []string // public keys registered
 	Refreshes []string // refresh tokens presented
 	RejectAll bool     // every refresh and revoke gets 401
+	Min       string   // when set, calls from an older X-Client-Version get 426
+	Recommend string   // advertised as recommended_client_version in the Profile
+	Versions  []string // X-Client-Version of every call that carried one
 	issued    int
 }
 
@@ -79,7 +84,11 @@ func New() *Admin {
 		a.json(w, 200, map[string]string{"id": "dev-1", "public_key": in.PublicKey, "address": "100.96.0.2"})
 	})
 	mux.HandleFunc("GET /api/v1/client/profile", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		min, rec := a.Min, a.Recommend
+		a.mu.Unlock()
 		a.json(w, 200, map[string]any{
+			"min_client_version": min, "recommended_client_version": rec,
 			"network":  map[string]string{"id": "n1", "name": "Home"},
 			"endpoint": "203.0.113.9:51820", "bridge_public_key": "bridgekey", "device_address": "100.96.0.2",
 			"bridge_address": "100.96.0.1", "mtu": 1420, "keepalive": 25,
@@ -95,7 +104,19 @@ func New() *Admin {
 		a.Revoked = append(a.Revoked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		w.WriteHeader(204)
 	})
-	a.Server = httptest.NewServer(mux)
+	a.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		v, min, rec := r.Header.Get("X-Client-Version"), a.Min, a.Recommend
+		if v != "" {
+			a.Versions = append(a.Versions, v)
+		}
+		a.mu.Unlock()
+		if c, ok := version.Compare(v, min); min != "" && !strings.HasSuffix(r.URL.Path, "/device_authorization") && (!ok || c < 0) {
+			a.json(w, 426, map[string]string{"code": "client_update_required", "message": "update", "min_client_version": min, "recommended_client_version": rec})
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	return a
 }
 
@@ -112,6 +133,20 @@ func (a *Admin) json(w http.ResponseWriter, code int, v any) {
 
 // Approve marks the pending code as approved.
 func (a *Admin) Approve() { a.mu.Lock(); a.Approved = true; a.mu.Unlock() }
+
+// Gate sets the minimum and recommended Client versions Admin advertises; calls below min get 426.
+func (a *Admin) Gate(min, recommended string) {
+	a.mu.Lock()
+	a.Min, a.Recommend = min, recommended
+	a.mu.Unlock()
+}
+
+// SeenVersions returns the X-Client-Version values received.
+func (a *Admin) SeenVersions() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.Versions...)
+}
 
 // Snapshot returns copies of the recorded calls.
 func (a *Admin) Snapshot() (registers, revoked, refreshes []string) {
