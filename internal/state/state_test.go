@@ -1,0 +1,59 @@
+package state
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestSaveLoadAndRootOnlyModes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", PrivateKey: "priv", RefreshToken: "rt"}
+	if err := s.Save(d); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.List()
+	if err != nil || len(got) != 1 || got[0] != d {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %v", fi.Mode())
+	}
+	fi, _ := os.Stat(filepath.Join(dir, "devices", "n1.json"))
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode %v", fi.Mode())
+	}
+}
+
+func TestOpenTightensLooseDirAndDeleteIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o755)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %v", fi.Mode())
+	}
+	_ = s.Save(Device{NetworkID: "n1"})
+	for range 2 {
+		if err := s.Delete("n1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := s.List(); len(got) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestNetworkIDCannotEscapeTheDirectory(t *testing.T) {
+	s, _ := Open(t.TempDir())
+	if err := s.Save(Device{NetworkID: "../x"}); err == nil {
+		t.Fatal("want error")
+	}
+}

@@ -1,0 +1,175 @@
+// Package cli is the lanroam command line, a thin client of the lanroamd socket API.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"text/tabwriter"
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/version"
+)
+
+// Env is what the CLI learns from the machine it runs on.
+type Env struct {
+	Socket   string
+	Hostname string
+	OS       string
+}
+
+const usage = `usage: lanroam <command>
+
+  login [--name NAME]    sign in with a device code
+  networks [--json]      list this machine's Devices
+  status [--json]        daemon and Network state
+  logout NETWORK         forget and revoke the Device for a Network
+  diag [-o FILE]         write a redacted support bundle
+  version
+`
+
+// Run executes one command and returns the process exit code.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	c := ipc.Dial(env.Socket)
+	var err error
+	switch args[0] {
+	case "login":
+		err = login(ctx, c, args[1:], stdout, env)
+	case "networks":
+		err = networks(ctx, c, args[1:], stdout)
+	case "status":
+		err = status(ctx, c, args[1:], stdout)
+	case "logout":
+		if len(args) != 2 {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		if err = c.Logout(ctx, args[1]); err == nil {
+			fmt.Fprintf(stdout, "Logged out of %s\n", args[1])
+		}
+	case "diag":
+		err = diag(ctx, c, args[1:], stdout)
+	case "version":
+		fmt.Fprintln(stdout, "lanroam", version.String())
+	default:
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "lanroam:", err)
+		return 1
+	}
+	return 0
+}
+
+func flags(name string, args []string) (*flag.FlagSet, func() error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs, func() error { return fs.Parse(args) }
+}
+
+func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env Env) error {
+	fs, parse := flags("login", args)
+	name := fs.String("name", env.Hostname, "Device name")
+	if err := parse(); err != nil {
+		return err
+	}
+	st, err := c.LoginStart(ctx, ipc.LoginRequest{Name: *name, OS: env.OS})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Open %s\nand enter the code %s (expires in %s)\nWaiting for approval...\n",
+		st.VerificationURIComplete, st.UserCode, (time.Duration(st.ExpiresIn) * time.Second).String())
+	n, err := c.LoginWait(ctx, st.LoginID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Logged in to %s (%s)\n", n.Network, n.Address)
+	return nil
+}
+
+func printJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func networks(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
+	fs, parse := flags("networks", args)
+	asJSON := fs.Bool("json", false, "JSON output")
+	if err := parse(); err != nil {
+		return err
+	}
+	ns, err := c.Networks(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if ns == nil {
+			ns = []ipc.NetworkInfo{}
+		}
+		return printJSON(out, ns)
+	}
+	return table(out, ns)
+}
+
+func table(out io.Writer, ns []ipc.NetworkInfo) error {
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NETWORK\tADDRESS\tSTATE")
+	for _, n := range ns {
+		s := "disconnected"
+		switch {
+		case n.Revoked:
+			s = "revoked"
+		case n.Connected:
+			s = "connected"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", n.Network, n.Address, s)
+	}
+	return tw.Flush()
+}
+
+func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
+	fs, parse := flags("status", args)
+	asJSON := fs.Bool("json", false, "JSON output")
+	if err := parse(); err != nil {
+		return err
+	}
+	st, err := c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if st.Networks == nil {
+			st.Networks = []ipc.NetworkInfo{}
+		}
+		return printJSON(out, st)
+	}
+	fmt.Fprintf(out, "lanroamd %s\n", st.Version)
+	return table(out, st.Networks)
+}
+
+func diag(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
+	fs, parse := flags("diag", args)
+	path := fs.String("o", "lanroam-diag-"+time.Now().UTC().Format("20060102T150405Z")+".json", "output file")
+	if err := parse(); err != nil {
+		return err
+	}
+	b, err := c.Diag(ctx)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*path, b, 0o600); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Wrote %s\n", *path)
+	return nil
+}

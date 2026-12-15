@@ -6,7 +6,6 @@ on:
     types: [opened, closed, synchronize]
 
 permissions:
-  actions: write
   contents: write
   pull-requests: write
   statuses: write
@@ -24,4 +23,4 @@ jobs:
           path-to-signatures: signatures/cla.json
           path-to-document: https://github.com/applied-chaos/lanroam/blob/develop/CLA.md
           branch: cla-signatures
-          allowlist: bot*
+          allowlist: mintopia,*[bot]

@@ -1,12 +1,23 @@
-// Command lanroam is a placeholder entry point for the Client.
+// Command lanroam is the LANRoam command line client.
 package main
 
 import (
-	"fmt"
+	"context"
+	"os"
+	"os/signal"
+	"runtime"
 
-	"github.com/applied-chaos/lanroam/internal/version"
+	"github.com/applied-chaos/lanroam/internal/cli"
+	"github.com/applied-chaos/lanroam/internal/ipc"
 )
 
 func main() {
-	fmt.Println("lanroam", version.String())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	host, _ := os.Hostname()
+	socket := os.Getenv("LANROAM_SOCKET")
+	if socket == "" {
+		socket = ipc.DefaultSocket
+	}
+	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Env{Socket: socket, Hostname: host, OS: runtime.GOOS}))
 }
