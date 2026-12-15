@@ -3,29 +3,25 @@ package daemon
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
+	"github.com/applied-chaos/lanroam/internal/clock"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/journal"
-	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
@@ -41,6 +37,9 @@ func ServerURL(override string) string {
 	return DefaultAdminURL
 }
 
+// Group is the system group whose members may use the socket.
+const Group = "lanroam"
+
 // Config wires the daemon. Zero Cred, Allowed and Sleep get production defaults.
 type Config struct {
 	StateDir string
@@ -52,6 +51,8 @@ type Config struct {
 	Sleep    func(context.Context, time.Duration) error
 	// HealthInterval is how often a connected Network is checked (default 10s).
 	HealthInterval time.Duration
+	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
+	ProfileInterval time.Duration
 	// RetryBase is the first wait after a failed rebuild; it doubles up to five minutes (default 5s).
 	RetryBase time.Duration
 }
@@ -63,15 +64,16 @@ type Daemon struct {
 	store   *state.Store
 	journal *journal.Journal
 
-	mu     sync.Mutex // serialises changes to Device state
+	mu     sync.Mutex // serialises changes to Device state; held across Admin calls
 	logins map[string]*login
 	active *active
+	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
+	unsaved map[string]string
+	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
 }
-
-type login struct{ auth admin.DeviceAuthorization }
 
 // New opens state, then undoes whatever a previous run left in the journal. A failed undo is returned so the caller retries.
 func New(ctx context.Context, cfg Config) (*Daemon, error) {
@@ -79,23 +81,19 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 		cfg.Cred = connCred
 	}
 	if cfg.Allowed == nil {
-		cfg.Allowed = RootOrGroup("lanroam", SystemIsMember)
+		cfg.Allowed = RootOrGroup(Group, SystemIsMember)
 	}
 	if cfg.Sleep == nil {
-		cfg.Sleep = func(ctx context.Context, d time.Duration) error {
-			select {
-			case <-time.After(d):
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
+		cfg.Sleep = clock.Sleep
 	}
 	if cfg.RetryBase == 0 {
 		cfg.RetryBase = 5 * time.Second
 	}
 	if cfg.HealthInterval == 0 {
 		cfg.HealthInterval = 10 * time.Second
+	}
+	if cfg.ProfileInterval == 0 {
+		cfg.ProfileInterval = 10 * time.Minute
 	}
 	st, err := state.Open(cfg.StateDir)
 	if err != nil {
@@ -108,7 +106,15 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	return &Daemon{cfg: cfg, admin: admin.New(cfg.AdminURL, nil).WithVersion(version.Bare(cfg.Version)), store: st, journal: j, logins: map[string]*login{}}, nil
+	adm := admin.New(cfg.AdminURL, nil)
+	if version.Valid(cfg.Version) {
+		adm = adm.WithVersion(version.Bare(cfg.Version))
+	}
+	return &Daemon{cfg: cfg, admin: adm, store: st, journal: j, logins: map[string]*login{}, unsaved: map[string]string{}}, nil
+}
+
+func (d *Daemon) undoer(ctx context.Context) func(journal.Op) error {
+	return func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }
 }
 
 // Journal exposes the change journal for the data plane to record into.
@@ -116,6 +122,10 @@ func (d *Daemon) Journal() *journal.Journal { return d.journal }
 
 // Listen opens the socket at path, readable by root and group (when it exists).
 func Listen(path, group string) (net.Listener, error) {
+	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("another lanroamd is already listening on %s", path)
+	}
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
 	if err != nil {
@@ -153,7 +163,9 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	err := srv.Serve(ln)
-	_ = d.down(context.WithoutCancel(ctx))
+	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {
+		log.Printf("shutdown: %v", derr)
+	}
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -262,10 +274,10 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/networks/{ref}/mode", func(w http.ResponseWriter, r *http.Request) {
 		var in ipc.ModeRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			reply(w, nil, fail(400, "mode is required"))
+			reply(w, nil, fail(400, "%v", err))
 			return
 		}
-		out, err := d.setMode(r.Context(), r.PathValue("ref"), plan.Mode(in.Mode), in.Routes)
+		out, err := d.setMode(r.Context(), r.PathValue("ref"), in.Mode, in.Routes)
 		reply(w, out, err)
 	})
 	mux.HandleFunc("GET /v1/diag", func(w http.ResponseWriter, r *http.Request) {
@@ -273,6 +285,7 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, out, err)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 		cr, _ := r.Context().Value(credKey{}).(credResult)
 		if cr.err != nil || !d.cfg.Allowed(cr.cred) {
 			reply(w, nil, fail(http.StatusForbidden, "permission denied: run as root or join the lanroam group"))
@@ -282,168 +295,23 @@ func (d *Daemon) Handler() http.Handler {
 	})
 }
 
-func (d *Daemon) loginStart(ctx context.Context, in ipc.LoginRequest) (ipc.LoginStart, error) {
-	mid, err := d.store.MachineID()
-	if err != nil {
-		return ipc.LoginStart{}, err
-	}
-	auth, err := d.admin.RequestDeviceCode(ctx, in.Name, in.OS, d.cfg.Version, mid)
-	if err != nil {
-		return ipc.LoginStart{}, err
-	}
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
-	id := hex.EncodeToString(b)
-	d.mu.Lock()
-	d.logins[id] = &login{auth: auth}
-	d.mu.Unlock()
-	return ipc.LoginStart{LoginID: id, UserCode: auth.UserCode, VerificationURI: auth.VerificationURI, VerificationURIComplete: auth.VerificationURIComplete, ExpiresIn: auth.ExpiresIn}, nil
-}
-
-// loopbackRedirect reports whether u is the loopback callback Admin accepts (RFC 8252): http, 127.0.0.1 or [::1], any port, path /callback.
-func loopbackRedirect(u string) bool {
-	p, err := url.Parse(u)
-	if err != nil || p.Scheme != "http" || p.Path != "/callback" || p.RawQuery != "" || p.Fragment != "" || p.User != nil {
-		return false
-	}
-	h := p.Hostname()
-	return (h == "127.0.0.1" || h == "::1") && p.Port() != ""
-}
-
-func (d *Daemon) loginAuthorize(in ipc.AuthorizeRequest) (ipc.AuthorizeResponse, error) {
-	if !loopbackRedirect(in.RedirectURI) {
-		return ipc.AuthorizeResponse{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
-	}
-	mid, err := d.store.MachineID()
-	if err != nil {
-		return ipc.AuthorizeResponse{}, err
-	}
-	q := url.Values{
-		"response_type": {"code"}, "redirect_uri": {in.RedirectURI}, "code_challenge": {in.CodeChallenge}, "code_challenge_method": {"S256"},
-		"state": {in.State}, "nonce": {in.Nonce}, "name": {in.Name}, "os": {in.OS}, "app_version": {version.Bare(d.cfg.Version)}, "machine_id": {mid},
-	}
-	return ipc.AuthorizeResponse{URL: d.admin.AuthorizeURL(q)}, nil
-}
-
-func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.NetworkInfo, error) {
-	if !loopbackRedirect(in.RedirectURI) {
-		return ipc.NetworkInfo{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
-	}
-	tok, err := d.admin.ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
-	if err != nil {
-		if admin.IsCode(err, "invalid_grant") {
-			return ipc.NetworkInfo{}, fail(400, "sign-in code expired or already used; sign in again")
-		}
-		return ipc.NetworkInfo{}, d.adminErr(err)
-	}
-	if subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(in.Nonce)) != 1 {
-		return ipc.NetworkInfo{}, fail(400, "sign-in response did not match this request; sign in again")
-	}
-	priv, pub, err := newKeypair()
-	if err != nil {
-		return ipc.NetworkInfo{}, err
-	}
-	return d.enrol(ctx, tok, priv, pub)
-}
-
-func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, error) {
-	d.mu.Lock()
-	l, ok := d.logins[id]
-	if ok {
-		delete(d.logins, id)
-	}
-	d.mu.Unlock()
-	if !ok {
-		return ipc.NetworkInfo{}, fail(404, "unknown or finished login")
-	}
-	interval := time.Duration(max(l.auth.Interval, 1)) * time.Second
-	var tok admin.Token
-	for {
-		if err := d.cfg.Sleep(ctx, interval); err != nil {
-			return ipc.NetworkInfo{}, err
-		}
-		var err error
-		tok, err = d.admin.ExchangeDeviceCode(ctx, l.auth.DeviceCode)
-		if err == nil {
-			break
-		}
-		switch {
-		case admin.IsCode(err, "authorization_pending"):
-		case admin.IsCode(err, "slow_down"):
-			interval += 5 * time.Second
-		case admin.IsCode(err, "access_denied"):
-			return ipc.NetworkInfo{}, fail(403, "sign-in denied")
-		case admin.IsCode(err, "expired_token"):
-			return ipc.NetworkInfo{}, fail(410, "code expired; run login again")
-		default:
-			return ipc.NetworkInfo{}, err
-		}
-	}
-	priv, pub, err := newKeypair()
-	if err != nil {
-		return ipc.NetworkInfo{}, err
-	}
-	return d.enrol(ctx, tok, priv, pub)
-}
-
-func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.NetworkInfo, error) {
-	mid, err := d.store.MachineID()
-	if err != nil {
-		return ipc.NetworkInfo{}, err
-	}
-	priv, pub, err := newKeypair()
-	if err != nil {
-		return ipc.NetworkInfo{}, err
-	}
-	tok, err := d.admin.ExchangeEnrolmentToken(ctx, in.Token, pub, in.Name, in.OS, d.cfg.Version, mid)
-	if err != nil {
-		switch {
-		case admin.IsCode(err, "invalid_grant"):
-			return ipc.NetworkInfo{}, fail(400, "enrolment token is expired, used or revoked; get a new one from Admin")
-		case admin.IsCode(err, "invalid_request"):
-			return ipc.NetworkInfo{}, fail(400, "Admin rejected the enrolment request")
-		}
-		return ipc.NetworkInfo{}, d.adminErr(err)
-	}
-	return d.enrol(ctx, tok, priv, pub)
-}
-
-// enrol registers pub for the session, fetches the Profile and stores the Device.
-func (d *Daemon) enrol(ctx context.Context, tok admin.Token, priv, pub string) (ipc.NetworkInfo, error) {
-	dev, err := d.admin.RegisterDevice(ctx, tok.AccessToken, pub)
-	if err != nil {
-		return ipc.NetworkInfo{}, d.adminErr(err)
-	}
-	prof, err := d.admin.Profile(ctx, tok.AccessToken)
-	if err != nil {
-		return ipc.NetworkInfo{}, d.adminErr(err)
-	}
-	if prof.Network.ID == "" {
-		return ipc.NetworkInfo{}, errors.New("admin returned a Profile without a network")
-	}
-	netID, netName := prof.Network.ID, prof.Network.Name
-	rec := state.Device{
-		NetworkID: netID, NetworkName: netName, DeviceID: dev.ID, PrivateKey: priv, PublicKey: pub,
-		RefreshToken: tok.RefreshToken, Profile: toProfile(prof),
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if err := d.store.Save(rec); err != nil {
-		return ipc.NetworkInfo{}, err
-	}
-	return d.info(rec), nil
-}
-
 func toProfile(p admin.Profile) state.Profile {
 	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
 		MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
+	live := d.isLive(r.NetworkID)
 	return ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Mode: string(modeOf(r)), Routes: r.Routes, Revoked: r.Revoked,
+		Connected: live, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
+		Mode: modeOf(r), Routes: r.Routes, Revoked: r.Revoked,
 	}
+}
+
+func (d *Daemon) isLive(network string) bool {
+	id := d.live.Load()
+	return id != nil && *id == network
 }
 
 func (d *Daemon) networks() ([]ipc.NetworkInfo, error) {
@@ -479,13 +347,23 @@ func (d *Daemon) resolve(ref string) (state.Device, error) {
 	return state.Device{}, fail(409, "network name %q is ambiguous; use its ID", ref)
 }
 
+const rotateTimeout = 30 * time.Second
+
 // access rotates the refresh token, persisting the new one before it is used, and returns an access token.
-// Caller holds d.mu.
+// Rotation runs detached from ctx's cancellation and deadline: if Admin rotated but the reply was dropped, the
+// old token is dead and reusing it revokes the whole sign-in. Caller holds d.mu.
 func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
-	tok, err := d.admin.Refresh(ctx, r.RefreshToken)
+	rt := r.RefreshToken
+	if t, ok := d.unsaved[r.NetworkID]; ok {
+		rt = t
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
+	defer cancel()
+	tok, err := d.admin.Refresh(rctx, rt)
 	if err != nil {
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
 			r.Revoked = true
+			delete(d.unsaved, r.NetworkID)
 			if serr := d.store.Save(*r); serr != nil {
 				return "", serr
 			}
@@ -493,10 +371,25 @@ func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
 		return "", err
 	}
 	r.RefreshToken, r.Revoked = tok.RefreshToken, false
-	if err := d.store.Save(*r); err != nil {
+	if err := d.saveRotated(*r); err != nil {
 		return "", err
 	}
 	return tok.AccessToken, nil
+}
+
+// saveRotated retries the save of a Device after rotation. If the disk stays unwritable the new token is kept in
+// memory, so the next call still has the only live copy, and the error says so.
+func (d *Daemon) saveRotated(r state.Device) error {
+	var err error
+	for i := range 3 {
+		if err = d.store.Save(r); err == nil {
+			delete(d.unsaved, r.NetworkID)
+			return nil
+		}
+		time.Sleep(time.Duration(i+1) * 50 * time.Millisecond)
+	}
+	d.unsaved[r.NetworkID] = r.RefreshToken
+	return fmt.Errorf("could not save the new sign-in token (%w); it is held in memory, so restarting lanroamd now means logging in again", err)
 }
 
 func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
@@ -533,7 +426,7 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 			return fmt.Errorf("tear down: %w", err)
 		}
 	}
-	if err := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); err != nil {
+	if err := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); err != nil {
 		return fmt.Errorf("tear down: %w", err)
 	}
 	if !r.Revoked {
@@ -549,52 +442,8 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 			return err
 		}
 	}
+	delete(d.unsaved, r.NetworkID)
 	return d.store.Delete(r.NetworkID)
-}
-
-type diagBundle struct {
-	Version  string         `json:"version"`
-	OS       string         `json:"os"`
-	Arch     string         `json:"arch"`
-	Time     time.Time      `json:"time"`
-	Networks []diagNetwork  `json:"networks"`
-	Journal  []journal.Op   `json:"pending_journal"`
-	Notes    map[string]any `json:"notes"`
-}
-
-type diagNetwork struct {
-	NetworkID string `json:"network_id"`
-	Network   string `json:"network"`
-	DeviceID  string `json:"device_id"`
-	Address   string `json:"address"`
-	Endpoint  string `json:"endpoint"`
-	MTU       int    `json:"mtu"`
-	Keepalive int    `json:"keepalive"`
-	Revoked   bool   `json:"revoked"`
-	Connected bool   `json:"connected"`
-}
-
-// diag builds a support bundle with keys, tokens and the Bridge endpoint left out.
-func (d *Daemon) diag() (diagBundle, error) {
-	recs, err := d.store.List()
-	if err != nil {
-		return diagBundle{}, err
-	}
-	b := diagBundle{Version: d.cfg.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Time: time.Now().UTC(), Journal: d.journal.Pending(),
-		Notes: map[string]any{"redacted": []string{"private keys", "refresh and access tokens", "bridge endpoint address"}}}
-	for _, r := range recs {
-		port := ""
-		if _, p, err := net.SplitHostPort(r.Profile.Endpoint); err == nil {
-			port = p
-		}
-		b.Networks = append(b.Networks, diagNetwork{
-			NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-			Endpoint: "<redacted>:" + port, MTU: r.Profile.MTU, Keepalive: r.Profile.Keepalive, Revoked: r.Revoked,
-			Connected: len(d.journal.PendingFor(r.NetworkID)) > 0,
-		})
-	}
-	slices.SortFunc(b.Networks, func(a, c diagNetwork) int { return strings.Compare(a.NetworkID, c.NetworkID) })
-	return b, nil
 }
 
 // adminErr turns Admin's 426 into a clear "update required" and remembers the versions it named.
@@ -627,7 +476,8 @@ func (d *Daemon) versions(st *ipc.Status) error {
 		}
 	}
 	st.MinVersion, st.RecommendedVersion = min, rec
-	st.UpdateRequired = min != "" && version.Compare(d.cfg.Version, min) < 0
-	st.UpdateAvailable = rec != "" && version.Compare(d.cfg.Version, rec) < 0
+	gated := version.Valid(d.cfg.Version) // dev builds are never gated
+	st.UpdateRequired = gated && min != "" && version.Compare(d.cfg.Version, min) < 0
+	st.UpdateAvailable = gated && rec != "" && version.Compare(d.cfg.Version, rec) < 0
 	return nil
 }
