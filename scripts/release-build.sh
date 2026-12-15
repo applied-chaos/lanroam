@@ -18,11 +18,14 @@ cp LICENSE README.md "$out/"
 if [ "$os" = darwin ]; then cp packaging/macos/com.lanroam.lanroamd.plist "$out/"; fi
 if [ "$os" = linux ]; then
   go build -trimpath -ldflags "$ld" -o "dist/lanroam-bridge_linux_$arch" ./cmd/lanroam-bridge
+  mkdir -p dist/stage
+  cp "$out/lanroam" "$out/lanroamd" dist/stage/
   if [ "${SKIP_PACKAGES:-}" != 1 ]; then
     for fmt in deb rpm; do
-      DIST=$out GOARCH=$arch VERSION=$ver go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
+      GOARCH=$arch VERSION=$ver go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
         --config packaging/linux/nfpm.yaml --packager "$fmt" --target "dist/lanroam_linux_$arch.$fmt"
     done
+    rm -rf dist/stage
   fi
 fi
 tar -C dist -czf "$out.tar.gz" "lanroam_${os}_${arch}"
