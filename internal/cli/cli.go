@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -29,7 +30,7 @@ const usage = `usage: lanroam <command>
   status [--json]        daemon and Network state
   up [NETWORK]           connect a Network (one at a time)
   down                   disconnect
-  set mode NETWORK full|subnet
+  set mode NETWORK full|subnet [--routes CIDR,...]
                          send all traffic (full) or only the LAN (subnet)
   logout NETWORK         forget and revoke the Device for a Network
   diag [-o FILE]         write a redacted support bundle
@@ -73,13 +74,26 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			fmt.Fprintln(stdout, "Disconnected")
 		}
 	case "set":
-		if len(args) != 4 || args[1] != "mode" {
+		if len(args) < 4 || args[1] != "mode" {
 			fmt.Fprint(stderr, usage)
 			return 2
 		}
+		fs, parse := flags("set mode", args[4:])
+		routes := fs.String("routes", "", "extra CIDRs through the Network, comma separated (subnet mode)")
+		if err = parse(); err != nil {
+			break
+		}
+		var rs []string
+		if *routes != "" {
+			rs = strings.Split(*routes, ",")
+		}
 		var n ipc.NetworkInfo
-		if n, err = c.SetMode(ctx, args[2], args[3]); err == nil {
-			fmt.Fprintf(stdout, "%s is in %s mode\n", n.Network, n.Mode)
+		if n, err = c.SetMode(ctx, args[2], args[3], rs...); err == nil {
+			fmt.Fprintf(stdout, "%s is in %s mode", n.Network, n.Mode)
+			if len(n.Routes) > 0 {
+				fmt.Fprintf(stdout, " (%s)", strings.Join(n.Routes, ", "))
+			}
+			fmt.Fprintln(stdout)
 		}
 	case "diag":
 		err = diag(ctx, c, args[1:], stdout)

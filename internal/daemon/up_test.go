@@ -178,3 +178,69 @@ func TestLostSessionIsRebuilt(t *testing.T) {
 	}
 	t.Fatal("session was not rebuilt")
 }
+
+func TestSubnetRoutesAreNormalisedKeptAndPassedToTheBackend(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+	for _, bad := range [][]string{{"nonsense"}, {"::/0"}} {
+		if _, err := e.client.SetMode(ctx, "Home", "subnet", bad...); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	if _, err := e.client.SetMode(ctx, "Home", "full", "10.0.0.0/8"); err == nil {
+		t.Error("accepted routes in full mode")
+	}
+	if _, err := e.client.SetMode(ctx, "Home", "subnet", "10.20.1.5/16", "10.30.0.0/16"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.client.Up(ctx, "Home"); err != nil {
+		t.Fatal(err)
+	}
+	got := e.os.specs[0].Routes
+	if len(got) != 2 || got[0].String() != "10.20.0.0/16" || got[1].String() != "10.30.0.0/16" {
+		t.Fatalf("routes %v", got)
+	}
+	// Back to full mode drops them.
+	if _, err := e.client.SetMode(ctx, "Home", "full"); err != nil {
+		t.Fatal(err)
+	}
+	if dev, _, _ := e.store().Get("n1"); len(dev.Routes) != 0 || len(e.os.specs[1].Routes) != 0 {
+		t.Fatalf("routes kept in full mode: %v / %v", dev.Routes, e.os.specs[1].Routes)
+	}
+}
+
+func TestFailedRebuildsBackOff(t *testing.T) {
+	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond; c.RetryBase = 100 * time.Millisecond })
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.os.mu.Lock()
+	e.os.health, e.os.connErr = "lost", context.DeadlineExceeded
+	e.os.mu.Unlock()
+	time.Sleep(450 * time.Millisecond)
+	e.os.mu.Lock()
+	n := e.os.connects
+	e.os.mu.Unlock()
+	// Without backoff this would be around 90 attempts; with 100ms doubling, a handful.
+	if n < 2 || n > 6 {
+		t.Fatalf("%d connects in 450ms", n)
+	}
+	e.os.mu.Lock()
+	e.os.connErr = nil
+	e.os.mu.Unlock()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ns, _ := e.client.Networks(context.Background()); len(ns) == 1 && ns[0].Connected {
+			e.os.mu.Lock()
+			c := e.os.connects
+			e.os.mu.Unlock()
+			if c > n {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("never reconnected")
+}

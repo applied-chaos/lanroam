@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log"
+	"math/rand/v2"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -15,9 +18,19 @@ import (
 
 // active is the one connected Network. sess is nil while a rebuild is failing.
 type active struct {
-	network string
-	sess    Session
-	cancel  context.CancelFunc
+	network  string
+	sess     Session
+	cancel   context.CancelFunc
+	failures int       // consecutive failed rebuilds
+	retryAt  time.Time // no rebuild before this
+}
+
+const retryCap = 5 * time.Minute
+
+// backoff is the wait after the nth consecutive failure: base, 2*base, ... capped, with 20% jitter either way.
+func backoff(base time.Duration, failures int) time.Duration {
+	d := min(retryCap, base<<min(failures, 10))
+	return d + time.Duration((rand.Float64()*0.4-0.2)*float64(d))
 }
 
 func modeOf(r state.Device) plan.Mode {
@@ -25,6 +38,16 @@ func modeOf(r state.Device) plan.Mode {
 		return plan.Full
 	}
 	return r.Mode
+}
+
+func routesOf(r state.Device) []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range r.Routes {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // pick finds the Device to connect: the named one, or the only one.
@@ -107,7 +130,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 
 // connect brings the data plane up, undoing whatever it changed if that fails.
 func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, error) {
-	sess, err := d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, Device: r, Mode: modeOf(r), Journal: d.journal})
+	sess, err := d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, Device: r, Mode: modeOf(r), Routes: routesOf(r), Journal: d.journal})
 	if err != nil {
 		if uerr := d.journal.ReplayFor(r.NetworkID, func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }); uerr != nil {
 			err = fmt.Errorf("%w (and rolling back failed: %v)", err, uerr)
@@ -116,6 +139,9 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, er
 	}
 	return sess, nil
 }
+
+// Shutdown disconnects, restoring routes and DNS. Call it when the daemon is stopping.
+func (d *Daemon) Shutdown(ctx context.Context) error { return d.down(ctx) }
 
 func (d *Daemon) down(ctx context.Context) error {
 	d.mu.Lock()
@@ -139,9 +165,20 @@ func (d *Daemon) downLocked(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode) (ipc.NetworkInfo, error) {
+func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []string) (ipc.NetworkInfo, error) {
 	if !m.Valid() {
 		return ipc.NetworkInfo{}, fail(400, "mode must be %q or %q", plan.Full, plan.Subnet)
+	}
+	if m == plan.Full && len(routes) > 0 {
+		return ipc.NetworkInfo{}, fail(400, "routes only apply in %s mode", plan.Subnet)
+	}
+	var norm []string
+	for _, s := range routes {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || !p.Addr().Is4() {
+			return ipc.NetworkInfo{}, fail(400, "%q is not an IPv4 CIDR", s)
+		}
+		norm = append(norm, p.Masked().String())
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -149,7 +186,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode) (ipc.Netw
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	r.Mode = m
+	r.Mode, r.Routes = m, norm
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -189,9 +226,15 @@ func (d *Daemon) supervise(ctx context.Context, a *active) {
 		case <-t.C:
 		}
 		d.mu.Lock()
-		if ctx.Err() == nil && (a.sess == nil || a.sess.Health(ctx).State == SessionLost) {
+		if ctx.Err() == nil && time.Now().After(a.retryAt) && (a.sess == nil || a.sess.Health(ctx).State == SessionLost) {
 			if r, ok, _ := d.store.Get(a.network); ok {
-				_ = d.rebuildLocked(ctx, a, r)
+				if err := d.rebuildLocked(ctx, a, r); err != nil {
+					a.retryAt = time.Now().Add(backoff(d.cfg.RetryBase, a.failures))
+					a.failures++
+					log.Printf("%s: reconnect failed: %v; next attempt %s", r.NetworkName, err, a.retryAt.Format(time.TimeOnly))
+				} else {
+					a.failures = 0
+				}
 			}
 		}
 		d.mu.Unlock()

@@ -50,6 +50,8 @@ type Config struct {
 	Sleep    func(context.Context, time.Duration) error
 	// HealthInterval is how often a connected Network is checked (default 10s).
 	HealthInterval time.Duration
+	// RetryBase is the first wait after a failed rebuild; it doubles up to five minutes (default 5s).
+	RetryBase time.Duration
 }
 
 // Daemon owns the state, journal and socket API.
@@ -86,6 +88,9 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 				return ctx.Err()
 			}
 		}
+	}
+	if cfg.RetryBase == 0 {
+		cfg.RetryBase = 5 * time.Second
 	}
 	if cfg.HealthInterval == 0 {
 		cfg.HealthInterval = 10 * time.Second
@@ -226,14 +231,12 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, struct{}{}, d.down(r.Context()))
 	})
 	mux.HandleFunc("PUT /v1/networks/{ref}/mode", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Mode string `json:"mode"`
-		}
+		var in ipc.ModeRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			reply(w, nil, fail(400, "mode is required"))
 			return
 		}
-		out, err := d.setMode(r.Context(), r.PathValue("ref"), plan.Mode(in.Mode))
+		out, err := d.setMode(r.Context(), r.PathValue("ref"), plan.Mode(in.Mode), in.Routes)
 		reply(w, out, err)
 	})
 	mux.HandleFunc("GET /v1/diag", func(w http.ResponseWriter, r *http.Request) {
@@ -333,7 +336,7 @@ func toProfile(p admin.Profile) state.Profile {
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	return ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Mode: string(modeOf(r)), Revoked: r.Revoked,
+		Connected: len(d.journal.PendingFor(r.NetworkID)) > 0, Mode: string(modeOf(r)), Routes: r.Routes, Revoked: r.Revoked,
 	}
 }
 
