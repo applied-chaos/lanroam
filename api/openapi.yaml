@@ -1037,6 +1037,9 @@ components:
         target: { type: string }
         ip: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
+        network_name:
+          type: string
+          description: Set for events of a Network that has since been deleted; the name it had then
     AuditPage:
       type: object
       required: [items]
