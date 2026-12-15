@@ -157,6 +157,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRERELEASE: ${{ needs.check.outputs.prerelease }}
         run: |
-          flags=()
-          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          # rc tags never become "latest", which installers and `lanroam update` resolve.
+          flags=(--latest)
+          [ "$PRERELEASE" = true ] && flags=(--prerelease --latest=false)
           gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
