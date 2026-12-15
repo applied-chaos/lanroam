@@ -21,12 +21,14 @@ macOS builds need cgo and the static library. Without cgo, `lanroamd` builds but
 ## Installing the LaunchDaemon
 
 ```
+dscl . -read /Groups/lanroam >/dev/null 2>&1 || sudo dseditgroup -o create lanroam
+sudo dseditgroup -o edit -a "$USER" -t user lanroam   # lets you run lanroam without sudo
 sudo install -m 0755 lanroamd /usr/local/bin/lanroamd
 sudo install -m 0644 packaging/macos/com.lanroam.lanroamd.plist /Library/LaunchDaemons/
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.lanroam.lanroamd.plist
 ```
 
-The socket is `/var/run/lanroam.sock`, open to root and the `lanroam` group.
+The socket is `/var/run/lanroam.sock`, open to root and the `lanroam` group. Create the group before starting the daemon: without it the socket is root-only (0600) and group members are refused.
 
 ## Tests
 

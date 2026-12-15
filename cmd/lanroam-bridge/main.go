@@ -11,6 +11,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/applied-chaos/lanroam/internal/version"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 func main() {
@@ -32,45 +33,66 @@ func main() {
 	}
 }
 
+type settings struct {
+	dataDir, hostBridge, desiredFile, adminURL string
+	port                                       int
+}
+
+func loadSettings() (settings, error) {
+	s := settings{
+		dataDir:     env("LANROAM_DATA_DIR", "/data"),
+		hostBridge:  os.Getenv("LANROAM_HOST_BRIDGE"),
+		desiredFile: os.Getenv("LANROAM_DESIRED_STATE_FILE"),
+		adminURL:    os.Getenv("LANROAM_ADMIN_URL"),
+	}
+	var err error
+	if s.port, err = strconv.Atoi(env("LANROAM_WG_LISTEN_PORT", "51820")); err != nil {
+		return s, fmt.Errorf("LANROAM_WG_LISTEN_PORT: %w", err)
+	}
+	return s, nil
+}
+
+func (s settings) config(key wgtypes.Key) bridge.Config {
+	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge}
+}
+
 // health compares the kernel with the cached desired state; it never changes anything.
 func health() error {
-	dataDir := env("LANROAM_DATA_DIR", "/data")
-	hostBridge := os.Getenv("LANROAM_HOST_BRIDGE")
-	d, err := bridge.LoadCachedDesired(dataDir)
+	s, err := loadSettings()
 	if err != nil {
 		return err
 	}
-	key, err := bridge.LoadOrCreateKey(dataDir)
+	d, err := bridge.LoadCachedDesired(s.dataDir)
 	if err != nil {
 		return err
 	}
-	port, err := strconv.Atoi(env("LANROAM_WG_LISTEN_PORT", "51820"))
+	key, err := bridge.LoadOrCreateKey(s.dataDir)
 	if err != nil {
-		return fmt.Errorf("LANROAM_WG_LISTEN_PORT: %w", err)
+		return err
 	}
-	k, err := bridge.NewNetlink(hostBridge)
+	k, err := bridge.NewNetlink(s.hostBridge)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = k.Close() }()
-	return bridge.Health(k, bridge.Config{PrivateKey: key, ListenPort: port, HostBridge: hostBridge}, d)
+	return bridge.Health(k, s.config(key), d)
 }
 
 func run() error {
-	dataDir := env("LANROAM_DATA_DIR", "/data")
-	hostBridge := os.Getenv("LANROAM_HOST_BRIDGE")
-	if hostBridge == "" {
+	s, err := loadSettings()
+	if err != nil {
+		return err
+	}
+	if s.hostBridge == "" {
 		return fmt.Errorf("LANROAM_HOST_BRIDGE is required: the name of the host bridge containing the LAN NIC")
 	}
-	desiredFile := os.Getenv("LANROAM_DESIRED_STATE_FILE")
-	adminURL := os.Getenv("LANROAM_ADMIN_URL")
-	if desiredFile == "" && adminURL == "" {
+	if s.desiredFile == "" && s.adminURL == "" {
 		return fmt.Errorf("set LANROAM_ADMIN_URL (enrol with Admin) or LANROAM_DESIRED_STATE_FILE (local file)")
 	}
-	port, err := strconv.Atoi(env("LANROAM_WG_LISTEN_PORT", "51820"))
-	if err != nil {
-		return fmt.Errorf("LANROAM_WG_LISTEN_PORT: %w", err)
+	if s.desiredFile != "" && s.adminURL != "" {
+		return fmt.Errorf("set only one of LANROAM_ADMIN_URL and LANROAM_DESIRED_STATE_FILE: two reconcilers would fight over the kernel")
 	}
+	dataDir, hostBridge, desiredFile, adminURL, port := s.dataDir, s.hostBridge, s.desiredFile, s.adminURL, s.port
 	key, err := bridge.LoadOrCreateKey(dataDir)
 	if err != nil {
 		return err
@@ -85,7 +107,7 @@ func run() error {
 	} else if !cur.HostBridge {
 		return fmt.Errorf("host bridge %q does not exist: create it and add the LAN NIC before starting the Bridge", hostBridge)
 	}
-	cfg := bridge.Config{PrivateKey: key, ListenPort: port, HostBridge: hostBridge}
+	cfg := s.config(key)
 	slog.Info("bridge started", "public_key", key.PublicKey().String(), "listen_port", port)
 
 	done := make(chan error, 1)

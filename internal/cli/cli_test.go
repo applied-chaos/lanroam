@@ -70,8 +70,13 @@ func newRig(t *testing.T) *rig {
 }
 
 func (r *rig) run(args ...string) (code int, stdout, stderr string) {
+	return r.runEnv(cli.Env{}, args...)
+}
+
+func (r *rig) runEnv(env cli.Env, args ...string) (code int, stdout, stderr string) {
 	var o, e bytes.Buffer
-	code = cli.Run(context.Background(), args, &o, &e, cli.Env{Socket: r.sock, Hostname: "box", OS: "linux"})
+	env.Socket, env.Hostname, env.OS = r.sock, "box", "linux"
+	code = cli.Run(context.Background(), args, &o, &e, env)
 	return code, o.String(), e.String()
 }
 
@@ -221,5 +226,20 @@ func TestLoginTokenIsHeadless(t *testing.T) {
 	code, _, errs = r.run("login", "--token", "vxe_abc")
 	if code != 1 || !strings.Contains(errs, "expired, used or revoked") {
 		t.Fatalf("reuse %d %s", code, errs)
+	}
+}
+
+func TestLoginTokenFromStdinOrEnv(t *testing.T) {
+	r := newRig(t)
+	r.admin.AddToken("vxe_stdin", 1)
+	r.admin.AddToken("vxe_env", 1)
+	for _, env := range []cli.Env{{Stdin: strings.NewReader("vxe_stdin\n")}, {Token: "vxe_env"}} {
+		args := []string{"login"}
+		if env.Stdin != nil {
+			args = append(args, "--token", "-")
+		}
+		if code, out, errs := r.runEnv(env, args...); code != 0 || !strings.Contains(out, "Logged in to Home") {
+			t.Fatalf("login %d\n%s\n%s", code, out, errs)
+		}
 	}
 }

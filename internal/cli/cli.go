@@ -22,13 +22,17 @@ type Env struct {
 	Socket   string
 	Hostname string
 	OS       string
+	Stdin    io.Reader                              // read by `login --token -`
+	Token    string                                 // LANROAM_TOKEN
 	Update   func(context.Context, io.Writer) error // nil where self-update is unavailable
 }
 
 const usage = `usage: lanroam <command>
 
-  login [--name NAME] [--token TOKEN]
-                         sign in with a device code, or an Enrolment token
+  login [--name NAME] [--token TOKEN|-]
+                         sign in with a device code, or an Enrolment token.
+                         Prefer LANROAM_TOKEN or "--token -" (stdin): a TOKEN
+                         on the command line shows in ps and shell history.
   networks [--json]      list this machine's Devices
   status [--json]        daemon and Network state
   up [NETWORK]           connect a Network (one at a time)
@@ -70,7 +74,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			return 2
 		}
 		var n ipc.NetworkInfo
-		if n, err = c.Up(ctx, append(args[1:], "")[0]); err == nil {
+		if n, err = c.Up(ctx, argAt(args, 1)); err == nil {
 			fmt.Fprintf(stdout, "Connected to %s (%s, %s mode)\n", n.Network, n.Address, n.Mode)
 		}
 	case "down":
@@ -120,6 +124,13 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 	return 0
 }
 
+func argAt(args []string, i int) string {
+	if i < len(args) {
+		return args[i]
+	}
+	return ""
+}
+
 func flags(name string, args []string) (*flag.FlagSet, func() error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -132,6 +143,22 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 	token := fs.String("token", "", "Enrolment token (headless; no browser)")
 	if err := parse(); err != nil {
 		return err
+	}
+	if *token == "-" {
+		if env.Stdin == nil {
+			return errors.New("no stdin to read the token from")
+		}
+		b, err := io.ReadAll(io.LimitReader(env.Stdin, 4096))
+		if err != nil {
+			return err
+		}
+		*token = strings.TrimSpace(string(b))
+		if *token == "" {
+			return errors.New("empty token on stdin")
+		}
+	}
+	if *token == "" {
+		*token = env.Token
 	}
 	if *token != "" {
 		n, err := c.LoginToken(ctx, ipc.TokenLogin{Token: *token, Name: *name, OS: env.OS})
