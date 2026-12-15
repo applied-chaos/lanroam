@@ -59,7 +59,7 @@
       }
     },
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBBMDRBOTcxNDE5OTg3NEQKUldSTmg1bEJjYWtFQ2dSNjlRdkppeU0vVGo5dURkdU1pNzh6NzVpa2xJNWcxYkNpWGt4OU9TSlEK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBQjVCRTJEOUYzQzg3NTgKUldSWWh6eWZMYjYxR3ZMUkZkWDBQektOQTFZUVhTYlRCVElmcWZkanlLd1EwNllqY0U3a0RMVVUK",
       "endpoints": [
         "https://github.com/applied-chaos/lanroam/releases/latest/download/latest.json"
       ]
