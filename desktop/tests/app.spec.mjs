@@ -99,6 +99,21 @@ for (const scheme of ["light", "dark"]) {
       expect(c).toEqual(expect.arrayContaining(["reopen_browser", "cancel_sign_in"]));
     });
 
+    test("a sign-in names the Network and stores nothing until confirmed", async ({ page }) => {
+      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Their LAN" } }, scheme);
+      await expect(page.getByRole("heading", { name: "Join this network?" })).toBeVisible();
+      await expect(page.getByText("Their LAN").first()).toBeVisible();
+      expect(await calls(page)).toEqual([]);
+      await page.getByRole("button", { name: "Cancel" }).click();
+      expect(await calls(page)).toEqual([["decline_sign_in", {}]]);
+    });
+
+    test("confirming a sign-in joins the Network", async ({ page }) => {
+      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home" } }, scheme);
+      await page.getByRole("button", { name: "Join Home" }).click();
+      expect(await calls(page)).toEqual([["confirm_sign_in", {}]]);
+    });
+
     test("a failed sign-in shows why and offers another try", async ({ page }) => {
       await open(page, { ...base, signed_in: false, signin: { phase: "failed", message: "sign-in timed out" } }, scheme);
       await expect(page.getByRole("alert")).toContainText("sign-in timed out");

@@ -658,24 +658,68 @@ func TestBrowserLoginAuthorizeRejectsNonLoopbackRedirect(t *testing.T) {
 	}
 }
 
-func TestBrowserLoginCodeExchangesAndEnrols(t *testing.T) {
+func TestBrowserLoginCodeStoresNothingUntilConfirmed(t *testing.T) {
 	e := newEnv(t, nil)
 	e.admin.CodeNonce = "no"
-	n, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
+	pv, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n.Network != "Home" {
-		t.Fatalf("%+v", n)
+	if pv.Network != "Home" || pv.ConfirmID == "" {
+		t.Fatalf("%+v", pv)
 	}
 	f := e.admin.CodeExchanges()
 	if len(f) != 1 || f[0].Get("grant_type") != "authorization_code" || f[0].Get("code") != "c1" ||
 		f[0].Get("code_verifier") != verifier || f[0].Get("redirect_uri") != "http://127.0.0.1:5555/callback" {
 		t.Fatalf("%v", f)
 	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatalf("stored before confirmation: %+v", devs)
+	}
+	n, err := e.client.LoginConfirm(context.Background(), pv.ConfirmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Network != "Home" {
+		t.Fatalf("%+v", n)
+	}
 	devs, _ := e.store().List()
-	if len(devs) != 1 || devs[0].RefreshToken != "lrr_refresh1" {
+	if len(devs) != 1 || devs[0].NetworkName != "Home" || devs[0].RefreshToken == "" {
 		t.Fatalf("%+v", devs)
+	}
+	if _, err := e.client.LoginConfirm(context.Background(), pv.ConfirmID); err == nil {
+		t.Fatal("a sign-in was confirmed twice")
+	}
+}
+
+func TestDecliningABrowserLoginStoresNothingAndRevokesTheDevice(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.CodeNonce = "no"
+	pv, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.client.LoginDecline(context.Background(), pv.ConfirmID); err != nil {
+		t.Fatal(err)
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatalf("stored %+v", devs)
+	}
+	if _, revoked, _ := e.admin.Snapshot(); len(revoked) != 1 {
+		t.Fatalf("revoked %v", revoked)
+	}
+	if _, err := e.client.LoginConfirm(context.Background(), pv.ConfirmID); err == nil {
+		t.Fatal("a declined sign-in was confirmed")
+	}
+}
+
+func TestConfirmingAnUnknownSignInStoresNothing(t *testing.T) {
+	e := newEnv(t, nil)
+	if _, err := e.client.LoginConfirm(context.Background(), "forged"); err == nil {
+		t.Fatal("accepted")
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatalf("stored %+v", devs)
 	}
 }
 
