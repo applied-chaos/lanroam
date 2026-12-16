@@ -155,6 +155,9 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		}
 		return r, nil
 	}
+	if err := d.rekeyLocked(&r, prof); err != nil {
+		return r, err
+	}
 	r.Profile = toProfile(prof)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
@@ -202,7 +205,7 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	progress("starting")
 	defer d.phase.Store(nil)
 	connect := func(conn state.Connection) (Session, error) {
-		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, DeviceID: r.DeviceID, Conn: conn, Mode: modeOf(r), Routes: r.Routes, Journal: d.journal, Progress: progress})
+		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: modeOf(r), Routes: r.Routes, Journal: d.journal, Progress: progress})
 	}
 	sess, err := connect(conn)
 	if errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
@@ -414,6 +417,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
 			r = fresh
 		}
 	}
+	lost = lost || a.sess == nil // a rekey stops the session
 	if !lost {
 		conn, err := d.connectionOf(ctx, r)
 		if err != nil || conn == a.conn {

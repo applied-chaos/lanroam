@@ -79,9 +79,6 @@ func hasLaterContent(rest [][]byte) bool {
 
 // rewrite compacts the file to the pending ops, which also drops any torn tail.
 func (j *Journal) rewrite() error {
-	if j.f != nil {
-		_ = j.f.Close()
-	}
 	var buf bytes.Buffer
 	for i := range j.pending {
 		b, err := json.Marshal(line{Op: &j.pending[i]})
@@ -96,6 +93,9 @@ func (j *Journal) rewrite() error {
 	f, err := os.OpenFile(j.path, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
+	}
+	if j.f != nil {
+		_ = j.f.Close()
 	}
 	j.f = f
 	return nil
@@ -133,6 +133,27 @@ func (j *Journal) Complete(id uint64) error {
 		return err
 	}
 	j.pending = slices.DeleteFunc(j.pending, func(o Op) bool { return o.ID == id })
+	return nil
+}
+
+// Rename moves the pending ops of Network from to Network to, durably. Repeating it is harmless.
+func (j *Journal) Rename(from, to string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !slices.ContainsFunc(j.pending, func(o Op) bool { return o.Network == from }) {
+		return nil
+	}
+	prev := j.pending
+	j.pending = slices.Clone(prev)
+	for i := range j.pending {
+		if j.pending[i].Network == from {
+			j.pending[i].Network = to
+		}
+	}
+	if err := j.rewrite(); err != nil {
+		j.pending = prev
+		return err
+	}
 	return nil
 }
 

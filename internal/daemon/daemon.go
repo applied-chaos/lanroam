@@ -134,6 +134,9 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := finishRekeys(st, j); err != nil {
+		return nil, fmt.Errorf("finish moving a Device to its new ID: %w", err)
+	}
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
@@ -548,7 +551,7 @@ func (d *Daemon) networks() ([]ipc.NetworkInfo, error) {
 	return out, nil
 }
 
-// resolve finds a Device by Network ID or (case-insensitive) name.
+// resolve finds a Device by Network ID or name, both case-insensitive.
 func (d *Daemon) resolve(ref string) (state.Device, error) {
 	recs, err := d.store.List()
 	if err != nil {
@@ -556,7 +559,7 @@ func (d *Daemon) resolve(ref string) (state.Device, error) {
 	}
 	var hits []state.Device
 	for _, r := range recs {
-		if r.NetworkID == ref || strings.EqualFold(r.NetworkName, ref) {
+		if strings.EqualFold(r.NetworkID, ref) || strings.EqualFold(r.NetworkName, ref) {
 			hits = append(hits, r)
 		}
 	}
@@ -628,6 +631,9 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.adminErr(err)
+	}
+	if err := d.rekeyLocked(&r, prof); err != nil {
+		return ipc.NetworkInfo{}, err
 	}
 	r.Profile = toProfile(prof)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)

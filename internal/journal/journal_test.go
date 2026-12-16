@@ -115,3 +115,28 @@ func TestCorruptLineBeforeValidOpsFailsOpen(t *testing.T) {
 		t.Fatal("want error: skipping the bad line would lose the dns op")
 	}
 }
+
+func TestRenameMovesPendingOpsToTheNewNetworkDurably(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "j")
+	j, _ := Open(p)
+	_, _ = j.Record(Op{Kind: "a", Network: "n1"})
+	_, _ = j.Record(Op{Kind: "b", Network: "n2"})
+	for range 2 {
+		if err := j.Rename("n1", "net_x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j2, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := j2.PendingFor("net_x"); len(got) != 1 || got[0].Kind != "a" {
+		t.Fatalf("%+v", j2.Pending())
+	}
+	if len(j2.PendingFor("n1")) != 0 || len(j2.PendingFor("n2")) != 1 {
+		t.Fatalf("%+v", j2.Pending())
+	}
+	if _, err := j2.Record(Op{Kind: "c"}); err != nil {
+		t.Fatal(err)
+	}
+}
