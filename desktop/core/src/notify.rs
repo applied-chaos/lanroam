@@ -73,6 +73,8 @@ mod tests {
             signin: SignInView::Idle,
             install: InstallView::Idle,
             admin_url: String::new(),
+            app_version: String::new(),
+            service_outdated: false,
         }
     }
     fn titles(n: Vec<Note>) -> Vec<String> {

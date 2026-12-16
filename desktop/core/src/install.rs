@@ -145,6 +145,11 @@ pub fn admin_url(server: Option<&str>) -> String {
     }
 }
 
+/// Whether to upgrade an outdated service without a click: once per app version, after which the window offers it.
+pub fn auto_upgrade(outdated: bool, app_version: &str, tried: Option<&str>) -> bool {
+    outdated && tried != Some(app_version)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum InstallView {
@@ -323,6 +328,14 @@ mod tests {
         for bad in ["", "ftp://x", "https://x; rm -rf /", "https://x'y", "https://x y"] {
             assert_eq!(admin_url(Some(bad)), "https://admin.lanroam.com", "{bad}");
         }
+    }
+
+    #[test]
+    fn upgrades_the_service_by_itself_once_per_app_version() {
+        assert!(auto_upgrade(true, "1.2.3", None));
+        assert!(auto_upgrade(true, "1.2.3", Some("1.2.2")));
+        assert!(!auto_upgrade(true, "1.2.3", Some("1.2.3")));
+        assert!(!auto_upgrade(false, "1.2.3", None));
     }
 
     #[test]

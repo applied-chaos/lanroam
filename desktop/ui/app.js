@@ -165,6 +165,15 @@ const updateRequired = (s) => {
   return `<div class="ae-alert ae-alert--warning" role="alert">${icon("alert-triangle").replace("ae-i ", "ae-i ae-alert__icon ")}<div class="ae-alert__body"><p><strong>Update required to connect</strong></p><p>${esc(who)} needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.</p></div><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="install-update">Update LANRoam…</button></div>`;
 };
 
+const serviceOutdated = (s) => {
+  if (!s.service_outdated) return "";
+  if (s.install.phase === "installing") {
+    return `<div class="ae-alert ae-alert--info" role="status"><span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span><div class="ae-alert__body"><p><strong>Updating the service</strong></p><p>Waiting for your administrator password, then restarting the service.</p></div></div>`;
+  }
+  const failed = s.install.phase === "failed";
+  return `<div class="ae-alert ae-alert--warning" role="alert">${icon("alert-triangle").replace("ae-i ", "ae-i ae-alert__icon ")}<div class="ae-alert__body"><p><strong>Service update needed</strong></p><p>The service is ${esc(s.version)} and this app is ${esc(s.app_version)}.</p>${failed ? `<p>${esc(s.install.message)}</p>` : ""}</div><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="install-service">${failed ? "Try again" : "Update service"}</button></div>`;
+};
+
 const addrRow = (term, value) => (value ? `<div><dt>${term}</dt><dd><code>${esc(value)}</code></dd></div>` : "");
 
 const connection = (n) => {
@@ -176,8 +185,8 @@ const connection = (n) => {
 
 function networks(s) {
   const body = s.networks.length
-    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${updateRequired(s)}${alert(error)}<ul class="ae-list" aria-label="Networks">${s.networks.map(networkRow).join("")}</ul>${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
-    : `${header("Networks")}${updateRequired(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
+    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}<ul class="ae-list" aria-label="Networks">${s.networks.map(networkRow).join("")}</ul>${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
+    : `${header("Networks")}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
   return shell(s, body);
 }
 

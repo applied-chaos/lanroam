@@ -57,6 +57,7 @@ struct AppState {
     installer: Mutex<Installer>,
     settings: Mutex<Settings>,
     settings_path: OnceLock<PathBuf>,
+    app_version: OnceLock<String>,
 }
 
 fn now() -> u64 {
@@ -81,6 +82,7 @@ impl AppState {
             socket: self.socket.clone(),
             install: self.installer.lock().unwrap().0.clone(),
             ..ViewState::from_status(self.daemon.status(), signin, session)
+                .with_app_version(self.app_version.get().map_or("", String::as_str))
         };
         let cached = self.settings.lock().unwrap().admin_url.clone();
         if v.admin_url.is_empty() {
@@ -169,22 +171,34 @@ fn run_install(st: &AppState, bundle: Option<PathBuf>) -> Result<(), String> {
         .output()
         .map_err(|e| format!("could not run {prog}: {e}"))?;
     install::outcome(OS, out.status.code(), &String::from_utf8_lossy(&out.stderr))?;
-    // Keep the progress view up until the daemon answers, so the window does not flash "not running".
+    // Keep the progress view up until the new daemon answers, so the window does not flash "not running".
+    let mut v = st.view();
     for _ in 0..30 {
-        if !matches!(st.daemon.status(), Err(DaemonError::NotInstalled | DaemonError::NotRunning)) {
+        if !matches!(v.daemon, model::DaemonState::NotInstalled | model::DaemonState::NotRunning) && !v.service_outdated {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(500));
+        v = st.view();
+    }
+    if v.service_outdated {
+        return Err(format!(
+            "The service still reports version {}. Check again, or see Diagnostics.",
+            v.version
+        ));
     }
     Err("The service was installed but did not start. Check again, or see Diagnostics.".into())
 }
 
 #[tauri::command]
 fn install_service(app: AppHandle, st: State<'_, Arc<AppState>>) {
+    start_install(&app, st.inner());
+}
+
+fn start_install(app: &AppHandle, st: &Arc<AppState>) {
     if !st.installer.lock().unwrap().begin() {
         return;
     }
-    let st = st.inner().clone();
+    let st = st.clone();
     let bundle = app
         .path()
         .resource_dir()
@@ -473,6 +487,25 @@ async fn sign_out(st: State<'_, Arc<AppState>>) -> Result<(), String> {
     .await
 }
 
+/// An app update replaces only the app; the root-owned service it installed keeps the old build until reinstalled.
+fn upgrade_service_after_update(app: &AppHandle, st: &Arc<AppState>) {
+    let (app, st) = (app.clone(), st.clone());
+    std::thread::spawn(move || {
+        for _ in 0..30 {
+            let v = st.view();
+            if v.daemon == model::DaemonState::Ok {
+                let tried = st.settings.lock().unwrap().service_upgrade_tried.clone();
+                if install::auto_upgrade(v.service_outdated, &v.app_version, tried.as_deref()) {
+                    let _ = st.save_settings(|s| s.service_upgrade_tried = Some(v.app_version.clone()));
+                    start_install(&app, &st);
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
 fn build_menu(app: &AppHandle, items: &[MenuItem]) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
     for i in items {
@@ -635,6 +668,7 @@ pub fn run() {
         installer: Mutex::new(Installer(InstallView::Idle)),
         settings: Mutex::new(Settings::default()),
         settings_path: OnceLock::new(),
+        app_version: OnceLock::new(),
     });
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -683,6 +717,8 @@ pub fn run() {
                 *state.settings.lock().unwrap() = Settings::load(&path);
                 let _ = state.settings_path.set(path);
             }
+            let _ = state.app_version.set(handle.package_info().version.to_string());
+            upgrade_service_after_update(&handle, &state);
             if std::env::args().any(|a| a == HIDDEN_ARG) {
                 set_dock(&handle, false);
             } else {

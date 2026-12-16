@@ -78,6 +78,9 @@ pub struct ViewState {
     pub install: InstallView,
     /// The Admin server in use. Filled in by the shell.
     pub admin_url: String,
+    /// The version of this app, whose bundled service the running one should match.
+    pub app_version: String,
+    pub service_outdated: bool,
 }
 
 fn net_view(n: &NetworkInfo) -> NetworkView {
@@ -135,6 +138,8 @@ impl ViewState {
             signin: signin.clone(),
             install: InstallView::Idle,
             admin_url: String::new(),
+            app_version: String::new(),
+            service_outdated: false,
         };
         match st {
             Ok(s) => {
@@ -160,6 +165,12 @@ impl ViewState {
             Err(DaemonError::Denied(m)) => base(DaemonState::Denied, m),
             Err(e) => base(DaemonState::NotRunning, e.to_string()),
         }
+    }
+
+    pub fn with_app_version(mut self, app: &str) -> ViewState {
+        self.service_outdated = self.daemon == DaemonState::Ok && crate::version::older(&self.version, app);
+        self.app_version = app.into();
+        self
     }
 
     pub fn connecting(&self) -> Option<&NetworkView> {
@@ -310,6 +321,19 @@ mod tests {
         assert_eq!(tray_icon(&view(st(vec![], false))), TrayIcon::Disconnected);
         for e in [DaemonError::NotInstalled, DaemonError::NotRunning, DaemonError::Denied("x".into())] {
             assert_eq!(tray_icon(&view(Err(e))), TrayIcon::Disconnected);
+        }
+    }
+
+    #[test]
+    fn service_is_outdated_only_when_running_and_older_than_the_app() {
+        let v = view(st(vec![], false)).with_app_version("1.0.3");
+        assert_eq!(v.app_version, "1.0.3");
+        assert!(v.service_outdated);
+        assert!(!view(st(vec![], false)).with_app_version("1.0.2").service_outdated);
+        assert!(!view(st(vec![], false)).with_app_version("1.0.1").service_outdated);
+        assert!(!view(st(vec![], false)).with_app_version("0.0.0").service_outdated);
+        for e in [DaemonError::NotInstalled, DaemonError::NotRunning, DaemonError::Denied("x".into())] {
+            assert!(!view(Err(e)).with_app_version("9.0.0").service_outdated);
         }
     }
 
