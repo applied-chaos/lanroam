@@ -24,7 +24,8 @@ macOS builds need cgo and the static library. Without cgo, `lanroamd` builds but
 ```
 dscl . -read /Groups/lanroam >/dev/null 2>&1 || sudo dseditgroup -o create lanroam
 sudo dseditgroup -o edit -a "$USER" -t user lanroam   # lets you run lanroam without sudo
-sudo install -m 0755 lanroamd /usr/local/bin/lanroamd
+sudo install -d -m 0755 -o root -g wheel "/Library/Application Support/LANRoam" "/Library/Application Support/LANRoam/bin"
+sudo install -m 0755 -o root -g wheel lanroamd "/Library/Application Support/LANRoam/bin/lanroamd"
 sudo install -m 0644 packaging/macos/com.lanroam.lanroamd.plist /Library/LaunchDaemons/
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.lanroam.lanroamd.plist
 ```

@@ -53,14 +53,23 @@ pub fn script(plan: &Plan) -> Result<String, InstallError> {
             let src = src.ok_or_else(|| InstallError("this build does not bundle the service".into()))?;
             s += &format!(
                 "src={src}\nplist=/Library/LaunchDaemons/com.lanroam.lanroamd.plist\n\
+                 base='/Library/Application Support/LANRoam'\n\
+                 daemon_dir='/Library/Application Support/LANRoam/bin'\n\
+                 daemon=\"$daemon_dir/lanroamd\"\n\
                  launchctl bootout system/com.lanroam.lanroamd 2>/dev/null || true\n\
                  i=0\n\
                  while launchctl print system/com.lanroam.lanroamd >/dev/null 2>&1 && [ \"$i\" -lt 25 ]; do sleep 0.2; i=$((i+1)); done\n\
                  mkdir -p /usr/local/bin /Library/LaunchDaemons\n\
-                 install -m 0755 \"$src/lanroam\" \"$src/lanroamd\" /usr/local/bin/\n\
+                 if [ -L \"$base\" ] || [ -L \"$daemon_dir\" ]; then echo \"$base is a symlink\" >&2; exit 1; fi\n\
+                 mkdir -p \"$daemon_dir\"\n\
+                 chown root:wheel \"$base\" \"$daemon_dir\"\n\
+                 chmod 0755 \"$base\" \"$daemon_dir\"\n\
+                 install -m 0755 \"$src/lanroam\" /usr/local/bin/\n\
+                 install -m 0755 -o root -g wheel \"$src/lanroamd\" \"$daemon\"\n\
+                 rm -f /usr/local/bin/lanroamd\n\
                  install -m 0644 \"$src/com.lanroam.lanroamd.plist\" \"$plist\"\n\
                  chown root:wheel \"$plist\"\n\
-                 xattr -c /usr/local/bin/lanroam /usr/local/bin/lanroamd \"$plist\"\n\
+                 xattr -c /usr/local/bin/lanroam \"$daemon\" \"$plist\"\n\
                  dseditgroup -o read lanroam >/dev/null 2>&1 || dseditgroup -o create lanroam >/dev/null\n\
                  dseditgroup -o edit -a {user} -t user lanroam\n\
                  launchctl bootstrap system \"$plist\"\n"
@@ -197,7 +206,30 @@ mod tests {
         assert!(at("install -m 0644") < at("xattr -c"));
         assert!(at("install -m 0755") < at("xattr -c"));
         assert!(at("xattr -c") < at("bootstrap"));
-        assert!(s.contains("xattr -c /usr/local/bin/lanroam /usr/local/bin/lanroamd \"$plist\""));
+        assert!(s.contains("xattr -c /usr/local/bin/lanroam \"$daemon\" \"$plist\""));
+    }
+
+    #[test]
+    fn mac_daemon_lives_in_a_root_owned_path() {
+        let s = script(&mac(Path::new("/x"), "jess")).unwrap();
+        let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+        assert!(s.contains("daemon_dir='/Library/Application Support/LANRoam/bin'"));
+        assert!(s.contains("install -m 0755 -o root -g wheel \"$src/lanroamd\" \"$daemon\""));
+        assert!(!s.contains("lanroamd /usr/local/bin"));
+        assert!(s.contains("install -m 0755 \"$src/lanroam\" /usr/local/bin/"));
+        assert!(s.contains("if [ -L \"$base\" ] || [ -L \"$daemon_dir\" ]; then"));
+        assert!(s.contains("chown root:wheel \"$base\" \"$daemon_dir\""));
+        assert!(s.contains("chmod 0755 \"$base\" \"$daemon_dir\""));
+        assert!(at("chown root:wheel \"$base\"") < at("install -m 0755 -o root"));
+    }
+
+    #[test]
+    fn mac_removes_the_legacy_daemon_after_installing_the_new_one() {
+        let s = script(&mac(Path::new("/x"), "jess")).unwrap();
+        let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+        assert!(at("bootout") < at("rm -f /usr/local/bin/lanroamd"));
+        assert!(at("install -m 0755 -o root") < at("rm -f /usr/local/bin/lanroamd"));
+        assert!(at("rm -f /usr/local/bin/lanroamd") < at("bootstrap"));
     }
 
     #[test]
