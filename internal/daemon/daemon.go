@@ -160,7 +160,7 @@ func (d *Daemon) adm() *admin.Client { return d.admin.Load() }
 
 var serverURL = regexp.MustCompile(`^https?://[A-Za-z0-9][A-Za-z0-9.:_-]*(/[A-Za-z0-9._/-]*)?$`)
 
-// setServer saves the Admin URL. Enrolled Devices belong to one Admin, so it is refused while any exist.
+// setServer saves the Admin URL. Enrolled Devices and enrolments in flight belong to one Admin, so it is refused while any exist.
 func (d *Daemon) setServer(url string) error {
 	url = strings.TrimRight(url, "/")
 	if url != "" && !serverURL.MatchString(url) {
@@ -174,6 +174,20 @@ func (d *Daemon) setServer(url string) error {
 	}
 	if len(devs) > 0 {
 		return fail(http.StatusConflict, "sign out of your networks before changing the Admin server")
+	}
+	now := time.Now()
+	for k, l := range d.logins {
+		if now.After(l.expires) && !l.waiting {
+			delete(d.logins, k)
+			_ = d.store.DeletePending(l.key)
+		}
+	}
+	pending, err := d.store.HasPending()
+	if err != nil {
+		return err
+	}
+	if len(d.logins) > 0 || pending {
+		return fail(http.StatusConflict, "finish or wait out the sign-in in progress before changing the Admin server")
 	}
 	if err := d.store.SetServer(url); err != nil {
 		return err

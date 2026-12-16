@@ -65,17 +65,17 @@ func (d *Daemon) wantReport(network string) reported {
 
 // reportLANIP tells Admin the Client's addresses. A 409 (Device not registered) re-registers and retries once.
 // The report counts as sent on any answer from Admin, and is retried on the next tick after a transport error.
-func (d *Daemon) reportLANIP(ctx context.Context, at, publicKey, network, kemPublicKey string) {
+func (d *Daemon) reportLANIP(ctx context.Context, a *admin.Client, at, publicKey, network, kemPublicKey string) {
 	w := d.wantReport(network)
 	if w.LANIP == "" {
 		return
 	}
 	rctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	err := d.adm().ReportLANIP(rctx, at, w.LANReport)
+	err := a.ReportLANIP(rctx, at, w.LANReport)
 	if admin.IsCode(err, "not_registered") {
-		if _, err = d.adm().RegisterDevice(rctx, at, publicKey, kemPublicKey); err == nil {
-			err = d.adm().ReportLANIP(rctx, at, w.LANReport)
+		if _, err = a.RegisterDevice(rctx, at, publicKey, kemPublicKey); err == nil {
+			err = a.ReportLANIP(rctx, at, w.LANReport)
 		}
 	}
 	var ae *admin.Error
@@ -99,5 +99,5 @@ func (d *Daemon) reportSession(ctx context.Context, r state.Device) {
 		log.Printf("%s: cannot report the Network addresses: %v", r.NetworkName, err)
 		return
 	}
-	d.reportLANIP(ctx, at, r.PublicKey, r.NetworkID, r.KEMPublic)
+	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
 }
