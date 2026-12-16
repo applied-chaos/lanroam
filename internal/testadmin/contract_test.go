@@ -15,7 +15,7 @@ func TestFakeAdminAndClientFollowThePinnedContract(t *testing.T) {
 	ctx := context.Background()
 	cl := admin.New(a.URL, nil).WithVersion("1.2.3")
 	_, kem, _ := psk.Generate()
-	ct, _, _ := psk.Encapsulate(a.BridgeKEM, [32]byte{}, [32]byte{})
+	ct, _, _ := psk.Encapsulate(a.BridgeKEM, psk.Peers{})
 
 	if _, err := cl.RequestDeviceCode(ctx, "laptop", "linux", "1.2.3", "machine-1"); err != nil {
 		t.Fatal(err)

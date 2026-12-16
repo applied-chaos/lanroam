@@ -28,7 +28,7 @@ func (e *env) bridgeKey(d state.Device) psk.Key {
 	e.admin.Lock()
 	priv, ct := e.admin.BridgeKEMPrivate, e.admin.PSKCiphertext
 	e.admin.Unlock()
-	k, err := psk.Decapsulate(priv, ct, dev, br)
+	k, err := psk.Decapsulate(priv, ct, psk.Peers{Device: dev, Bridge: br})
 	if err != nil {
 		e.t.Fatal(err)
 	}

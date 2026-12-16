@@ -50,9 +50,12 @@ func PublicKey(private string) (string, error) {
 	return b64(dk.EncapsulationKey().Bytes()), nil
 }
 
+// Peers are the two WireGuard public keys a preshared key is bound to.
+type Peers struct{ Device, Bridge [32]byte }
+
 // Encapsulate makes a fresh ciphertext to the Bridge's public key and the preshared key it carries.
 // Both WireGuard public keys bind the key to this pair of peers.
-func Encapsulate(bridgePublic string, device, bridge [32]byte) (ciphertext string, key Key, err error) {
+func Encapsulate(bridgePublic string, peers Peers) (ciphertext string, key Key, err error) {
 	raw, err := base64.StdEncoding.DecodeString(bridgePublic)
 	if err != nil {
 		return "", Key{}, fmt.Errorf("bridge ML-KEM key: %w", err)
@@ -62,13 +65,13 @@ func Encapsulate(bridgePublic string, device, bridge [32]byte) (ciphertext strin
 		return "", Key{}, fmt.Errorf("bridge ML-KEM key: %w", err)
 	}
 	shared, ct := ek.Encapsulate()
-	key, err = derive(shared, device, bridge)
+	key, err = derive(shared, peers)
 	return b64(ct), key, err
 }
 
 // Decapsulate recovers the preshared key from a Client's ciphertext. A ciphertext made for another key does not
 // fail here: ML-KEM yields an unrelated key, so the handshake is what rejects it.
-func Decapsulate(private, ciphertext string, device, bridge [32]byte) (Key, error) {
+func Decapsulate(private, ciphertext string, peers Peers) (Key, error) {
 	dk, err := decapsulationKey(private)
 	if err != nil {
 		return Key{}, err
@@ -81,7 +84,7 @@ func Decapsulate(private, ciphertext string, device, bridge [32]byte) (Key, erro
 	if err != nil {
 		return Key{}, fmt.Errorf("ciphertext: %w", err)
 	}
-	return derive(shared, device, bridge)
+	return derive(shared, peers)
 }
 
 // ValidCiphertext reports whether s is a base64 ML-KEM-768 ciphertext of the right size.
@@ -90,8 +93,8 @@ func ValidCiphertext(s string) bool {
 	return err == nil && len(b) == mlkem.CiphertextSize768
 }
 
-func derive(shared []byte, device, bridge [32]byte) (Key, error) {
-	salt := append(append([]byte{}, device[:]...), bridge[:]...)
+func derive(shared []byte, peers Peers) (Key, error) {
+	salt := append(append([]byte{}, peers.Device[:]...), peers.Bridge[:]...)
 	b, err := hkdf.Key(sha256.New, shared, salt, label, len(Key{}))
 	var k Key
 	copy(k[:], b)

@@ -93,7 +93,7 @@ func (s *PSKStore) Resolve(d Desired) (Desired, error) {
 	for _, p := range d.Peers {
 		e, ok := s.peers[p.Key]
 		if !ok || e.Ciphertext != p.Ciphertext {
-			k, err := psk.Decapsulate(s.kem, p.Ciphertext, p.Key, s.bridge)
+			k, err := psk.Decapsulate(s.kem, p.Ciphertext, psk.Peers{Device: p.Key, Bridge: s.bridge})
 			if err != nil {
 				slog.Warn("leaving out a peer with an unusable psk ciphertext", "peer", p.Key.String(), "err", err)
 				continue

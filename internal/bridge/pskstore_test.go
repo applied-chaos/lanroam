@@ -45,7 +45,7 @@ func (r *pskRig) open() *bridge.PSKStore {
 // encapsulate is what the Client does: a ciphertext and the key it derives.
 func (r *pskRig) encapsulate() (string, wgtypes.Key) {
 	r.t.Helper()
-	ct, k, err := psk.Encapsulate(r.kemPub, r.dev, r.bridge)
+	ct, k, err := psk.Encapsulate(r.kemPub, psk.Peers{Device: r.dev, Bridge: r.bridge})
 	if err != nil {
 		r.t.Fatal(err)
 	}

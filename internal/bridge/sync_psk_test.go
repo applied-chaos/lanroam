@@ -29,8 +29,8 @@ func TestSyncerAppliesPSKsAndFallsBack(t *testing.T) {
 			"peers": []map[string]string{{"public_key": dev.PublicKey().String(), "address": "100.96.0.2", "psk": ct}}})
 		return b
 	}
-	ct1, k1, _ := psk.Encapsulate(kemPub, dev.PublicKey(), priv.PublicKey())
-	ct2, k2, _ := psk.Encapsulate(kemPub, dev.PublicKey(), priv.PublicKey())
+	ct1, k1, _ := psk.Encapsulate(kemPub, psk.Peers{Device: dev.PublicKey(), Bridge: priv.PublicKey()})
+	ct2, k2, _ := psk.Encapsulate(kemPub, psk.Peers{Device: dev.PublicKey(), Bridge: priv.PublicKey()})
 	got := func() wgtypes.Key { c, _ := k.Current(); return c.Peers[dev.PublicKey()].PSK }
 
 	s.applyState(state(ct1))

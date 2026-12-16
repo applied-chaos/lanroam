@@ -49,7 +49,7 @@ func (d *Daemon) rotatePSK(ctx context.Context, at string, r *state.Device, brid
 	if err != nil {
 		return err
 	}
-	ct, key, err := psk.Encapsulate(bridgeKEM, dev, bridge)
+	ct, key, err := psk.Encapsulate(bridgeKEM, psk.Peers{Device: dev, Bridge: bridge})
 	if err != nil {
 		return err
 	}
