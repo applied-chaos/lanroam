@@ -264,6 +264,15 @@ func (s *Store) GetPending(key string) (Pending, bool, error) {
 	return p, true, json.Unmarshal(b, &p)
 }
 
+// HasPending reports whether any enrolment is in flight.
+func (s *Store) HasPending() (bool, error) {
+	ents, err := os.ReadDir(filepath.Join(s.dir, "pending"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return len(ents) > 0, err
+}
+
 // DeletePending removes the enrolment record; absent is not an error.
 func (s *Store) DeletePending(key string) error {
 	path, err := s.pendingPath(key)
