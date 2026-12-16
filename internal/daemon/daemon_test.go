@@ -105,6 +105,7 @@ type env struct {
 	os     *fakeOS
 	d      *daemon.Daemon
 	client *ipc.Client
+	sock   string
 	sleeps []time.Duration
 }
 
@@ -152,6 +153,7 @@ func (e *env) start(mod func(*daemon.Config)) {
 	done := make(chan struct{})
 	go func() { _ = d.Serve(ctx, ln); close(done) }()
 	e.t.Cleanup(func() { cancel(); <-done })
+	e.sock = sock
 	e.client = ipc.Dial(sock)
 }
 
