@@ -57,3 +57,16 @@ func TestPhysicalPathIgnoresOurRoutesAndThePin(t *testing.T) {
 		}
 	}
 }
+
+func TestShadowRefusesShortPrefixes(t *testing.T) {
+	existing := []plan.SystemRoute{
+		{Dest: pfx("128.0.0.0/1"), Interface: "eth0"},
+		{Dest: pfx("10.0.0.0/8"), Interface: "eth0"},
+		{Dest: pfx("172.16.0.0/12"), Interface: "eth0"},
+	}
+	for _, lan := range []string{"128.0.0.0/1", "0.0.0.0/0", "192.0.0.0/7"} {
+		if got := plan.Shadow(pfx(lan), "lanroam-vx", nil, existing); len(got) != 0 {
+			t.Errorf("lan %s shadowed %+v", lan, got)
+		}
+	}
+}
