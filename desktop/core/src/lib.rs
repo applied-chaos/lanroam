@@ -7,3 +7,4 @@ pub mod notify;
 pub mod pkce;
 pub mod settings;
 pub mod signin;
+pub mod version;
