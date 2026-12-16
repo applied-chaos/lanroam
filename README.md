@@ -15,6 +15,10 @@ Layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
 - Releases: semver tags, `vX.Y.Z` on `main` or `vX.Y.Z-rc.N` on `develop`. Each release has `SHA256SUMS` and GitHub artifact attestations. Verify with `gh attestation verify <file> --repo applied-chaos/lanroam`.
 - Client (Linux): `lanroamd` drives kernel WireGuard and vxlan over netlink, runs its own DHCP client, and sets routes and DNS; `lanroam up [NETWORK]`, `down` and `set mode NETWORK full|subnet` control it, one Network at a time. `LANROAM_DNS=resolved|resolvconf` and `LANROAM_RESOLV_CONF` override DNS detection (systemd-resolved when running, else `/etc/resolv.conf`, restored on `down`). `subnet` mode with `resolvconf` leaves DNS alone, since resolv.conf cannot route by domain. IPv6 is not handled yet. The namespace end-to-end test runs with `LANROAM_E2E=1 go test ./internal/e2e` as root (needs `iproute2` and `dnsmasq`).
 
+## Troubleshooting
+
+Run `sudo scripts/diagnose.sh` (macOS and Linux) and attach `/tmp/lanroam-diagnostics.txt`. It collects routes, DNS configuration, network interfaces, the `lanroamd` service status and the last 500 daemon log lines, then prints the file path. Keys and tokens are redacted; IP addresses and host names are not, so check the file before sharing it. Without `sudo` it still runs but skips the sections that need root. `LANROAM_DIAG_OUT` changes the output path. `sh scripts/diagnose-test.sh` tests the redaction.
+
 ## Releases
 
 Each tag publishes, with `SHA256SUMS` and build attestations (`gh attestation verify FILE --repo applied-chaos/lanroam`):
