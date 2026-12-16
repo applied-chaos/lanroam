@@ -49,8 +49,17 @@ pub struct NetworkView {
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum SignInView {
     Idle,
-    Waiting { expires_in: u64 },
-    Failed { message: String },
+    Waiting {
+        expires_in: u64,
+    },
+    /// The browser sign-in joined this Network; the person must confirm before the Device is stored.
+    Confirm {
+        network: String,
+        account: String,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

@@ -1,7 +1,6 @@
 package plan
 
 import (
-	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -42,12 +41,12 @@ func ParseLease(out string) (Lease, bool) {
 	if err != nil || merr != nil || !addr.Is4() || !mask.Is4() || len(routers) == 0 {
 		return Lease{}, false
 	}
-	m := mask.As4()
-	bits, size := net.IPMask(m[:]).Size()
-	if size == 0 {
+	subnet, ok := LeaseSubnet(addr, mask)
+	if !ok {
 		return Lease{}, false
 	}
-	return Lease{Address: addr, Subnet: netip.PrefixFrom(addr, bits).Masked(), Router: routers[0], DNS: ips("domain_name_server"), Domain: f["domain_name"]}, true
+	domain, _ := LeaseDomain(f["domain_name"])
+	return Lease{Address: addr, Subnet: subnet, Router: routers[0], DNS: ips("domain_name_server"), Domain: domain}, true
 }
 
 // SystemRoute is one row of the IPv4 routing table.

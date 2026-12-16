@@ -2,10 +2,14 @@ package daemon_test
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
 
 func TestServerSettingPersistsAndIsUsedByLogin(t *testing.T) {
@@ -58,5 +62,58 @@ func TestServerSettingRejectsOddURLsAndEmptyResets(t *testing.T) {
 	}
 	if st, _ := e.client.Status(ctx); st.Server != e.admin.URL {
 		t.Fatalf("reset gave %q, want the configured default %q", st.Server, e.admin.URL)
+	}
+}
+
+func TestServerSettingIsRefusedWhileLoginInFlight(t *testing.T) {
+	ctx := context.Background()
+	polling, release := make(chan struct{}, 1), make(chan struct{})
+	e := newEnv(t, func(c *daemon.Config) {
+		c.Sleep = func(ctx context.Context, _ time.Duration) error {
+			select {
+			case polling <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
+	b := testadmin.NewWith(testadmin.Contract(t))
+	t.Cleanup(b.Close)
+
+	st, err := e.client.LoginStart(ctx, ipc.LoginRequest{Name: "laptop", OS: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() { _, err := e.client.LoginWait(ctx, st.LoginID); waited <- err }()
+	<-polling
+
+	err = e.client.SetServer(ctx, b.URL)
+	if err == nil || !strings.Contains(err.Error(), "finish or wait out the sign-in in progress") {
+		t.Fatalf("switching Admin mid-login must be refused with a conflict, got %v", err)
+	}
+	e.admin.Approve()
+	close(release)
+	if err := <-waited; err != nil {
+		t.Fatalf("login must finish against the Admin it started with: %v", err)
+	}
+	if n := len(b.CodeExchanges()); n != 0 {
+		t.Fatalf("the other Admin received %d device code exchanges", n)
+	}
+}
+
+func TestServerSettingIsRefusedWhilePendingEnrolmentExists(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, nil)
+	if err := e.store().SavePending(state.Pending{Key: "token_x", PublicKey: "p", RefreshToken: "lrr_dummy", Created: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.client.SetServer(ctx, "https://admin.lanroam.dev"); err == nil {
+		t.Fatal("switching Admin with an enrolment pending must be refused")
 	}
 }

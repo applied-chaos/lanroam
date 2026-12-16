@@ -6,7 +6,7 @@
 	<string>com.lanroam.lanroamd</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/bin/lanroamd</string>
+		<string>/Library/Application Support/LANRoam/bin/lanroamd</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

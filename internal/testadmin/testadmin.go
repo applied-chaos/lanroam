@@ -33,6 +33,7 @@ type Admin struct {
 	LanIPs        []string    // lan_ip of each accepted report
 	NetworkIPs    [][2]string // network_ipv4 and network_ipv6 of each accepted report
 	NotRegistered int         // the next n lan-ip reports get 409 not_registered
+	LanIPLimited  int         // the next n lan-ip reports get 429 with Retry-After: 1
 	issued        int
 	live          map[string]string // live refresh token -> sign-in
 	retired       map[string]string // rotated refresh token -> sign-in
@@ -45,7 +46,7 @@ type Admin struct {
 	CodeNonce, CodeError string
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
-	NetworkID, NetworkName                      string
+	NetworkID, NetworkName, AccountName         string
 	Endpoint, BridgeKey, DeviceAddr, BridgeAddr string
 
 	// MinClient and RecClient are the versions Admin demands and recommends; empty means none.
@@ -67,7 +68,7 @@ func New() *Admin { return NewWith(nil) }
 // NewWith is New with wrap around the API handler, for tests that watch every exchange.
 func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	a := &Admin{
-		NetworkID: "n1", NetworkName: "Home",
+		NetworkID: "n1", NetworkName: "Home", AccountName: "Pat Lee",
 		live: map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
@@ -210,6 +211,12 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 409, map[string]string{"code": "not_registered", "message": "register the device first"})
 			return
 		}
+		if a.LanIPLimited > 0 {
+			a.LanIPLimited--
+			w.Header().Set("Retry-After", "1")
+			a.json(w, 429, map[string]string{"code": "rate_limited", "message": "slow down"})
+			return
+		}
 		a.LanIPs = append(a.LanIPs, in.LanIP)
 		a.NetworkIPs = append(a.NetworkIPs, [2]string{in.V4, in.V6})
 		w.WriteHeader(204)
@@ -246,8 +253,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		p := map[string]any{
-			"network":  map[string]string{"id": a.NetworkID, "name": a.NetworkName},
-			"endpoint": a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
+			"network":      map[string]string{"id": a.NetworkID, "name": a.NetworkName},
+			"account_name": a.AccountName,
+			"endpoint":     a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25,
 		}
 		if a.BridgeKEM != "" {

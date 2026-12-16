@@ -1,5 +1,5 @@
 //! Browser sign-in: PKCE and a loopback redirect, with the code and verifier handed to the daemon.
-use crate::daemon::{AuthorizeRequest, CodeLogin, Daemon, DaemonError, NetworkInfo};
+use crate::daemon::{AuthorizeRequest, CodeLogin, Daemon, DaemonError, SignInPreview};
 use crate::loopback::{self, Loopback};
 use crate::pkce::{random_token, Pkce};
 use std::sync::atomic::AtomicBool;
@@ -63,7 +63,7 @@ pub fn begin(d: &dyn Daemon, name: &str, os: &str) -> Result<Pending, SignInErro
 }
 
 impl Pending {
-    pub fn complete(self, d: &dyn Daemon, deadline: Instant, cancel: &AtomicBool) -> Result<NetworkInfo, SignInError> {
+    pub fn complete(self, d: &dyn Daemon, deadline: Instant, cancel: &AtomicBool) -> Result<SignInPreview, SignInError> {
         let code = self
             .loopback
             .wait_for_code(&self.state, deadline, cancel)
@@ -81,7 +81,7 @@ impl Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::Status;
+    use crate::daemon::{NetworkInfo, Status};
     use crate::pkce::challenge_for;
     use std::io::{Read, Write};
     use std::sync::Mutex;
@@ -91,6 +91,7 @@ mod tests {
     struct Fake {
         authorize: Mutex<Option<AuthorizeRequest>>,
         code: Mutex<Option<CodeLogin>>,
+        stored: Mutex<Vec<String>>,
         authorize_err: Option<DaemonError>,
     }
 
@@ -126,12 +127,20 @@ mod tests {
             *self.authorize.lock().unwrap() = Some(r.clone());
             Ok("https://admin.example/oauth/authorize?x=1".into())
         }
-        fn login_code(&self, r: &CodeLogin) -> Result<NetworkInfo, DaemonError> {
+        fn login_code(&self, r: &CodeLogin) -> Result<SignInPreview, DaemonError> {
             *self.code.lock().unwrap() = Some(r.clone());
-            Ok(NetworkInfo {
+            Ok(SignInPreview {
+                confirm_id: "cf1".into(),
                 network: "Home".into(),
                 ..Default::default()
             })
+        }
+        fn login_confirm(&self, id: &str) -> Result<NetworkInfo, DaemonError> {
+            self.stored.lock().unwrap().push(id.into());
+            Ok(NetworkInfo::default())
+        }
+        fn login_decline(&self, _: &str) -> Result<(), DaemonError> {
+            Ok(())
         }
     }
 
@@ -160,6 +169,10 @@ mod tests {
         let n = p.complete(&d, deadline(), &AtomicBool::new(false)).unwrap();
         t.join().unwrap();
         assert_eq!(n.network, "Home");
+        assert!(
+            d.stored.lock().unwrap().is_empty(),
+            "completing a sign-in must not store the Device"
+        );
         let c = d.code.lock().unwrap().clone().unwrap();
         assert_eq!(c.code, "abc");
         assert_eq!(challenge_for(&c.code_verifier), a.code_challenge);

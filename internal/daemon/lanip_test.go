@@ -98,3 +98,29 @@ func TestDefaultLANIPViaABridgeUsesThatRoute(t *testing.T) {
 		t.Fatalf("got %v, want the loopback source for a loopback Bridge", got)
 	}
 }
+
+// A rate-limited report is not a delivered one: it must reach Admin once the window passes.
+func TestRateLimitedLANIPReportIsRetried(t *testing.T) {
+	var ip atomic.Value
+	ip.Store(netip.MustParseAddr("192.168.1.23"))
+	e := newEnv(t, func(c *daemon.Config) {
+		c.HealthInterval = 5 * time.Millisecond
+		c.LANIP = func(netip.Addr) netip.Addr { return ip.Load().(netip.Addr) }
+	})
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.admin.Lock()
+	e.admin.LanIPLimited = 1
+	e.admin.Unlock()
+	ip.Store(netip.MustParseAddr("10.0.0.7"))
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := e.lanIPs(); got[len(got)-1] == "10.0.0.7" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("limited report never reached Admin: %v", e.lanIPs())
+}

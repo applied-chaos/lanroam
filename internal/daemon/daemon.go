@@ -60,6 +60,10 @@ type Config struct {
 	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP). bridge is the
 	// connected Bridge's address, or zero when not connected.
 	LANIP func(bridge netip.Addr) netip.Addr
+	// IdleTimeout closes a socket connection with no request in flight (default 60s).
+	IdleTimeout time.Duration
+	// MaxConns and MaxConnsPerUID cap open socket connections (defaults 256 and 32).
+	MaxConns, MaxConnsPerUID int
 }
 
 // Daemon owns the state, journal and socket API.
@@ -71,11 +75,14 @@ type Daemon struct {
 
 	mu         sync.Mutex // serialises changes to Device state; held across Admin calls
 	logins     map[string]*login
+	confirms   map[string]*awaiting // browser sign-ins waiting for the user to confirm the Network
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
-	sess       atomic.Pointer[sessionView]
-	phase      atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
-	lastErr    atomic.Pointer[connectError]
+	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
+	reportRetryAt atomic.Int64
+	sess          atomic.Pointer[sessionView]
+	phase         atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
+	lastErr       atomic.Pointer[connectError]
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
@@ -97,6 +104,15 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	}
 	if cfg.Sleep == nil {
 		cfg.Sleep = clock.Sleep
+	}
+	if cfg.IdleTimeout == 0 {
+		cfg.IdleTimeout = time.Minute
+	}
+	if cfg.MaxConns == 0 {
+		cfg.MaxConns = 256
+	}
+	if cfg.MaxConnsPerUID == 0 {
+		cfg.MaxConnsPerUID = 32
 	}
 	if cfg.LANIP == nil {
 		cfg.LANIP = DefaultLANIP
@@ -121,7 +137,7 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, unsaved: map[string]string{}}
+	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, unsaved: map[string]string{}}
 	saved, err := st.Server()
 	if err != nil {
 		return nil, err
@@ -147,7 +163,7 @@ func (d *Daemon) adm() *admin.Client { return d.admin.Load() }
 
 var serverURL = regexp.MustCompile(`^https?://[A-Za-z0-9][A-Za-z0-9.:_-]*(/[A-Za-z0-9._/-]*)?$`)
 
-// setServer saves the Admin URL. Enrolled Devices belong to one Admin, so it is refused while any exist.
+// setServer saves the Admin URL. Enrolled Devices and enrolments in flight belong to one Admin, so it is refused while any exist.
 func (d *Daemon) setServer(url string) error {
 	url = strings.TrimRight(url, "/")
 	if url != "" && !serverURL.MatchString(url) {
@@ -161,6 +177,14 @@ func (d *Daemon) setServer(url string) error {
 	}
 	if len(devs) > 0 {
 		return fail(http.StatusConflict, "sign out of your networks before changing the Admin server")
+	}
+	d.pruneLogins(time.Now())
+	pending, err := d.store.HasPending()
+	if err != nil {
+		return err
+	}
+	if len(d.logins) > 0 || pending {
+		return fail(http.StatusConflict, "finish or wait out the sign-in in progress before changing the Admin server")
 	}
 	if err := d.store.SetServer(url); err != nil {
 		return err
@@ -195,23 +219,15 @@ func Listen(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-type credKey struct{}
-
-type credResult struct {
-	cred Cred
-	err  error
-}
-
 // Serve answers socket API requests on ln until ctx ends.
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
-		Handler: d.Handler(),
-		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			cred, err := d.cfg.Cred(c)
-			return context.WithValue(ctx, credKey{}, credResult{cred, err})
-		},
+		Handler:           d.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       d.cfg.IdleTimeout,
 	}
+	ln = &gateListener{Listener: ln, d: d, perUID: map[uint32]int{}, denying: make(chan struct{}, maxDenying)}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
 	err := srv.Serve(ln)
@@ -222,6 +238,94 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 		return err
 	}
 	return nil
+}
+
+// gateListener drops connections from disallowed peers, and those over the caps, before any HTTP parsing.
+type gateListener struct {
+	net.Listener
+	d      *Daemon
+	mu     sync.Mutex
+	total  int
+	perUID map[uint32]int
+	// denying bounds the connections being answered with a refusal.
+	denying chan struct{}
+}
+
+type gatedConn struct {
+	net.Conn
+	once sync.Once
+	free func()
+}
+
+func (c *gatedConn) Close() error {
+	c.once.Do(c.free)
+	return c.Conn.Close()
+}
+
+func (l *gateListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		cred, err := l.d.cfg.Cred(c)
+		if err != nil {
+			_ = c.Close()
+			continue
+		}
+		if !l.d.cfg.Allowed(cred) {
+			l.deny(c)
+			continue
+		}
+		if !l.take(cred.UID) {
+			_ = c.Close()
+			continue
+		}
+		return &gatedConn{Conn: c, free: func() { l.release(cred.UID) }}, nil
+	}
+}
+
+const (
+	denyBody    = `{"error":"permission denied: run as root or join the lanroam group"}`
+	maxDenying  = 16
+	denyTimeout = time.Second
+)
+
+// deny tells a peer outside the group why, without parsing its request. Peers beyond maxDenying are just closed.
+func (l *gateListener) deny(c net.Conn) {
+	select {
+	case l.denying <- struct{}{}:
+	default:
+		_ = c.Close()
+		return
+	}
+	go func() {
+		defer func() { <-l.denying }()
+		defer func() { _ = c.Close() }()
+		_ = c.SetDeadline(time.Now().Add(denyTimeout))
+		_, _ = fmt.Fprintf(c, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(denyBody), denyBody)
+		_, _ = c.Read(make([]byte, 1)) // let the peer's request arrive so it reads the answer instead of a reset
+	}()
+}
+
+func (l *gateListener) take(uid uint32) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.total >= l.d.cfg.MaxConns || l.perUID[uid] >= l.d.cfg.MaxConnsPerUID {
+		return false
+	}
+	l.total++
+	l.perUID[uid]++
+	return true
+}
+
+func (l *gateListener) release(uid uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total--
+	if l.perUID[uid]--; l.perUID[uid] == 0 {
+		delete(l.perUID, uid)
+	}
 }
 
 type apiErr struct {
@@ -250,7 +354,17 @@ func reply(w http.ResponseWriter, v any, err error) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// Handler is the socket API with the peer-credential check in front.
+// confirmID reads the confirm_id of a sign-in decision, answering 400 itself when it is missing.
+func confirmID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var in ipc.SignInDecision
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ConfirmID == "" {
+		reply(w, nil, fail(400, "confirm_id is required"))
+		return "", false
+	}
+	return in.ConfirmID, true
+}
+
+// Handler is the socket API; the listener has already vetted the peer.
 func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/login", func(w http.ResponseWriter, r *http.Request) {
@@ -288,6 +402,21 @@ func (d *Daemon) Handler() http.Handler {
 		}
 		out, err := d.loginCode(r.Context(), in)
 		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/login/confirm", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := confirmID(w, r)
+		if !ok {
+			return
+		}
+		out, err := d.loginConfirm(r.Context(), id)
+		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/login/decline", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := confirmID(w, r)
+		if !ok {
+			return
+		}
+		reply(w, struct{}{}, d.loginDecline(r.Context(), id))
 	})
 	mux.HandleFunc("POST /v1/login/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.loginWait(r.Context(), r.PathValue("id"))
@@ -353,11 +482,6 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
-		cr, _ := r.Context().Value(credKey{}).(credResult)
-		if cr.err != nil || !d.cfg.Allowed(cr.cred) {
-			reply(w, nil, fail(http.StatusForbidden, "permission denied: run as root or join the lanroam group"))
-			return
-		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -506,7 +630,7 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	r.Profile = toProfile(prof)
-	d.syncPSK(ctx, at, &r, prof)
+	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}

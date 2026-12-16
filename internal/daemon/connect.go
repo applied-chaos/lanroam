@@ -156,8 +156,8 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		return r, nil
 	}
 	r.Profile = toProfile(prof)
-	d.syncPSK(ctx, at, &r, prof)
-	d.reportLANIP(ctx, at, r.PublicKey, r.NetworkID, r.KEMPublic)
+	d.syncPSK(ctx, d.adm(), at, &r, prof)
+	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
 	return r, d.store.Save(r)
 }
 

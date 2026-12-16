@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -42,6 +43,8 @@ type Error struct {
 	Description string
 	// Set with code client_update_required (HTTP 426).
 	MinClientVersion, RecommendedClientVersion string
+	// RetryAfter is the delay a 429 asked for; zero when absent.
+	RetryAfter time.Duration
 }
 
 // IsUpdateRequired reports Admin refusing this Client's version, with the versions it named.
@@ -89,9 +92,10 @@ type NetworkRef struct {
 	Name string `json:"name"`
 }
 
-// Profile is the connection profile. Network is not in the pinned contract yet.
+// Profile is the connection profile.
 type Profile struct {
 	Network         NetworkRef `json:"network"`
+	AccountName     string     `json:"account_name"`
 	Endpoint        string     `json:"endpoint"`
 	BridgePublicKey string     `json:"bridge_public_key"`
 	// BridgeKEMPublicKey is absent until the Bridge has reported one; PSK is the ciphertext Admin holds for this Device.
@@ -150,6 +154,9 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 	}
 	if resp.StatusCode/100 != 2 {
 		e := &Error{Status: resp.StatusCode}
+		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
+			e.RetryAfter = time.Duration(n) * time.Second
+		}
 		var p struct {
 			Error       string `json:"error"`
 			Code        string `json:"code"`

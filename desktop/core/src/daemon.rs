@@ -109,6 +109,15 @@ pub struct CodeLogin {
     pub nonce: String,
 }
 
+/// The Network a browser sign-in joined this machine to. Nothing is stored until it is confirmed.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct SignInPreview {
+    pub confirm_id: String,
+    pub network_id: String,
+    pub network: String,
+    pub account: String,
+}
+
 pub trait Daemon: Send + Sync {
     fn status(&self) -> Result<Status, DaemonError>;
     fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError>;
@@ -121,7 +130,12 @@ pub trait Daemon: Send + Sync {
     fn logs(&self) -> Result<Vec<LogLine>, DaemonError>;
     /// The browser URL for a PKCE sign-in.
     fn authorize(&self, req: &AuthorizeRequest) -> Result<String, DaemonError>;
-    fn login_code(&self, req: &CodeLogin) -> Result<NetworkInfo, DaemonError>;
+    /// Redeems the browser code and registers the Device without storing it.
+    fn login_code(&self, req: &CodeLogin) -> Result<SignInPreview, DaemonError>;
+    /// Stores the Device of a previewed sign-in.
+    fn login_confirm(&self, confirm_id: &str) -> Result<NetworkInfo, DaemonError>;
+    /// Discards a previewed sign-in and removes its Device from Admin.
+    fn login_decline(&self, confirm_id: &str) -> Result<(), DaemonError>;
     /// Saves the Admin URL; "" goes back to the default.
     fn set_server(&self, url: &str) -> Result<(), DaemonError>;
 }
@@ -274,8 +288,23 @@ impl Daemon for SocketDaemon {
             .json::<R>("POST", "/v1/login/authorize", Some(serde_json::to_string(req).unwrap()))?
             .url)
     }
-    fn login_code(&self, req: &CodeLogin) -> Result<NetworkInfo, DaemonError> {
+    fn login_code(&self, req: &CodeLogin) -> Result<SignInPreview, DaemonError> {
         self.json("POST", "/v1/login/code", Some(serde_json::to_string(req).unwrap()))
+    }
+    fn login_confirm(&self, confirm_id: &str) -> Result<NetworkInfo, DaemonError> {
+        self.json(
+            "POST",
+            "/v1/login/confirm",
+            Some(serde_json::json!({ "confirm_id": confirm_id }).to_string()),
+        )
+    }
+    fn login_decline(&self, confirm_id: &str) -> Result<(), DaemonError> {
+        self.call(
+            "POST",
+            "/v1/login/decline",
+            Some(serde_json::json!({ "confirm_id": confirm_id }).to_string()),
+        )
+        .map(|_| ())
     }
     fn set_server(&self, url: &str) -> Result<(), DaemonError> {
         self.call("PUT", "/v1/server", Some(serde_json::json!({ "url": url }).to_string()))
@@ -392,7 +421,8 @@ mod tests {
 
     #[test]
     fn login_code_posts_json_to_the_daemon() {
-        let (d, h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"network_id\":\"n1\",\"network\":\"Home\"}\n    ");
+        let (d, h, _t) =
+            serve("HTTP/1.1 200 OK\r\nContent-Length: 78\r\n\r\n{\"confirm_id\":\"x\",\"network_id\":\"n1\",\"network\":\"Home\",\"account\":\"Pat Lee\"}\n    ");
         let n = d
             .login_code(&CodeLogin {
                 code: "c".into(),
@@ -402,6 +432,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n.network, "Home");
+        assert_eq!(n.account, "Pat Lee");
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /v1/login/code HTTP/1.1"));
         assert!(req.contains("\"code_verifier\":\"v\"") && req.contains("\"nonce\":\"n\""));

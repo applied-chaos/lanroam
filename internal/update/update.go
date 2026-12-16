@@ -4,6 +4,7 @@ package update
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -43,6 +44,7 @@ type Options struct {
 	GOOS       string
 	GOARCH     string
 	Exe        string // path of the running lanroam
+	DaemonDir  string // where lanroamd lives when it is not beside Exe
 	PackageDir string // an Exe under here came from a deb or rpm
 	Prerelease bool   // also consider -rc releases
 	Exec       func(name string, args ...string) error
@@ -104,7 +106,7 @@ func (o Options) pick(ver string) (string, func(asset string, body []byte) error
 	}
 	return "lanroam_" + ver + "_" + o.GOOS + "_" + o.GOARCH + ".tar.gz", func(_ string, body []byte) error {
 		dir := filepath.Dir(o.Exe)
-		if err := replaceBinaries(dir, body); err != nil {
+		if err := replaceBinaries(map[string]string{"lanroam": dir, "lanroamd": cmp.Or(o.DaemonDir, dir)}, body); err != nil {
 			return err
 		}
 		if o.GOOS == "darwin" {
@@ -193,8 +195,8 @@ func verify(sums []byte, name string, body []byte) error {
 	return fmt.Errorf("checksum mismatch for %s: not listed in SHA256SUMS; nothing installed", name)
 }
 
-// replaceBinaries stages lanroam and lanroamd next to their targets, then renames both into place.
-func replaceBinaries(dir string, tgz []byte) error {
+// replaceBinaries stages lanroam and lanroamd next to their targets (dirs by name), then renames both into place.
+func replaceBinaries(dirs map[string]string, tgz []byte) error {
 	gz, err := gzip.NewReader(bytes.NewReader(tgz))
 	if err != nil {
 		return err
@@ -219,7 +221,7 @@ func replaceBinaries(dir string, tgz []byte) error {
 		if h.Typeflag != tar.TypeReg || (n != "lanroam" && n != "lanroamd") {
 			continue
 		}
-		f, err := os.CreateTemp(dir, "."+n+".new-*")
+		f, err := os.CreateTemp(dirs[n], "."+n+".new-*")
 		if err != nil {
 			cleanup()
 			return needRoot(err)
@@ -242,11 +244,11 @@ func replaceBinaries(dir string, tgz []byte) error {
 	var swapped []string
 	rollback := func() {
 		for _, n := range swapped {
-			_ = os.Rename(filepath.Join(dir, n+".old"), filepath.Join(dir, n))
+			_ = os.Rename(filepath.Join(dirs[n], n+".old"), filepath.Join(dirs[n], n))
 		}
 	}
 	for _, n := range []string{"lanroamd", "lanroam"} {
-		dst := filepath.Join(dir, n)
+		dst := filepath.Join(dirs[n], n)
 		if err := os.Rename(dst, dst+".old"); err != nil {
 			rollback()
 			cleanup()
@@ -260,7 +262,7 @@ func replaceBinaries(dir string, tgz []byte) error {
 		}
 	}
 	for _, n := range swapped {
-		_ = os.Remove(filepath.Join(dir, n+".old"))
+		_ = os.Remove(filepath.Join(dirs[n], n+".old"))
 	}
 	return nil
 }
