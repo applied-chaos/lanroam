@@ -37,6 +37,14 @@ func (e pskEntry) active() string {
 	return e.Current
 }
 
+func (e pskEntry) usable() bool {
+	if _, err := psk.ParseKey(e.Current); err != nil {
+		return false
+	}
+	_, err := psk.ParseKey(e.Previous)
+	return e.Previous == "" || err == nil
+}
+
 // PSKStore derives each peer's preshared key from its ciphertext and keeps the current and previous key on disk,
 // so a restart does not lose the fallback.
 type PSKStore struct {
@@ -65,9 +73,11 @@ func OpenPSKStore(dir, kem string, bridge wgtypes.Key) (*PSKStore, error) {
 		return nil, err
 	}
 	for k, e := range raw {
-		if key, err := wgtypes.ParseKey(k); err == nil {
-			s.peers[key] = e
+		key, err := wgtypes.ParseKey(k)
+		if err != nil || !e.usable() {
+			continue // dropped, so the key is derived again from the ciphertext
 		}
+		s.peers[key] = e
 	}
 	return s, nil
 }
@@ -94,8 +104,12 @@ func (s *PSKStore) Resolve(d Desired) (Desired, error) {
 			}
 			e, changed = n, true
 		}
+		k, err := psk.ParseKey(e.active())
+		if err != nil {
+			slog.Warn("leaving out a peer with an unusable saved psk", "peer", p.Key.String())
+			continue
+		}
 		next[p.Key] = e
-		k, _ := psk.ParseKey(e.active())
 		p.PSK = wgtypes.Key(k)
 		peers = append(peers, p)
 	}

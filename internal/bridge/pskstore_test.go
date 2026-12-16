@@ -2,6 +2,8 @@ package bridge_test
 
 import (
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -180,5 +182,18 @@ func TestKEMKeyIsCreatedOnceAndKept(t *testing.T) {
 	}
 	if _, err := psk.PublicKey(a); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCorruptSavedKeyIsRederivedNotZero(t *testing.T) {
+	r := newPSKRig(t)
+	ct, want := r.encapsulate()
+	bad := `{"` + r.dev.String() + `":{"ciphertext":"` + ct + `","current":"not-a-key","since":"2024-01-01T00:00:00Z"}}`
+	if err := os.WriteFile(filepath.Join(r.dir, "psk-state.json"), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := r.open().Resolve(r.desired(ct))
+	if err != nil || len(d.Peers) != 1 || d.Peers[0].PSK != want {
+		t.Fatalf("resolved %+v, %v; want key %v", d.Peers, err, want)
 	}
 }
