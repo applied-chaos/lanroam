@@ -13,7 +13,8 @@ import (
 const MaxLANPrefixes = 16
 
 // Version is bumped for incompatible protocol changes; Admin rejects others.
-const Version = 1
+// 2: ML-KEM keys and PSK ciphertexts; Admin refuses version 1 Bridges at hello.
+const Version = 2
 
 // WireGuard MTU bounds, shared by Admin's validation and the Bridge's.
 const (
@@ -51,10 +52,12 @@ type Error struct {
 
 // Status mirrors the BridgeStatus schema.
 type Status struct {
-	PublicKey  string       `json:"public_key"`
-	ListenPort int          `json:"listen_port"`
-	SentAt     time.Time    `json:"sent_at"`
-	Peers      []PeerStatus `json:"peers"`
+	PublicKey string `json:"public_key"`
+	// KEMPublicKey is the Bridge's base64 ML-KEM-768 public key.
+	KEMPublicKey string       `json:"kem_public_key,omitempty"`
+	ListenPort   int          `json:"listen_port"`
+	SentAt       time.Time    `json:"sent_at"`
+	Peers        []PeerStatus `json:"peers"`
 	// LANPrefixes are the networks on the host bridge, e.g. 192.168.1.0/24.
 	LANPrefixes []string `json:"lan_prefixes,omitempty"`
 	// BridgeVersion is bare semver; InstallMode is native or docker. Both are omitted when unknown.

@@ -156,7 +156,8 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		return r, nil
 	}
 	r.Profile = toProfile(prof)
-	d.reportLANIP(ctx, at, r.PublicKey, r.NetworkID)
+	d.syncPSK(ctx, at, &r, prof)
+	d.reportLANIP(ctx, at, r.PublicKey, r.NetworkID, r.KEMPublic)
 	return r, d.store.Save(r)
 }
 
@@ -200,7 +201,23 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	progress := func(step string) { d.phase.Store(&connectPhase{r.NetworkID, step}) }
 	progress("starting")
 	defer d.phase.Store(nil)
-	sess, err := d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, DeviceID: r.DeviceID, Conn: conn, Mode: modeOf(r), Routes: r.Routes, Journal: d.journal, Progress: progress})
+	connect := func(conn state.Connection) (Session, error) {
+		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, DeviceID: r.DeviceID, Conn: conn, Mode: modeOf(r), Routes: r.Routes, Journal: d.journal, Progress: progress})
+	}
+	sess, err := connect(conn)
+	if errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
+		// the Bridge may not have the new key: try the previous one once
+		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr == nil {
+			log.Printf("%s: no handshake with the new preshared key; trying the previous one", r.NetworkName)
+			r.PSK.FellBackAt = time.Now().UTC()
+			if serr := d.store.Save(r); serr != nil {
+				log.Printf("%s: cannot save the preshared key fallback: %v", r.NetworkName, serr)
+			}
+			if conn, err = r.Connection(); err == nil {
+				sess, err = connect(conn)
+			}
+		}
+	}
 	if err != nil {
 		d.lastErr.Store(&connectError{network: r.NetworkID, msg: err.Error()})
 		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr != nil {

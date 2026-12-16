@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -48,6 +49,14 @@ type Admin struct {
 	Endpoint, BridgeKey, DeviceAddr, BridgeAddr string
 
 	// MinClient and RecClient are the versions Admin demands and recommends; empty means none.
+	// BridgeKEM is the Bridge's ML-KEM public key the Profile offers; New makes one, and empty means none reported.
+	// PSKCiphertext is what the Client last submitted for it, and KEMKeys the Device ML-KEM keys registered.
+	BridgeKEM, PSKCiphertext string
+	BridgeKEMPrivate         string // for tests that act as the Bridge
+	KEMKeys                  []string
+	PSKSubmissions           []string // ciphertext of each accepted PUT /client/psk
+	FailPSK                  int      // the next n PUT /client/psk get 409 bridge_not_ready
+
 	MinClient, RecClient string
 	Versions             []string // X-Client-Version of each Client call, in order
 }
@@ -61,6 +70,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		NetworkID: "n1", NetworkName: "Home",
 		live: map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
+	}
+	if priv, pub, err := psk.Generate(); err == nil {
+		a.BridgeKEM, a.BridgeKEMPrivate = pub, priv
 	}
 	mux := http.NewServeMux()
 	gate := func(h http.HandlerFunc) http.HandlerFunc {
@@ -152,7 +164,8 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	})
 	mux.HandleFunc("PUT /api/v1/client/device", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			PublicKey string `json:"public_key"`
+			PublicKey    string `json:"public_key"`
+			KEMPublicKey string `json:"kem_public_key"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer lra_") {
@@ -172,6 +185,10 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			return
 		}
 		a.Registers = append(a.Registers, in.PublicKey)
+		if in.KEMPublicKey != "" && (len(a.KEMKeys) == 0 || a.KEMKeys[len(a.KEMKeys)-1] != in.KEMPublicKey) {
+			a.KEMKeys = append(a.KEMKeys, in.KEMPublicKey)
+			a.PSKCiphertext = "" // a new Device key voids the stored ciphertext
+		}
 		a.mu.Unlock()
 		a.json(w, 200, map[string]string{"id": "dev-1", "name": "laptop", "owner": "owner-1", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr})
 	}))
@@ -197,6 +214,34 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		a.NetworkIPs = append(a.NetworkIPs, [2]string{in.V4, in.V6})
 		w.WriteHeader(204)
 	}))
+	mux.HandleFunc("PUT /api/v1/client/psk", gate(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			BridgeKEM  string `json:"bridge_kem_public_key"`
+			Ciphertext string `json:"ciphertext"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		switch {
+		case !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer lra_"):
+			a.json(w, 401, map[string]string{"code": "unauthorized"})
+		case a.FailPSK > 0:
+			a.FailPSK--
+			a.json(w, 409, map[string]string{"code": "bridge_not_ready", "message": "try again"})
+		case len(a.KEMKeys) == 0:
+			a.json(w, 409, map[string]string{"code": "no_kem_key", "message": "register an ML-KEM key first"})
+		case a.BridgeKEM == "":
+			a.json(w, 409, map[string]string{"code": "bridge_not_ready", "message": "the Bridge has not reported a key"})
+		case in.BridgeKEM != a.BridgeKEM:
+			a.json(w, 409, map[string]string{"code": "stale_bridge_key", "message": "the Bridge key changed"})
+		case !psk.ValidCiphertext(in.Ciphertext):
+			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "bad ciphertext"})
+		default:
+			a.PSKCiphertext = in.Ciphertext
+			a.PSKSubmissions = append(a.PSKSubmissions, in.Ciphertext)
+			w.WriteHeader(204)
+		}
+	}))
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -204,6 +249,12 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"network":  map[string]string{"id": a.NetworkID, "name": a.NetworkName},
 			"endpoint": a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25,
+		}
+		if a.BridgeKEM != "" {
+			p["bridge_kem_public_key"] = a.BridgeKEM
+			if a.PSKCiphertext != "" {
+				p["psk"] = a.PSKCiphertext
+			}
 		}
 		if a.MinClient != "" {
 			p["min_client_version"] = a.MinClient

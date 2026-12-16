@@ -64,7 +64,7 @@ func (f *Fake) Apply(a Action) error {
 		f.cur.ListenPort = a.ListenPort
 	case SetPeer:
 		ps := f.cur.Peers[a.Key]
-		ps.Address, ps.Keepalive = a.Address, a.Keepalive
+		ps.Address, ps.Keepalive, ps.PSK = a.Address, a.Keepalive, a.PSK
 		f.cur.Peers[a.Key] = ps
 	case RemovePeer:
 		delete(f.cur.Peers, a.Key)

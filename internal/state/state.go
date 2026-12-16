@@ -25,10 +25,12 @@ import (
 type Profile struct {
 	Endpoint        string `json:"endpoint"`
 	BridgePublicKey string `json:"bridge_public_key"`
-	DeviceAddress   string `json:"device_address"`
-	BridgeAddress   string `json:"bridge_address"`
-	MTU             int    `json:"mtu"`
-	Keepalive       int    `json:"keepalive"`
+	// BridgeKEMPublicKey is empty until the Bridge has published its ML-KEM key.
+	BridgeKEMPublicKey string `json:"bridge_kem_public_key,omitempty"`
+	DeviceAddress      string `json:"device_address"`
+	BridgeAddress      string `json:"bridge_address"`
+	MTU                int    `json:"mtu"`
+	Keepalive          int    `json:"keepalive"`
 
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
@@ -41,6 +43,9 @@ type Device struct {
 	DeviceID     string         `json:"device_id"`
 	PrivateKey   string         `json:"private_key"`
 	PublicKey    string         `json:"public_key"`
+	KEMPrivate   string         `json:"kem_private_key,omitempty"` // ML-KEM-768 seed; never leaves the machine
+	KEMPublic    string         `json:"kem_public_key,omitempty"`
+	PSK          *PSK           `json:"psk,omitempty"`
 	RefreshToken string         `json:"refresh_token"`
 	Revoked      bool           `json:"revoked,omitempty"`
 	Mode         plan.Mode      `json:"mode,omitempty"`
@@ -216,6 +221,8 @@ type Pending struct {
 	Key          string    `json:"key"` // identifies the grant being redeemed
 	PrivateKey   string    `json:"private_key"`
 	PublicKey    string    `json:"public_key"`
+	KEMPrivate   string    `json:"kem_private_key,omitempty"`
+	KEMPublic    string    `json:"kem_public_key,omitempty"`
 	RefreshToken string    `json:"refresh_token,omitempty"` // set once the grant is redeemed
 	Created      time.Time `json:"created"`
 }

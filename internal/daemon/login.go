@@ -14,6 +14,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
@@ -42,7 +43,11 @@ func (d *Daemon) beginPending(key string) (state.Pending, error) {
 	if err != nil {
 		return state.Pending{}, err
 	}
-	p := state.Pending{Key: key, PrivateKey: priv, PublicKey: pub, Created: time.Now().UTC()}
+	kemPriv, kemPub, err := psk.Generate()
+	if err != nil {
+		return state.Pending{}, err
+	}
+	p := state.Pending{Key: key, PrivateKey: priv, PublicKey: pub, KEMPrivate: kemPriv, KEMPublic: kemPub, Created: time.Now().UTC()}
 	return p, d.store.SavePending(p)
 }
 
@@ -164,8 +169,8 @@ func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.Network
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	return d.enrolWith(ctx, pendingKey("token:"+in.Token), d.tokenErr, func(pub string) (admin.Token, error) {
-		return d.adm().ExchangeEnrolmentToken(ctx, in.Token, pub, in.Name, in.OS, d.cfg.Version, mid)
+	return d.enrolWith(ctx, pendingKey("token:"+in.Token), d.tokenErr, func(pub, kem string) (admin.Token, error) {
+		return d.adm().ExchangeEnrolmentToken(ctx, in.Token, pub, kem, in.Name, in.OS, d.cfg.Version, mid)
 	})
 }
 
@@ -204,7 +209,7 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.NetworkIn
 		}
 		return d.enrolErr(err)
 	}
-	return d.enrolWith(ctx, pendingKey("pkce:"+in.Code), mapErr, func(string) (admin.Token, error) {
+	return d.enrolWith(ctx, pendingKey("pkce:"+in.Code), mapErr, func(string, string) (admin.Token, error) {
 		tok, err := d.adm().ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
 		if err == nil && subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(in.Nonce)) != 1 {
 			return admin.Token{}, fail(400, "sign-in response did not match this request; sign in again")
@@ -216,7 +221,7 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.NetworkIn
 // enrolWith redeems a single-use grant through redeem and enrols the Device. The key pair is saved before the grant is
 // redeemed and the pending record is resumed on a retry, so a crash or failure after the grant neither burns the
 // grant for nothing nor orphans a Device in Admin. mapErr turns Admin errors from redeem into the message to show.
-func (d *Daemon) enrolWith(ctx context.Context, key string, mapErr func(error) error, redeem func(pub string) (admin.Token, error)) (ipc.NetworkInfo, error) {
+func (d *Daemon) enrolWith(ctx context.Context, key string, mapErr func(error) error, redeem func(pub, kem string) (admin.Token, error)) (ipc.NetworkInfo, error) {
 	p, err := d.beginPending(key)
 	if err != nil {
 		return ipc.NetworkInfo{}, err
@@ -237,7 +242,7 @@ func (d *Daemon) enrolWith(ctx context.Context, key string, mapErr func(error) e
 		}
 	}
 	if p.RefreshToken == "" {
-		tok, err := redeem(p.PublicKey)
+		tok, err := redeem(p.PublicKey, p.KEMPublic)
 		if err != nil {
 			var ae *admin.Error
 			var pe *apiErr
@@ -292,11 +297,11 @@ func (d *Daemon) refreshPending(ctx context.Context, p *state.Pending) (string, 
 // finishEnrol registers the key for the session, fetches the Profile and stores the Device. Every step is safe
 // to repeat, and the pending record stays until the Device is saved.
 func (d *Daemon) finishEnrol(ctx context.Context, at string, p state.Pending) (ipc.NetworkInfo, error) {
-	dev, err := d.adm().RegisterDevice(ctx, at, p.PublicKey)
+	dev, err := d.adm().RegisterDevice(ctx, at, p.PublicKey, p.KEMPublic)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.enrolErr(err)
 	}
-	d.reportLANIP(ctx, at, p.PublicKey, "")
+	d.reportLANIP(ctx, at, p.PublicKey, "", p.KEMPublic)
 	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.enrolErr(err)
@@ -306,8 +311,9 @@ func (d *Daemon) finishEnrol(ctx context.Context, at string, p state.Pending) (i
 	}
 	rec := state.Device{
 		NetworkID: prof.Network.ID, NetworkName: prof.Network.Name, DeviceID: dev.ID, PrivateKey: p.PrivateKey, PublicKey: p.PublicKey,
-		RefreshToken: p.RefreshToken, Profile: toProfile(prof),
+		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: toProfile(prof),
 	}
+	d.syncPSK(ctx, at, &rec, prof)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active != nil && d.active.network == rec.NetworkID {

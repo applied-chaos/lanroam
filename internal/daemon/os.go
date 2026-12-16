@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"time"
 
@@ -9,6 +10,9 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 )
+
+// ErrNoHandshake is wrapped by Connect when the Bridge never answered the WireGuard handshake.
+var ErrNoHandshake = errors.New("no WireGuard handshake with the Bridge")
 
 // OS is the platform backend. Undo must be idempotent: it is retried after a crash.
 type OS interface {

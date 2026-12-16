@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/version"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -72,6 +73,13 @@ func health() error {
 	if err != nil {
 		return err
 	}
+	pskStore, _, err := openPSKs(s.dataDir, key)
+	if err != nil {
+		return err
+	}
+	if d, err = pskStore.Resolve(d); err != nil {
+		return err
+	}
 	k, err := bridge.NewNetlink(s.hostBridge)
 	if err != nil {
 		return err
@@ -99,6 +107,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	pskStore, kemPub, err := openPSKs(dataDir, key)
+	if err != nil {
+		return err
+	}
 	k, err := bridge.NewNetlink(hostBridge)
 	if err != nil {
 		return err
@@ -122,7 +134,7 @@ func run() error {
 		slog.Info("enrolled with Admin", "admin", adminURL)
 		sc := bridge.NewSyncer(bridge.SyncConfig{
 			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(), InstallMode: installMode(), HostName: hostName(),
-			Kernel: k, Config: cfg, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
+			Kernel: k, Config: cfg, PSKs: pskStore, KEMPublicKey: kemPub, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
 		})
 		go func() { done <- sc.Run(context.Background()) }()
 	}
@@ -130,7 +142,7 @@ func run() error {
 		// TODO: poll the file; swap for fsnotify or the sync client when it lands
 		go func() {
 			for {
-				if err := reconcileFile(k, cfg, dataDir, desiredFile); err != nil {
+				if err := reconcileFile(k, cfg, pskStore, dataDir, desiredFile); err != nil {
 					slog.Error("reconcile failed", "err", err)
 				}
 				time.Sleep(2 * time.Second)
@@ -140,9 +152,29 @@ func run() error {
 	return <-done
 }
 
-func reconcileFile(k bridge.Kernel, cfg bridge.Config, dataDir, path string) error {
+// openPSKs loads the Bridge's ML-KEM key and the saved preshared keys, and returns the public key for Admin.
+func openPSKs(dataDir string, key wgtypes.Key) (*bridge.PSKStore, string, error) {
+	kem, err := bridge.LoadOrCreateKEMKey(dataDir)
+	if err != nil {
+		return nil, "", err
+	}
+	pub, err := psk.PublicKey(kem)
+	if err != nil {
+		return nil, "", err
+	}
+	store, err := bridge.OpenPSKStore(dataDir, kem, key.PublicKey())
+	return store, pub, err
+}
+
+func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, dataDir, path string) error {
 	d, err := bridge.LoadDesired(dataDir, func() ([]byte, error) { return os.ReadFile(path) })
 	if err != nil {
+		return err
+	}
+	if _, err := psks.TickKernel(k); err != nil {
+		return err
+	}
+	if d, err = psks.Resolve(d); err != nil {
 		return err
 	}
 	acts, err := bridge.Reconcile(k, cfg, d)

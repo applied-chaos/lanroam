@@ -46,7 +46,7 @@ func NewPlane(cfg PlaneConfig) (Plane, error) {
 	if !cfg.Local.Is4() || !cfg.Remote.Is4() {
 		return nil, errors.New("the VXLAN tunnel addresses must be IPv4")
 	}
-	tun, err := newWGTunnel(cfg.PrivateKey, cfg.PeerPublicKey, cfg.Keepalive)
+	tun, err := newWGTunnel(cfg.PrivateKey, cfg.PeerPublicKey, cfg.PresharedKey, cfg.Keepalive)
 	if err != nil {
 		return nil, err
 	}

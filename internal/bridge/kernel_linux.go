@@ -105,6 +105,7 @@ func (n *Netlink) Current() (Current, error) {
 			LastHandshake: p.LastHandshakeTime,
 			Rx:            uint64(p.ReceiveBytes),
 			Tx:            uint64(p.TransmitBytes),
+			PSK:           p.PresharedKey,
 		}
 		if p.Endpoint != nil {
 			if a, ok := netip.AddrFromSlice(p.Endpoint.IP); ok {
@@ -251,6 +252,7 @@ func (n *Netlink) Apply(a Action) error {
 		ka := time.Duration(a.Keepalive) * time.Second
 		return n.wg.ConfigureDevice(Interface, wgtypes.Config{Peers: []wgtypes.PeerConfig{{
 			PublicKey:                   a.Key,
+			PresharedKey:                &a.PSK,
 			ReplaceAllowedIPs:           true,
 			AllowedIPs:                  []net.IPNet{{IP: a.Address.AsSlice(), Mask: net.CIDRMask(32, 32)}},
 			PersistentKeepaliveInterval: &ka,

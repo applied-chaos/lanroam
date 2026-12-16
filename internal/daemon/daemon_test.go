@@ -29,6 +29,7 @@ type fakeOS struct {
 	fail     bool
 	specs    []daemon.Spec
 	connErr  error
+	failOnce error // the next Connect fails with this, then it clears
 	health   daemon.SessionState
 	closed   int
 	connects int
@@ -48,6 +49,11 @@ func (f *fakeOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network}); err != nil {
+		return nil, err
+	}
+	if f.failOnce != nil {
+		err := f.failOnce
+		f.failOnce = nil
 		return nil, err
 	}
 	if f.connErr != nil {

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/applied-chaos/lanroam/internal/psk"
 )
 
 // Interface is the only kernel device the Bridge owns.
@@ -45,6 +47,7 @@ type VXLANState struct {
 type PeerState struct {
 	Address   netip.Addr // invalid if the peer's allowed IPs are not a single /32
 	Keepalive int
+	PSK       wgtypes.Key // zero if none
 
 	// Counters for status reports; the reconciler ignores them.
 	LastHandshake time.Time // zero if never
@@ -77,6 +80,7 @@ type (
 		Key       wgtypes.Key
 		Address   netip.Addr
 		Keepalive int
+		PSK       wgtypes.Key
 	}
 	RemovePeer struct{ Key wgtypes.Key }
 	LinkUp     struct{}
@@ -133,8 +137,8 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	want := map[wgtypes.Key]bool{}
 	for _, p := range d.Peers {
 		want[p.Key] = true
-		if got, ok := cur.Peers[p.Key]; !ok || got.Address != p.Address || got.Keepalive != d.Keepalive {
-			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive})
+		if got, ok := cur.Peers[p.Key]; !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK {
+			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK})
 		}
 	}
 	var stale []wgtypes.Key
@@ -234,31 +238,51 @@ func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
 // LoadOrCreateKey returns the Bridge's WireGuard key, creating it on first run.
 // It is only ever stored in dir.
 func LoadOrCreateKey(dir string) (wgtypes.Key, error) {
-	path := filepath.Join(dir, "wg.key")
-	if b, err := os.ReadFile(path); err == nil {
-		return wgtypes.ParseKey(string(bytes.TrimSpace(b)))
-	} else if !os.IsNotExist(err) {
-		return wgtypes.Key{}, err
-	}
-	k, err := wgtypes.GeneratePrivateKey()
+	s, err := loadOrCreateSecret(dir, "wg.key", func() (string, error) {
+		k, err := wgtypes.GeneratePrivateKey()
+		return k.String(), err
+	})
 	if err != nil {
 		return wgtypes.Key{}, err
 	}
+	return wgtypes.ParseKey(s)
+}
+
+// LoadOrCreateKEMKey returns the Bridge's base64 ML-KEM-768 private key, creating it on first run.
+// It is only ever stored in dir; the public half goes to Admin in the status.
+func LoadOrCreateKEMKey(dir string) (string, error) {
+	return loadOrCreateSecret(dir, "kem.key", func() (string, error) {
+		priv, _, err := psk.Generate()
+		return priv, err
+	})
+}
+
+func loadOrCreateSecret(dir, name string, generate func() (string, error)) (string, error) {
+	path := filepath.Join(dir, name)
+	if b, err := os.ReadFile(path); err == nil {
+		return string(bytes.TrimSpace(b)), nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	secret, err := generate()
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return wgtypes.Key{}, err
+		return "", err
 	}
 	// O_EXCL: never overwrite a key another run just created
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if os.IsExist(err) {
-		return LoadOrCreateKey(dir)
+		return loadOrCreateSecret(dir, name, generate)
 	}
 	if err != nil {
-		return wgtypes.Key{}, err
+		return "", err
 	}
-	if _, err := f.WriteString(k.String() + "\n"); err != nil {
+	if _, err := f.WriteString(secret + "\n"); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
-		return wgtypes.Key{}, err
+		return "", err
 	}
-	return k, f.Close()
+	return secret, f.Close()
 }

@@ -363,7 +363,7 @@ func (d *Daemon) Handler() http.Handler {
 }
 
 func toProfile(p admin.Profile) state.Profile {
-	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
+	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
 		MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 }
 
@@ -506,6 +506,7 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	r.Profile = toProfile(prof)
+	d.syncPSK(ctx, at, &r, prof)
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}

@@ -29,6 +29,9 @@ func keypair(t *testing.T) (priv, pub string) {
 	return base64.StdEncoding.EncodeToString(k.Bytes()), base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
 }
 
+// testPSK is 32 bytes of 0x07.
+const testPSK = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+
 func ipv4Packet(payload string) []byte {
 	p := make([]byte, 20, 20+len(payload))
 	p[0], p[8], p[9] = 0x45, 64, 17
@@ -42,12 +45,12 @@ func ipv4Packet(payload string) []byte {
 func TestWGTunnelRoundTrip(t *testing.T) {
 	skA, pkA := keypair(t)
 	skB, pkB := keypair(t)
-	a, err := newWGTunnel(skA, pkB, 0)
+	a, err := newWGTunnel(skA, pkB, testPSK, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.free()
-	b, err := newWGTunnel(skB, pkA, 0)
+	b, err := newWGTunnel(skB, pkA, testPSK, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +91,7 @@ func TestWGTunnelRoundTrip(t *testing.T) {
 }
 
 func TestWGTunnelRejectsBadKey(t *testing.T) {
-	if _, err := newWGTunnel("nope", "nope", 0); err == nil {
+	if _, err := newWGTunnel("nope", "nope", testPSK, 0); err == nil {
 		t.Fatal("accepted a bad key")
 	}
 }
@@ -144,7 +147,7 @@ func TestPlaneEncapsulatesFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = bridge.Close() }()
-	bt, err := newWGTunnel(skB, pkP, 0)
+	bt, err := newWGTunnel(skB, pkP, testPSK, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +156,7 @@ func TestPlaneEncapsulatesFrames(t *testing.T) {
 	local, remote := netip.MustParseAddr("100.96.0.2"), netip.MustParseAddr("100.96.0.1")
 	p, err := NewPlane(PlaneConfig{
 		FrameInterface: "feth191", Endpoint: bridge.LocalAddr().(*net.UDPAddr).AddrPort(), Local: local, Remote: remote,
-		PrivateKey: skP, PeerPublicKey: pkB, Keepalive: 25,
+		PrivateKey: skP, PeerPublicKey: pkB, PresharedKey: testPSK, Keepalive: 25,
 	})
 	if err != nil {
 		t.Fatal(err)
