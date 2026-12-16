@@ -12,6 +12,9 @@ pub struct Settings {
     /// The Admin server lanroamd last reported, kept for the install command shown while it is missing.
     #[serde(default)]
     pub admin_url: Option<String>,
+    /// App version whose service upgrade already ran by itself, so a cancelled prompt is not repeated at every start.
+    #[serde(default)]
+    pub service_upgrade_tried: Option<String>,
 }
 
 fn yes() -> bool {
@@ -24,6 +27,7 @@ impl Default for Settings {
             auto_update_check: true,
             last_checked: None,
             admin_url: None,
+            service_upgrade_tried: None,
         }
     }
 }
@@ -59,6 +63,7 @@ mod tests {
             auto_update_check: false,
             last_checked: Some(7),
             admin_url: Some("https://admin.lanroam.dev".into()),
+            service_upgrade_tried: Some("1.2.3".into()),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

@@ -252,6 +252,30 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.getByRole("status").filter({ hasText: "update is available" })).toBeVisible();
     });
 
+    test("an outdated service is updated from the banner", async ({ page }) => {
+      await open(page, { ...withNet(), version: "1.0.2", app_version: "1.1.0", service_outdated: true }, scheme);
+      const banner = page.getByRole("alert").filter({ hasText: "Service update needed" });
+      await expect(banner).toContainText("The service is 1.0.2 and this app is 1.1.0.");
+      await banner.getByRole("button", { name: "Update service" }).click();
+      expect(await calls(page)).toEqual([["install_service", {}]]);
+    });
+
+    test("an outdated service shows progress, then why an update failed", async ({ page }) => {
+      const s = { ...withNet(), version: "1.0.2", app_version: "1.1.0", service_outdated: true };
+      await open(page, { ...s, install: { phase: "installing" } }, scheme);
+      await expect(page.getByRole("status").filter({ hasText: "Updating the service" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Update service" })).toHaveCount(0);
+      await page.evaluate((st) => (window.__state = st), { ...s, install: { phase: "failed", message: "The administrator prompt was cancelled." } });
+      await page.getByRole("button", { name: "Try again" }).click();
+      await expect(page.getByText("The administrator prompt was cancelled.")).toBeVisible();
+      expect(await calls(page)).toEqual([["install_service", {}]]);
+    });
+
+    test("a current service shows no service banner", async ({ page }) => {
+      await open(page, { ...withNet(), app_version: "1.0.2", service_outdated: false }, scheme);
+      await expect(page.getByText("Service update needed")).toHaveCount(0);
+    });
+
     test("an available update can be installed", async ({ page }) => {
       await open(page, withNet(), scheme, { get_settings: { ...prefs, app_update: "1.2.0" } });
       await goTo(page, "Settings");
