@@ -41,7 +41,7 @@ fn parse(s: &str) -> Option<Version<'_>> {
     Some(Version { core: out, pre })
 }
 
-/// Semver 11.4: a release outranks its pre-releases; numeric ids sort below alphanumeric ones.
+/// Semver 11.3-11.4: a release outranks its pre-releases; numeric ids sort below alphanumeric ones.
 fn compare_pre(a: &[&str], b: &[&str]) -> Ordering {
     if a.is_empty() || b.is_empty() {
         return b.len().cmp(&a.len());
