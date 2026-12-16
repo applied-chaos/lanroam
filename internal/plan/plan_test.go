@@ -190,3 +190,17 @@ func TestScutil(t *testing.T) {
 		t.Errorf("supplemental:\n%q\nwant\n%q", got, want)
 	}
 }
+
+func TestParseLeaseRejectsUnsafeMasksAndDropsBadDomains(t *testing.T) {
+	for _, m := range []string{"0.0.0.0", "255.0.255.0", "128.0.0.0", "255.255.255.254", "255.255.255.255"} {
+		if _, ok := plan.ParseLease(strings.Replace(getpacket, "255.255.252.0", m, 1)); ok {
+			t.Errorf("mask %s accepted", m)
+		}
+	}
+	for _, d := range []string{"x.test nameserver 192.0.2.1", ".", "a.test com", "~.", "a..test"} {
+		l, ok := plan.ParseLease(strings.Replace(getpacket, "home.lan", d, 1))
+		if !ok || l.Domain != "" {
+			t.Errorf("domain %q: %+v ok=%v", d, l, ok)
+		}
+	}
+}
