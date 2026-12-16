@@ -8,8 +8,8 @@ import (
 	"github.com/applied-chaos/lanroam/internal/state"
 )
 
-// rekeyLocked moves r, its journal and last Network to the IDs prof names. Only a failed write of the moved record is
-// returned; the rest converges on the next refresh or restart. Caller holds d.mu.
+// rekeyLocked moves r, its journal and last Network to the IDs prof names. Errors before the moved record is saved
+// are returned; later steps converge on the next refresh or restart.
 func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 	if prof.Device != nil && prof.Device.ID != "" {
 		r.DeviceID = prof.Device.ID
@@ -39,8 +39,7 @@ func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 	return nil
 }
 
-// followRekey points in-memory state at the new ID. A connected session is stopped first, so nothing more is
-// journalled under the old ID; supervise rebuilds it.
+// followRekey stops a connected session so nothing more is journalled under the old ID; supervise rebuilds it.
 func (d *Daemon) followRekey(from, to string) {
 	if a := d.active; a != nil && a.network == from {
 		d.sess.Store(nil)
@@ -85,8 +84,7 @@ func finishRekey(st *state.Store, j *journal.Journal, r *state.Device) error {
 	return st.Save(*r)
 }
 
-// finishRekeys completes moves a crash interrupted.
-func finishRekeys(st *state.Store, j *journal.Journal) error {
+func finishInterruptedRekeys(st *state.Store, j *journal.Journal) error {
 	recs, err := st.List()
 	if err != nil {
 		return err

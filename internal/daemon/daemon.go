@@ -134,7 +134,7 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := finishRekeys(st, j); err != nil {
+	if err := finishInterruptedRekeys(st, j); err != nil {
 		return nil, fmt.Errorf("finish moving a Device to its new ID: %w", err)
 	}
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
@@ -551,7 +551,6 @@ func (d *Daemon) networks() ([]ipc.NetworkInfo, error) {
 	return out, nil
 }
 
-// resolve finds a Device by Network ID or name, both case-insensitive.
 func (d *Daemon) resolve(ref string) (state.Device, error) {
 	recs, err := d.store.List()
 	if err != nil {

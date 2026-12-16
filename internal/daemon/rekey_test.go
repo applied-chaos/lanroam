@@ -23,8 +23,7 @@ func (e *env) renameInAdmin() {
 	e.admin.Unlock()
 }
 
-// only fails unless the store holds exactly one Device, under id, and returns it.
-func (e *env) only(id string) state.Device {
+func (e *env) mustOnlyDevice(id string) state.Device {
 	e.t.Helper()
 	devs, err := e.store().List()
 	if err != nil || len(devs) != 1 || devs[0].NetworkID != id {
@@ -58,7 +57,7 @@ func TestUpRekeysToTheProfileIDsAndKeepsTheMACSeed(t *testing.T) {
 	if err != nil || n.NetworkID != newNet || n.DeviceID != newDev || !n.Connected {
 		t.Fatalf("%+v %v", n, err)
 	}
-	d := e.only(newNet)
+	d := e.mustOnlyDevice(newNet)
 	if d.DeviceID != newDev || d.MACSeed != "dev-1" {
 		t.Fatalf("%+v", d)
 	}
@@ -79,7 +78,7 @@ func TestUpRekeysToTheProfileIDsAndKeepsTheMACSeed(t *testing.T) {
 	if _, err := e.client.Up(ctx, "NET_4W9R2KC8"); err != nil {
 		t.Fatalf("matching the new ID: %v", err)
 	}
-	e.only(newNet)
+	e.mustOnlyDevice(newNet)
 }
 
 func TestRestoreAfterRestartRekeysAndReconnectsUnderTheNewID(t *testing.T) {
@@ -95,7 +94,7 @@ func TestRestoreAfterRestartRekeysAndReconnectsUnderTheNewID(t *testing.T) {
 	if ns[0].NetworkID != newNet {
 		t.Fatalf("%+v", ns)
 	}
-	e.only(newNet)
+	e.mustOnlyDevice(newNet)
 	e.os.mu.Lock()
 	last := e.os.specs[len(e.os.specs)-1]
 	e.os.mu.Unlock()
@@ -142,6 +141,20 @@ func TestRekeyWhileConnectedRebuildsUnderTheNewID(t *testing.T) {
 	}
 }
 
+func (e *env) leaveHalfFinishedRekey(oldKept bool) {
+	e.t.Helper()
+	dir := filepath.Join(e.dir, "state", "devices")
+	moved, _, _ := e.store().Get("n1")
+	moved.NetworkID, moved.PreviousNetworkID = newNet, "n1"
+	b, _ := json.Marshal(moved)
+	if err := os.WriteFile(filepath.Join(dir, newNet+".json"), b, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	if !oldKept {
+		_ = os.Remove(filepath.Join(dir, "n1.json"))
+	}
+}
+
 func TestCrashMidRekeyConvergesOnRestart(t *testing.T) {
 	for name, oldKept := range map[string]bool{"old record still there": true, "old record gone": false} {
 		t.Run(name, func(t *testing.T) {
@@ -150,22 +163,11 @@ func TestCrashMidRekeyConvergesOnRestart(t *testing.T) {
 			if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 				t.Fatal(err)
 			}
-			// the state a crash leaves after the new record is written and before the move finishes
-			dir := filepath.Join(e.dir, "state", "devices")
-			old, _, _ := e.store().Get("n1")
-			moved := old
-			moved.NetworkID, moved.PreviousNetworkID = newNet, "n1"
-			b, _ := json.Marshal(moved)
-			if err := os.WriteFile(filepath.Join(dir, newNet+".json"), b, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if !oldKept {
-				_ = os.Remove(filepath.Join(dir, "n1.json"))
-			}
+			e.leaveHalfFinishedRekey(oldKept)
 			e.renameInAdmin()
 			e.start(nil)
 			e.waitConnected(true)
-			d := e.only(newNet)
+			d := e.mustOnlyDevice(newNet)
 			if d.PreviousNetworkID != "" || d.MACSeed != "dev-1" || d.RefreshToken == "" {
 				t.Fatalf("%+v", d)
 			}
@@ -179,7 +181,8 @@ func TestCrashMidRekeyConvergesOnRestart(t *testing.T) {
 func TestRekeyNeverOverwritesAnotherDevice(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
-	secondDevice(e) // Admin's Profile now names n1 for both sign-ins
+	secondDevice(e)
+	e.admin.SwitchNetwork("n1", "Home")
 	if _, err := e.client.Up(context.Background(), "Office"); err != nil {
 		t.Fatal(err)
 	}

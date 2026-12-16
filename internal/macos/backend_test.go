@@ -629,8 +629,7 @@ func TestMACIsStablePerDevice(t *testing.T) {
 	}
 }
 
-// The MAC must not move when Admin renames the Device, or the LAN's DHCP server hands out a new lease.
-func TestBridgedMACComesFromTheSeedAlone(t *testing.T) {
+func TestBridgedMACIgnoresDeviceIDSoLeaseSurvivesRename(t *testing.T) {
 	r := newRig(t)
 	r.connect(plan.Full)
 	if !slices.ContainsFunc(r.sys.commands(), func(c string) bool { return strings.HasPrefix(c, "/sbin/ifconfig feth100 lladdr ae:aa:d9:2b:f7:0f ") }) {

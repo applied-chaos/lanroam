@@ -93,8 +93,11 @@ func (s *Store) pinSeeds() error {
 			continue
 		}
 		d, ok, err := s.Get(id)
-		if err != nil || !ok || d.MACSeed != "" || d.DeviceID == "" {
-			continue // unreadable records are reported by List
+		if err != nil {
+			return err
+		}
+		if !ok || d.MACSeed != "" || d.DeviceID == "" {
+			continue
 		}
 		if err := s.Save(d); err != nil {
 			return err

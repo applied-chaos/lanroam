@@ -111,8 +111,8 @@ func TestLastNetworkRoundTripsAndClears(t *testing.T) {
 func TestMACSeedIsBackfilledFromTheDeviceIDOnceAndKept(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := Open(dir)
-	// written by a release without the seed
-	if err := os.WriteFile(filepath.Join(dir, "devices", "n1.json"), []byte(`{"network_id":"n1","device_id":"d-uuid"}`), 0o600); err != nil {
+	legacyRecord := []byte(`{"network_id":"n1","device_id":"d-uuid"}`)
+	if err := os.WriteFile(filepath.Join(dir, "devices", "n1.json"), legacyRecord, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

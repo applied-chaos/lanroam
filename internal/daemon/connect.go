@@ -417,7 +417,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
 			r = fresh
 		}
 	}
-	lost = lost || a.sess == nil // a rekey stops the session
+	lost = lost || a.sess == nil
 	if !lost {
 		conn, err := d.connectionOf(ctx, r)
 		if err != nil || conn == a.conn {
