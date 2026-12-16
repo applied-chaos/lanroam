@@ -6,3 +6,4 @@
 /desktop/src-tauri/gen/
 /desktop/test-results/
 /desktop/playwright-report/
+/.tools/
