@@ -60,6 +60,10 @@ type Config struct {
 	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP). bridge is the
 	// connected Bridge's address, or zero when not connected.
 	LANIP func(bridge netip.Addr) netip.Addr
+	// IdleTimeout closes a socket connection with no request in flight (default 60s).
+	IdleTimeout time.Duration
+	// MaxConns and MaxConnsPerUID cap open socket connections (defaults 256 and 32).
+	MaxConns, MaxConnsPerUID int
 }
 
 // Daemon owns the state, journal and socket API.
@@ -97,6 +101,15 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	}
 	if cfg.Sleep == nil {
 		cfg.Sleep = clock.Sleep
+	}
+	if cfg.IdleTimeout == 0 {
+		cfg.IdleTimeout = time.Minute
+	}
+	if cfg.MaxConns == 0 {
+		cfg.MaxConns = 256
+	}
+	if cfg.MaxConnsPerUID == 0 {
+		cfg.MaxConnsPerUID = 32
 	}
 	if cfg.LANIP == nil {
 		cfg.LANIP = DefaultLANIP
@@ -221,11 +234,13 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
 		Handler: d.Handler(),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			cred, err := d.cfg.Cred(c)
-			return context.WithValue(ctx, credKey{}, credResult{cred, err})
+			return context.WithValue(ctx, credKey{}, credResult{cred: c.(*gatedConn).cred})
 		},
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       d.cfg.IdleTimeout,
 	}
+	ln = &gateListener{Listener: ln, d: d, perUID: map[uint32]int{}}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
 	err := srv.Serve(ln)
@@ -236,6 +251,62 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 		return err
 	}
 	return nil
+}
+
+// gateListener drops connections from disallowed peers, and those over the caps, before any HTTP parsing.
+type gateListener struct {
+	net.Listener
+	d      *Daemon
+	mu     sync.Mutex
+	total  int
+	perUID map[uint32]int
+}
+
+type gatedConn struct {
+	net.Conn
+	cred Cred
+	once sync.Once
+	free func()
+}
+
+func (c *gatedConn) Close() error {
+	c.once.Do(c.free)
+	return c.Conn.Close()
+}
+
+func (l *gateListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		cred, err := l.d.cfg.Cred(c)
+		if err != nil || !l.d.cfg.Allowed(cred) || !l.take(cred.UID) {
+			_ = c.Close()
+			continue
+		}
+		return &gatedConn{Conn: c, cred: cred, free: func() { l.release(cred.UID) }}, nil
+	}
+}
+
+func (l *gateListener) take(uid uint32) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.total >= l.d.cfg.MaxConns || l.perUID[uid] >= l.d.cfg.MaxConnsPerUID {
+		return false
+	}
+	l.total++
+	l.perUID[uid]++
+	return true
+}
+
+func (l *gateListener) release(uid uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total--
+	if l.perUID[uid]--; l.perUID[uid] == 0 {
+		delete(l.perUID, uid)
+	}
 }
 
 type apiErr struct {
