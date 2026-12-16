@@ -22,6 +22,7 @@ type fakeServer struct {
 	lastReq  []byte
 	wrongXID bool
 	mask     []byte  // option 1 override
+	yiaddr   []byte  // leased address override
 	domain   *string // option 15 override
 }
 
@@ -32,6 +33,9 @@ func (s *fakeServer) reply(req []byte, typ byte, xid []byte) []byte {
 	r[0], r[1], r[2] = 2, 1, 6
 	copy(r[4:8], xid)
 	copy(r[16:20], []byte{192, 168, 161, 50})
+	if s.yiaddr != nil {
+		copy(r[16:20], s.yiaddr)
+	}
 	copy(r[28:34], req[28:34])
 	copy(r[236:240], []byte{99, 130, 83, 99})
 	mask, domain := []byte{255, 255, 252, 0}, "home.lan"
@@ -162,6 +166,21 @@ func TestAcquireRejectsUnsafeMasks(t *testing.T) {
 		c := &dhcp.Client{Conn: s, MAC: mac, Timeout: time.Millisecond}
 		if l, err := c.Acquire(ctx); err == nil {
 			t.Errorf("mask %v accepted: %+v", mask, l)
+		}
+		cancel()
+	}
+}
+
+func TestAcquireRejectsNonsensicalAddresses(t *testing.T) {
+	for _, a := range [][]byte{
+		{0, 0, 0, 0}, {127, 0, 0, 1}, {224, 0, 0, 1}, {169, 254, 1, 1}, {255, 255, 255, 255},
+		{192, 168, 160, 0}, {192, 168, 163, 255}, // network and broadcast of 192.168.160.0/22
+	} {
+		s := &fakeServer{yiaddr: a}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		c := &dhcp.Client{Conn: s, MAC: mac, Timeout: time.Millisecond}
+		if l, err := c.Acquire(ctx); err == nil {
+			t.Errorf("address %v accepted: %+v", a, l)
 		}
 		cancel()
 	}

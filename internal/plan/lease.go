@@ -12,10 +12,11 @@ const (
 	MaxLeasePrefix = 30
 )
 
-// LeaseSubnet returns the subnet of addr under a dotted-quad mask, or false if the mask is not contiguous or
-// its prefix is outside MinLeasePrefix..MaxLeasePrefix.
+// LeaseSubnet returns the subnet of addr under a dotted-quad mask, or false if the mask is not contiguous, its
+// prefix is outside MinLeasePrefix..MaxLeasePrefix, or addr cannot be a host address in that subnet.
 func LeaseSubnet(addr, mask netip.Addr) (netip.Prefix, bool) {
-	if !addr.Is4() || !mask.Is4() {
+	if !addr.Is4() || !mask.Is4() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() ||
+		addr.IsLinkLocalUnicast() || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return netip.Prefix{}, false
 	}
 	m := mask.As4()
@@ -23,7 +24,18 @@ func LeaseSubnet(addr, mask netip.Addr) (netip.Prefix, bool) {
 	if size == 0 || ones < MinLeasePrefix || ones > MaxLeasePrefix {
 		return netip.Prefix{}, false
 	}
-	return netip.PrefixFrom(addr, ones).Masked(), true
+	p := netip.PrefixFrom(addr, ones).Masked()
+	if addr == p.Addr() || addr == lastAddr(p) {
+		return netip.Prefix{}, false
+	}
+	return p, true
+}
+
+func lastAddr(p netip.Prefix) netip.Addr {
+	a := p.Addr().As4()
+	host := ^uint32(0) >> p.Bits()
+	v := (uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8 | uint32(a[3])) | host
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
 }
 
 // LeaseDomain lowercases s and reports whether it is a DNS name of LDH labels, safe to write to resolver config.
