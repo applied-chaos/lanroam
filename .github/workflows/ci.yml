@@ -13,18 +13,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Generic patterns only; the private host list is checked by the local pre-push hook.
+  private-refs:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: make private-refs PRIVATE_REFS_ARGS=-g BASE=${{ github.event.pull_request.base.sha }}
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.16.0
+      - run: make tidy-check lint comment-lint test-scripts
   test:
     strategy:
       matrix:
@@ -45,8 +55,7 @@ jobs:
       - name: Build boringtun
         if: runner.os == 'macOS'
         run: make boringtun
-      - run: go vet ./...
-      - run: go test -race ./...
+      - run: make vet test
       - name: macOS data plane (real feth and BPF, needs root)
         if: runner.os == 'macOS'
         run: |
@@ -100,9 +109,8 @@ jobs:
           key: desktop-x86_64-unknown-linux-gnu
       - name: Tauri build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: make desktop-check
+        working-directory: .
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test

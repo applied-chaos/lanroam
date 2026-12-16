@@ -1,0 +1,21 @@
+#!/bin/sh
+# Enable with: make hooks. Scans each pushed range for private references, including the private host list when present.
+zero=0000000000000000000000000000000000000000
+
+merge_base() { # local sha: merge-base with develop, else origin/develop; fail closed
+	for ref in develop origin/develop; do
+		git rev-parse --verify -q "$ref^{commit}" >/dev/null 2>&1 && { git merge-base "$1" "$ref"; return; }
+	done
+	echo "pre-push: no develop or origin/develop to scan against; fetch it and push again" >&2
+	return 1
+}
+
+while read -r _ local_sha _ remote_sha; do
+	[ "$local_sha" = "$zero" ] && continue
+	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+		base=$remote_sha
+	else
+		base=$(merge_base "$local_sha") || exit 1
+	fi
+	scripts/private-refs.sh "$base" "$local_sha" || exit 1
+done
