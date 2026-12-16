@@ -80,6 +80,8 @@
       }
     },
     "updater": {
+      "requireSignedVersion": true,
+      "allowDowngrades": false,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBQjVCRTJEOUYzQzg3NTgKUldSWWh6eWZMYjYxR3ZMUkZkWDBQektOQTFZUVhTYlRCVElmcWZkanlLd1EwNllqY0U3a0RMVVUK",
       "endpoints": [
         "https://github.com/applied-chaos/lanroam/releases/latest/download/latest.json"
