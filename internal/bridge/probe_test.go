@@ -50,7 +50,7 @@ func probeRig(t *testing.T) (*Syncer, *Fake, *fakePinger, map[string]wgtypes.Key
 	for i, name := range []string{"fresh", "stale", "never"} {
 		p, _ := wgtypes.GeneratePrivateKey()
 		keys[name] = p.PublicKey()
-		d.Peers = append(d.Peers, Peer{p.PublicKey(), netip.AddrFrom4([4]byte{100, 96, 0, byte(2 + i)})})
+		d.Peers = append(d.Peers, Peer{Key: p.PublicKey(), Address: netip.AddrFrom4([4]byte{100, 96, 0, byte(2 + i)})})
 	}
 	if _, err := Reconcile(k, cfg, d); err != nil {
 		t.Fatal(err)

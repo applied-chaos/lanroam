@@ -9,12 +9,17 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
 
 type Peer struct {
 	Key     wgtypes.Key
 	Address netip.Addr
+	// Ciphertext is the Client's ML-KEM ciphertext as Admin relays it.
+	Ciphertext string
+	// PSK is the WireGuard preshared key derived from Ciphertext; zero until PSKStore.Resolve fills it in.
+	PSK wgtypes.Key
 }
 
 // Desired is the validated full state Admin (or a local file) asks for.
@@ -37,6 +42,7 @@ type desiredJSON struct {
 	Peers     []struct {
 		PublicKey string     `json:"public_key"`
 		Address   netip.Addr `json:"address"`
+		PSK       string     `json:"psk"`
 	} `json:"peers"`
 }
 
@@ -66,11 +72,14 @@ func ParseDesired(data []byte) (Desired, error) {
 		if !d.Subnet.Contains(p.Address) || p.Address == bridge || p.Address == d.Subnet.Addr() {
 			return Desired{}, fmt.Errorf("desired state: peer address %s not a usable host in %s", p.Address, d.Subnet)
 		}
+		if !psk.ValidCiphertext(p.PSK) {
+			return Desired{}, fmt.Errorf("desired state: peer %s has no valid psk ciphertext", p.PublicKey)
+		}
 		if keys[k] || addrs[p.Address] {
 			return Desired{}, fmt.Errorf("desired state: duplicate peer %s (%s)", p.PublicKey, p.Address)
 		}
 		keys[k], addrs[p.Address] = true, true
-		d.Peers = append(d.Peers, Peer{Key: k, Address: p.Address})
+		d.Peers = append(d.Peers, Peer{Key: k, Address: p.Address, Ciphertext: p.PSK})
 	}
 	return d, nil
 }

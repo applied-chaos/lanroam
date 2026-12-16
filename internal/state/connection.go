@@ -33,6 +33,7 @@ func (k Key) String() string { return base64.StdEncoding.EncodeToString(k[:]) }
 type Connection struct {
 	PrivateKey Key
 	BridgeKey  Key
+	PSK        Key            // WireGuard preshared key from the ML-KEM exchange
 	Endpoint   netip.AddrPort // IPv4 or IPv6 literal
 	Device     netip.Addr
 	Bridge     netip.Addr
@@ -72,6 +73,12 @@ func (d Device) Connection() (Connection, error) {
 	}
 	if c.Keepalive = uint16(p.Keepalive); c.Keepalive == 0 {
 		c.Keepalive = DefaultKeepalive
+	}
+	if d.PSK == nil {
+		return c, errNoPSK
+	}
+	if c.PSK, err = ParseKey(d.PSK.Active()); err != nil {
+		return c, fmt.Errorf("preshared key: %w", err)
 	}
 	return c, nil
 }

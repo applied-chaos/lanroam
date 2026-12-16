@@ -13,6 +13,7 @@ type PlaneConfig struct {
 	Local, Remote  netip.Addr     // VTEP addresses: this Device and the Bridge
 	PrivateKey     string         // base64
 	PeerPublicKey  string         // base64
+	PresharedKey   string         // base64
 	Keepalive      uint16         // seconds
 }
 

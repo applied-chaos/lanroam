@@ -186,11 +186,11 @@ func (s *session) createWireGuard() (netlink.Link, error) {
 	if err := s.nl.LinkAdd(&netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Name: WGInterface, MTU: s.p.MTU}, LinkType: "wireguard"}); err != nil {
 		return nil, fmt.Errorf("create %s: %w", WGInterface, err)
 	}
-	key, peer, ka := wgtypes.Key(s.p.PrivateKey), wgtypes.Key(s.p.BridgeKey), time.Duration(s.p.Keepalive)*time.Second
+	key, peer, shared, ka := wgtypes.Key(s.p.PrivateKey), wgtypes.Key(s.p.BridgeKey), wgtypes.Key(s.p.PSK), time.Duration(s.p.Keepalive)*time.Second
 	if err := s.wg.ConfigureDevice(WGInterface, wgtypes.Config{
 		PrivateKey: &key, ReplacePeers: true,
 		Peers: []wgtypes.PeerConfig{{
-			PublicKey: peer, Endpoint: net.UDPAddrFromAddrPort(s.p.Endpoint), ReplaceAllowedIPs: true,
+			PublicKey: peer, PresharedKey: &shared, Endpoint: net.UDPAddrFromAddrPort(s.p.Endpoint), ReplaceAllowedIPs: true,
 			AllowedIPs:                  []net.IPNet{*hostNet(s.p.Bridge.AsSlice())},
 			PersistentKeepaliveInterval: &ka,
 		}},
@@ -242,7 +242,7 @@ func (s *session) acquire(ctx context.Context, vx netlink.Link) (dhcp.Lease, err
 	lease, err := s.dhcp.Acquire(actx)
 	if err != nil {
 		if s.handshakeAge() < 0 {
-			return lease, fmt.Errorf("no WireGuard handshake with the Bridge at %s: check the endpoint is reachable and the Bridge is online", s.p.Endpoint)
+			return lease, fmt.Errorf("%w at %s: check the endpoint is reachable and the Bridge is online", daemon.ErrNoHandshake, s.p.Endpoint)
 		}
 		return lease, fmt.Errorf("the Bridge answered but the home LAN gave no DHCP lease: %w", err)
 	}

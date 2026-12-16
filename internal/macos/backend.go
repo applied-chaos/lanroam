@@ -236,7 +236,7 @@ func newSession(b *Backend, spec daemon.Spec) *session {
 	c := spec.Conn
 	return &session{b: b, spec: spec, mtu: c.MTU - vxlan.Overhead, cfg: PlaneConfig{
 		FrameInterface: peerIface, Endpoint: c.Endpoint, Local: c.Device, Remote: c.Bridge,
-		PrivateKey: c.PrivateKey.String(), PeerPublicKey: c.BridgeKey.String(), Keepalive: c.Keepalive,
+		PrivateKey: c.PrivateKey.String(), PeerPublicKey: c.BridgeKey.String(), PresharedKey: c.PSK.String(), Keepalive: c.Keepalive,
 	}}
 }
 
@@ -298,7 +298,7 @@ func (s *session) establish(ctx context.Context) error {
 	}
 	s.spec.Report("waiting for the WireGuard handshake")
 	if err := s.waitFor(ctx, 10, func() bool { _, ok := pl.HandshakeAge(); return ok }); err != nil {
-		return fmt.Errorf("no WireGuard handshake with the Bridge within 10s: %w", err)
+		return fmt.Errorf("%w within 10s: %w", daemon.ErrNoHandshake, err)
 	}
 
 	s.spec.Report("getting an address from the home LAN")

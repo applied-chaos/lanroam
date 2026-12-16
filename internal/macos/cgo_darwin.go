@@ -58,13 +58,14 @@ type wgTunnel struct{ t *C.struct_wireguard_tunnel }
 
 type wgResult struct{ op, size int }
 
-func newWGTunnel(privateKey, peerPublicKey string, keepalive uint16) (*wgTunnel, error) {
-	sk, pk := C.CString(privateKey), C.CString(peerPublicKey)
+func newWGTunnel(privateKey, peerPublicKey, presharedKey string, keepalive uint16) (*wgTunnel, error) {
+	sk, pk, psk := C.CString(privateKey), C.CString(peerPublicKey), C.CString(presharedKey)
 	defer C.free(unsafe.Pointer(sk))
 	defer C.free(unsafe.Pointer(pk))
+	defer C.free(unsafe.Pointer(psk))
 	var idx [4]byte
 	_, _ = rand.Read(idx[1:])
-	t := C.new_tunnel(sk, pk, nil, C.uint16_t(keepalive), C.uint32_t(binary.BigEndian.Uint32(idx[:])))
+	t := C.new_tunnel(sk, pk, psk, C.uint16_t(keepalive), C.uint32_t(binary.BigEndian.Uint32(idx[:])))
 	if t == nil {
 		return nil, errors.New("invalid WireGuard key")
 	}

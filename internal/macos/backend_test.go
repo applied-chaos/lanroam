@@ -200,7 +200,7 @@ func (r *rig) spec(mode plan.Mode, routes ...string) daemon.Spec {
 	if r.endpoint != "" {
 		endpoint = r.endpoint
 	}
-	dev := state.Device{NetworkID: "n1", DeviceID: "dev-1", PrivateKey: state.Key{1}.String(), Profile: state.Profile{
+	dev := state.Device{NetworkID: "n1", DeviceID: "dev-1", PrivateKey: state.Key{1}.String(), PSK: &state.PSK{Current: state.Key{3}.String()}, Profile: state.Profile{
 		Endpoint: endpoint, BridgePublicKey: state.Key{2}.String(), DeviceAddress: "100.96.0.2", BridgeAddress: "100.96.0.1", MTU: 1420, Keepalive: 25,
 	}}
 	conn, err := dev.Connection()

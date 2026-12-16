@@ -19,6 +19,7 @@ import (
 	"github.com/vishvananda/netns"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
 
@@ -161,7 +162,7 @@ func (r *rig) topology() {
 }
 
 // adminInClient starts the fake Admin listening inside the Client namespace, where lanroamd can reach it.
-func (r *rig) adminInClient(bridgeKey string) {
+func (r *rig) adminInClient(bridgeKey, bridgeKEM string) {
 	t := r.t
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -181,7 +182,7 @@ func (r *rig) adminInClient(bridgeKey string) {
 	r.admin = testadmin.NewWith(testadmin.Contract(t))
 	t.Cleanup(r.admin.Close)
 	r.admin.Lock()
-	r.admin.Endpoint, r.admin.BridgeKey = "203.0.113.1:51820", bridgeKey
+	r.admin.Endpoint, r.admin.BridgeKey, r.admin.BridgeKEM = "203.0.113.1:51820", bridgeKey, bridgeKEM
 	r.admin.Unlock()
 	r.admin.Approve()
 }
@@ -242,14 +243,29 @@ func TestClientAgainstRealBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.adminInClient(bkey.PublicKey().String())
+	kem, err := bridge.LoadOrCreateKEMKey(bridgeData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kemPub, err := psk.PublicKey(kem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.adminInClient(bkey.PublicKey().String(), kemPub)
 	r.startDaemon()
 	r.mustCLI("login", "--name", "e2e-client")
 
 	regs, _, _ := r.admin.Snapshot()
 	desired := filepath.Join(r.dir, "desired.json")
+	// Admin relays the ciphertext the Client submitted; without the matching preshared key no handshake can succeed
+	r.admin.Lock()
+	ct := r.admin.PSKCiphertext
+	r.admin.Unlock()
+	if ct == "" {
+		t.Fatal("the Client did not submit a PSK ciphertext at login")
+	}
 	b, _ := json.Marshal(map[string]any{"subnet": "100.96.0.0/16", "mtu": 1420, "keepalive": 25,
-		"peers": []map[string]string{{"public_key": regs[0], "address": "100.96.0.2"}}})
+		"peers": []map[string]string{{"public_key": regs[0], "address": "100.96.0.2", "psk": ct}}})
 	if err := os.WriteFile(desired, b, 0o600); err != nil {
 		t.Fatal(err)
 	}

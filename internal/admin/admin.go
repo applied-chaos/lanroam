@@ -94,10 +94,13 @@ type Profile struct {
 	Network         NetworkRef `json:"network"`
 	Endpoint        string     `json:"endpoint"`
 	BridgePublicKey string     `json:"bridge_public_key"`
-	DeviceAddress   string     `json:"device_address"`
-	BridgeAddress   string     `json:"bridge_address"`
-	MTU             int        `json:"mtu"`
-	Keepalive       int        `json:"keepalive"`
+	// BridgeKEMPublicKey is absent until the Bridge has reported one; PSK is the ciphertext Admin holds for this Device.
+	BridgeKEMPublicKey string `json:"bridge_kem_public_key"`
+	PSK                string `json:"psk"`
+	DeviceAddress      string `json:"device_address"`
+	BridgeAddress      string `json:"bridge_address"`
+	MTU                int    `json:"mtu"`
+	Keepalive          int    `json:"keepalive"`
 
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`
@@ -193,10 +196,10 @@ const enrolmentGrant = "urn:lanroam:params:oauth:grant-type:enrolment_token"
 
 // ExchangeEnrolmentToken redeems an Enrolment token for a session, registering publicKey for the Device.
 // Errors carry invalid_grant (expired, used or revoked token) or invalid_request.
-func (c *Client) ExchangeEnrolmentToken(ctx context.Context, token, publicKey, name, os, appVersion, machineID string) (Token, error) {
+func (c *Client) ExchangeEnrolmentToken(ctx context.Context, token, publicKey, kemPublicKey, name, os, appVersion, machineID string) (Token, error) {
 	var out Token
 	err := c.do(ctx, "POST", "/oauth/token", "", withMachineID(url.Values{"grant_type": {enrolmentGrant}, "enrolment_token": {token}, "public_key": {publicKey},
-		"name": {name}, "os": {os}, "app_version": {appVersion}}, machineID), nil, &out)
+		"kem_public_key": {kemPublicKey}, "name": {name}, "os": {os}, "app_version": {appVersion}}, machineID), nil, &out)
 	return out, err
 }
 
@@ -226,11 +229,17 @@ func (c *Client) Refresh(ctx context.Context, refreshToken string) (Token, error
 	return out, err
 }
 
-// RegisterDevice registers the Client's public key, creating the Device (idempotent for the same key).
-func (c *Client) RegisterDevice(ctx context.Context, access, publicKey string) (Device, error) {
+// RegisterDevice registers the Client's public keys, creating the Device (idempotent for the same keys).
+func (c *Client) RegisterDevice(ctx context.Context, access, publicKey, kemPublicKey string) (Device, error) {
 	var out Device
-	err := c.do(ctx, "PUT", "/client/device", access, nil, map[string]string{"public_key": publicKey}, &out)
+	err := c.do(ctx, "PUT", "/client/device", access, nil, map[string]string{"public_key": publicKey, "kem_public_key": kemPublicKey}, &out)
 	return out, err
+}
+
+// SubmitPSK sends the ciphertext encapsulated to bridgeKEMKey. Errors carry stale_bridge_key (the Bridge key changed),
+// no_kem_key and not_registered (register the Device with its ML-KEM key first), and bridge_not_ready.
+func (c *Client) SubmitPSK(ctx context.Context, access, bridgeKEMKey, ciphertext string) error {
+	return c.do(ctx, "PUT", "/client/psk", access, nil, map[string]string{"bridge_kem_public_key": bridgeKEMKey, "ciphertext": ciphertext}, nil)
 }
 
 // LANReport is what the Client tells Admin about its addresses. Empty Network fields clear what Admin holds.
