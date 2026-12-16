@@ -6,6 +6,9 @@ import "net/netip"
 // except on the tunnel's own interface and any that cover a keep address (the Bridge endpoint or the physical gateway),
 // which the host needs to stay reachable. Callers remove them while connected and restore them after.
 func Shadow(lan netip.Prefix, ownInterface string, keep []netip.Addr, existing []SystemRoute) []SystemRoute {
+	if lan.Bits() < MinLeasePrefix {
+		return nil
+	}
 	var out []SystemRoute
 	for _, r := range existing {
 		if r.Interface == ownInterface || r.Dest.Bits() == 0 || r.Dest.Bits() < lan.Bits() || !lan.Contains(r.Dest.Addr()) {
