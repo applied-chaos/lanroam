@@ -30,6 +30,11 @@ enum Phase {
         deadline: Instant,
         cancel: Arc<AtomicBool>,
     },
+    /// The sign-in joined a Network; the Device is stored only once the person confirms it.
+    Confirm {
+        confirm_id: String,
+        network: String,
+    },
     Failed(String),
 }
 
@@ -68,6 +73,7 @@ impl AppState {
             Phase::Waiting { deadline, .. } => SignInView::Waiting {
                 expires_in: deadline.saturating_duration_since(Instant::now()).as_secs(),
             },
+            Phase::Confirm { network, .. } => SignInView::Confirm { network },
             Phase::Failed(m) => SignInView::Failed { message: m },
         };
         let mut v = ViewState {
@@ -125,10 +131,10 @@ fn start_sign_in(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
         let r = pending.complete(st.daemon.as_ref(), deadline, &cancel);
         let mut s = st.shared.lock().unwrap();
         s.phase = match r {
-            Ok(_) => {
-                s.session_signed_in = true;
-                Phase::Idle
-            }
+            Ok(p) => Phase::Confirm {
+                confirm_id: p.confirm_id,
+                network: p.network,
+            },
             Err(signin::SignInError::Browser(lanroam_core::loopback::Error::Cancelled)) => Phase::Idle,
             Err(e) => Phase::Failed(e.to_string()),
         };
@@ -206,6 +212,44 @@ fn cancel_sign_in(st: State<'_, Arc<AppState>>) {
     if let Phase::Waiting { cancel, .. } = &st.shared.lock().unwrap().phase {
         cancel.store(true, Ordering::Relaxed);
     }
+}
+
+#[tauri::command]
+async fn confirm_sign_in(st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let st = st.inner().clone();
+    blocking(move || {
+        let Phase::Confirm { confirm_id, .. } = st.shared.lock().unwrap().phase.clone() else {
+            return Ok(());
+        };
+        let r = st.daemon.login_confirm(&confirm_id);
+        let mut s = st.shared.lock().unwrap();
+        match r {
+            Ok(_) => {
+                s.session_signed_in = true;
+                s.phase = Phase::Idle;
+                Ok(())
+            }
+            Err(e) => {
+                s.phase = Phase::Failed(e.to_string());
+                Err(daemon_err(e))
+            }
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn decline_sign_in(st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let st = st.inner().clone();
+    blocking(move || {
+        let Phase::Confirm { confirm_id, .. } = st.shared.lock().unwrap().phase.clone() else {
+            return;
+        };
+        let _ = st.daemon.login_decline(&confirm_id);
+        st.shared.lock().unwrap().phase = Phase::Idle;
+    })
+    .await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -601,6 +645,8 @@ pub fn run() {
             get_state,
             sign_in,
             cancel_sign_in,
+            confirm_sign_in,
+            decline_sign_in,
             reopen_browser,
             connect,
             disconnect,

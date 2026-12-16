@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/netip"
 	"time"
+
+	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 // Conn carries DHCP payloads for one link. Send broadcasts to the server port from 0.0.0.0, which is how a
@@ -124,7 +126,7 @@ func parse(p []byte) (msg, bool) {
 				m.lease.DNS = append(m.lease.DNS, addr(v))
 			}
 		case 15:
-			m.lease.Domain = string(v)
+			m.lease.Domain, _ = plan.LeaseDomain(string(v))
 		case 51:
 			m.lease.Duration = secs(v)
 		case 58:
@@ -133,9 +135,7 @@ func parse(p []byte) (msg, bool) {
 	}
 	m.lease.Address = m.yiaddr
 	if mask.IsValid() {
-		ones, _ := net.IPMask(mask.AsSlice()).Size()
-		m.lease.Subnet = netip.PrefixFrom(m.yiaddr, ones).Masked()
-		m.hasMask = true
+		m.lease.Subnet, m.hasMask = plan.LeaseSubnet(m.yiaddr, mask)
 	}
 	return m, true
 }

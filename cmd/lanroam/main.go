@@ -24,10 +24,14 @@ func main() {
 		socket = ipc.DefaultSocket
 	}
 	exe, _ := os.Executable()
+	daemonDir := ""
+	if runtime.GOOS == "darwin" {
+		daemonDir = "/Library/Application Support/LANRoam/bin"
+	}
 	up := func(ctx context.Context, w io.Writer, rc bool) error {
 		return update.Run(ctx, update.Options{
 			BaseURL: update.DefaultBaseURL, Current: version.String(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-			Exe: exe, PackageDir: "/usr/bin", Prerelease: rc,
+			Exe: exe, DaemonDir: daemonDir, PackageDir: "/usr/bin", Prerelease: rc,
 			Exec: func(name string, args ...string) error {
 				c := exec.CommandContext(ctx, name, args...)
 				c.Stdout, c.Stderr = w, w

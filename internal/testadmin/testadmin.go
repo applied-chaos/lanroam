@@ -33,6 +33,7 @@ type Admin struct {
 	LanIPs        []string    // lan_ip of each accepted report
 	NetworkIPs    [][2]string // network_ipv4 and network_ipv6 of each accepted report
 	NotRegistered int         // the next n lan-ip reports get 409 not_registered
+	LanIPLimited  int         // the next n lan-ip reports get 429 with Retry-After: 1
 	issued        int
 	live          map[string]string // live refresh token -> sign-in
 	retired       map[string]string // rotated refresh token -> sign-in
@@ -208,6 +209,12 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		if a.NotRegistered > 0 {
 			a.NotRegistered--
 			a.json(w, 409, map[string]string{"code": "not_registered", "message": "register the device first"})
+			return
+		}
+		if a.LanIPLimited > 0 {
+			a.LanIPLimited--
+			w.Header().Set("Retry-After", "1")
+			a.json(w, 429, map[string]string{"code": "rate_limited", "message": "slow down"})
 			return
 		}
 		a.LanIPs = append(a.LanIPs, in.LanIP)

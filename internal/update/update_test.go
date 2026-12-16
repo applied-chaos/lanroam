@@ -138,6 +138,27 @@ func TestTarballUpdateReplacesBinariesAndRestartsDaemon(t *testing.T) {
 	}
 }
 
+func TestDaemonIsReplacedInItsOwnDirectory(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "darwin")}, "darwin", "")
+	daemonDir := t.TempDir()
+	if err := os.Rename(filepath.Join(f.dir, "lanroamd"), filepath.Join(daemonDir, "lanroamd")); err != nil {
+		t.Fatal(err)
+	}
+	f.opts.DaemonDir = daemonDir
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(daemonDir, "lanroamd")); string(b) != "new-lanroamd" {
+		t.Errorf("daemon not replaced: %q", b)
+	}
+	if f.read(t, "lanroam") != "new-lanroam" {
+		t.Error("CLI not replaced")
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "lanroamd")); err == nil {
+		t.Error("daemon re-created beside the CLI")
+	}
+}
+
 func TestChecksumMismatchChangesNothing(t *testing.T) {
 	r := release{tag: "v1.3.0", assets: tgz(t, "linux"), sums: strings.Repeat("0", 64) + "  lanroam_1.3.0_linux_amd64.tar.gz\n"}
 	f := setup(t, "1.2.3", r, "linux", "")
