@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,7 +94,7 @@ func TestServerSettingIsRefusedWhileLoginInFlight(t *testing.T) {
 	<-polling
 
 	err = e.client.SetServer(ctx, b.URL)
-	if err == nil {
+	if err == nil || !strings.Contains(err.Error(), "finish or wait out the sign-in in progress") {
 		t.Fatalf("switching Admin mid-login must be refused with a conflict, got %v", err)
 	}
 	e.admin.Approve()

@@ -78,9 +78,11 @@ type Daemon struct {
 	confirms   map[string]*awaiting // browser sign-ins waiting for the user to confirm the Network
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
-	sess       atomic.Pointer[sessionView]
-	phase      atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
-	lastErr    atomic.Pointer[connectError]
+	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
+	reportRetryAt atomic.Int64
+	sess          atomic.Pointer[sessionView]
+	phase         atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
+	lastErr       atomic.Pointer[connectError]
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
@@ -176,13 +178,7 @@ func (d *Daemon) setServer(url string) error {
 	if len(devs) > 0 {
 		return fail(http.StatusConflict, "sign out of your networks before changing the Admin server")
 	}
-	now := time.Now()
-	for k, l := range d.logins {
-		if now.After(l.expires) && !l.waiting {
-			delete(d.logins, k)
-			_ = d.store.DeletePending(l.key)
-		}
-	}
+	d.pruneLogins(time.Now())
 	pending, err := d.store.HasPending()
 	if err != nil {
 		return err
@@ -223,25 +219,15 @@ func Listen(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-type credKey struct{}
-
-type credResult struct {
-	cred Cred
-	err  error
-}
-
 // Serve answers socket API requests on ln until ctx ends.
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
-		Handler: d.Handler(),
-		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			return context.WithValue(ctx, credKey{}, credResult{cred: c.(*gatedConn).cred})
-		},
+		Handler:           d.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       d.cfg.IdleTimeout,
 	}
-	ln = &gateListener{Listener: ln, d: d, perUID: map[uint32]int{}}
+	ln = &gateListener{Listener: ln, d: d, perUID: map[uint32]int{}, denying: make(chan struct{}, maxDenying)}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
 	err := srv.Serve(ln)
@@ -261,11 +247,12 @@ type gateListener struct {
 	mu     sync.Mutex
 	total  int
 	perUID map[uint32]int
+	// denying bounds the connections being answered with a refusal.
+	denying chan struct{}
 }
 
 type gatedConn struct {
 	net.Conn
-	cred Cred
 	once sync.Once
 	free func()
 }
@@ -282,12 +269,43 @@ func (l *gateListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		cred, err := l.d.cfg.Cred(c)
-		if err != nil || !l.d.cfg.Allowed(cred) || !l.take(cred.UID) {
+		if err != nil {
 			_ = c.Close()
 			continue
 		}
-		return &gatedConn{Conn: c, cred: cred, free: func() { l.release(cred.UID) }}, nil
+		if !l.d.cfg.Allowed(cred) {
+			l.deny(c)
+			continue
+		}
+		if !l.take(cred.UID) {
+			_ = c.Close()
+			continue
+		}
+		return &gatedConn{Conn: c, free: func() { l.release(cred.UID) }}, nil
 	}
+}
+
+const (
+	denyBody    = `{"error":"permission denied: run as root or join the lanroam group"}`
+	maxDenying  = 16
+	denyTimeout = time.Second
+)
+
+// deny tells a peer outside the group why, without parsing its request. Peers beyond maxDenying are just closed.
+func (l *gateListener) deny(c net.Conn) {
+	select {
+	case l.denying <- struct{}{}:
+	default:
+		_ = c.Close()
+		return
+	}
+	go func() {
+		defer func() { <-l.denying }()
+		defer func() { _ = c.Close() }()
+		_ = c.SetDeadline(time.Now().Add(denyTimeout))
+		_, _ = fmt.Fprintf(c, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(denyBody), denyBody)
+		_, _ = c.Read(make([]byte, 1)) // let the peer's request arrive so it reads the answer instead of a reset
+	}()
 }
 
 func (l *gateListener) take(uid uint32) bool {
@@ -336,7 +354,17 @@ func reply(w http.ResponseWriter, v any, err error) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// Handler is the socket API with the peer-credential check in front.
+// confirmID reads the confirm_id of a sign-in decision, answering 400 itself when it is missing.
+func confirmID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var in ipc.SignInDecision
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ConfirmID == "" {
+		reply(w, nil, fail(400, "confirm_id is required"))
+		return "", false
+	}
+	return in.ConfirmID, true
+}
+
+// Handler is the socket API; the listener has already vetted the peer.
 func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/login", func(w http.ResponseWriter, r *http.Request) {
@@ -376,21 +404,19 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, out, err)
 	})
 	mux.HandleFunc("POST /v1/login/confirm", func(w http.ResponseWriter, r *http.Request) {
-		var in ipc.SignInDecision
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ConfirmID == "" {
-			reply(w, nil, fail(400, "confirm_id is required"))
+		id, ok := confirmID(w, r)
+		if !ok {
 			return
 		}
-		out, err := d.loginConfirm(r.Context(), in.ConfirmID)
+		out, err := d.loginConfirm(r.Context(), id)
 		reply(w, out, err)
 	})
 	mux.HandleFunc("POST /v1/login/decline", func(w http.ResponseWriter, r *http.Request) {
-		var in ipc.SignInDecision
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ConfirmID == "" {
-			reply(w, nil, fail(400, "confirm_id is required"))
+		id, ok := confirmID(w, r)
+		if !ok {
 			return
 		}
-		reply(w, struct{}{}, d.loginDecline(r.Context(), in.ConfirmID))
+		reply(w, struct{}{}, d.loginDecline(r.Context(), id))
 	})
 	mux.HandleFunc("POST /v1/login/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.loginWait(r.Context(), r.PathValue("id"))
@@ -456,11 +482,6 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
-		cr, _ := r.Context().Value(credKey{}).(credResult)
-		if cr.err != nil || !d.cfg.Allowed(cr.cred) {
-			reply(w, nil, fail(http.StatusForbidden, "permission denied: run as root or join the lanroam group"))
-			return
-		}
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -609,7 +630,7 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	r.Profile = toProfile(prof)
-	d.syncPSK(ctx, at, &r, prof)
+	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}

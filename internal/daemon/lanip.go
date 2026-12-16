@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/state"
@@ -64,7 +67,8 @@ func (d *Daemon) wantReport(network string) reported {
 }
 
 // reportLANIP tells Admin the Client's addresses. A 409 (Device not registered) re-registers and retries once.
-// The report counts as sent on any answer from Admin, and is retried on the next tick after a transport error.
+// The report counts as sent on any answer from Admin except 429, which is retried once its window has passed;
+// a transport error is retried on the next tick.
 func (d *Daemon) reportLANIP(ctx context.Context, a *admin.Client, at, publicKey, network, kemPublicKey string) {
 	w := d.wantReport(network)
 	if w.LANIP == "" {
@@ -79,14 +83,21 @@ func (d *Daemon) reportLANIP(ctx context.Context, a *admin.Client, at, publicKey
 		}
 	}
 	var ae *admin.Error
-	if err == nil || errors.As(err, &ae) {
+	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests:
+		wait := cmp.Or(ae.RetryAfter, defaultReportWindow)
+		d.reportRetryAt.Store(time.Now().Add(wait).UnixNano())
+	case err == nil || ae != nil:
 		d.lastReport.Store(&w)
 	}
 }
 
+// defaultReportWindow is how long to wait after a 429 that names no delay.
+const defaultReportWindow = 10 * time.Second
+
 func (d *Daemon) reportChanged(network string) bool {
 	w, last := d.wantReport(network), d.lastReport.Load()
-	return w.LANIP != "" && (last == nil || *last != w)
+	return w.LANIP != "" && (last == nil || *last != w) && time.Now().UnixNano() >= d.reportRetryAt.Load()
 }
 
 // reportSession sends the connected session's addresses, or clears them after it ended. Caller holds d.mu.

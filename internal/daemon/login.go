@@ -73,15 +73,20 @@ func (d *Daemon) loginStart(ctx context.Context, in ipc.LoginRequest) (ipc.Login
 	id := hex.EncodeToString(b)
 	now := time.Now()
 	d.mu.Lock()
+	d.pruneLogins(now)
+	d.logins[id] = &login{adm: a, auth: auth, key: key, expires: now.Add(time.Duration(auth.ExpiresIn) * time.Second)}
+	d.mu.Unlock()
+	return ipc.LoginStart{LoginID: id, UserCode: auth.UserCode, VerificationURI: auth.VerificationURI, VerificationURIComplete: auth.VerificationURIComplete, ExpiresIn: auth.ExpiresIn}, nil
+}
+
+// pruneLogins drops sign-ins that expired unclaimed, with their pending records. Caller holds d.mu.
+func (d *Daemon) pruneLogins(now time.Time) {
 	for k, l := range d.logins {
 		if now.After(l.expires) && !l.waiting {
 			delete(d.logins, k)
 			_ = d.store.DeletePending(l.key)
 		}
 	}
-	d.logins[id] = &login{adm: a, auth: auth, key: key, expires: now.Add(time.Duration(auth.ExpiresIn) * time.Second)}
-	d.mu.Unlock()
-	return ipc.LoginStart{LoginID: id, UserCode: auth.UserCode, VerificationURI: auth.VerificationURI, VerificationURIComplete: auth.VerificationURIComplete, ExpiresIn: auth.ExpiresIn}, nil
 }
 
 func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, error) {
@@ -437,7 +442,7 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 		NetworkID: prof.Network.ID, NetworkName: prof.Network.Name, DeviceID: dev.ID, PrivateKey: p.PrivateKey, PublicKey: p.PublicKey,
 		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: toProfile(prof),
 	}
-	d.syncPSK(ctx, at, &rec, prof)
+	d.syncPSK(ctx, a, at, &rec, prof)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active != nil && d.active.network == rec.NetworkID {
@@ -448,7 +453,7 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 		return ipc.NetworkInfo{}, err
 	}
 	if existed && old.DeviceID != rec.DeviceID && !old.Revoked {
-		d.revokeReplaced(ctx, old)
+		d.revokeReplaced(ctx, a, old)
 	}
 	if err := d.store.Save(rec); err != nil {
 		return ipc.NetworkInfo{}, err
@@ -461,10 +466,10 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 
 // revokeReplaced removes the Device a new login replaced, so it does not keep counting against the Quota.
 // Best effort, and done before the new Device is saved because it rewrites the old record. Caller holds d.mu.
-func (d *Daemon) revokeReplaced(ctx context.Context, old state.Device) {
+func (d *Daemon) revokeReplaced(ctx context.Context, a *admin.Client, old state.Device) {
 	at, err := d.access(ctx, &old)
 	if err == nil {
-		err = d.adm().RevokeDevice(ctx, at)
+		err = a.RevokeDevice(ctx, at)
 	}
 	if err != nil && !admin.IsUnauthorized(err) && !admin.IsCode(err, "invalid_grant") {
 		log.Printf("enrol: could not revoke the replaced Device %s: %v", old.DeviceID, err)

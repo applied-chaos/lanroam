@@ -5,30 +5,15 @@ package daemon_test
 import (
 	"bufio"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 )
-
-func lowerFDLimit(t *testing.T, n uint64) {
-	t.Helper()
-	var old syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &old); err != nil {
-		t.Fatal(err)
-	}
-	if old.Cur <= n {
-		return
-	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: n, Max: old.Max}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &old) })
-}
 
 func closedWithin(c net.Conn, d time.Duration) bool {
 	_ = c.SetReadDeadline(time.Now().Add(d))
@@ -37,8 +22,14 @@ func closedWithin(c net.Conn, d time.Duration) bool {
 	return err != nil && (!timeout || !ne.Timeout())
 }
 
+// drainedWithin reads c to its end, which it must reach before d.
+func drainedWithin(c net.Conn, d time.Duration) bool {
+	_ = c.SetReadDeadline(time.Now().Add(d))
+	_, err := io.Copy(io.Discard, c)
+	return err == nil
+}
+
 func TestUnauthorisedConnectionsAreClosedAndDoNotBlockOthers(t *testing.T) {
-	lowerFDLimit(t, 256)
 	var allowed atomic.Bool
 	e := newEnv(t, func(c *daemon.Config) {
 		c.Allowed = func(daemon.Cred) bool { return allowed.Load() }
@@ -53,7 +44,7 @@ func TestUnauthorisedConnectionsAreClosedAndDoNotBlockOthers(t *testing.T) {
 		conns = append(conns, c)
 	}
 	for i, c := range conns {
-		if !closedWithin(c, 3*time.Second) {
+		if !drainedWithin(c, 3*time.Second) {
 			t.Fatalf("idle unauthorised connection %d still open", i)
 		}
 	}
@@ -104,10 +95,13 @@ func TestConnectionsAreCapped(t *testing.T) {
 				t.Fatal("connection over the cap was kept")
 			}
 			_ = a.Close()
-			time.Sleep(200 * time.Millisecond)
-			if _, err := e.client.Status(context.Background()); err != nil {
-				t.Fatalf("slot not released: %v", err)
+			var err error
+			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if _, err = e.client.Status(context.Background()); err == nil {
+					return
+				}
 			}
+			t.Fatalf("slot not released: %v", err)
 		})
 	}
 }

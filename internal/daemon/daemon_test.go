@@ -255,6 +255,14 @@ func TestSocketRejectsPeersOutsideRootOrGroup(t *testing.T) {
 	}
 }
 
+func TestPeerOutsideTheGroupIsToldHowToJoin(t *testing.T) {
+	e := newEnv(t, func(c *daemon.Config) { c.Allowed = func(daemon.Cred) bool { return false } })
+	_, err := e.client.Status(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "join the lanroam group") {
+		t.Fatalf("err %v", err)
+	}
+}
+
 func TestSocketRejectsWhenPeerCredentialsUnavailable(t *testing.T) {
 	e := newEnv(t, func(c *daemon.Config) {
 		c.Cred = func(net.Conn) (daemon.Cred, error) { return daemon.Cred{}, os.ErrInvalid }
