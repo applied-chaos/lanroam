@@ -487,8 +487,7 @@ async fn sign_out(st: State<'_, Arc<AppState>>) -> Result<(), String> {
     .await
 }
 
-/// An app update replaces only the app; the root-owned service it installed keeps running the old build until
-/// reinstalled. Waits for the service to answer, then upgrades it once per app version without a click.
+/// An app update replaces only the app; the root-owned service it installed keeps the old build until reinstalled.
 fn upgrade_service_after_update(app: &AppHandle, st: &Arc<AppState>) {
     let (app, st) = (app.clone(), st.clone());
     std::thread::spawn(move || {
