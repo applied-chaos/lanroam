@@ -38,6 +38,10 @@ type SyncConfig struct {
 	Kernel Kernel
 	Config Config
 
+	PSKs         *PSKStore     // derives each peer's preshared key; nil leaves peers without one
+	KEMPublicKey string        // base64 ML-KEM public key reported to Admin
+	PSKInterval  time.Duration // how often rotations are settled (5s)
+
 	HTTP *http.Client // polling and enrolment; needs a Timeout
 
 	PollInterval    time.Duration // fallback cadence while the WebSocket is down (30s)
@@ -57,6 +61,7 @@ type Syncer struct {
 	log  *slog.Logger
 	wsUp atomic.Bool
 	mu   sync.Mutex // serialises kernel access
+	last *Desired   // the latest desired state, before preshared keys are resolved
 
 	probes probeWindow
 }
@@ -70,6 +75,7 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 	def(&cfg.PollInterval, DefaultPollInterval)
 	def(&cfg.StatusInterval, 10*time.Second)
 	def(&cfg.ProbeInterval, DefaultProbeInterval)
+	def(&cfg.PSKInterval, 5*time.Second)
 	def(&cfg.Retry, time.Second)
 	def(&cfg.RetryMax, 30*time.Second)
 	if cfg.ProtocolVersion == 0 {
@@ -99,6 +105,12 @@ func (s *Syncer) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); s.probeLoop(ctx) }()
 	}
+	if s.cfg.PSKs != nil {
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		wg.Add(1)
+		go func() { defer wg.Done(); s.pskLoop(ctx) }()
+	}
 	errs := make(chan error, 2)
 	go func() { errs <- s.wsLoop(ctx) }()
 	go func() { errs <- s.pollLoop(ctx) }()
@@ -114,6 +126,17 @@ func (s *Syncer) Run(ctx context.Context) error {
 func (s *Syncer) reconcile(d Desired, source string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.reconcileLocked(d, source)
+}
+
+func (s *Syncer) reconcileLocked(d Desired, source string) {
+	s.last = &d
+	if s.cfg.PSKs != nil {
+		var err error
+		if d, err = s.cfg.PSKs.Resolve(d); err != nil {
+			s.log.Error("saving preshared keys failed", "source", source, "err", err)
+		}
+	}
 	acts, err := Reconcile(s.cfg.Kernel, s.cfg.Config, d)
 	if err != nil {
 		s.log.Error("reconcile failed", "source", source, "err", err)
@@ -134,6 +157,28 @@ func (s *Syncer) applyState(raw []byte) {
 	s.reconcile(d, "admin")
 }
 
+// pskLoop settles key rotations and applies the previous key where a new one was never used.
+func (s *Syncer) pskLoop(ctx context.Context) {
+	t := time.NewTicker(s.cfg.PSKInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		s.mu.Lock()
+		swapped, err := s.cfg.PSKs.TickKernel(s.cfg.Kernel)
+		if err != nil {
+			s.log.Warn("settling preshared keys failed", "err", err)
+		}
+		if swapped && s.last != nil {
+			s.reconcileLocked(*s.last, "psk fallback")
+		}
+		s.mu.Unlock()
+	}
+}
+
 func (s *Syncer) hello() syncproto.Hello {
 	return syncproto.Hello{BridgeVersion: version.Bare(s.cfg.Version), ProtocolVersion: s.cfg.ProtocolVersion, InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName}
 }
@@ -141,7 +186,7 @@ func (s *Syncer) hello() syncproto.Hello {
 func (s *Syncer) status() syncproto.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
+	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), KEMPublicKey: s.cfg.KEMPublicKey, SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
 		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {

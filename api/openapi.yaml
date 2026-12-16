@@ -769,6 +769,25 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "426": { $ref: "#/components/responses/ClientUpdateRequired" }
+  /client/psk:
+    put:
+      operationId: submitClientPsk
+      tags: [client]
+      security: [{ clientAuth: [] }]
+      summary: Submit the ML-KEM ciphertext the Client encapsulated to the Bridge; Admin relays it in Desired state (idempotent)
+      parameters:
+        - $ref: "#/components/parameters/clientVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientPskRequest" }
+      responses:
+        "204": { description: Stored }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/ClientUpdateRequired" }
   /client/profile:
     get:
       operationId: getClientProfile
@@ -1297,15 +1316,17 @@ components:
         recommended_bridge_version: { type: string, description: Bridge version Admin recommends; absent when none is configured, examples: [1.5.0] }
     DesiredPeer:
       type: object
-      required: [public_key, address]
+      required: [public_key, address, psk]
       properties:
         public_key: { type: string }
         address: { type: string, examples: [100.96.0.2], description: VTEP address }
+        psk: { type: string, description: "Base64 ML-KEM ciphertext the Client encapsulated to the Bridge's key. The Bridge decapsulates it and derives the WireGuard preshared key" }
     BridgeStatus:
       type: object
       required: [public_key, listen_port, peers]
       properties:
         public_key: { type: string }
+        kem_public_key: { type: string, maxLength: 1600, description: "Base64 ML-KEM-768 public key of the Bridge. Optional; absent keeps the last reported one" }
         listen_port: { type: integer, minimum: 1, maximum: 65535 }
         sent_at: { type: string, format: date-time, description: "When the Bridge built the frame. Admin records status-frame lag as receipt time minus this, and none when absent" }
         bridge_version: { type: string, maxLength: 64, description: "Bare version of the Bridge, e.g. 1.4.2. Optional; absent keeps the last reported one", examples: [1.4.2] }
@@ -1445,6 +1466,7 @@ components:
         refresh_token: { type: string, minLength: 1 }
         enrolment_token: { type: string, minLength: 1, description: Enrolment token of a pending Device (single-use) or a reusable one (enrolment_token grant) }
         public_key: { type: string, description: Base64 WireGuard public key (enrolment_token grant) }
+        kem_public_key: { type: string, maxLength: 1600, description: "Base64 ML-KEM-768 public key (1184 bytes); the private key never leaves the machine (enrolment_token grant)" }
         name: { type: string, maxLength: 100, description: Machine name (enrolment_token grant); a pending Device keeps the name chosen in Admin and a reusable token names the new Device after it }
         os: { type: string, maxLength: 100, description: Operating system (enrolment_token grant) }
         app_version: { type: string, maxLength: 50, description: Client version (enrolment_token grant) }
@@ -1513,6 +1535,13 @@ components:
       required: [public_key]
       properties:
         public_key: { type: string, description: Base64 WireGuard public key; the private key never leaves the Client }
+        kem_public_key: { type: string, maxLength: 1600, description: "Base64 ML-KEM-768 public key (1184 bytes); the private key never leaves the machine. A new value voids the Device's PSK ciphertext until the Client submits another" }
+    ClientPskRequest:
+      type: object
+      required: [bridge_kem_public_key, ciphertext]
+      properties:
+        bridge_kem_public_key: { type: string, maxLength: 1600, description: "The Bridge ML-KEM public key the ciphertext was encapsulated to; Admin refuses it when the Bridge key has since changed" }
+        ciphertext: { type: string, maxLength: 1600, description: "Base64 ML-KEM-768 ciphertext (1088 bytes). Admin stores and relays it, and cannot derive the PSK from it" }
     ClientLanIpRequest:
       type: object
       required: [lan_ip]
@@ -1532,6 +1561,8 @@ components:
             name: { type: string }
         endpoint: { type: string, examples: ["203.0.113.9:51820"], description: Bridge IPv4 host:port }
         bridge_public_key: { type: string }
+        bridge_kem_public_key: { type: string, description: The Bridge's ML-KEM-768 public key the Client encapsulates to; absent until the Bridge has reported one }
+        psk: { type: string, description: The Client's current PSK ciphertext for that Bridge key; absent when the Client has none and must encapsulate }
         device_address: { type: string, examples: [100.96.0.2], description: This Device's WireGuard and VTEP address }
         bridge_address: { type: string, examples: [100.96.0.1], description: The Bridge's WireGuard and VTEP address }
         mtu: { type: integer, examples: [1420] }

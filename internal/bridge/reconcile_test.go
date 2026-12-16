@@ -43,6 +43,8 @@ func TestParseDesiredRejectsBadInput(t *testing.T) {
 		"ipv6 subnet":    `{"subnet":"fd00::/64","mtu":1420,"keepalive":25,"peers":[]}`,
 		"low mtu":        `{"subnet":"100.96.0.0/16","mtu":100,"keepalive":25,"peers":[]}`,
 		"mtu below 1280": `{"subnet":"100.96.0.0/16","mtu":1279,"keepalive":25,"peers":[]}`,
+		"no psk":         `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"100.96.0.2"}]}`,
+		"short psk":      `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"100.96.0.2","psk":"AAAA"}]}`,
 		"bad key":        `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":"x","address":"100.96.0.2"}]}`,
 		"outside subnet": `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"10.0.0.2"}]}`,
 		"bridge address": `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"100.96.0.1"}]}`,
@@ -131,6 +133,18 @@ func reconcileSuite(t *testing.T, k bridge.Kernel, hostBridge string) {
 	if acts := reconcile(d); len(acts) != 0 {
 		t.Fatalf("second reconcile made changes: %v", acts)
 	}
+
+	// a rotated preshared key reaches the kernel
+	d3 := d
+	d3.Peers = append([]bridge.Peer(nil), d.Peers...)
+	d3.Peers[0].PSK = wgtypes.Key{9}
+	if acts := reconcile(d3); len(acts) != 1 {
+		t.Fatalf("new psk: %v", acts)
+	}
+	if got := current().Peers[d.Peers[0].Key].PSK; got != (wgtypes.Key{9}) {
+		t.Fatalf("psk not applied: %v", got)
+	}
+	reconcile(d)
 
 	// remove one peer, change the other's address, add a new one, change MTU
 	newKey, _ := wgtypes.GeneratePrivateKey()

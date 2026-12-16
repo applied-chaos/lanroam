@@ -21,6 +21,9 @@ func TestStatusFixtureDecodesIntoWireType(t *testing.T) {
 	if wire.ListenPort != 51820 || len(wire.Peers) != 2 || wire.Peers[0].RxBytes != 2048 || wire.Peers[0].LastHandshake == nil || wire.Peers[1].LastHandshake != nil {
 		t.Fatalf("wire: %+v", wire)
 	}
+	if len(wire.KEMPublicKey) < 1000 {
+		t.Fatalf("kem_public_key not decoded: %q", wire.KEMPublicKey)
+	}
 	if wire.Peers[0].Endpoint != "198.51.100.7" || wire.Peers[1].Endpoint != "" {
 		t.Fatalf("endpoint: %+v", wire.Peers)
 	}

@@ -1,50 +1,19 @@
 name: CI
+# PRs run the tests. Branch pushes run nothing; bridge-image calls this for release builds.
 on:
-  push:
-    branches: [main, develop]
   pull_request:
+    branches: [develop, main]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
-  # Pushes to develop and main: skip the run when this merge brought in nothing that PR CI has not already passed. Fails open.
-  gate:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      skip: ${{ steps.g.outputs.skip }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - id: g
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          passed() {
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$1&per_page=100" \
-              --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and .conclusion == "success")] | length') || return 1
-            [ "$n" -gt 0 ]
-          }
-          skip=false
-          if passed "$GITHUB_SHA"; then
-            skip=true
-          elif parent=$(git rev-parse --verify -q HEAD^2) && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$parent^{tree}")" ] && passed "$parent"; then
-            skip=true
-          fi
-          echo "skip=$skip" >> "$GITHUB_OUTPUT"
   lint:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,8 +26,6 @@ jobs:
         with:
           version: v2.16.0
   test:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -87,8 +54,6 @@ jobs:
           sudo LANROAM_E2E=1 "$RUNNER_TEMP/macos.test" -test.run TestPlaneEncapsulatesFrames -test.v
   # Needs root for netns, WireGuard and VXLAN, which hosted runners allow through sudo.
   netlink:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,8 +70,6 @@ jobs:
           grep -q -e '--- PASS: TestNetlinkUndoRemovesOurLink' out.txt
   # Client against a real Bridge in network namespaces: needs root, iproute2 and dnsmasq.
   e2e:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,8 +86,6 @@ jobs:
           grep -q -e '--- PASS: TestClientAgainstRealBridge ' out.txt
   # Tauri desktop app: Rust logic tests, then the UI against mocked IPC.
   desktop:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:

@@ -7,7 +7,7 @@ import (
 
 func testDevice() Device {
 	k := Key{1}.String()
-	return Device{PrivateKey: k, Profile: Profile{Endpoint: "203.0.113.9:51820", BridgePublicKey: Key{2}.String(), DeviceAddress: "100.96.0.2/16", BridgeAddress: "100.96.0.1"}}
+	return Device{PrivateKey: k, PSK: &PSK{Current: Key{3}.String()}, Profile: Profile{Endpoint: "203.0.113.9:51820", BridgePublicKey: Key{2}.String(), DeviceAddress: "100.96.0.2/16", BridgeAddress: "100.96.0.1"}}
 }
 
 func TestConnectionDefaultsAndParses(t *testing.T) {
@@ -27,6 +27,7 @@ func TestConnectionRejectsBadProfiles(t *testing.T) {
 		"endpoint":       func(d *Device) { d.Profile.Endpoint = "bridge.example.com:51820" },
 		"device address": func(d *Device) { d.Profile.DeviceAddress = "fd00::1" },
 		"bridge address": func(d *Device) { d.Profile.BridgeAddress = "x" },
+		"preshared key":  func(d *Device) { d.PSK = nil },
 		"mtu":            func(d *Device) { d.Profile.MTU = 100 },
 		"keepalive":      func(d *Device) { d.Profile.Keepalive = -1 },
 	} {

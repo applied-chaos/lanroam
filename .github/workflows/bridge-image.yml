@@ -1,14 +1,27 @@
 name: Bridge image
+# Final vX.Y.Z tags test and build release images. A manual dispatch from any branch tests and builds
+# X.Y.Z-rc.N images, also tagged develop. Branch pushes run nothing.
 on:
   push:
-    branches: [develop]
-    tags: ['v*']
+    tags: ['v*', '!v*-rc*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release candidate version, X.Y.Z-rc.N
+        required: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
   image:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -20,26 +33,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Same tag rules as release.yml: vX.Y.Z on main, vX.Y.Z-rc.N on develop or a release/* branch.
+      # vX.Y.Z tags must be on main. Dispatch takes X.Y.Z-rc.N from any branch; a final version is refused.
       - id: tags
         env:
           REPO: ghcr.io/${{ github.repository_owner }}/lanroam-bridge
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF_TYPE" = branch ]; then
-            tags="$REPO:develop"; version=develop
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || { echo "bad rc version: $VERSION" >&2; exit 1; }
+            tags="$REPO:$VERSION,$REPO:develop"; version=$VERSION
           elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             git fetch origin main
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
             tags="$REPO:${GITHUB_REF_NAME#v},$REPO:latest"; version=${GITHUB_REF_NAME#v}
-          elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
-            git fetch --quiet origin
-            ok=
-            for b in develop $(git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin/release/); do
-              git merge-base --is-ancestor "$GITHUB_SHA" "origin/$b" && ok=1 && break
-            done
-            [ -n "$ok" ] || { echo "$GITHUB_REF_NAME is not on develop or a release branch" >&2; exit 1; }
-            tags="$REPO:${GITHUB_REF_NAME#v}"; version=${GITHUB_REF_NAME#v}
           else
             echo "bad tag name: $GITHUB_REF_NAME" >&2; exit 1
           fi
