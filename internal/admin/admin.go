@@ -92,9 +92,10 @@ type NetworkRef struct {
 	Name string `json:"name"`
 }
 
-// Profile is the connection profile. Network is not in the pinned contract yet.
+// Profile is the connection profile.
 type Profile struct {
 	Network         NetworkRef `json:"network"`
+	AccountName     string     `json:"account_name"`
 	Endpoint        string     `json:"endpoint"`
 	BridgePublicKey string     `json:"bridge_public_key"`
 	// BridgeKEMPublicKey is absent until the Bridge has reported one; PSK is the ciphertext Admin holds for this Device.

@@ -34,6 +34,7 @@ enum Phase {
     Confirm {
         confirm_id: String,
         network: String,
+        account: String,
     },
     Failed(String),
 }
@@ -73,7 +74,7 @@ impl AppState {
             Phase::Waiting { deadline, .. } => SignInView::Waiting {
                 expires_in: deadline.saturating_duration_since(Instant::now()).as_secs(),
             },
-            Phase::Confirm { network, .. } => SignInView::Confirm { network },
+            Phase::Confirm { network, account, .. } => SignInView::Confirm { network, account },
             Phase::Failed(m) => SignInView::Failed { message: m },
         };
         let mut v = ViewState {
@@ -134,6 +135,7 @@ fn start_sign_in(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
             Ok(p) => Phase::Confirm {
                 confirm_id: p.confirm_id,
                 network: p.network,
+                account: p.account,
             },
             Err(signin::SignInError::Browser(lanroam_core::loopback::Error::Cancelled)) => Phase::Idle,
             Err(e) => Phase::Failed(e.to_string()),

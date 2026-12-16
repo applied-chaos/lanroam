@@ -115,6 +115,7 @@ pub struct SignInPreview {
     pub confirm_id: String,
     pub network_id: String,
     pub network: String,
+    pub account: String,
 }
 
 pub trait Daemon: Send + Sync {
@@ -421,7 +422,7 @@ mod tests {
     #[test]
     fn login_code_posts_json_to_the_daemon() {
         let (d, h, _t) =
-            serve("HTTP/1.1 200 OK\r\nContent-Length: 58\r\n\r\n{\"confirm_id\":\"x\",\"network_id\":\"n1\",\"network\":\"Home\"}\n    ");
+            serve("HTTP/1.1 200 OK\r\nContent-Length: 78\r\n\r\n{\"confirm_id\":\"x\",\"network_id\":\"n1\",\"network\":\"Home\",\"account\":\"Pat Lee\"}\n    ");
         let n = d
             .login_code(&CodeLogin {
                 code: "c".into(),
@@ -431,6 +432,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n.network, "Home");
+        assert_eq!(n.account, "Pat Lee");
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /v1/login/code HTTP/1.1"));
         assert!(req.contains("\"code_verifier\":\"v\"") && req.contains("\"nonce\":\"n\""));

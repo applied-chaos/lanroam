@@ -55,6 +55,7 @@ pub enum SignInView {
     /// The browser sign-in joined this Network; the person must confirm before the Device is stored.
     Confirm {
         network: String,
+        account: String,
     },
     Failed {
         message: String,
