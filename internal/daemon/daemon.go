@@ -71,6 +71,7 @@ type Daemon struct {
 
 	mu         sync.Mutex // serialises changes to Device state; held across Admin calls
 	logins     map[string]*login
+	confirms   map[string]*awaiting // browser sign-ins waiting for the user to confirm the Network
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
 	sess       atomic.Pointer[sessionView]
@@ -121,7 +122,7 @@ func New(ctx context.Context, cfg Config) (*Daemon, error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, unsaved: map[string]string{}}
+	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, unsaved: map[string]string{}}
 	saved, err := st.Server()
 	if err != nil {
 		return nil, err
@@ -288,6 +289,23 @@ func (d *Daemon) Handler() http.Handler {
 		}
 		out, err := d.loginCode(r.Context(), in)
 		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/login/confirm", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.SignInDecision
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ConfirmID == "" {
+			reply(w, nil, fail(400, "confirm_id is required"))
+			return
+		}
+		out, err := d.loginConfirm(r.Context(), in.ConfirmID)
+		reply(w, out, err)
+	})
+	mux.HandleFunc("POST /v1/login/decline", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.SignInDecision
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ConfirmID == "" {
+			reply(w, nil, fail(400, "confirm_id is required"))
+			return
+		}
+		reply(w, struct{}{}, d.loginDecline(r.Context(), in.ConfirmID))
 	})
 	mux.HandleFunc("POST /v1/login/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.loginWait(r.Context(), r.PathValue("id"))

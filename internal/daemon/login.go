@@ -199,32 +199,138 @@ func (d *Daemon) loginAuthorize(in ipc.AuthorizeRequest) (ipc.AuthorizeResponse,
 	return ipc.AuthorizeResponse{URL: d.adm().AuthorizeURL(q)}, nil
 }
 
-func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.NetworkInfo, error) {
+// loginCode redeems the browser sign-in code and registers the Device, but stores nothing locally: the user must
+// confirm the Network that approved the sign-in first (loginConfirm), or decline it (loginDecline).
+func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPreview, error) {
 	if !loopbackRedirect(in.RedirectURI) {
-		return ipc.NetworkInfo{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
+		return ipc.SignInPreview{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
 	}
+	d.dropStaleConfirms(ctx)
 	mapErr := func(err error) error {
 		if admin.IsCode(err, "invalid_grant") {
 			return fail(400, "sign-in code expired or already used; sign in again")
 		}
 		return d.enrolErr(err)
 	}
-	return d.enrolWith(ctx, pendingKey("pkce:"+in.Code), mapErr, func(string, string) (admin.Token, error) {
+	p, at, err := d.redeem(ctx, pendingKey("pkce:"+in.Code), mapErr, func(string, string) (admin.Token, error) {
 		tok, err := d.adm().ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
 		if err == nil && subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(in.Nonce)) != 1 {
 			return admin.Token{}, fail(400, "sign-in response did not match this request; sign in again")
 		}
 		return tok, err
 	})
+	if err != nil {
+		return ipc.SignInPreview{}, err
+	}
+	dev, prof, err := d.registerDevice(ctx, at, p)
+	if err != nil {
+		return ipc.SignInPreview{}, err
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return ipc.SignInPreview{}, err
+	}
+	id := hex.EncodeToString(b)
+	d.mu.Lock()
+	d.confirms[id] = &awaiting{p: p, dev: dev, prof: prof, expires: time.Now().Add(confirmTTL)}
+	d.mu.Unlock()
+	return ipc.SignInPreview{ConfirmID: id, NetworkID: prof.Network.ID, Network: prof.Network.Name}, nil
+}
+
+// confirmTTL is how long a registered but unconfirmed Device waits for the user.
+const confirmTTL = 10 * time.Minute
+
+// awaiting is a browser sign-in that has registered a Device and waits for the user to confirm its Network.
+type awaiting struct {
+	p       state.Pending
+	dev     admin.Device
+	prof    admin.Profile
+	expires time.Time
+}
+
+func (d *Daemon) takeConfirm(id string) (*awaiting, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	a, ok := d.confirms[id]
+	if !ok {
+		return nil, fail(404, "unknown or finished sign-in; sign in again")
+	}
+	delete(d.confirms, id)
+	return a, nil
+}
+
+// loginConfirm stores the Device of a sign-in the user has seen and accepted.
+func (d *Daemon) loginConfirm(ctx context.Context, id string) (ipc.NetworkInfo, error) {
+	a, err := d.takeConfirm(id)
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	if time.Now().After(a.expires) {
+		d.discard(ctx, a)
+		return ipc.NetworkInfo{}, fail(410, "sign-in expired; sign in again")
+	}
+	at, err := d.refreshPending(ctx, &a.p)
+	if err != nil {
+		d.mu.Lock()
+		d.confirms[id] = a
+		d.mu.Unlock()
+		return ipc.NetworkInfo{}, d.adminErr(err)
+	}
+	return d.storeDevice(ctx, at, a.p, a.dev, a.prof)
+}
+
+// loginDecline removes the Device a sign-in registered, so a refused Network keeps nothing of this machine.
+func (d *Daemon) loginDecline(ctx context.Context, id string) error {
+	a, err := d.takeConfirm(id)
+	if err != nil {
+		return err
+	}
+	d.discard(ctx, a)
+	return nil
+}
+
+// discard revokes the registered Device and drops its pending record. Best effort: Admin cleans up unused Devices.
+func (d *Daemon) discard(ctx context.Context, a *awaiting) {
+	if at, err := d.refreshPending(ctx, &a.p); err == nil {
+		if err := d.adm().RevokeDevice(ctx, at); err != nil {
+			log.Printf("enrol: could not revoke the declined Device %s: %v", a.dev.ID, err)
+		}
+	}
+	_ = d.store.DeletePending(a.p.Key)
+}
+
+func (d *Daemon) dropStaleConfirms(ctx context.Context) {
+	now := time.Now()
+	var stale []*awaiting
+	d.mu.Lock()
+	for id, a := range d.confirms {
+		if now.After(a.expires) {
+			stale = append(stale, a)
+			delete(d.confirms, id)
+		}
+	}
+	d.mu.Unlock()
+	for _, a := range stale {
+		d.discard(ctx, a)
+	}
 }
 
 // enrolWith redeems a single-use grant through redeem and enrols the Device. The key pair is saved before the grant is
 // redeemed and the pending record is resumed on a retry, so a crash or failure after the grant neither burns the
 // grant for nothing nor orphans a Device in Admin. mapErr turns Admin errors from redeem into the message to show.
 func (d *Daemon) enrolWith(ctx context.Context, key string, mapErr func(error) error, redeem func(pub, kem string) (admin.Token, error)) (ipc.NetworkInfo, error) {
-	p, err := d.beginPending(key)
+	p, at, err := d.redeem(ctx, key, mapErr, redeem)
 	if err != nil {
 		return ipc.NetworkInfo{}, err
+	}
+	return d.finishEnrol(ctx, at, p)
+}
+
+// redeem exchanges the grant for tokens, resuming the pending record on a retry. It returns the pending record and an access token.
+func (d *Daemon) redeem(ctx context.Context, key string, mapErr func(error) error, redeem func(pub, kem string) (admin.Token, error)) (state.Pending, string, error) {
+	p, err := d.beginPending(key)
+	if err != nil {
+		return p, "", err
 	}
 	var at string
 	if p.RefreshToken != "" {
@@ -235,10 +341,10 @@ func (d *Daemon) enrolWith(ctx context.Context, key string, mapErr func(error) e
 		case admin.IsUnauthorized(rerr) || admin.IsCode(rerr, "invalid_grant"):
 			p.RefreshToken = ""
 			if err := d.store.SavePending(p); err != nil {
-				return ipc.NetworkInfo{}, err
+				return p, "", err
 			}
 		default:
-			return ipc.NetworkInfo{}, d.adminErr(rerr)
+			return p, "", d.adminErr(rerr)
 		}
 	}
 	if p.RefreshToken == "" {
@@ -249,14 +355,14 @@ func (d *Daemon) enrolWith(ctx context.Context, key string, mapErr func(error) e
 			if errors.As(err, &pe) || (errors.As(err, &ae) && ae.Status < 500) {
 				_ = d.store.DeletePending(p.Key) // refused outright; no Device exists
 			}
-			return ipc.NetworkInfo{}, mapErr(err)
+			return p, "", mapErr(err)
 		}
 		p.RefreshToken, at = tok.RefreshToken, tok.AccessToken
 		if err := d.store.SavePending(p); err != nil {
-			return ipc.NetworkInfo{}, err
+			return p, "", err
 		}
 	}
-	return d.finishEnrol(ctx, at, p)
+	return p, at, nil
 }
 
 func (d *Daemon) tokenErr(err error) error {
@@ -294,21 +400,34 @@ func (d *Daemon) refreshPending(ctx context.Context, p *state.Pending) (string, 
 	return tok.AccessToken, d.store.SavePending(*p)
 }
 
-// finishEnrol registers the key for the session, fetches the Profile and stores the Device. Every step is safe
-// to repeat, and the pending record stays until the Device is saved.
-func (d *Daemon) finishEnrol(ctx context.Context, at string, p state.Pending) (ipc.NetworkInfo, error) {
+// registerDevice registers the key for the session and fetches the Profile. Safe to repeat.
+func (d *Daemon) registerDevice(ctx context.Context, at string, p state.Pending) (admin.Device, admin.Profile, error) {
 	dev, err := d.adm().RegisterDevice(ctx, at, p.PublicKey, p.KEMPublic)
 	if err != nil {
-		return ipc.NetworkInfo{}, d.enrolErr(err)
+		return dev, admin.Profile{}, d.enrolErr(err)
 	}
-	d.reportLANIP(ctx, at, p.PublicKey, "", p.KEMPublic)
 	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
-		return ipc.NetworkInfo{}, d.enrolErr(err)
+		return dev, prof, d.enrolErr(err)
 	}
 	if prof.Network.ID == "" {
-		return ipc.NetworkInfo{}, errors.New("admin returned a Profile without a network")
+		return dev, prof, errors.New("admin returned a Profile without a network")
 	}
+	return dev, prof, nil
+}
+
+// finishEnrol registers the key, fetches the Profile and stores the Device. Every step is safe to repeat, and the
+// pending record stays until the Device is saved.
+func (d *Daemon) finishEnrol(ctx context.Context, at string, p state.Pending) (ipc.NetworkInfo, error) {
+	dev, prof, err := d.registerDevice(ctx, at, p)
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	return d.storeDevice(ctx, at, p, dev, prof)
+}
+
+func (d *Daemon) storeDevice(ctx context.Context, at string, p state.Pending, dev admin.Device, prof admin.Profile) (ipc.NetworkInfo, error) {
+	d.reportLANIP(ctx, at, p.PublicKey, "", p.KEMPublic)
 	rec := state.Device{
 		NetworkID: prof.Network.ID, NetworkName: prof.Network.Name, DeviceID: dev.ID, PrivateKey: p.PrivateKey, PublicKey: p.PublicKey,
 		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: toProfile(prof),

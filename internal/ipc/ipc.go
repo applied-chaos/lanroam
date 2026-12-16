@@ -52,6 +52,18 @@ type CodeLogin struct {
 	Nonce        string `json:"nonce"`
 }
 
+// SignInPreview is the Network a browser sign-in joined the Device to. Nothing is stored until the user confirms it.
+type SignInPreview struct {
+	ConfirmID string `json:"confirm_id"`
+	NetworkID string `json:"network_id"`
+	Network   string `json:"network"`
+}
+
+// SignInDecision confirms or declines a SignInPreview.
+type SignInDecision struct {
+	ConfirmID string `json:"confirm_id"`
+}
+
 type LoginStart struct {
 	LoginID                 string `json:"login_id"`
 	UserCode                string `json:"user_code"`
@@ -177,10 +189,21 @@ func (c *Client) LoginAuthorize(ctx context.Context, r AuthorizeRequest) (Author
 	return out, c.call(ctx, "POST", "/v1/login/authorize", r, &out)
 }
 
-// LoginCode redeems the authorization code and enrols the Device.
-func (c *Client) LoginCode(ctx context.Context, r CodeLogin) (NetworkInfo, error) {
-	var out NetworkInfo
+// LoginCode redeems the authorization code and registers the Device. It is stored only after LoginConfirm.
+func (c *Client) LoginCode(ctx context.Context, r CodeLogin) (SignInPreview, error) {
+	var out SignInPreview
 	return out, c.call(ctx, "POST", "/v1/login/code", r, &out)
+}
+
+// LoginConfirm stores the Device of a previewed sign-in.
+func (c *Client) LoginConfirm(ctx context.Context, confirmID string) (NetworkInfo, error) {
+	var out NetworkInfo
+	return out, c.call(ctx, "POST", "/v1/login/confirm", SignInDecision{ConfirmID: confirmID}, &out)
+}
+
+// LoginDecline discards a previewed sign-in and removes its Device from Admin.
+func (c *Client) LoginDecline(ctx context.Context, confirmID string) error {
+	return c.call(ctx, "POST", "/v1/login/decline", SignInDecision{ConfirmID: confirmID}, nil)
 }
 
 // LoginWait blocks until the code is approved and the Device is enrolled.

@@ -79,6 +79,16 @@ function signIn(s) {
   );
 }
 
+function confirmSignIn(s) {
+  const n = esc(s.signin.network);
+  return centre(
+    `<section class="ae-card"><div class="ae-card__body ae-stack"><h1>Join this network?</h1><p class="ae-help">Your browser sign-in joined this computer to <strong>${n}</strong>. Only continue if you chose that network.</p><button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="confirm-sign-in">Join ${n}</button><button class="ae-btn ae-btn--ghost ae-btn--block" type="button" data-act="decline-sign-in">Cancel</button></div></section>`,
+    "",
+    false,
+    brand,
+  );
+}
+
 function waiting(s) {
   const mins = Math.max(1, Math.ceil(s.signin.expires_in / 60));
   return centre(
@@ -242,6 +252,7 @@ function diagnostics(s) {
 function view(s) {
   if (s.daemon !== "ok") return win(daemonMissing(s));
   if (s.signin.phase === "waiting") return win(waiting(s));
+  if (s.signin.phase === "confirm") return win(confirmSignIn(s));
   if (!s.signed_in) return win(signIn(s));
   if (page === "settings") return settingsPage(s);
   if (page === "diagnostics") return diagnostics(s);
@@ -303,7 +314,7 @@ async function act(name, id, fn) {
       const v = await call("check_update");
       checked = v ? "An update is available." : "";
     } else if (name === "export-diag") notice = `Saved to ${await call("export_diag")}`;
-    const cmd = { "sign-in": "sign_in", cancel: "cancel_sign_in", reopen: "reopen_browser", connect: "connect", disconnect: "disconnect", "sign-out": "sign_out", "install-update": "install_update", "install-service": "install_service" }[name];
+    const cmd = { "sign-in": "sign_in", cancel: "cancel_sign_in", "confirm-sign-in": "confirm_sign_in", "decline-sign-in": "decline_sign_in", reopen: "reopen_browser", connect: "connect", disconnect: "disconnect", "sign-out": "sign_out", "install-update": "install_update", "install-service": "install_service" }[name];
     if (cmd) await call(cmd, id ? { network: id } : {});
   } catch (e) {
     error = String(e);
