@@ -52,11 +52,12 @@ type CodeLogin struct {
 	Nonce        string `json:"nonce"`
 }
 
-// SignInPreview is the Network a browser sign-in joined the Device to. Nothing is stored until the user confirms it.
+// SignInPreview is the Network, and the Account that owns it, a browser sign-in joined the Device to. Nothing is stored until the user confirms it.
 type SignInPreview struct {
 	ConfirmID string `json:"confirm_id"`
 	NetworkID string `json:"network_id"`
 	Network   string `json:"network"`
+	Account   string `json:"account"`
 }
 
 // SignInDecision confirms or declines a SignInPreview.

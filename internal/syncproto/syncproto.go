@@ -53,7 +53,7 @@ type Error struct {
 // Status mirrors the BridgeStatus schema.
 type Status struct {
 	PublicKey string `json:"public_key"`
-	// KEMPublicKey is the Bridge's base64 ML-KEM-768 public key.
+	// KEMPublicKey is the Bridge's base64 ML-KEM-768 public key; omitted keeps the last reported one.
 	KEMPublicKey string       `json:"kem_public_key,omitempty"`
 	ListenPort   int          `json:"listen_port"`
 	SentAt       time.Time    `json:"sent_at"`

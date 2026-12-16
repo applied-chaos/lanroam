@@ -243,7 +243,7 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPre
 	d.mu.Lock()
 	d.confirms[id] = &awaiting{a: a, p: p, dev: dev, prof: prof, expires: time.Now().Add(confirmTTL)}
 	d.mu.Unlock()
-	return ipc.SignInPreview{ConfirmID: id, NetworkID: prof.Network.ID, Network: prof.Network.Name}, nil
+	return ipc.SignInPreview{ConfirmID: id, NetworkID: prof.Network.ID, Network: prof.Network.Name, Account: prof.AccountName}, nil
 }
 
 // confirmTTL is how long a registered but unconfirmed Device waits for the user.

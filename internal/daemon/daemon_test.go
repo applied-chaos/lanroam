@@ -673,7 +673,7 @@ func TestBrowserLoginCodeStoresNothingUntilConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pv.Network != "Home" || pv.ConfirmID == "" {
+	if pv.Network != "Home" || pv.Account != "Pat Lee" || pv.ConfirmID == "" {
 		t.Fatalf("%+v", pv)
 	}
 	f := e.admin.CodeExchanges()
