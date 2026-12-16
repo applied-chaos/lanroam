@@ -16,6 +16,8 @@ tags:
     description: Instance metadata
   - name: auth
     description: Sign-in and sessions
+  - name: account
+    description: Account billing, data export and deletion
   - name: networks
     description: Networks the caller belongs to
   - name: tokens
@@ -28,6 +30,8 @@ tags:
     description: Devices enrolled in a Network
   - name: client
     description: Device code sign-in (RFC 8628) and the Client's Profile
+  - name: events
+    description: Live Change events
 paths:
   /version:
     get:
@@ -42,6 +46,35 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Version"
+  /events:
+    get:
+      operationId: streamEvents
+      tags: [events]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Server-sent stream of Change events for the caller's Account
+      description: |
+        A `text/event-stream` that stays open. Each message has an `id`, an `event` (the type, such as
+        `device.updated`) and a `data` line holding a ChangeEvent as JSON. Events carry no data about the
+        thing: refetch it through the API. Types are `network`, `device` and `bridge`, each with
+        `.created`, `.updated` and `.deleted`; new types may be added, so ignore unknown ones.
+
+        After a reconnect, send the last seen id as `Last-Event-ID` (browsers do this natively) to replay
+        what was missed. The buffer holds about ten minutes. When the id is older than that, or Admin
+        cannot replay, the first message is `event: resync` with no id: refetch everything.
+        `event: metric` messages are Metric samples: a Network's latest throughput and latency, at most one
+        per second per Network. They have no `id`, are not replayed and carry a MetricSample as `data`.
+        Comment lines (`: keepalive`) are heartbeats.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: The stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
   /openapi.yaml:
     get:
       operationId: getOpenapi
@@ -137,6 +170,102 @@ paths:
               schema:
                 $ref: "#/components/schemas/Me"
         "401": { $ref: "#/components/responses/Error" }
+  /me/setup:
+    put:
+      operationId: setSetupHidden
+      tags: [auth]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Hide or show the getting-started card on the caller's Network overviews (idempotent)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SetupVisibility" }
+      responses:
+        "204": { description: Saved }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /profile:
+    get:
+      operationId: getProfile
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: The signed-in User's Profile, with their sign-in methods and the addresses they may pick
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateProfile
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: Change the display name and pick the contact address from a linked sign-in method
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProfileUpdate" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /profile/sign-ins/{kind}:
+    delete:
+      operationId: unlinkSignIn
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: Unlink a sign-in method (400 when it is the only one, 404 when it is not linked)
+      parameters:
+        - name: kind
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/ProviderKind" }
+      responses:
+        "204": { description: Unlinked }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /profile/test-email:
+    post:
+      operationId: sendTestEmail
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: Queue a test email to the User's own address (429 when repeated too often, 503 without mail)
+      responses:
+        "202": { description: Queued }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /downloads:
+    get:
+      operationId: getDownloads
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: The latest release's Client and Bridge files, with the install commands' source
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Downloads"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /account:
     get:
       operationId: getAccount
@@ -171,6 +300,21 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+  /account/suggested-subnet:
+    get:
+      operationId: getSuggestedSubnet
+      tags: [networks]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The subnet a new Network gets when none is given (409 pool_exhausted when none is left)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuggestedSubnet"
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /account/usage:
     get:
       operationId: getAccountUsage
@@ -242,6 +386,188 @@ paths:
                 $ref: "#/components/schemas/SignInEventPage"
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+  /account/billing:
+    get:
+      operationId: getBilling
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Plans, subscription, card and invoices (billing is read from the Stripe mirror)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Billing" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /account/billing/checkout:
+    post:
+      operationId: startCheckout
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Start Stripe Checkout for a paid Plan from Free; returns the URL to open (409 live_subscription, 400 invalid, 503 billing_disabled)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CheckoutRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RedirectURL" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /account/billing/portal:
+    post:
+      operationId: openPortal
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Open a Stripe Customer Portal session; returns the URL (409 no_customer, 503 billing_disabled)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RedirectURL" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /account/billing/cancellation:
+    put:
+      operationId: setCancelling
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Move to Free at period end (cancel true) or keep the Plan (false) (409 no_subscription, 502 stripe_unavailable)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CancellationRequest" }
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /account/exports:
+    get:
+      operationId: listExports
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: The Account's data exports that still exist, newest first
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AccountExport" } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: requestExport
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Request a data export (idempotent while one is pending; 429 too_soon, 503 exports_disabled)
+      responses:
+        "202": { description: Accepted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /account/exports/{exportId}/download:
+    post:
+      operationId: downloadExport
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: A short-lived download URL for a ready export (404 when gone or expired)
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RedirectURL" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /account/deletion:
+    post:
+      operationId: deleteAccount
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Delete the Account after typing its name; restorable by staff for 30 days (400 invalid, 404 for non-owners)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeleteAccountRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AccountDeletion" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /account/emails:
+    get:
+      operationId: listEmails
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Emails LANRoam sent to the Account's owner, newest first
+      parameters:
+        - { name: range, in: query, schema: { type: string, enum: [24h, 7d, 30d] } }
+        - { name: status, in: query, description: "queued, sent, failed, delivered, bounced or complained", schema: { type: string, maxLength: 20 } }
+        - { name: template, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: q, in: query, description: Recipient contains, schema: { type: string, maxLength: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmailPage" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /account/emails/{emailId}:
+    get:
+      operationId: getEmail
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: One email with its stored body and delivery events
+      parameters:
+        - name: emailId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmailDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /account/emails/{emailId}/html:
+    get:
+      operationId: getEmailBody
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: The stored HTML part of an email, for a sandboxed frame
+      description: Served with its own Content-Security-Policy; nothing in it can run or load.
+      parameters:
+        - name: emailId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The HTML part
+          headers:
+            Content-Security-Policy: { schema: { type: string }, required: true }
+          content:
+            text/html:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /networks:
     get:
       operationId: listNetworks
@@ -448,6 +774,22 @@ paths:
           in: query
           description: Cursor; return events with an id below this (use next_before)
           schema: { type: integer, format: int64, minimum: 1 }
+        - name: range
+          in: query
+          description: Only events from the last 24 hours, 7 days or 30 days
+          schema: { type: string, enum: ["24h", "7d", "30d"] }
+        - name: actor
+          in: query
+          description: Only events by this User (an id from the filters endpoint)
+          schema: { type: string, format: uuid }
+        - name: action
+          in: query
+          description: Only this action code
+          schema: { type: string, maxLength: 100 }
+        - name: ip
+          in: query
+          description: Only events from IP addresses starting with this text
+          schema: { type: string, maxLength: 45 }
       responses:
         "200":
           description: OK
@@ -458,6 +800,26 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/audit-events/filters:
+    get:
+      operationId: getAuditFilters
+      tags: [audit]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Users and action codes that appear in a Network's audit log, for building filters (404 unless it is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditFilters"
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /networks/{networkId}/metrics:
     get:
       operationId: getNetworkMetrics
@@ -465,7 +827,7 @@ paths:
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
       summary: Connected Devices over time for a Network (404 unless it is in the caller's Account)
       description: >-
-        One sample per Bridge status frame, stamped by Admin on receipt. The sample tier is chosen by the
+        One sample per Bridge status frame, stamped by Admin on receipt. The sample resolution is chosen by the
         range (10 s for 1h, 5 min for 24h, 1 h beyond). Stretches with no samples are listed in gaps and
         must not be interpolated.
       parameters:
@@ -483,6 +845,87 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/NetworkMetrics"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/metrics/latency:
+    get:
+      operationId: getNetworkLatency
+      tags: [metrics]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Round-trip latency per Device (404 unless the Network is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: range
+          in: query
+          schema: { $ref: "#/components/schemas/MetricRange" }
+        - name: device
+          in: query
+          description: Device ids to show; repeat for several. None means the 8 busiest.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 50
+            items: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkLatency"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/metrics/loss:
+    get:
+      operationId: getNetworkLoss
+      tags: [metrics]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Probe packet loss across the Network's Devices (404 unless the Network is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: range
+          in: query
+          schema: { $ref: "#/components/schemas/MetricRange" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkLoss"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/metrics/throughput:
+    get:
+      operationId: getNetworkThroughput
+      tags: [metrics]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Bytes per second received and sent across the Network's Devices (404 unless the Network is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: range
+          in: query
+          schema: { $ref: "#/components/schemas/MetricRange" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkThroughput"
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -547,12 +990,17 @@ paths:
       operationId: createBridgeJoinToken
       tags: [bridge]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Issue a one-time join token (1h) and the curl | sh install command
+      summary: Issue a one-time join token (1h) and the install commands; 422 invalid_endpoint or invalid_port for a bad host or port
       parameters:
         - name: networkId
           in: path
           required: true
           schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BridgeJoinTokenRequest" }
       responses:
         "201":
           description: Created; the token is shown once
@@ -565,6 +1013,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /bridge/enrol:
     post:
       operationId: enrolBridge
@@ -640,6 +1089,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   # --- client enrolment (device code flow) ---
   /oauth/device_authorization:
     post:
@@ -769,6 +1219,13 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "426": { $ref: "#/components/responses/ClientUpdateRequired" }
+        "429":
+          description: LAN IP changed too recently
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /client/psk:
     put:
       operationId: submitClientPsk
@@ -830,6 +1287,7 @@ paths:
       tags: [devices]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
       summary: Add a Device from a public key the caller generated (403 quota_exceeded naming the limit when the Account is at its Quota)
+      description: The Device has no ML-KEM key, so it is left out of Desired state until a Client signed in as the same User registers this public key with a kem_public_key (PUT /client/device) and submits its PSK; that adopts the Device
       requestBody:
         required: true
         content:
@@ -853,6 +1311,20 @@ paths:
         in: path
         required: true
         schema: { type: string, format: uuid }
+    get:
+      operationId: getDevice
+      tags: [devices]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: One Device with its endpoint history and 24 hour packet loss
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
     patch:
       operationId: updateDevice
       tags: [devices]
@@ -883,6 +1355,34 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/devices/{deviceId}/metrics:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+      - name: deviceId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getDeviceMetrics
+      tags: [metrics]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: A Device's probe latency, loss and throughput over a range (404 unless it is in the caller's Account)
+      description: >-
+        Same resolutions as the Network metrics. Latency and throughput each list the stretches with no samples
+        in their own gaps; those must not be interpolated.
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: ["1h", "24h", "7d", "30d", "1y"], default: "24h" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceMetrics" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /networks/{networkId}/pending-devices:
     parameters:
@@ -1029,6 +1529,181 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    RedirectURL:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+    CheckoutRequest:
+      type: object
+      required: [plan, interval]
+      properties:
+        plan: { type: string, examples: [pro] }
+        interval: { type: string, description: "monthly or annual" }
+    CancellationRequest:
+      type: object
+      required: [cancel]
+      properties:
+        cancel: { type: boolean }
+    DeleteAccountRequest:
+      type: object
+      required: [confirm]
+      properties:
+        confirm: { type: string, description: "The Account name, typed exactly" }
+    AccountDeletion:
+      type: object
+      required: [restorable_until]
+      properties:
+        restorable_until: { type: string, format: date-time }
+        cancelled_plan: { type: [string, "null"], description: The Plan whose subscription was cancelled }
+    AccountExport:
+      type: object
+      required: [id, status, requested_at]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, description: "preparing, failed or ready" }
+        requested_at: { type: string, format: date-time }
+        expires_at: { type: [string, "null"], format: date-time }
+        filename: { type: [string, "null"] }
+        size_bytes: { type: [integer, "null"], format: int64 }
+    BillingPlan:
+      type: object
+      required: [key, name, description, support, networks, devices, current]
+      properties:
+        key: { type: string }
+        name: { type: string }
+        description: { type: string }
+        support: { type: string }
+        networks: { type: integer }
+        devices: { type: integer }
+        monthly_pence: { type: [integer, "null"] }
+        annual_pence: { type: [integer, "null"] }
+        current: { type: boolean }
+    BillingSubscription:
+      type: object
+      required: [amount_pence, interval, status]
+      properties:
+        amount_pence: { type: integer }
+        interval: { type: string, description: "monthly or annual" }
+        status: { type: string, description: "active, past_due, unpaid or cancelling" }
+        period_end: { type: [string, "null"], format: date-time, description: "Next payment, or when a cancelling subscription ends" }
+        next_retry: { type: [string, "null"], format: date-time }
+    BillingCard:
+      type: object
+      required: [brand, last4, exp_month, exp_year]
+      properties:
+        brand: { type: string }
+        last4: { type: string }
+        exp_month: { type: integer }
+        exp_year: { type: integer }
+    BillingInvoice:
+      type: object
+      required: [number, issued_at, amount_pence, status, view_url, pdf_url]
+      properties:
+        number: { type: string }
+        issued_at: { type: string, format: date-time }
+        amount_pence: { type: integer, format: int64 }
+        status: { type: string, description: "paid, failed, due, void or uncollectible" }
+        view_url: { type: string }
+        pdf_url: { type: string }
+    Billing:
+      type: object
+      required: [billing_enabled, exports_enabled, plans, invoices, portal]
+      properties:
+        billing_enabled: { type: boolean, description: Stripe is configured }
+        exports_enabled: { type: boolean }
+        portal: { type: boolean, description: "A Stripe Customer exists, so the Portal works" }
+        plans: { type: array, items: { $ref: "#/components/schemas/BillingPlan" } }
+        subscription: { $ref: "#/components/schemas/BillingSubscription" }
+        card: { $ref: "#/components/schemas/BillingCard" }
+        invoices: { type: array, items: { $ref: "#/components/schemas/BillingInvoice" } }
+        over_quota: { $ref: "#/components/schemas/OverQuota" }
+        synced_at: { type: [string, "null"], format: date-time }
+    EmailStatus:
+      type: object
+      required: [key, label, class, marker, icon]
+      properties:
+        key: { type: string, description: "queued, sent, failed, delivered, bounced or complained" }
+        label: { type: string }
+        class: { type: string, description: The ae-status modifier }
+        marker: { type: string, description: "The ae-timeline marker modifier, may be empty" }
+        icon: { type: string }
+    EmailSummary:
+      type: object
+      required: [id, recipient, template, subject, status, sent_at]
+      properties:
+        id: { type: string, format: uuid }
+        recipient: { type: string }
+        template: { type: string, description: Readable template name }
+        subject: { type: string }
+        status: { $ref: "#/components/schemas/EmailStatus" }
+        sent_at: { type: string, format: date-time }
+    EmailOption:
+      type: object
+      required: [value, label]
+      properties:
+        value: { type: string }
+        label: { type: string }
+    SuppressedAddress:
+      type: object
+      required: [address, why]
+      properties:
+        address: { type: string }
+        why: { type: string }
+    EmailPage:
+      type: object
+      required: [items, total, templates, statuses, suppressed]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/EmailSummary" } }
+        total: { type: integer, format: int64 }
+        templates: { type: array, items: { $ref: "#/components/schemas/EmailOption" } }
+        statuses: { type: array, items: { $ref: "#/components/schemas/EmailOption" } }
+        suppressed: { type: array, items: { $ref: "#/components/schemas/SuppressedAddress" } }
+    EmailEvent:
+      type: object
+      required: [status, detail, at]
+      properties:
+        status: { $ref: "#/components/schemas/EmailStatus" }
+        detail: { type: string }
+        at: { type: string, format: date-time }
+    EmailDetail:
+      type: object
+      required: [email, retained, text, events]
+      properties:
+        email: { $ref: "#/components/schemas/EmailSummary" }
+        from: { type: string }
+        message_id: { type: string }
+        retained: { type: boolean, description: The body is still kept }
+        text: { type: string }
+        html: { type: string, description: The HTML part; show it only in a sandboxed frame }
+        events: { type: array, items: { $ref: "#/components/schemas/EmailEvent" } }
+    OverQuotaTarget:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        network_id: { type: string, format: uuid }
+        name: { type: string }
+    OverQuotaRow:
+      type: object
+      required: [label, of, over, names, sub]
+      properties:
+        label: { type: string }
+        of: { type: string, examples: ["28 of 25"] }
+        over: { type: integer }
+        names: { type: string }
+        sub: { type: string }
+        network: { $ref: "#/components/schemas/OverQuotaTarget" }
+        device: { $ref: "#/components/schemas/OverQuotaTarget" }
+    OverQuota:
+      type: object
+      required: [plan, suspends_at, rows]
+      properties:
+        plan: { type: string }
+        suspends_at: { type: string, format: date-time }
+        rows: { type: array, items: { $ref: "#/components/schemas/OverQuotaRow" } }
+        keep: { type: string }
+        devices_network_id: { type: string, format: uuid }
     Label:
       description: A short name that has at least one visible character.
       type: string
@@ -1044,6 +1719,26 @@ components:
       properties:
         code: { type: string, examples: [forbidden] }
         message: { type: string }
+    ChangeEvent:
+      description: The `data` of an event-stream message. Names what changed, never its data.
+      type: object
+      required: [type, id, at]
+      properties:
+        type: { type: string, examples: [device.updated] }
+        id: { type: string, format: uuid, description: "The Network or Device; a Bridge's id is its Network's" }
+        network_id: { type: [string, "null"], format: uuid }
+        at: { type: string, format: date-time }
+    MetricSample:
+      description: "The `data` of an `event: metric` message"
+      type: object
+      required: [type, network_id, at, rx_bps, tx_bps, latency_ms]
+      properties:
+        type: { type: string, examples: [metric] }
+        network_id: { type: string, format: uuid }
+        at: { type: string, format: date-time }
+        rx_bps: { type: [number, "null"], description: "Bytes per second received by the Bridge across the Network's Devices; null when unmeasured" }
+        tx_bps: { type: [number, "null"], description: "Bytes per second sent by the Bridge across the Network's Devices; null when unmeasured" }
+        latency_ms: { type: [number, "null"], description: "Mean round trip across the Network's probed Devices; null when none were probed" }
     AuditEvent:
       type: object
       required: [id, action, target, created_at]
@@ -1062,6 +1757,21 @@ components:
         network_name:
           type: string
           description: Set for events of a Network that has since been deleted; the name it had then
+    AuditFilters:
+      type: object
+      required: [actors, actions]
+      properties:
+        actors:
+          type: array
+          items:
+            type: object
+            required: [id, email]
+            properties:
+              id: { type: string, format: uuid }
+              email: { type: string }
+        actions:
+          type: array
+          items: { type: string, examples: [device.create] }
     AuditPage:
       type: object
       required: [items]
@@ -1139,6 +1849,15 @@ components:
             devices: { type: integer, format: int64 }
             busiest_network_devices: { type: integer, format: int64 }
         over_quota_since: { type: [string, "null"], format: date-time }
+        grace:
+          description: Set while the Account is over its Quota in the grace period
+          type: object
+          required: [over]
+          properties:
+            over: { type: string, examples: ["28 of 25 devices on Pro"] }
+            suspends: { type: string, description: What will be suspended and when; absent when nothing would be, examples: ["On 23 Dec 2026 (9 days) your 3 newest devices will be suspended."] }
+        abuse_suspended: { type: boolean, description: Staff suspended the Account for abuse; Admin is read-only and its Networks are suspended }
+        past_due: { type: boolean, description: The latest subscription payment failed and Stripe is retrying }
     AcceptTermsRequest:
       type: object
       required: [version]
@@ -1152,7 +1871,7 @@ components:
         url: { type: string }
     SignInEvent:
       type: object
-      required: [id, occurred_at, provider, result, ip, user_agent]
+      required: [id, occurred_at, provider, result, ip, user_agent, browser]
       properties:
         id: { type: integer, format: int64 }
         user_id: { type: [string, "null"], format: uuid }
@@ -1162,6 +1881,7 @@ components:
         reason: { type: [string, "null"], description: Why a refused sign-in failed }
         ip: { type: string }
         user_agent: { type: string }
+        browser: { type: string, description: "Short browser and system summary of the user agent, e.g. Firefox on macOS" }
     SignInEventPage:
       type: object
       required: [items, total]
@@ -1176,6 +1896,77 @@ components:
       properties:
         user: { $ref: "#/components/schemas/User" }
         account: { $ref: "#/components/schemas/Account" }
+        setup_hidden: { type: boolean, description: The User hid the getting-started card }
+        address_suppressed: { type: boolean, description: "Email to the User bounced or was reported, so only security email is sent" }
+        site_url: { type: string, description: "The public site, for links such as Contact" }
+    UserProfile:
+      type: object
+      required: [name, email, account_name, mail_enabled, methods, email_options]
+      properties:
+        name: { type: string, description: Display name; empty until set }
+        email: { type: string }
+        account_name: { type: string }
+        mail_enabled: { type: boolean, description: "LANRoam can send email, so the test email works" }
+        methods:
+          type: array
+          items: { $ref: "#/components/schemas/ProfileMethod" }
+        email_options:
+          type: array
+          items: { $ref: "#/components/schemas/ProfileEmail" }
+    ProfileMethod:
+      type: object
+      required: [kind, name, linked]
+      properties:
+        kind: { $ref: "#/components/schemas/ProviderKind" }
+        name: { type: string, examples: [GitHub] }
+        linked: { type: boolean }
+        detail: { type: string, description: The account name and email the provider asserted }
+        others: { type: string, description: "The other linked providers, e.g. \"Google and Discord\"; empty when this is the only one, which therefore cannot be unlinked" }
+    ProfileEmail:
+      type: object
+      required: [key, email, selected]
+      properties:
+        key: { type: string, description: "A linked provider kind, or \"current\" for an address no linked method asserts any more" }
+        email: { type: string }
+        selected: { type: boolean }
+    ProfileUpdate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 100 }
+        email: { type: string, description: An option key from the Profile; omit to keep the address }
+    DownloadFile:
+      type: object
+      required: [name, note]
+      properties:
+        name: { type: string }
+        note: { type: string }
+    Downloads:
+      type: object
+      required: [version, base_url, releases_url, slug, client_sh, mac, linux, bridge]
+      properties:
+        version: { type: string, description: Latest release without the v; empty when it could not be read }
+        recommended: { type: string }
+        minimum: { type: string }
+        base_url: { type: string, description: Where the files are served from }
+        releases_url: { type: string }
+        slug: { type: string, description: "The release repository, for attestation checks" }
+        client_sh: { type: string, description: "The Client install script URL, shell-quoted" }
+        image: { type: string, description: The Bridge Docker image }
+        sums_note: { type: string }
+        mac: { type: array, items: { $ref: "#/components/schemas/DownloadFile" } }
+        linux: { type: array, items: { $ref: "#/components/schemas/DownloadFile" } }
+        bridge: { type: array, items: { $ref: "#/components/schemas/DownloadFile" } }
+    SuggestedSubnet:
+      type: object
+      required: [subnet]
+      properties:
+        subnet: { type: string, examples: [100.96.4.0/24] }
+    SetupVisibility:
+      type: object
+      required: [hidden]
+      properties:
+        hidden: { type: boolean, x-go-type: "*bool" } # a pointer so an explicit null is detectable and refused
     Network:
       type: object
       required: [id, name, subnet, mtu, keepalive]
@@ -1185,6 +1976,7 @@ components:
         subnet: { type: string, examples: [100.96.0.0/16] }
         mtu: { type: integer, examples: [1420] }
         keepalive: { type: integer, examples: [25] }
+        suspended: { type: boolean, description: "True while the Network is Suspended: read-only, its Devices cannot connect" }
     Version:
       type: object
       required: [version, instance_id]
@@ -1262,6 +2054,18 @@ components:
           type: string
           enum: [current, available, required, unknown]
           description: "required: below the configured minimum; available: below the recommended version; unknown: no version reported or no version configured"
+        update:
+          $ref: "#/components/schemas/BridgeUpdateInfo"
+        registered_at: { type: string, format: date-time, description: When the Bridge enrolled }
+        rerun_command: { type: string, description: "The install command without a token, to re-run on the Bridge host" }
+        log_command: { type: string, description: Shell command that prints the Bridge's recent log on its host }
+    BridgeUpdateInfo:
+      type: object
+      required: [minimum_version, target_version, command]
+      properties:
+        minimum_version: { type: string, description: "Oldest Bridge version Admin accepts; empty when none is configured" }
+        target_version: { type: string, description: "Version an update installs; empty when none is configured" }
+        command: { type: string, description: "Install command that updates the Bridge in its install mode" }
     BridgeUpdate:
       type: object
       required: [endpoint]
@@ -1270,13 +2074,21 @@ components:
           type: string
           description: host:port Devices connect to
           examples: ["home.example.com:51820"]
+    BridgeJoinTokenRequest:
+      type: object
+      properties:
+        host: { type: string, maxLength: 253, description: "Public host or IP Devices reach the Bridge at; empty to detect it from the Bridge's address" }
+        port: { type: integer, minimum: 1, maximum: 65535, description: "WireGuard listen port; default 51820" }
     BridgeJoinToken:
       type: object
-      required: [token, expires_at, install_command]
+      required: [token, expires_at, install_command, native_command, docker_command, docker_run_command]
       properties:
         token: { type: string }
         expires_at: { type: string, format: date-time }
-        install_command: { type: string }
+        install_command: { type: string, description: Same as native_command }
+        native_command: { type: string, description: curl | sh line for a systemd install }
+        docker_command: { type: string, description: curl | sh line that runs the Bridge in Docker }
+        docker_run_command: { type: string, description: docker run line for hosts that already have Docker }
     BridgeEnrolRequest:
       type: object
       required: [join_token, public_key, listen_port]
@@ -1334,6 +2146,8 @@ components:
         host_name: { type: string, maxLength: 253, description: "Host name of the machine running the Bridge. Optional; absent or invalid keeps the last reported one", examples: [pi-hole] }
         peers:
           type: array
+          maxItems: 4096
+          description: One entry per WireGuard peer; each public key at most once
           items: { $ref: "#/components/schemas/PeerStatus" }
         lan_prefixes:
           type: array
@@ -1365,7 +2179,7 @@ components:
       required: [range, step_seconds, points, gaps]
       properties:
         range: { type: string, enum: ["1h", "24h", "7d", "30d", "1y"] }
-        step_seconds: { type: integer, minimum: 1, description: Spacing of points in the chosen tier }
+        step_seconds: { type: integer, minimum: 1, description: Spacing of points at the chosen resolution }
         points:
           type: array
           description: Ascending by time
@@ -1378,15 +2192,128 @@ components:
       type: object
       required: [time, connected]
       properties:
-        time: { type: string, format: date-time, description: "Sample time, or bucket start for aggregated tiers" }
-        connected: { type: number, format: double, minimum: 0, description: Connected Devices; the bucket average for aggregated tiers }
+        time: { type: string, format: date-time, description: "Sample time, or bucket start for aggregated resolutions" }
+        connected: { type: number, format: double, minimum: 0, description: Connected Devices; the bucket average for aggregated resolutions }
         lag_ms: { type: integer, format: int64, minimum: 0, description: Milliseconds from the Bridge sending a status frame to Admin receiving it (bucket maximum when aggregated); absent when the frame carried no sent_at }
+    MetricRange:
+      type: string
+      enum: ["1h", "24h", "7d", "30d", "1y"]
+      default: "24h"
+    NetworkLatency:
+      type: object
+      required: [range, step_seconds, series, mean, gaps]
+      properties:
+        range: { $ref: "#/components/schemas/MetricRange" }
+        step_seconds: { type: integer, minimum: 1 }
+        median_ms: { type: number, format: double, minimum: 0, description: Median round trip over every sample in the range; absent without probes }
+        series:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/LatencySeries" }
+        mean:
+          type: array
+          description: Mean round trip across Devices at each sample time, ascending
+          items: { $ref: "#/components/schemas/LatencyPoint" }
+        gaps:
+          type: array
+          items: { $ref: "#/components/schemas/MetricGap" }
+    LatencySeries:
+      type: object
+      required: [device_id, name, points]
+      properties:
+        device_id: { type: string, format: uuid }
+        name: { type: string, description: 'The Device name, with " (deleted)" appended once it is gone' }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/LatencyPoint" }
+    LatencyPoint:
+      type: object
+      required: [time, ms]
+      properties:
+        time: { type: string, format: date-time }
+        ms: { type: number, format: double, minimum: 0 }
+    NetworkLoss:
+      type: object
+      required: [range, step_seconds, points, gaps]
+      properties:
+        range: { $ref: "#/components/schemas/MetricRange" }
+        step_seconds: { type: integer, minimum: 1 }
+        loss_percent: { type: number, format: double, minimum: 0, maximum: 100, description: Lost over sent across the range; absent when nothing was sent }
+        points:
+          type: array
+          description: Sample times where probes were sent, ascending
+          items: { $ref: "#/components/schemas/LossPoint" }
+        gaps:
+          type: array
+          items: { $ref: "#/components/schemas/MetricGap" }
+    LossPoint:
+      type: object
+      required: [time, loss_percent]
+      properties:
+        time: { type: string, format: date-time }
+        loss_percent: { type: number, format: double, minimum: 0, maximum: 100 }
+    NetworkThroughput:
+      type: object
+      required: [range, step_seconds, points, gaps]
+      properties:
+        range: { $ref: "#/components/schemas/MetricRange" }
+        step_seconds: { type: integer, minimum: 1 }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/ThroughputPoint" }
+        gaps:
+          type: array
+          items: { $ref: "#/components/schemas/MetricGap" }
+    ThroughputPoint:
+      type: object
+      required: [time]
+      properties:
+        time: { type: string, format: date-time }
+        rx_bps: { type: number, format: double, minimum: 0, description: Bytes per second received; absent when unmeasured }
+        tx_bps: { type: number, format: double, minimum: 0, description: Bytes per second sent; absent when unmeasured }
     MetricGap:
       type: object
       required: [from, to]
       properties:
         from: { type: string, format: date-time }
         to: { type: string, format: date-time }
+    DeviceMetrics:
+      type: object
+      required: [range, step_seconds, probes, probe_gaps, throughput, throughput_gaps]
+      properties:
+        range: { type: string, enum: ["1h", "24h", "7d", "30d", "1y"] }
+        step_seconds: { type: integer, minimum: 1, description: Spacing of points at the chosen resolution }
+        probes:
+          type: array
+          description: Ascending by time
+          items: { $ref: "#/components/schemas/DeviceProbePoint" }
+        probe_gaps:
+          type: array
+          items: { $ref: "#/components/schemas/MetricGap" }
+        throughput:
+          type: array
+          description: Ascending by time
+          items: { $ref: "#/components/schemas/DeviceThroughputPoint" }
+        throughput_gaps:
+          type: array
+          items: { $ref: "#/components/schemas/MetricGap" }
+    DeviceProbePoint:
+      type: object
+      required: [time, sent, lost]
+      properties:
+        time: { type: string, format: date-time }
+        min_ms: { type: number, format: double, description: Absent when every probe in the point was lost }
+        avg_ms: { type: number, format: double }
+        max_ms: { type: number, format: double }
+        sent: { type: integer, format: int64 }
+        lost: { type: integer, format: int64 }
+    DeviceThroughputPoint:
+      type: object
+      required: [time]
+      properties:
+        time: { type: string, format: date-time }
+        rx_bps: { type: number, format: double, description: Bytes per second the Bridge received from the Device; absent without a rate }
+        tx_bps: { type: number, format: double, description: Bytes per second the Bridge sent to the Device; absent without a rate }
     # --- devices (manual) ---
     Device:
       type: object
@@ -1412,6 +2339,26 @@ components:
         country_name: { type: string, examples: [United Kingdom], description: Absent when unknown }
         asn: { type: integer, format: int64, examples: [64500], description: Autonomous system number of the Endpoint (IPLocate); absent when unknown }
         as_org: { type: string, examples: [Example Net], description: Organisation of the ASN; absent when unknown }
+        latency_ms: { type: number, format: double, examples: [12.4], description: "Mean round-trip time from the Bridge's latest probes; only in the Device list and detail; absent without recent probes" }
+    DeviceEndpoint:
+      type: object
+      required: [ip, first_seen, last_seen]
+      properties:
+        ip: { type: string, examples: [198.51.100.7] }
+        first_seen: { type: string, format: date-time }
+        last_seen: { type: string, format: date-time }
+        country: { type: string, examples: [GB], description: Absent when unknown }
+        country_name: { type: string, examples: [United Kingdom], description: Absent when unknown }
+        asn: { type: integer, format: int64, description: Absent when unknown }
+        as_org: { type: string, description: Absent when unknown }
+    DeviceDetail:
+      type: object
+      required: [device, endpoints]
+      properties:
+        device: { $ref: "#/components/schemas/Device" }
+        endpoints: { type: array, description: "Public IPs the Bridge saw the Device arrive from, newest first, at most 100", items: { $ref: "#/components/schemas/DeviceEndpoint" } }
+        loss_percent: { type: number, format: double, examples: [0.4], description: Probe packet loss over the last 24 hours; absent without probes }
+        enrolment_expires_at: { type: string, format: date-time, description: When a pending Device's Enrolment token stops working; absent unless pending }
     CreateDeviceRequest:
       type: object
       required: [name, public_key]
@@ -1428,6 +2375,7 @@ components:
       type: object
       minProperties: 1
       properties:
+        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
         subnet: { type: string, examples: [100.96.0.0/16] }
         mtu: { type: integer, minimum: 1280, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, minimum: 0, maximum: 3600, examples: [25] }
@@ -1551,8 +2499,9 @@ components:
         network_ipv6: { type: string, maxLength: 45, description: "The Device's IPv6 address on the Network's LAN while connected; omitted when not connected or none", examples: ["2001:db8:1::57"] }
     Profile:
       type: object
-      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network]
+      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, account_name]
       properties:
+        account_name: { type: string, description: Name of the Account that owns the Network }
         network:
           type: object
           required: [id, name]
