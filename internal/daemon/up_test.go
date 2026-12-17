@@ -24,7 +24,7 @@ func TestUpConnectsWithTheDeviceAndDownTearsDown(t *testing.T) {
 		t.Fatalf("%+v %v", n, err)
 	}
 	if len(e.os.specs) != 1 || e.os.specs[0].Network != "n1" || e.os.specs[0].Mode != plan.Full ||
-		e.os.specs[0].Conn.Endpoint.String() != "203.0.113.9:51820" || e.os.specs[0].DeviceID == "" {
+		e.os.specs[0].Conn.Endpoint.String() != "203.0.113.9:51820" || e.os.specs[0].MACSeed == "" {
 		t.Fatalf("%+v", e.os.specs)
 	}
 	if err := e.client.Down(ctx); err != nil {

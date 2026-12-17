@@ -51,6 +51,12 @@ type Device struct {
 	Mode         plan.Mode      `json:"mode,omitempty"`
 	Routes       []netip.Prefix `json:"routes,omitempty"` // extra CIDRs through the LAN in Subnet mode
 	Profile      Profile        `json:"profile"`
+
+	// MACSeed is the Device ID when the Device was first stored. The bridged MAC derives from it, so a renamed
+	// Device keeps its DHCP lease.
+	MACSeed string `json:"mac_seed,omitempty"`
+	// PreviousNetworkID is set while the Device moves to a new Network ID and cleared once the move is done.
+	PreviousNetworkID string `json:"previous_network_id,omitempty"`
 }
 
 // Store persists Devices under a root-only directory.
@@ -61,7 +67,8 @@ type Store struct {
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// Open creates dir (and its devices and pending subdirectories) as 0700, tightening it if it already exists looser.
+// Open creates dir (and its devices and pending subdirectories) as 0700, tightening it if it already exists looser,
+// and pins the MAC seed of any Device stored without one.
 func Open(dir string) (*Store, error) {
 	for _, d := range []string{dir, filepath.Join(dir, "devices"), filepath.Join(dir, "pending")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -71,7 +78,32 @@ func Open(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
-	return &Store{dir: dir}, nil
+	s := &Store{dir: dir}
+	return s, s.pinSeeds()
+}
+
+func (s *Store) pinSeeds() error {
+	ents, err := os.ReadDir(filepath.Join(s.dir, "devices"))
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok {
+			continue
+		}
+		d, ok, err := s.Get(id)
+		if err != nil {
+			return err
+		}
+		if !ok || d.MACSeed != "" || d.DeviceID == "" {
+			continue
+		}
+		if err := s.Save(d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MachineID returns this install's stable id, creating it on first use.
@@ -155,6 +187,9 @@ func (s *Store) Save(d Device) error {
 	p, err := s.path(d.NetworkID)
 	if err != nil {
 		return err
+	}
+	if d.MACSeed == "" {
+		d.MACSeed = d.DeviceID
 	}
 	b, err := json.Marshal(d)
 	if err != nil {

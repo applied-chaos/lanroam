@@ -200,14 +200,14 @@ func (r *rig) spec(mode plan.Mode, routes ...string) daemon.Spec {
 	if r.endpoint != "" {
 		endpoint = r.endpoint
 	}
-	dev := state.Device{NetworkID: "n1", DeviceID: "dev-1", PrivateKey: state.Key{1}.String(), PSK: &state.PSK{Current: state.Key{3}.String()}, Profile: state.Profile{
+	dev := state.Device{NetworkID: "n1", PrivateKey: state.Key{1}.String(), PSK: &state.PSK{Current: state.Key{3}.String()}, Profile: state.Profile{
 		Endpoint: endpoint, BridgePublicKey: state.Key{2}.String(), DeviceAddress: "100.96.0.2", BridgeAddress: "100.96.0.1", MTU: 1420, Keepalive: 25,
 	}}
 	conn, err := dev.Connection()
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return daemon.Spec{Network: "n1", DeviceID: dev.DeviceID, Conn: conn, Mode: mode, Routes: ps, Journal: r.j}
+	return daemon.Spec{Network: "n1", MACSeed: "dev-1", Conn: conn, Mode: mode, Routes: ps, Journal: r.j}
 }
 
 func (r *rig) connect(mode plan.Mode, routes ...string) daemon.Session {
@@ -626,5 +626,13 @@ func TestMACIsStablePerDevice(t *testing.T) {
 	}
 	if fmt.Sprintf("%c", a[1]) != "2" && a[1] != '6' && a[1] != 'a' && a[1] != 'e' {
 		t.Errorf("%s is not a locally administered unicast address", a)
+	}
+}
+
+func TestBridgedMACIgnoresDeviceIDSoLeaseSurvivesRename(t *testing.T) {
+	r := newRig(t)
+	r.connect(plan.Full)
+	if !slices.ContainsFunc(r.sys.commands(), func(c string) bool { return strings.HasPrefix(c, "/sbin/ifconfig feth100 lladdr ae:aa:d9:2b:f7:0f ") }) {
+		t.Fatalf("MAC moved:\n%s", strings.Join(r.sys.commands(), "\n"))
 	}
 }

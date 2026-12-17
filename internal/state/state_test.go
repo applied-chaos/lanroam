@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -14,7 +15,7 @@ func TestSaveLoadAndRootOnlyModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", PrivateKey: "priv", RefreshToken: "rt", Mode: "subnet", Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", MACSeed: "d1", PrivateKey: "priv", RefreshToken: "rt", Mode: "subnet", Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
 	if err := s.Save(d); err != nil {
 		t.Fatal(err)
 	}
@@ -104,5 +105,41 @@ func TestLastNetworkRoundTripsAndClears(t *testing.T) {
 	}
 	if err := s.ClearLast(); err != nil {
 		t.Fatalf("clearing twice: %v", err)
+	}
+}
+
+func TestMACSeedIsBackfilledFromTheDeviceIDOnceAndKept(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	legacyRecord := []byte(`{"network_id":"n1","device_id":"d-uuid"}`)
+	if err := os.WriteFile(filepath.Join(dir, "devices", "n1.json"), legacyRecord, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := Open(dir); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "devices", "n1.json"))
+		if !strings.Contains(string(b), `"mac_seed":"d-uuid"`) {
+			t.Fatalf("not persisted: %s", b)
+		}
+	}
+	d, _, _ := s.Get("n1")
+	d.DeviceID = "dev_h3m7q1za"
+	if err := s.Save(d); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := s.Get("n1"); got.MACSeed != "d-uuid" {
+		t.Fatalf("seed %q", got.MACSeed)
+	}
+}
+
+func TestSaveSeedsANewDeviceFromItsID(t *testing.T) {
+	s, _ := Open(t.TempDir())
+	if err := s.Save(Device{NetworkID: "n1", DeviceID: "dev_a"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := s.Get("n1"); got.MACSeed != "dev_a" {
+		t.Fatalf("seed %q", got.MACSeed)
 	}
 }
