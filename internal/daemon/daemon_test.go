@@ -186,7 +186,7 @@ func (e *env) store() *state.Store {
 func TestLoginEnrolsDeviceWithGeneratedKeyAndStoresSecretsRootOnly(t *testing.T) {
 	e := newEnv(t, nil)
 	n := e.login()
-	if n.Network != "Home" || n.NetworkID != "n1" || n.Address != "100.96.0.2" || n.DeviceID != "dev-1" {
+	if n.Network != "Home" || n.NetworkID != testadmin.DefaultNetworkID || n.Address != "100.96.0.2" || n.DeviceID != testadmin.DefaultDeviceID {
 		t.Fatalf("%+v", n)
 	}
 
@@ -203,7 +203,7 @@ func TestLoginEnrolsDeviceWithGeneratedKeyAndStoresSecretsRootOnly(t *testing.T)
 	if want := base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()); len(regs) != 1 || regs[0] != want {
 		t.Fatalf("registered %v, want %s", regs, want)
 	}
-	fi, _ := os.Stat(filepath.Join(e.dir, "state", "devices", "n1.json"))
+	fi, _ := os.Stat(filepath.Join(e.dir, "state", "devices", testadmin.DefaultNetworkID+".json"))
 	if fi.Mode().Perm() != 0o600 {
 		t.Fatal(fi.Mode())
 	}
@@ -296,9 +296,9 @@ func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(dir, "state"), 0o700)
 	j, _ := journal.Open(filepath.Join(dir, "state", "journal"))
-	_, _ = j.Record(journal.Op{Kind: "iface", Network: "n1"})
-	_, _ = j.Record(journal.Op{Kind: "route", Network: "n1"})
-	_, _ = j.Record(journal.Op{Kind: "dns", Network: "n1"})
+	_, _ = j.Record(journal.Op{Kind: "iface", Network: testadmin.DefaultNetworkID})
+	_, _ = j.Record(journal.Op{Kind: "route", Network: testadmin.DefaultNetworkID})
+	_, _ = j.Record(journal.Op{Kind: "dns", Network: testadmin.DefaultNetworkID})
 
 	f := &fakeOS{fail: true}
 	if _, err := daemon.New(context.Background(), daemon.Config{StateDir: filepath.Join(dir, "state"), OS: f}); err == nil {
@@ -352,7 +352,7 @@ func TestRefreshRejectedMarksDeviceRevoked(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.RejectAll = true
-	if _, err := e.client.Refresh(context.Background(), "n1"); err == nil {
+	if _, err := e.client.Refresh(context.Background(), testadmin.DefaultNetworkID); err == nil {
 		t.Fatal("want error")
 	}
 	st, _ := e.client.Status(context.Background())
@@ -364,8 +364,8 @@ func TestRefreshRejectedMarksDeviceRevoked(t *testing.T) {
 func TestLogoutTearsDownRevokesAndForgets(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
-	_, _ = e.d.Journal().Record(journal.Op{Kind: "route", Network: "n1"})
-	_, _ = e.d.Journal().Record(journal.Op{Kind: "other", Network: "n2"})
+	_, _ = e.d.Journal().Record(journal.Op{Kind: "route", Network: testadmin.DefaultNetworkID})
+	_, _ = e.d.Journal().Record(journal.Op{Kind: "other", Network: testadmin.OtherNetworkID})
 
 	if err := e.client.Logout(context.Background(), "home"); err != nil {
 		t.Fatal(err)
@@ -386,7 +386,7 @@ func TestLogoutStillForgetsWhenAdminAlreadyRevokedTheDevice(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.RejectAll = true
-	if err := e.client.Logout(context.Background(), "n1"); err != nil {
+	if err := e.client.Logout(context.Background(), testadmin.DefaultNetworkID); err != nil {
 		t.Fatal(err)
 	}
 	if devs, _ := e.store().List(); len(devs) != 0 {
@@ -398,7 +398,7 @@ func TestLogoutKeepsStateWhenAdminUnreachableSoItCanBeRetried(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.Close()
-	if err := e.client.Logout(context.Background(), "n1"); err == nil {
+	if err := e.client.Logout(context.Background(), testadmin.DefaultNetworkID); err == nil {
 		t.Fatal("want error")
 	}
 	if devs, _ := e.store().List(); len(devs) != 1 {
@@ -472,7 +472,7 @@ func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
 	}
 
 	e.admin.AddToken("lre_two", 1)
-	e.admin.SwitchNetwork("n2", "Office")
+	e.admin.SwitchNetwork(testadmin.OtherNetworkID, "Office")
 	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_two", Name: "box", OS: "linux"}); err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func TestTokenLoginRejectsUsedUnknownAndBadInput(t *testing.T) {
 func TestLeftoverJournalOpsShowAsDegradedNotConnected(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
-	if _, err := e.d.Journal().Record(journal.Op{Kind: "iface", Network: "n1"}); err != nil {
+	if _, err := e.d.Journal().Record(journal.Op{Kind: "iface", Network: testadmin.DefaultNetworkID}); err != nil {
 		t.Fatal(err)
 	}
 	ns, err := e.client.Networks(context.Background())
@@ -592,7 +592,7 @@ func TestLoginToAConnectedNetworkIsRefused(t *testing.T) {
 func TestDiagLeavesOutJournalArguments(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
-	_, err := e.d.Journal().Record(journal.Op{Kind: "route", Network: "n1", Args: map[string]string{"dst": "203.0.113.9/32", "gw": "192.168.1.1", "dev": "eth0"}})
+	_, err := e.d.Journal().Record(journal.Op{Kind: "route", Network: testadmin.DefaultNetworkID, Args: map[string]string{"dst": "203.0.113.9/32", "gw": "192.168.1.1", "dev": "eth0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +613,7 @@ func TestDiagLeavesOutJournalArguments(t *testing.T) {
 func TestReusingARotatedRefreshTokenRevokesTheSignIn(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
-	dev, _, _ := e.store().Get("n1")
+	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
 	stale := dev.RefreshToken
 	if _, err := e.client.Refresh(context.Background(), "Home"); err != nil {
 		t.Fatal(err)

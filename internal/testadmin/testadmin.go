@@ -48,7 +48,7 @@ type Admin struct {
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
 	NetworkID, NetworkName, AccountName         string
 	Endpoint, BridgeKey, DeviceAddr, BridgeAddr string
-	// DeviceID, when set, is the Device ID the Profile names; empty leaves the field out, as older Admins do.
+	// DeviceID is the Device the Profile names.
 	DeviceID string
 
 	// MinClient and RecClient are the versions Admin demands and recommends; empty means none.
@@ -64,13 +64,20 @@ type Admin struct {
 	Versions             []string // X-Client-Version of each Client call, in order
 }
 
-// New starts a double. Network "n1" is called "Home".
+// Public IDs the double hands out by default.
+const (
+	DefaultNetworkID = "net_k7m2q9ab"
+	OtherNetworkID   = "net_p5r6s7t8"
+	DefaultDeviceID  = "dev_t4x8c2dz"
+)
+
+// New starts a double. The default Network is called "Home".
 func New() *Admin { return NewWith(nil) }
 
 // NewWith is New with wrap around the API handler, for tests that watch every exchange.
 func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	a := &Admin{
-		NetworkID: "n1", NetworkName: "Home", AccountName: "Pat Lee",
+		NetworkID: DefaultNetworkID, DeviceID: DefaultDeviceID, NetworkName: "Home", AccountName: "Pat Lee",
 		live: map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
@@ -193,7 +200,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.PSKCiphertext = "" // a new Device key voids the stored ciphertext
 		}
 		a.mu.Unlock()
-		a.json(w, 200, map[string]string{"id": "dev-1", "name": "laptop", "owner": "owner-1", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr})
+		a.json(w, 200, map[string]string{"id": DefaultDeviceID, "name": "laptop", "owner": "owner@example.com", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr})
 	}))
 	mux.HandleFunc("PUT /api/v1/client/lan-ip", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -259,9 +266,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"account_name": a.AccountName,
 			"endpoint":     a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25,
-		}
-		if a.DeviceID != "" {
-			p["device"] = map[string]string{"id": a.DeviceID}
+			"device": map[string]string{"id": a.DeviceID},
 		}
 		if a.BridgeKEM != "" {
 			p["bridge_kem_public_key"] = a.BridgeKEM

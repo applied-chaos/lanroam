@@ -10,6 +10,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
 
 const (
@@ -53,23 +54,23 @@ func TestUpRekeysToTheProfileIDsAndKeepsTheMACSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.renameInAdmin()
-	n, err := e.client.Up(ctx, "n1")
+	n, err := e.client.Up(ctx, testadmin.DefaultNetworkID)
 	if err != nil || n.NetworkID != newNet || n.DeviceID != newDev || !n.Connected {
 		t.Fatalf("%+v %v", n, err)
 	}
 	d := e.mustOnlyDevice(newNet)
-	if d.DeviceID != newDev || d.MACSeed != "dev-1" {
+	if d.DeviceID != newDev || d.MACSeed != testadmin.DefaultDeviceID {
 		t.Fatalf("%+v", d)
 	}
 	if last, _ := e.store().Last(); last != newNet {
 		t.Fatalf("last %q", last)
 	}
 	for _, s := range e.seeds() {
-		if s != "dev-1" {
+		if s != testadmin.DefaultDeviceID {
 			t.Fatalf("seeds %v", e.seeds())
 		}
 	}
-	if len(e.d.Journal().PendingFor(newNet)) == 0 || len(e.d.Journal().PendingFor("n1")) != 0 {
+	if len(e.d.Journal().PendingFor(newNet)) == 0 || len(e.d.Journal().PendingFor(testadmin.DefaultNetworkID)) != 0 {
 		t.Fatalf("journal %+v", e.d.Journal().Pending())
 	}
 
@@ -98,7 +99,7 @@ func TestRestoreAfterRestartRekeysAndReconnectsUnderTheNewID(t *testing.T) {
 	e.os.mu.Lock()
 	last := e.os.specs[len(e.os.specs)-1]
 	e.os.mu.Unlock()
-	if last.Network != newNet || last.MACSeed != "dev-1" {
+	if last.Network != newNet || last.MACSeed != testadmin.DefaultDeviceID {
 		t.Fatalf("%+v", last)
 	}
 	for _, op := range e.d.Journal().Pending() {
@@ -135,7 +136,7 @@ func TestRekeyWhileConnectedRebuildsUnderTheNewID(t *testing.T) {
 		}
 	}
 	for _, s := range e.seeds() {
-		if s != "dev-1" {
+		if s != testadmin.DefaultDeviceID {
 			t.Fatalf("seeds %v", e.seeds())
 		}
 	}
@@ -144,14 +145,14 @@ func TestRekeyWhileConnectedRebuildsUnderTheNewID(t *testing.T) {
 func (e *env) leaveHalfFinishedRekey(oldKept bool) {
 	e.t.Helper()
 	dir := filepath.Join(e.dir, "state", "devices")
-	moved, _, _ := e.store().Get("n1")
-	moved.NetworkID, moved.PreviousNetworkID = newNet, "n1"
+	moved, _, _ := e.store().Get(testadmin.DefaultNetworkID)
+	moved.NetworkID, moved.PreviousNetworkID = newNet, testadmin.DefaultNetworkID
 	b, _ := json.Marshal(moved)
 	if err := os.WriteFile(filepath.Join(dir, newNet+".json"), b, 0o600); err != nil {
 		e.t.Fatal(err)
 	}
 	if !oldKept {
-		_ = os.Remove(filepath.Join(dir, "n1.json"))
+		_ = os.Remove(filepath.Join(dir, testadmin.DefaultNetworkID+".json"))
 	}
 }
 
@@ -168,7 +169,7 @@ func TestCrashMidRekeyConvergesOnRestart(t *testing.T) {
 			e.start(nil)
 			e.waitConnected(true)
 			d := e.mustOnlyDevice(newNet)
-			if d.PreviousNetworkID != "" || d.MACSeed != "dev-1" || d.RefreshToken == "" {
+			if d.PreviousNetworkID != "" || d.MACSeed != testadmin.DefaultDeviceID || d.RefreshToken == "" {
 				t.Fatalf("%+v", d)
 			}
 			if last, _ := e.store().Last(); last != newNet {
@@ -182,12 +183,12 @@ func TestRekeyNeverOverwritesAnotherDevice(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	secondDevice(e)
-	e.admin.SwitchNetwork("n1", "Home")
+	e.admin.SwitchNetwork(testadmin.DefaultNetworkID, "Home")
 	if _, err := e.client.Up(context.Background(), "Office"); err != nil {
 		t.Fatal(err)
 	}
 	devs, _ := e.store().List()
-	if len(devs) != 2 || devs[0].NetworkID != "n1" || devs[1].NetworkID != "n2" {
+	if len(devs) != 2 || devs[0].NetworkID != testadmin.DefaultNetworkID || devs[1].NetworkID != testadmin.OtherNetworkID {
 		t.Fatalf("%+v", devs)
 	}
 }
