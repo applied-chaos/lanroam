@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,10 +15,6 @@ cpSync(pkg("styles", "logs.css"), join(out, "css/logs.css"));
 cpSync(pkg("styles", "fonts"), join(out, "css/fonts"), { recursive: true });
 cpSync(pkg("web", "ae.iife.js"), join(out, "js/ae.iife.js"));
 cpSync(pkg("web", "theme-init.min.js"), join(out, "js/theme-init.min.js"));
+cpSync(pkg("web", "logs.js"), join(out, "js/logs.js"));
+// web logs.js imports this bare; index.html maps the specifier
 cpSync(pkg("core", "logs.js"), join(out, "js/core-logs.js"));
-
-// No bundler: point the log module's bare import at the copied core file.
-const bare = '"@applied-entropy/core/logs"';
-const logs = readFileSync(pkg("web", "logs.js"), "utf8");
-if (!logs.includes(bare)) throw new Error("web logs.js no longer imports @applied-entropy/core/logs");
-writeFileSync(join(out, "js/logs.js"), logs.replace(bare, '"./core-logs.js"'));
