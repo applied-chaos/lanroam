@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
 const home = { id: "a", name: "Home LAN", state: "connected", mode: "full", routes: [], lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }], latency_ms: 18 };
@@ -342,6 +344,13 @@ test("update required shows what to do and offers the update", async ({ page }) 
   await expect(page.getByRole("alert")).toContainText("Home LAN needs 1.1.0 or later. You have 1.0.2.");
   await page.getByRole("button", { name: "Update LANRoam…" }).click();
   expect(await calls(page)).toEqual([["install_update", {}]]);
+});
+
+test("the CSP hashes the import map in index.html", () => {
+  const html = readFileSync(new URL("../ui/index.html", import.meta.url), "utf8");
+  const map = html.match(/<script type="importmap">(.*?)<\/script>/s)[1];
+  const csp = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.security.csp;
+  expect(csp).toContain(`'sha256-${createHash("sha256").update(map).digest("base64")}'`);
 });
 
 test("AE assets load under the app CSP with no console errors", async ({ page }) => {
