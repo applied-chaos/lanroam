@@ -362,7 +362,7 @@ func (s *session) waitFor(ctx context.Context, tries int, ok func() bool) error 
 
 // mac is stable per Device so the LAN's DHCP server hands back the same lease. Locally administered, unicast.
 func (s *session) mac() string {
-	h := sha256.Sum256([]byte("lanroam:" + s.spec.DeviceID))
+	h := sha256.Sum256([]byte("lanroam:" + s.spec.MACSeed))
 	h[0] = h[0]&^0x01 | 0x02
 	return net.HardwareAddr(h[:6]).String()
 }

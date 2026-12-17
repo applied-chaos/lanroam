@@ -48,6 +48,8 @@ type Admin struct {
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
 	NetworkID, NetworkName, AccountName         string
 	Endpoint, BridgeKey, DeviceAddr, BridgeAddr string
+	// DeviceID, when set, is the Device ID the Profile names; empty leaves the field out, as older Admins do.
+	DeviceID string
 
 	// MinClient and RecClient are the versions Admin demands and recommends; empty means none.
 	// BridgeKEM is the Bridge's ML-KEM public key the Profile offers; New makes one, and empty means none reported.
@@ -257,6 +259,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"account_name": a.AccountName,
 			"endpoint":     a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25,
+		}
+		if a.DeviceID != "" {
+			p["device"] = map[string]string{"id": a.DeviceID}
 		}
 		if a.BridgeKEM != "" {
 			p["bridge_kem_public_key"] = a.BridgeKEM

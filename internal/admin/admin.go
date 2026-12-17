@@ -92,6 +92,11 @@ type NetworkRef struct {
 	Name string `json:"name"`
 }
 
+// DeviceRef names the Device a Profile is for.
+type DeviceRef struct {
+	ID string `json:"id"`
+}
+
 // Profile is the connection profile.
 type Profile struct {
 	Network         NetworkRef `json:"network"`
@@ -108,6 +113,9 @@ type Profile struct {
 
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`
+
+	// Device is absent from Admins that predate it.
+	Device *DeviceRef `json:"device,omitempty"`
 }
 
 type Device struct {

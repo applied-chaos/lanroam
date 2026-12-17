@@ -24,12 +24,13 @@ type OS interface {
 
 // Spec is what a backend needs to bring one Network up.
 type Spec struct {
-	Network  string
-	DeviceID string
-	Conn     state.Connection
-	Mode     plan.Mode
-	Routes   []netip.Prefix
-	Journal  *journal.Journal
+	Network string
+	// MACSeed keeps the bridged MAC, and so the LAN's DHCP lease, stable for the Device.
+	MACSeed string
+	Conn    state.Connection
+	Mode    plan.Mode
+	Routes  []netip.Prefix
+	Journal *journal.Journal
 	// Progress, when set, is told which step of the connect is running, in words for a person.
 	Progress func(step string)
 }
