@@ -4,7 +4,9 @@
   "version": "0.0.0",
   "identifier": "net.lanroam.desktop",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../ui",
+    "beforeDevCommand": "npm run ae",
+    "beforeBuildCommand": "npm run ae"
   },
   "app": {
     "withGlobalTauri": false,
