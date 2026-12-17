@@ -330,7 +330,7 @@ for (const scheme of ["light", "dark"]) {
       await goTo(page, "Diagnostics");
       await page.getByRole("searchbox", { name: "Search logs" }).fill("reconnect");
       await page.evaluate(() => (window.__replies.get_logs = [...window.__replies.get_logs, { time: "09:41:00", level: "info", msg: "later line" }]));
-      await expect(page.locator(".ae-log__line", { hasText: "later line" })).toHaveCount(1);
+      await expect(page.locator(".ae-log-viewer__line", { hasText: "later line" })).toHaveCount(1);
       await expect(page.getByText("later line")).toBeHidden();
       await expect(page.getByRole("searchbox", { name: "Search logs" })).toHaveValue("reconnect");
     });
@@ -342,6 +342,20 @@ test("update required shows what to do and offers the update", async ({ page }) 
   await expect(page.getByRole("alert")).toContainText("Home LAN needs 1.1.0 or later. You have 1.0.2.");
   await page.getByRole("button", { name: "Update LANRoam…" }).click();
   expect(await calls(page)).toEqual([["install_update", {}]]);
+});
+
+test("AE assets load under the app CSP with no console errors", async ({ page }) => {
+  const problems = [];
+  page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+  page.on("requestfailed", (r) => problems.push(r.url()));
+  page.on("response", (r) => r.status() >= 400 && problems.push(`${r.status()} ${r.url()}`));
+  await open(page, { ...base, networks: [home] }, "dark", { get_logs: logLines });
+  await goTo(page, "Diagnostics");
+  await page.getByRole("button", { name: "Info" }).waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  expect(await page.evaluate(() => [...document.fonts].some((f) => f.family.includes("Red Hat") && f.status === "loaded"))).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe("dark");
+  expect(problems).toEqual([]);
 });
 
 test("about shows the version and sends links to the system browser", async ({ page }) => {
