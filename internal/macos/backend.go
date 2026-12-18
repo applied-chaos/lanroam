@@ -2,12 +2,10 @@ package macos
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"github.com/applied-chaos/lanroam/internal/clock"
 	"log"
-	"net"
 	"net/netip"
 	"os/exec"
 	"slices"
@@ -225,10 +223,12 @@ type session struct {
 	pins   []plan.Route // endpoint routes via the physical gateway
 	pinned netip.Addr   // gateway the endpoint is pinned to
 	v6     struct {
-		addr   string
-		routes bool
-		pinGW  string // physical IPv6 router the endpoint is pinned to
-		router string // LAN IPv6 router the defaults go through
+		addr     string
+		routes   bool
+		pinGW    string // physical IPv6 router the endpoint is pinned to
+		router   string // LAN IPv6 router the defaults go through
+		prefixes []netip.Prefix
+		subnetGW string // LAN IPv6 router the prefixes go through; "" while they wait for one
 	}
 }
 
@@ -279,7 +279,7 @@ func (s *session) establish(ctx context.Context) error {
 	mtu := fmt.Sprint(s.mtu)
 	for _, args := range [][]string{
 		{hostIface, "peer", peerIface},
-		{hostIface, "lladdr", s.mac(), "mtu", mtu, "up"},
+		{hostIface, "lladdr", vxlan.MAC(s.spec.MACSeed).String(), "mtu", mtu, "up"},
 		{peerIface, "mtu", mtu, "up"},
 	} {
 		if _, err := s.tool(ctx, cmdIfconfig, args...); err != nil {
@@ -335,6 +335,7 @@ func (s *session) establish(ctx context.Context) error {
 		}
 	}
 	s.routes = p.Routes
+	s.v6.prefixes = p.IPv6
 	if p.DNS != nil {
 		if err := s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, command{name: cmdScutil, stdin: p.DNS.Scutil(dnsKey)}); err != nil {
 			return err
@@ -358,13 +359,6 @@ func (s *session) waitFor(ctx context.Context, tries int, ok func() bool) error 
 		}
 	}
 	return errors.New("timed out")
-}
-
-// mac is stable per Device so the LAN's DHCP server hands back the same lease. Locally administered, unicast.
-func (s *session) mac() string {
-	h := sha256.Sum256([]byte("lanroam:" + s.spec.MACSeed))
-	h[0] = h[0]&^0x01 | 0x02
-	return net.HardwareAddr(h[:6]).String()
 }
 
 func (s *session) currentLease(ctx context.Context) (plan.Lease, bool) {
@@ -416,6 +410,57 @@ func (s *session) establishIPv6(ctx context.Context) error {
 		out, _ := s.tool(ctx, cmdIfconfig, hostIface)
 		s.v6.addr = plan.ULAIPv6(out)
 	}
+	return s.routeSubnet6(ctx)
+}
+
+// lanRouter6 is the LAN router that advertised the prefix holding addr, scoped, or "", and the `ndp -rn` output.
+// Thread border routers also send RAs; only the router that owns our prefix is a real gateway.
+func (s *session) lanRouter6(ctx context.Context, addr string) (string, string) {
+	rs, _ := s.tool(ctx, cmdNdp, "-rn")
+	ps, _ := s.tool(ctx, cmdNdp, "-pn")
+	defaults := strings.Join(plan.NDPRouters(rs, hostIface), " ")
+	for _, a := range plan.NDPAdvertisers(ps, addr, hostIface) {
+		if strings.Contains(defaults, a) {
+			return a, rs
+		}
+	}
+	return "", rs
+}
+
+// routeSubnet6 sends the Subnet-mode IPv6 prefixes through the LAN's IPv6 router, following it when it changes.
+func (s *session) routeSubnet6(ctx context.Context) error {
+	if len(s.v6.prefixes) == 0 {
+		return nil
+	}
+	out, _ := s.tool(ctx, cmdIfconfig, hostIface)
+	addr := plan.GlobalIPv6(out)
+	if addr == "" {
+		addr = plan.ULAIPv6(out)
+	}
+	if addr == "" {
+		return nil
+	}
+	router, rs := s.lanRouter6(ctx, addr)
+	if router == "" || router == s.v6.subnetGW {
+		return nil
+	}
+	if ep := s.cfg.Endpoint.Addr(); s.v6.pinGW == "" && slices.ContainsFunc(s.v6.prefixes, func(p netip.Prefix) bool { return p.Contains(ep) }) {
+		if err := s.pinEndpoint6(ctx, rs); err != nil {
+			s.b.Logf("%v; IPv6 routes wait", err)
+			return nil
+		}
+	}
+	for _, p := range s.v6.prefixes {
+		if s.v6.subnetGW != "" {
+			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", p.String(), s.v6.subnetGW)
+		}
+		op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": p.String(), "gateway": router}}
+		if err := s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", p.String(), router}}); err != nil {
+			return err
+		}
+	}
+	s.b.Logf("IPv6 routes via %s", router)
+	s.v6.subnetGW = router
 	return nil
 }
 
@@ -427,17 +472,7 @@ func (s *session) routeIPv6(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	s.v6.addr = addr
-	// Thread border routers also send RAs; only the router that owns our prefix is a real gateway.
-	rs, _ := s.tool(ctx, cmdNdp, "-rn")
-	ps, _ := s.tool(ctx, cmdNdp, "-pn")
-	defaults := plan.NDPRouters(rs, hostIface)
-	var router string
-	for _, a := range plan.NDPAdvertisers(ps, addr, hostIface) {
-		if strings.Contains(strings.Join(defaults, " "), a) {
-			router = a
-			break
-		}
-	}
+	router, rs := s.lanRouter6(ctx, addr)
 	if router == "" {
 		s.b.Logf("ipv6 %s has no default router; home IPv6 is LAN-only", addr)
 		return true, nil
@@ -522,7 +557,11 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	if plan.GlobalIPv6("inet6 "+s.v6.addr) == "" {
 		_, _ = s.routeIPv6(ctx)
 		h.IPv6 = s.v6.addr
-		h.Routes = s.installedRoutes()
+	}
+	_ = s.routeSubnet6(ctx)
+	h.Routes = s.installedRoutes()
+	if s.v6.subnetGW == "" {
+		h.PendingRoutes = s.v6.prefixes
 	}
 	return h
 }
@@ -553,6 +592,11 @@ func (s *session) installedRoutes() []plan.Route {
 			for _, r := range plan.IPv6Default {
 				rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(r.Dest), Via: plan.NextHop{Gateway: gw}})
 			}
+		}
+	}
+	if gw, err := netip.ParseAddr(s.v6.subnetGW); err == nil {
+		for _, p := range s.v6.prefixes {
+			rs = append(rs, plan.Route{Dest: p, Via: plan.NextHop{Gateway: gw}})
 		}
 	}
 	return rs

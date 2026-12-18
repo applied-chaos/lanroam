@@ -374,6 +374,7 @@ mod tests {
         home.active_routes = vec![ActiveRoute {
             dest: "0.0.0.0/1".into(),
             via: "192.168.160.1".into(),
+            pending: false,
         }];
         let v = view(st(vec![home.clone()], false));
         let n = &v.networks[0];

@@ -1,0 +1,167 @@
+//go:build linux
+
+package linux
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netns"
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv6"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
+)
+
+func netnsHandle(t *testing.T) *netlink.Handle {
+	t.Helper()
+	runtime.LockOSThread()
+	orig, err := netns.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := netns.New()
+	if err != nil {
+		runtime.UnlockOSThread()
+		if os.Getenv("LANROAM_NETLINK_TESTS") == "" {
+			t.Skipf("needs CAP_SYS_ADMIN (set LANROAM_NETLINK_TESTS=1 to require): %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = netns.Set(orig); _ = ns.Close(); _ = orig.Close(); runtime.UnlockOSThread() })
+	h, err := netlink.NewHandle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	return h
+}
+
+func subnetSession(t *testing.T, h *netlink.Handle, routes ...netip.Prefix) *session {
+	t.Helper()
+	j, err := journal.Open(filepath.Join(t.TempDir(), "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &session{b: &Backend{}, nl: h, spec: daemon.Spec{Network: "n1", MACSeed: "dev-1", Mode: plan.Subnet, Routes: routes, Journal: j},
+		p: state.Connection{MTU: 1420, Device: netip.MustParseAddr("100.96.0.2"), Bridge: netip.MustParseAddr("100.96.0.1")}}
+}
+
+func TestNetlinkVXLANTakesTheDeviceMAC(t *testing.T) {
+	h := netnsHandle(t)
+	if err := h.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: WGInterface}}); err != nil {
+		t.Fatal(err)
+	}
+	wg, _ := h.LinkByName(WGInterface)
+	s := subnetSession(t, h)
+	vx, err := s.createVXLAN(wg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.LinkByName(VXLANInterface); !bytes.Equal(got.Attrs().HardwareAddr, vxlan.MAC("dev-1")) || vx.Attrs().HardwareAddr.String() != vxlan.MAC("dev-1").String() {
+		t.Fatalf("mac %s, want %s", got.Attrs().HardwareAddr, vxlan.MAC("dev-1"))
+	}
+}
+
+// The LAN side is a veth named like our vxlan interface, so the session's sysctls and routes apply to it.
+func TestNetlinkSubnetIPv6RoutesFollowTheAdvertisedRouterWithoutADefault(t *testing.T) {
+	h := netnsHandle(t)
+	if err := h.LinkAdd(&netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface}, PeerName: "lan"}); err != nil {
+		t.Fatal(err)
+	}
+	vx, _ := h.LinkByName(VXLANInterface)
+	lan, _ := h.LinkByName("lan")
+	_ = os.WriteFile("/proc/sys/net/ipv6/conf/lan/accept_dad", []byte("0"), 0o644)
+	_ = os.WriteFile("/proc/sys/net/ipv6/conf/"+VXLANInterface+"/accept_dad", []byte("0"), 0o644)
+	prefix := netip.MustParsePrefix("2001:db8:5::/48")
+	s := subnetSession(t, h, prefix)
+	s.v6Prefixes = []netip.Prefix{prefix}
+	s.acceptRouterAdverts()
+	var err error
+	if s.ra, err = watchRouterAdverts(vx.Attrs().Index); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.ra.Close() }()
+	for _, l := range []netlink.Link{vx, lan} {
+		if err := h.LinkSetUp(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := linkLocal(t, h, lan)
+	sendRA(t, lan, 1800)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for s.ra.Router() != router && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	s.routeSubnet6()
+	if s.subnetGW != router {
+		t.Fatalf("router %s, want %s", s.subnetGW, router)
+	}
+	rs, _ := h.RouteList(vx, netlink.FAMILY_V6)
+	var routed bool
+	for _, r := range rs {
+		if isDefault(r.Dst) {
+			t.Errorf("default route installed: %+v", r)
+		}
+		routed = routed || (r.Dst.String() == prefix.String() && netipAddr(r.Gw) == router)
+	}
+	if !routed {
+		t.Fatalf("no route to %s via %s: %+v", prefix, router, rs)
+	}
+	ops := s.spec.Journal.Pending()
+	if len(ops) == 0 || ops[len(ops)-1].Args["dst"] != prefix.String() {
+		t.Fatalf("route not journalled: %+v", ops)
+	}
+	if err := (&Backend{}).Undo(context.Background(), ops[len(ops)-1]); err != nil {
+		t.Fatal(err)
+	}
+	if rs, _ := h.RouteList(vx, netlink.FAMILY_V6); len(rs) > 0 {
+		for _, r := range rs {
+			if r.Dst.String() == prefix.String() {
+				t.Fatalf("route survived undo: %+v", r)
+			}
+		}
+	}
+}
+
+func linkLocal(t *testing.T, h *netlink.Handle, l netlink.Link) netip.Addr {
+	t.Helper()
+	for range 100 {
+		as, _ := h.AddrList(l, netlink.FAMILY_V6)
+		for _, a := range as {
+			if ip := netipAddr(a.IP); ip.IsLinkLocalUnicast() {
+				return ip
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("no link-local address")
+	return netip.Addr{}
+}
+
+func sendRA(t *testing.T, from netlink.Link, lifetime uint16) {
+	t.Helper()
+	c, err := icmp.ListenPacket("ip6:ipv6-icmp", "::")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	ra := []byte{134, 0, 0, 0, 64, 0, byte(lifetime >> 8), byte(lifetime), 0, 0, 0, 0, 0, 0, 0, 0}
+	cm := &ipv6.ControlMessage{HopLimit: 255, IfIndex: from.Attrs().Index}
+	if _, err := c.IPv6PacketConn().WriteTo(ra, cm, &net.IPAddr{IP: net.ParseIP("ff02::1"), Zone: from.Attrs().Name}); err != nil {
+		t.Fatal(err)
+	}
+}

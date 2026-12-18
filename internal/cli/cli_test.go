@@ -20,6 +20,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 type noopOS struct{}
@@ -37,7 +38,7 @@ func (noopSession) Health(context.Context) daemon.Health {
 	return daemon.Health{State: daemon.SessionConnected, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
-	}}
+	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
 }
 func (noopSession) Close() {}
 
@@ -181,13 +182,14 @@ func TestStatusShowsTheLiveAddressesAndRoutes(t *testing.T) {
 	r.run("login")
 	r.run("up")
 	_, out, _ := r.run("status")
-	for _, want := range []string{"Home\n", "LAN IPv4  192.168.161.50", "LAN IPv6  2001:db8:1::57", "Routes    192.168.160.0/22 dev feth100", "0.0.0.0/1 via 192.168.160.1"} {
+	for _, want := range []string{"Home\n", "LAN IPv4     192.168.161.50\n  LAN IPv6     2001:db8:1::57\n  MAC address  " + vxlan.MAC(testadmin.DefaultDeviceID).String() + "\n",
+		"Routes       192.168.160.0/22 dev feth100", "0.0.0.0/1 via 192.168.160.1", "2001:db8:5::/48 pending: no IPv6 router on the home LAN yet"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
 	_, out, _ = r.run("status", "--json")
-	if !strings.Contains(out, `"lan_ipv4": "192.168.161.50"`) || !strings.Contains(out, `"active_routes"`) {
+	if !strings.Contains(out, `"lan_ipv4": "192.168.161.50"`) || !strings.Contains(out, `"active_routes"`) || !strings.Contains(out, `"mac_address": "`) {
 		t.Errorf("json:\n%s", out)
 	}
 	r.run("down")
@@ -210,12 +212,15 @@ func TestStatusSaysWhenAnUpdateIsAvailable(t *testing.T) {
 func TestSetModeWithRoutes(t *testing.T) {
 	r := newRig(t)
 	r.run("login")
-	code, out, errs := r.run("set", "mode", "Home", "subnet", "--routes", "10.20.0.0/16,10.30.0.0/16")
-	if code != 0 || !strings.Contains(out, "subnet") || !strings.Contains(out, "10.20.0.0/16") {
+	code, out, errs := r.run("set", "mode", "Home", "subnet", "--routes", "10.20.0.0/16,2001:db8:5::/48")
+	if code != 0 || !strings.Contains(out, "(10.20.0.0/16, 2001:db8:5::/48)") {
 		t.Fatalf("%d %s %s", code, out, errs)
 	}
-	if code, _, _ := r.run("set", "mode", "Home", "subnet", "--routes", "nonsense"); code != 1 {
-		t.Fatal(code)
+	if code, _, errs := r.run("set", "mode", "Home", "subnet", "--routes", "nonsense"); code != 1 || !strings.Contains(errs, "--routes") {
+		t.Fatal(code, errs)
+	}
+	if code, _, errs := r.run("set", "mode", "Home", "subnet", "--routes", "::/0"); code != 1 || !strings.Contains(errs, "routes:") {
+		t.Fatal(code, errs)
 	}
 }
 

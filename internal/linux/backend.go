@@ -6,8 +6,10 @@ package linux
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -20,6 +22,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/dhcp"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 // Interface names the Client owns.
@@ -86,6 +89,7 @@ func (s *session) setup(ctx context.Context) error {
 		return err
 	}
 	s.routeIPv6()
+	s.routeSubnet6()
 	s.startRenewing()
 	return nil
 }
@@ -212,7 +216,7 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 		return nil, err
 	}
 	if err := s.nl.LinkAdd(&netlink.Vxlan{
-		LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: s.p.MTU - vxlanOverhead},
+		LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: s.p.MTU - vxlanOverhead, HardwareAddr: vxlan.MAC(s.spec.MACSeed)},
 		VxlanId:   bridge.VNI, Port: bridge.VXLANPort,
 		SrcAddr: s.p.Device.AsSlice(), Group: s.p.Bridge.AsSlice(), VtepDevIndex: wgl.Attrs().Index,
 	}); err != nil {
@@ -223,6 +227,11 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 		return nil, err
 	}
 	s.acceptRouterAdverts()
+	if s.spec.Mode == plan.Subnet && slices.ContainsFunc(s.spec.Routes, func(p netip.Prefix) bool { return p.Addr().Is6() }) {
+		if s.ra, err = watchRouterAdverts(l.Attrs().Index); err != nil {
+			log.Printf("cannot read IPv6 router advertisements, IPv6 routes stay pending: %v", err)
+		}
+	}
 	return l, s.nl.LinkSetUp(l)
 }
 
@@ -263,7 +272,7 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 	if err := s.shadow(lease); err != nil {
 		return err
 	}
-	s.routes = pl.Routes
+	s.routes, s.v6Prefixes = pl.Routes, pl.IPv6
 	for _, r := range pl.Routes {
 		if r.Via.Interface != "" {
 			continue // the kernel added the connected route with the address
@@ -346,7 +355,7 @@ func hostNet(ip net.IP) *net.IPNet {
 }
 
 func prefixNet(p netip.Prefix) *net.IPNet {
-	return &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), 32)}
+	return &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}
 }
 
 func netipAddr(ip net.IP) netip.Addr {

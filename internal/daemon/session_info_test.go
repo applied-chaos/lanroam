@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/testadmin"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 type logBuf struct {
@@ -53,14 +56,17 @@ func TestStatusShowsTheLiveSessionWhileConnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := e.network()
-	want := []ipc.ActiveRoute{{Dest: "192.168.160.0/22", Via: "feth100"}, {Dest: "0.0.0.0/1", Via: "192.168.160.1"}}
-	if n.LANIPv4 != "192.168.161.50" || n.LANIPv6 != "2001:db8:1::57" || len(n.ActiveRoutes) != 2 || n.ActiveRoutes[0] != want[0] || n.ActiveRoutes[1] != want[1] {
+	want := []ipc.ActiveRoute{{Dest: "192.168.160.0/22", Via: "feth100"}, {Dest: "0.0.0.0/1", Via: "192.168.160.1"}, {Dest: "2001:db8:5::/48", Pending: true}}
+	if n.LANIPv4 != "192.168.161.50" || n.LANIPv6 != "2001:db8:1::57" || !slices.Equal(n.ActiveRoutes, want) {
 		t.Fatalf("%+v", n)
+	}
+	if n.MACAddress != vxlan.MAC(testadmin.DefaultDeviceID).String() {
+		t.Fatalf("mac %q", n.MACAddress)
 	}
 	if err := e.client.Down(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if n := e.network(); n.LANIPv4 != "" || n.LANIPv6 != "" || len(n.ActiveRoutes) != 0 {
+	if n := e.network(); n.LANIPv4 != "" || n.LANIPv6 != "" || n.MACAddress != "" || len(n.ActiveRoutes) != 0 {
 		t.Fatalf("stale session data after down: %+v", n)
 	}
 }

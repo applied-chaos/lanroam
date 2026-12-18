@@ -58,6 +58,28 @@ func (s *session) routeIPv6() {
 	s.v6Router = netipAddr(router)
 }
 
+// routeSubnet6 sends the Subnet-mode IPv6 prefixes through the router the RAs name, following it when it changes.
+func (s *session) routeSubnet6() {
+	if s.ra == nil {
+		return
+	}
+	gw := s.ra.Router()
+	if !gw.IsValid() || gw == s.subnetGW {
+		return
+	}
+	vx, err := s.nl.LinkByName(VXLANInterface)
+	if err != nil {
+		return
+	}
+	for _, p := range s.v6Prefixes {
+		r := netlink.Route{Dst: prefixNet(p), Gw: gw.AsSlice(), LinkIndex: vx.Attrs().Index}
+		if s.recordRoute(opRoute, r, VXLANInterface) != nil || s.nl.RouteReplace(&r) != nil {
+			return
+		}
+	}
+	s.subnetGW = gw
+}
+
 // globalIPv6 is the LAN-assigned IPv6 address, or "".
 func (s *session) globalIPv6() string {
 	vx, err := s.nl.LinkByName(VXLANInterface)
