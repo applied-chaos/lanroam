@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
 const home = { id: "a", name: "Home LAN", state: "connected", mode: "full", routes: [], lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }], latency_ms: 18 };
@@ -330,7 +332,7 @@ for (const scheme of ["light", "dark"]) {
       await goTo(page, "Diagnostics");
       await page.getByRole("searchbox", { name: "Search logs" }).fill("reconnect");
       await page.evaluate(() => (window.__replies.get_logs = [...window.__replies.get_logs, { time: "09:41:00", level: "info", msg: "later line" }]));
-      await expect(page.locator(".ae-log__line", { hasText: "later line" })).toHaveCount(1);
+      await expect(page.locator(".ae-log-viewer__line", { hasText: "later line" })).toHaveCount(1);
       await expect(page.getByText("later line")).toBeHidden();
       await expect(page.getByRole("searchbox", { name: "Search logs" })).toHaveValue("reconnect");
     });
@@ -342,6 +344,27 @@ test("update required shows what to do and offers the update", async ({ page }) 
   await expect(page.getByRole("alert")).toContainText("Home LAN needs 1.1.0 or later. You have 1.0.2.");
   await page.getByRole("button", { name: "Update LANRoam…" }).click();
   expect(await calls(page)).toEqual([["install_update", {}]]);
+});
+
+test("the CSP hashes the import map in index.html", () => {
+  const html = readFileSync(new URL("../ui/index.html", import.meta.url), "utf8");
+  const map = html.match(/<script type="importmap">(.*?)<\/script>/s)[1];
+  const csp = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.security.csp;
+  expect(csp).toContain(`'sha256-${createHash("sha256").update(map).digest("base64")}'`);
+});
+
+test("AE assets load under the app CSP with no console errors", async ({ page }) => {
+  const problems = [];
+  page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+  page.on("requestfailed", (r) => problems.push(r.url()));
+  page.on("response", (r) => r.status() >= 400 && problems.push(`${r.status()} ${r.url()}`));
+  await open(page, { ...base, networks: [home] }, "dark", { get_logs: logLines });
+  await goTo(page, "Diagnostics");
+  await page.getByRole("button", { name: "Info" }).waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  expect(await page.evaluate(() => [...document.fonts].some((f) => f.family.includes("Red Hat") && f.status === "loaded"))).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe("dark");
+  expect(problems).toEqual([]);
 });
 
 test("about shows the version and sends links to the system browser", async ({ page }) => {
