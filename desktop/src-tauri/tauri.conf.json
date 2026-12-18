@@ -4,7 +4,9 @@
   "version": "0.0.0",
   "identifier": "net.lanroam.desktop",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../ui",
+    "beforeDevCommand": "npm run ae",
+    "beforeBuildCommand": "npm run ae"
   },
   "app": {
     "withGlobalTauri": false,
@@ -20,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'"
+      "csp": "default-src 'self'; script-src 'self' 'sha256-4om/1w0CFePYIORDgTvl+Tji7yeCay3RKJTkHqzKnlQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'"
     }
   },
   "bundle": {

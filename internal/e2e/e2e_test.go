@@ -324,7 +324,7 @@ func TestClientAgainstRealBridge(t *testing.T) {
 	})
 
 	t.Run("up on another Network disconnects the current one first", func(t *testing.T) {
-		r.admin.SwitchNetwork("n2", "Office")
+		r.admin.SwitchNetwork(testadmin.OtherNetworkID, "Office")
 		r.admin.AddToken("lre_e2e", 1)
 		r.mustCLI("login", "--token", "lre_e2e", "--name", "e2e-client-2")
 		// The Bridge does not know Office's key, so this connect fails after the switch has torn Home down.
@@ -336,7 +336,7 @@ func TestClientAgainstRealBridge(t *testing.T) {
 				t.Fatalf("Home is still connected after switching:\n%s", l)
 			}
 		}
-		r.admin.SwitchNetwork("n1", "Home")
+		r.admin.SwitchNetwork(testadmin.DefaultNetworkID, "Home")
 		r.mustCLI("up", "Home")
 	})
 

@@ -2,6 +2,7 @@
   "name": "lanroam-desktop",
   "version": "0.0.0",
   "scripts": {
+    "ae": "node scripts/copy-ae.mjs",
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
@@ -12,5 +13,10 @@
     "@playwright/test": "^1.66.0",
     "@tauri-apps/cli": "^2.13.1"
   },
-  "private": true
+  "private": true,
+  "dependencies": {
+    "@applied-entropy/core": "1.1.0",
+    "@applied-entropy/styles": "1.1.0",
+    "@applied-entropy/web": "1.1.0"
+  }
 }

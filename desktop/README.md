@@ -6,7 +6,7 @@ Tauri v2 tray and window app. It is unprivileged and talks to `lanroamd` over it
 - `src-tauri/`: the Tauri shell: tray, window and commands.
 - `core/src/install.rs` builds the root install script and the elevation command (`osascript` or `pkexec`); `src-tauri/` runs it from the Install button.
 - An app update replaces only the app bundle. At start, when the running `lanroamd` reports an older version than the app, the app reinstalls its bundled service once per app version (one administrator prompt); after that a banner offers "Update service". A newer or dev-build service is left alone.
-- `ui/`: the window, plain HTML and JS built from the vendored Applied Entropy library (`ui/ae/`).
+- `ui/`: the window, plain HTML and JS built on the Applied Entropy library from npm; `npm ci` then `npm run ae` copies it into the gitignored `ui/ae/` (Tauri and Playwright run `npm run ae` themselves).
 - `tests/`: Playwright against `ui/` with Tauri's IPC mocked.
 
 Settings, Diagnostics (logs and diagnostics export) and About are windows of the same UI. Notifications and the tray come from `core/src/notify.rs` and `core/src/model.rs`. Releases and signing: `docs/desktop-release.md`.

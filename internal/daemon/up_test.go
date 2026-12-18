@@ -13,6 +13,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
 
 func TestUpConnectsWithTheDeviceAndDownTearsDown(t *testing.T) {
@@ -23,7 +24,7 @@ func TestUpConnectsWithTheDeviceAndDownTearsDown(t *testing.T) {
 	if err != nil || !n.Connected || n.Mode != plan.Full {
 		t.Fatalf("%+v %v", n, err)
 	}
-	if len(e.os.specs) != 1 || e.os.specs[0].Network != "n1" || e.os.specs[0].Mode != plan.Full ||
+	if len(e.os.specs) != 1 || e.os.specs[0].Network != testadmin.DefaultNetworkID || e.os.specs[0].Mode != plan.Full ||
 		e.os.specs[0].Conn.Endpoint.String() != "203.0.113.9:51820" || e.os.specs[0].MACSeed == "" {
 		t.Fatalf("%+v", e.os.specs)
 	}
@@ -49,11 +50,11 @@ func TestUpWithoutNetworkPicksTheOnlyDevice(t *testing.T) {
 
 func secondDevice(e *env) {
 	e.admin.AddToken("lre_second", 1)
-	e.admin.SwitchNetwork("n2", "Office")
+	e.admin.SwitchNetwork(testadmin.OtherNetworkID, "Office")
 	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_second", Name: "box", OS: "linux"}); err != nil {
 		e.t.Fatal(err)
 	}
-	e.admin.SwitchNetwork("n1", "Home")
+	e.admin.SwitchNetwork(testadmin.DefaultNetworkID, "Home")
 }
 
 func TestUpSwitchesNetworks(t *testing.T) {
@@ -118,7 +119,7 @@ func TestFailedUpRollsBackWhatItChanged(t *testing.T) {
 func TestUpRefusesARevokedDevice(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
-	d, _, _ := e.store().Get("n1")
+	d, _, _ := e.store().Get(testadmin.DefaultNetworkID)
 	d.Revoked = true
 	_ = e.store().Save(d)
 	if _, err := e.client.Up(context.Background(), "Home"); err == nil || !strings.Contains(err.Error(), "revoked") {
@@ -156,7 +157,7 @@ func TestSetModeIsKeptAndAppliedToAConnectedNetwork(t *testing.T) {
 		t.Fatalf("specs=%+v undone=%v", e.os.specs, e.os.Undone())
 	}
 	var dev state.Device
-	dev, _, _ = e.store().Get("n1")
+	dev, _, _ = e.store().Get(testadmin.DefaultNetworkID)
 	if dev.Mode != plan.Full {
 		t.Fatalf("stored %q", dev.Mode)
 	}
@@ -226,7 +227,7 @@ func TestSubnetRoutesAreNormalisedKeptAndPassedToTheBackend(t *testing.T) {
 	if _, err := e.client.SetMode(ctx, "Home", plan.Full); err != nil {
 		t.Fatal(err)
 	}
-	if dev, _, _ := e.store().Get("n1"); len(dev.Routes) != 0 || len(e.os.specs[1].Routes) != 0 {
+	if dev, _, _ := e.store().Get(testadmin.DefaultNetworkID); len(dev.Routes) != 0 || len(e.os.specs[1].Routes) != 0 {
 		t.Fatalf("routes kept in full mode: %v / %v", dev.Routes, e.os.specs[1].Routes)
 	}
 }

@@ -1,4 +1,5 @@
 import { call } from "./ipc.js";
+import { initLogs } from "./ae/js/logs.js";
 
 const root = document.getElementById("app");
 const LOGO = `<svg width="SIZE" height="SIZE" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.085 11.085l-8.085 -8.085l-9 9h2v7a2 2 0 0 0 2 2h4.5" /><path d="M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 1.807 1.143" /><path d="M20 21a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M20 16a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M15 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M21 16l-5 3l5 2" /></svg>`;
@@ -239,11 +240,11 @@ function settingsPage(s) {
 }
 
 const logLine = (l, i) =>
-  `<div class="ae-log__line" data-level="${esc(l.level)}" data-n="${i + 1}"><span class="ae-log__time">${esc(l.time)}</span><span class="ae-log__level">${esc(l.level)}</span><span class="ae-log__src">lanroamd</span><span class="ae-log__msg">${esc(l.msg)}</span></div>`;
+  `<div class="ae-log-viewer__line" data-level="${esc(l.level)}" data-n="${i + 1}"><span class="ae-log-viewer__time">${esc(l.time)}</span><span class="ae-log-viewer__level">${esc(l.level)}</span><span class="ae-log-viewer__src">lanroamd</span><span class="ae-log-viewer__msg">${esc(l.msg)}</span></div>`;
 
 function diagnostics(s) {
   const ui = logUi ?? { levels: LEVELS, q: "", wrap: true };
-  const chips = LEVELS.map((l) => `<button class="ae-log__chip" type="button" data-ae-log-level="${l}" aria-pressed="${ui.levels.includes(l)}">${l[0].toUpperCase()}${l.slice(1)}</button>`).join("");
+  const chips = LEVELS.map((l) => `<button class="ae-log-viewer__chip" type="button" data-level="${l}" data-ae-log-level="${l}" aria-pressed="${ui.levels.includes(l)}">${l[0].toUpperCase()}${l.slice(1)}</button>`).join("");
   const rows = [
     `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">Daemon</span><span class="ae-list__meta">lanroamd ${esc(s.version)} · ${esc(s.socket)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--online">Running</span></span></div></li>`,
     ...s.networks.map(
@@ -251,11 +252,11 @@ function diagnostics(s) {
         `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta">${n.state === "connecting" ? `Connecting${n.connect_phase ? `: ${esc(n.connect_phase)}` : ""}` : n.lan_ipv4 ? `LAN ${esc(n.lan_ipv4)}` : "Not connected"}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--${n.state === "connected" ? "online" : n.state === "connecting" ? "degraded" : n.state === "disabled" ? "unknown" : "down"}">${n.state === "connected" ? "Connected" : n.state === "connecting" ? "Connecting" : n.state === "disabled" ? "Disabled" : "Offline"}</span></span></div></li>`,
     ),
   ].join("");
-  const log = `<div class="ae-log" data-ae-log${ui.wrap ? ` data-wrap="true"` : ""} style="--log-height:340px" role="region" aria-label="Log viewer">
-  <div class="ae-log__bar"><div class="ae-log__filters" role="group" aria-label="Levels">${chips}</div>
-  <input class="ae-input ae-input--sm ae-log__search" type="search" placeholder="Search logs" aria-label="Search logs" data-ae-log-search value="${esc(ui.q)}">
-  <div class="ae-log__tools"><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" aria-pressed="${ui.wrap}" data-ae-log-wrap>Wrap</button></div></div>
-  <div class="ae-log__body" tabindex="0" role="log" aria-label="Log lines">${logs.map(logLine).join("")}</div></div>`;
+  const log = `<div class="ae-log-viewer" data-ae-log-viewer${ui.wrap ? ` data-wrap="true"` : ""} style="--ae-log-height:340px" role="region" aria-label="Log viewer">
+  <div class="ae-log-viewer__bar"><div class="ae-log-viewer__filters" role="group" aria-label="Levels">${chips}</div>
+  <input class="ae-input ae-input--sm ae-log-viewer__search" type="search" placeholder="Search logs" aria-label="Search logs" data-ae-log-search value="${esc(ui.q)}">
+  <div class="ae-log-viewer__tools"><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" aria-pressed="${ui.wrap}" data-ae-log-wrap>Wrap</button></div></div>
+  <div class="ae-log-viewer__body" tabindex="0" role="log" aria-label="Log lines">${logs.map(logLine).join("")}</div></div>`;
   return shell(s, `${header("Diagnostics", "", `<button class="ae-btn ae-btn--ghost" type="button" data-act="export-diag">${icon("download")}Export diagnostics</button>`)}${note(notice)}${alert(error)}<ul class="ae-list" aria-label="Status">${rows}</ul>${log}`);
 }
 
@@ -272,7 +273,7 @@ function view(s) {
 // What the person has typed or filtered lives in the DOM; read it before a re-render replaces it.
 let logUi = null;
 function snapshot() {
-  const log = root.querySelector("[data-ae-log]");
+  const log = root.querySelector("[data-ae-log-viewer]");
   logUi = log && {
     levels: [...log.querySelectorAll("[data-ae-log-level][aria-pressed=true]")].map((b) => b.dataset.aeLogLevel),
     q: log.querySelector("[data-ae-log-search]").value,
@@ -297,6 +298,7 @@ function render() {
     }
   }
   window.AE?.init?.();
+  initLogs();
 }
 
 async function refresh() {

@@ -21,4 +21,3 @@ html, body { height: 100%; margin: 0; }
 .net-meta .ae-status { font: inherit; color: inherit; }
 .net-meta .ae-spinner { flex: none; margin-right: 0.15em; }
 .net-meta__error { color: var(--ae-danger); }
-.ae-dl code { white-space: nowrap; }
