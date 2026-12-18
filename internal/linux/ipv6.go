@@ -3,8 +3,12 @@
 package linux
 
 import (
+	"errors"
+	"log"
 	"net"
+	"net/netip"
 	"os"
+	"syscall"
 
 	"github.com/vishvananda/netlink"
 
@@ -58,13 +62,14 @@ func (s *session) routeIPv6() {
 	s.v6Router = netipAddr(router)
 }
 
-// routeSubnet6 sends the Subnet-mode IPv6 prefixes through the router the RAs name, following it when it changes.
+// routeSubnet6 sends the Subnet-mode IPv6 prefixes through the router the RAs name, following it when it changes
+// and withdrawing them when its lifetime runs out, so they never point at a router that has gone.
 func (s *session) routeSubnet6() {
 	if s.ra == nil {
 		return
 	}
 	gw := s.ra.Router()
-	if !gw.IsValid() || gw == s.subnetGW {
+	if gw == s.subnetGW {
 		return
 	}
 	vx, err := s.nl.LinkByName(VXLANInterface)
@@ -72,12 +77,30 @@ func (s *session) routeSubnet6() {
 		return
 	}
 	for _, p := range s.v6Prefixes {
+		if !gw.IsValid() {
+			r := netlink.Route{Dst: prefixNet(p), Gw: s.subnetGW.AsSlice(), LinkIndex: vx.Attrs().Index}
+			if err := s.nl.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) {
+				return
+			}
+			continue
+		}
 		r := netlink.Route{Dst: prefixNet(p), Gw: gw.AsSlice(), LinkIndex: vx.Attrs().Index}
 		if s.recordRoute(opRoute, r, VXLANInterface) != nil || s.nl.RouteReplace(&r) != nil {
 			return
 		}
 	}
+	if !gw.IsValid() {
+		log.Printf("IPv6 router %s expired; IPv6 routes pending", s.subnetGW)
+	}
 	s.subnetGW = gw
+}
+
+// pendingRoutes are the Subnet-mode IPv6 prefixes waiting for a router.
+func (s *session) pendingRoutes() []netip.Prefix {
+	if s.subnetGW.IsValid() {
+		return nil
+	}
+	return s.v6Prefixes
 }
 
 // globalIPv6 is the LAN-assigned IPv6 address, or "".

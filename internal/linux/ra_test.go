@@ -30,3 +30,16 @@ func TestRouterAdvertsKeepOneRouterUntilItLeaves(t *testing.T) {
 		t.Fatal("router kept after it withdrew")
 	}
 }
+
+func TestRouterExpiresWithItsLifetime(t *testing.T) {
+	a := netip.MustParseAddr("fe80::a")
+	now := time.Now()
+	w := &raWatcher{}
+	w.saw(a, time.Minute, now)
+	if w.routerAt(now.Add(59*time.Second)) != a {
+		t.Fatal("router lost before its lifetime ran out")
+	}
+	if w.routerAt(now.Add(61 * time.Second)).IsValid() {
+		t.Fatal("router kept past its lifetime")
+	}
+}

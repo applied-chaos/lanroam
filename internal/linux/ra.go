@@ -79,10 +79,12 @@ func (w *raWatcher) saw(from netip.Addr, life time.Duration, now time.Time) {
 }
 
 // Router is the LAN's IPv6 router, or invalid while none has a current advertisement.
-func (w *raWatcher) Router() netip.Addr {
+func (w *raWatcher) Router() netip.Addr { return w.routerAt(time.Now()) }
+
+func (w *raWatcher) routerAt(now time.Time) netip.Addr {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if time.Now().After(w.expires) {
+	if now.After(w.expires) {
 		return netip.Addr{}
 	}
 	return w.router

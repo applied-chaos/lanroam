@@ -114,9 +114,7 @@ func (s *session) Health(context.Context) daemon.Health {
 	lost, lease := s.lost, s.lease
 	s.mu.Unlock()
 	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
-	if !s.subnetGW.IsValid() {
-		h.PendingRoutes = s.v6Prefixes
-	}
+	h.PendingRoutes = s.pendingRoutes()
 	if _, err := s.nl.LinkByName(VXLANInterface); err != nil {
 		h.State, h.Reason = daemon.SessionLost, VXLANInterface+" is gone"
 		return h

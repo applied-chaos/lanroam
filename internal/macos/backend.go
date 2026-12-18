@@ -427,7 +427,8 @@ func (s *session) lanRouter6(ctx context.Context, addr string) (string, string) 
 	return "", rs
 }
 
-// routeSubnet6 sends the Subnet-mode IPv6 prefixes through the LAN's IPv6 router, following it when it changes.
+// routeSubnet6 sends the Subnet-mode IPv6 prefixes through the LAN's IPv6 router, following it when it changes and
+// withdrawing them when ndp stops listing it.
 func (s *session) routeSubnet6(ctx context.Context) error {
 	if len(s.v6.prefixes) == 0 {
 		return nil
@@ -437,14 +438,14 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 	if addr == "" {
 		addr = plan.ULAIPv6(out)
 	}
-	if addr == "" {
+	var router, rs string
+	if addr != "" {
+		router, rs = s.lanRouter6(ctx, addr)
+	}
+	if router == s.v6.subnetGW {
 		return nil
 	}
-	router, rs := s.lanRouter6(ctx, addr)
-	if router == "" || router == s.v6.subnetGW {
-		return nil
-	}
-	if ep := s.cfg.Endpoint.Addr(); s.v6.pinGW == "" && slices.ContainsFunc(s.v6.prefixes, func(p netip.Prefix) bool { return p.Contains(ep) }) {
+	if ep := s.cfg.Endpoint.Addr(); router != "" && s.v6.pinGW == "" && slices.ContainsFunc(s.v6.prefixes, func(p netip.Prefix) bool { return p.Contains(ep) }) {
 		if err := s.pinEndpoint6(ctx, rs); err != nil {
 			s.b.Logf("%v; IPv6 routes wait", err)
 			return nil
@@ -454,12 +455,19 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 		if s.v6.subnetGW != "" {
 			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", p.String(), s.v6.subnetGW)
 		}
+		if router == "" {
+			continue
+		}
 		op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": p.String(), "gateway": router}}
 		if err := s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", p.String(), router}}); err != nil {
 			return err
 		}
 	}
-	s.b.Logf("IPv6 routes via %s", router)
+	if router == "" {
+		s.b.Logf("IPv6 router %s gone; IPv6 routes pending", s.v6.subnetGW)
+	} else {
+		s.b.Logf("IPv6 routes via %s", router)
+	}
 	s.v6.subnetGW = router
 	return nil
 }

@@ -128,12 +128,67 @@ func TestNetlinkSubnetIPv6RoutesFollowTheAdvertisedRouterWithoutADefault(t *test
 	if err := (&Backend{}).Undo(context.Background(), ops[len(ops)-1]); err != nil {
 		t.Fatal(err)
 	}
-	if rs, _ := h.RouteList(vx, netlink.FAMILY_V6); len(rs) > 0 {
-		for _, r := range rs {
-			if r.Dst.String() == prefix.String() {
-				t.Fatalf("route survived undo: %+v", r)
-			}
+	if hasRoute(h, vx, prefix) {
+		t.Fatal("route survived undo")
+	}
+}
+
+func hasRoute(h *netlink.Handle, l netlink.Link, p netip.Prefix) bool {
+	rs, _ := h.RouteList(l, netlink.FAMILY_V6)
+	for _, r := range rs {
+		if r.Dst != nil && r.Dst.String() == p.String() {
+			return true
 		}
+	}
+	return false
+}
+
+func TestNetlinkSubnetIPv6RoutesGoPendingWhenTheRouterExpires(t *testing.T) {
+	h := netnsHandle(t)
+	if err := h.LinkAdd(&netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface}, PeerName: "lan"}); err != nil {
+		t.Fatal(err)
+	}
+	vx, _ := h.LinkByName(VXLANInterface)
+	lan, _ := h.LinkByName("lan")
+	_ = os.WriteFile("/proc/sys/net/ipv6/conf/lan/accept_dad", []byte("0"), 0o644)
+	prefix := netip.MustParsePrefix("2001:db8:5::/48")
+	s := subnetSession(t, h, prefix)
+	s.v6Prefixes = []netip.Prefix{prefix}
+	s.acceptRouterAdverts()
+	var err error
+	if s.ra, err = watchRouterAdverts(vx.Attrs().Index); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.ra.Close() }()
+	for _, l := range []netlink.Link{vx, lan} {
+		if err := h.LinkSetUp(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := linkLocal(t, h, lan)
+	learn := func() {
+		t.Helper()
+		sendRA(t, lan, 1)
+		for end := time.Now().Add(3 * time.Second); s.ra.Router() != router && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+		}
+		s.routeSubnet6()
+		if s.subnetGW != router || !hasRoute(h, vx, prefix) {
+			t.Fatalf("router %s not routed", router)
+		}
+	}
+	learn()
+	time.Sleep(1200 * time.Millisecond)
+	s.routeSubnet6()
+	if s.subnetGW.IsValid() || hasRoute(h, vx, prefix) {
+		t.Fatalf("routes kept past the router's lifetime: gw %s", s.subnetGW)
+	}
+	if got := s.pendingRoutes(); len(got) != 1 || got[0] != prefix {
+		t.Fatalf("pending %v", got)
+	}
+	learn()
+	if len(s.pendingRoutes()) != 0 {
+		t.Fatal("still pending after the router came back")
 	}
 }
 

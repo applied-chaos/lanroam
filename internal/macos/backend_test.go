@@ -699,3 +699,20 @@ func TestIPv6EndpointInsideASubnetRouteIsPinned(t *testing.T) {
 	r.connect(plan.Subnet, "2001:db8:5::/48")
 	inOrder(t, r.sys.commands(), "/sbin/route -n add -inet6 2001:db8:5::9/128 fe80::1%en0", "/sbin/route -n add -inet6 2001:db8:5::/48 "+lanRouter6)
 }
+
+func TestIPv6SubnetRoutesGoPendingWhenTheLANRouterLeaves(t *testing.T) {
+	r := newRig(t)
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	s := r.connect(plan.Subnet, "2001:db8:5::/48")
+	r.sys.ndpR, r.sys.ndpP = "", ""
+	h := s.Health(context.Background())
+	if !r.sys.saw("/sbin/route -n delete -inet6 2001:db8:5::/48 "+lanRouter6) || len(h.PendingRoutes) != 1 ||
+		slices.ContainsFunc(h.Routes, func(x plan.Route) bool { return x.Dest.String() == "2001:db8:5::/48" }) {
+		t.Fatalf("routes kept after the router left: %+v\n%s", h, strings.Join(r.sys.commands(), "\n"))
+	}
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	if h := s.Health(context.Background()); len(h.PendingRoutes) != 0 {
+		t.Fatalf("not re-added: %+v", h)
+	}
+}
