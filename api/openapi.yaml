@@ -32,6 +32,8 @@ tags:
     description: Device code sign-in (RFC 8628) and the Client's Profile
   - name: events
     description: Live Change events
+  - name: account-paths
+    description: The Account, Network, token and event endpoints above, named by Account in the path
 paths:
   /version:
     get:
@@ -224,6 +226,22 @@ paths:
                 $ref: "#/components/schemas/Downloads"
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+  /accounts:
+    get:
+      operationId: listAccounts
+      tags: [account]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Accounts the caller belongs to, oldest first, with their role in each (a personal access token sees only its own Account)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Error" }
   /account:
     get:
       operationId: getAccount
@@ -1531,6 +1549,1200 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/events:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: streamEventsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Server-sent stream of Change events for the caller's Account
+      description: |
+        A `text/event-stream` that stays open. Each message has an `id`, an `event` (the type, such as
+        `device.updated`) and a `data` line holding a ChangeEvent as JSON. Events carry no data about the
+        thing: refetch it through the API. Types are `network`, `device` and `bridge`, each with
+        `.created`, `.updated` and `.deleted`; new types may be added, so ignore unknown ones.
+
+        After a reconnect, send the last seen id as `Last-Event-ID` (browsers do this natively) to replay
+        what was missed. The buffer holds about ten minutes. When the id is older than that, or Admin
+        cannot replay, the first message is `event: resync` with no id: refetch everything.
+        `event: metric` messages are Metric samples: a Network's latest throughput and latency, at most one
+        per second per Network. They have no `id`, are not replayed and carry a MetricSample as `data`.
+        Comment lines (`: keepalive`) are heartbeats.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          schema: { type: string, maxLength: 20 }
+      responses:
+        "200":
+          description: The stream
+          content:
+            text/event-stream:
+              schema: { type: string, maxLength: 1000000 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getAccountInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The caller's Account
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateAccountInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Change the Account name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateAccountRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/suggested-subnet:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getSuggestedSubnetInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The subnet a new Network gets when none is given (409 pool_exhausted when none is left)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuggestedSubnet"
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/usage:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getAccountUsageInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Account's Plan, its effective Quota and current usage
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountUsage"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/terms-acceptances:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: acceptTermsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Accept the latest Terms for the Account (idempotent; 409 stale_terms when version is not the latest)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AcceptTermsRequest" }
+      responses:
+        "201":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TermsAcceptance"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sign-in-events:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listSignInEventsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Sign-in events of the Account's Users, newest first (the owner sees every User, others only themselves)
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: [24h, 7d, 30d] }
+        - name: provider
+          in: query
+          description: Repeat for several
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 10
+            items: { $ref: "#/components/schemas/ProviderKind" }
+        - name: result
+          in: query
+          description: Repeat for several
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 2
+            items: { type: string, enum: [success, refused] }
+        - name: ip
+          in: query
+          description: Matches the start of the address
+          schema: { type: string, maxLength: 45 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInEventPage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getBillingInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: Plans, subscription, card and invoices (billing is read from the Stripe mirror)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Billing" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/checkout:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: startCheckoutInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: Start Stripe Checkout for a paid Plan from Free; returns the URL to open (409 live_subscription, 400 invalid, 503 billing_disabled)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CheckoutRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RedirectURL" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/portal:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: openPortalInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: Open a Stripe Customer Portal session; returns the URL (409 no_customer, 503 billing_disabled)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RedirectURL" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/cancellation:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: setCancellingInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: Move to Free at period end (cancel true) or keep the Plan (false) (409 no_subscription, 502 stripe_unavailable)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CancellationRequest" }
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/exports:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listExportsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: The Account's data exports that still exist, newest first
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AccountExport" } } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: requestExportInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: Request a data export (idempotent while one is pending; 429 too_soon, 503 exports_disabled)
+      responses:
+        "202": { description: Accepted }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/exports/{exportId}/download:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: downloadExportInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: A short-lived download URL for a ready export (404 when gone or expired)
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/AccountExportID" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RedirectURL" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/deletion:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: deleteAccountInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: Delete the Account after typing its name; restorable by staff for 30 days (400 invalid, 404 for non-owners)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeleteAccountRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AccountDeletion" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/emails:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listEmailsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: Emails LANRoam sent to the Account's owner, newest first
+      parameters:
+        - { name: range, in: query, schema: { type: string, enum: [24h, 7d, 30d] } }
+        - name: status
+          in: query
+          description: queued, sent, failed, delivered, bounced or complained; repeat for several
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 10
+            items: { type: string, maxLength: 20 }
+        - name: template
+          in: query
+          description: Repeat for several
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 50
+            items: { type: string, maxLength: 64 }
+        - { name: q, in: query, description: Recipient contains, schema: { type: string, maxLength: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmailPage" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/emails/{emailId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getEmailInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: One email with its stored body and delivery events
+      parameters:
+        - name: emailId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/EmailID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmailDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/emails/{emailId}/html:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getEmailBodyInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: The stored HTML part of an email, for a sandboxed frame
+      description: Served with its own Content-Security-Policy; nothing in it can run or load.
+      parameters:
+        - name: emailId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/EmailID" }
+      responses:
+        "200":
+          description: The HTML part
+          headers:
+            Content-Security-Policy: { schema: { type: string, maxLength: 1000 }, required: true }
+          content:
+            text/html:
+              schema: { type: string, maxLength: 1000000 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listNetworksInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Networks in the caller's Account
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Network"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createNetworkInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Add a Network (403 quota_exceeded naming the limit when the Account is at its Quota); without a subnet it gets the lowest free /24 from 172.16.208.0/20 (409 pool_exhausted when none is left, 409 subnet_overlap)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateNetworkRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getNetworkInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: One Network (404 unless it is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateNetworkInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Change the subnet (409 subnet_locked once Devices exist), MTU or keepalive
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateNetworkRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Network"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteNetworkInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Delete a Network with its Devices, Bridge and tokens; owner only, frees Quota (needs write scope)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+        - name: confirm
+          in: query
+          required: true
+          description: The Network's name, typed exactly; a mismatch is 400 and deletes nothing.
+          schema: { type: string, maxLength: 200 }
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/tokens:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listTokensInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The caller's personal access tokens (never the secret)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Token"
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }]
+      summary: Create a token; the secret is returned once (session only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateToken"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedToken"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/tokens/{tokenId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: One of the caller's live personal access tokens (404 once revoked)
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/APIKeyID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Token"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Change a live token's name, scope and expiry (needs write scope; 404 once revoked)
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/APIKeyID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateToken" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Token"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: revokeTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Revoke one of the caller's tokens (idempotent; needs write scope)
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/APIKeyID" }
+      responses:
+        "204": { description: Revoked }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/tokens/{tokenId}/events:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listTokenEventsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: What was done with one live token across the Account's Networks, plus its own lifecycle events, newest first (404 once revoked)
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/APIKeyID" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenEventPage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/audit-events:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listAuditEventsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Audit log of a Network, newest first (404 unless it is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: before
+          in: query
+          description: Cursor; return events with an id below this (use next_before)
+          schema: { type: integer, maximum: 9007199254740991, format: int64, minimum: 1 }
+        - name: range
+          in: query
+          description: Only events from the last 24 hours, 7 days or 30 days
+          schema: { type: string, enum: ["24h", "7d", "30d"] }
+        - name: actor
+          in: query
+          description: Only events by these Users (ids from the filters endpoint); repeat for several
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 50
+            items: { $ref: "#/components/schemas/UserID" }
+        - name: action
+          in: query
+          description: Only these action codes; repeat for several
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 50
+            items: { type: string, maxLength: 100 }
+        - name: ip
+          in: query
+          description: Only events from IP addresses starting with this text
+          schema: { type: string, maxLength: 45 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPage"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/audit-events/filters:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getAuditFiltersInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Users and action codes that appear in a Network's audit log, for building filters (404 unless it is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditFilters"
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/metrics:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getNetworkMetricsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Connected Devices over time for a Network (404 unless it is in the caller's Account)
+      description: >-
+        One sample per Bridge status frame, stamped by Admin on receipt. The sample resolution is chosen by the
+        range (10 s for 1h, 5 min for 24h, 1 h beyond). Stretches with no samples are listed in gaps and
+        must not be interpolated.
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+        - name: range
+          in: query
+          schema: { type: string, enum: ["1h", "24h", "7d", "30d", "1y"], default: "24h" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkMetrics"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/metrics/latency:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getNetworkLatencyInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Round-trip latency per Device (404 unless the Network is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+        - name: range
+          in: query
+          schema: { $ref: "#/components/schemas/MetricRange" }
+        - name: device
+          in: query
+          description: Device ids to show; repeat for several. None means the 8 busiest.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 50
+            items: { $ref: "#/components/schemas/DeviceID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkLatency"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/metrics/loss:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getNetworkLossInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Probe packet loss across the Network's Devices (404 unless the Network is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+        - name: range
+          in: query
+          schema: { $ref: "#/components/schemas/MetricRange" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkLoss"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/metrics/throughput:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getNetworkThroughputInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Bytes per second received and sent across the Network's Devices (404 unless the Network is in the caller's Account)
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+        - name: range
+          in: query
+          schema: { $ref: "#/components/schemas/MetricRange" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkThroughput"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  # --- Bridge enrolment ---
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/bridge:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: networkId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/NetworkID" }
+    get:
+      operationId: getBridgeInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Network's Bridge, or enrolled=false when none has enrolled
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bridge"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateBridgeInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Set the Bridge's public endpoint (host:port)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BridgeUpdate"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bridge"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: revokeBridgeInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Revoke the Bridge credential; the Bridge is disconnected and a new one may enrol
+      responses:
+        "204": { description: Revoked }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/bridge/join-tokens:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: createBridgeJoinTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Issue a one-time join token (1h) and the install commands; 422 invalid_endpoint or invalid_port for a bad host or port
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BridgeJoinTokenRequest" }
+      responses:
+        "201":
+          description: Created; the token is shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeJoinToken"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/devices:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+    get:
+      operationId: listDevicesInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Devices in the Network, by address; every Device unless limit is given
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 } }
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-Total-Count:
+              description: Devices in the Network, across all pages
+              schema: { type: integer, minimum: 0, maximum: 1000000 }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDeviceInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Add a Device from a public key the caller generated (403 quota_exceeded naming the limit when the Account is at its Quota)
+      description: The Device has no ML-KEM key, so it is left out of Desired state until a Client signed in as the same User registers this public key with a kem_public_key (PUT /client/device) and submits its PSK; that adopts the Device
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateDeviceRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/devices/{deviceId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+      - name: deviceId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/DeviceID" }
+    get:
+      operationId: getDeviceInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: One Device with its endpoint history and 24 hour packet loss
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateDeviceInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Rename, disable or enable a Device (enabling is 403 quota_exceeded when the Account is at its Quota)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateDeviceRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Device" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteDeviceInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Delete a Device
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/devices/{deviceId}/metrics:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+      - name: deviceId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/DeviceID" }
+    get:
+      operationId: getDeviceMetricsInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: A Device's probe latency, loss and throughput over a range (404 unless it is in the caller's Account)
+      description: >-
+        Same resolutions as the Network metrics. Latency and throughput each list the stretches with no samples
+        in their own gaps; those must not be interpolated.
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: ["1h", "24h", "7d", "30d", "1y"], default: "24h" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceMetrics" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/pending-devices:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+    post:
+      operationId: createPendingDeviceInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Create a pending Device and its single-use Enrolment token, valid for one hour (403 quota_exceeded when the Account is at its Quota)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreatePendingDeviceRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PendingDevice" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/devices/{deviceId}/enrolment-token:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+      - name: deviceId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/DeviceID" }
+    post:
+      operationId: regenerateEnrolmentTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Replace a pending Device's Enrolment token with a new one valid for one hour (409 when the Device is no longer pending)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PendingDevice" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/enrolment-tokens:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+    get:
+      operationId: listEnrolmentTokensInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Reusable Enrolment tokens of the Network, newest first
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/EnrolmentToken" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createEnrolmentTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Create a reusable Enrolment token; each redemption creates a Device (400 when expires_at is past or more than 90 days away)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateEnrolmentTokenRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatedEnrolmentToken" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/enrolment-tokens/{tokenId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+      - name: tokenId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/EnrolmentTokenID" }
+    delete:
+      operationId: revokeEnrolmentTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Revoke a reusable Enrolment token; Devices already enrolled stay (repeat revokes are no-ops)
+      responses:
+        "204": { description: Revoked }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     clientVersion:
@@ -1544,6 +2756,12 @@ components:
       in: path
       required: true
       schema: { $ref: "#/components/schemas/NetworkID" }
+    accountId:
+      name: accountId
+      in: path
+      required: true
+      description: 404 unless the caller is a member; a personal access token works only on its own Account (403 otherwise)
+      schema: { $ref: "#/components/schemas/AccountID" }
   securitySchemes:
     cookieAuth:
       type: apiKey
@@ -1922,7 +3140,7 @@ components:
       properties:
         id: { $ref: "#/components/schemas/AccountID" }
         name: { type: string, maxLength: 255 }
-        role: { type: string, enum: [owner], description: The signed-in User's role in the Account }
+        role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
     UpdateAccountRequest:
       type: object
       required: [name]
