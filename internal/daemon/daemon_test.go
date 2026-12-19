@@ -77,7 +77,7 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 	h := daemon.Health{State: st, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
-	}}
+	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
 	if st == daemon.SessionLost {
 		h.Reason = "lease changed"
 	}

@@ -74,9 +74,11 @@ type LoginStart struct {
 }
 
 // ActiveRoute is a route the connected session installed: Via is a gateway address or an interface name.
+// Pending means it waits for the home LAN's IPv6 router and has no Via yet.
 type ActiveRoute struct {
-	Dest string `json:"dest"`
-	Via  string `json:"via"`
+	Dest    string `json:"dest"`
+	Via     string `json:"via"`
+	Pending bool   `json:"pending,omitempty"`
 }
 
 type NetworkInfo struct {
@@ -93,8 +95,10 @@ type NetworkInfo struct {
 	Routes       []netip.Prefix `json:"routes,omitempty"`
 	Revoked      bool           `json:"revoked,omitempty"`
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
-	LANIPv4      string        `json:"lan_ipv4,omitempty"`
-	LANIPv6      string        `json:"lan_ipv6,omitempty"`
+	LANIPv4 string `json:"lan_ipv4,omitempty"`
+	LANIPv6 string `json:"lan_ipv6,omitempty"`
+	// MACAddress is the Device's MAC on the Network's LAN, stable across connects. Connected only.
+	MACAddress   string        `json:"mac_address,omitempty"`
 	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`
 	// ConnectPhase is the step a connect or reconnect is on; Connected is false while it is set.
 	ConnectPhase string `json:"connect_phase,omitempty"`
@@ -103,10 +107,11 @@ type NetworkInfo struct {
 	NextAttempt string `json:"next_attempt,omitempty"`
 }
 
-// ModeRequest sets a Network's routing mode. Routes are extra IPv4 CIDRs through the Network, Subnet mode only.
+// ModeRequest sets a Network's routing mode. Routes are extra IPv4 or IPv6 CIDRs through the Network, Subnet mode only.
+// They stay strings on the wire so the daemon can name the field when one does not parse.
 type ModeRequest struct {
-	Mode   plan.Mode      `json:"mode"`
-	Routes []netip.Prefix `json:"routes,omitempty"`
+	Mode   plan.Mode `json:"mode"`
+	Routes []string  `json:"routes,omitempty"`
 }
 
 type Status struct {
@@ -265,7 +270,7 @@ func (c *Client) Down(ctx context.Context) error {
 // SetMode stores the routing mode (full or subnet) for a Network and applies it if connected.
 func (c *Client) SetMode(ctx context.Context, network string, mode plan.Mode, routes ...netip.Prefix) (NetworkInfo, error) {
 	var out NetworkInfo
-	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", ModeRequest{Mode: mode, Routes: routes}, &out)
+	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", ModeRequest{Mode: mode, Routes: prefixStrings(routes)}, &out)
 }
 
 // LogLine is one recent lanroamd log line.
@@ -279,4 +284,12 @@ type LogLine struct {
 func (c *Client) Logs(ctx context.Context) ([]LogLine, error) {
 	var out []LogLine
 	return out, c.call(ctx, "GET", "/v1/logs", nil, &out)
+}
+
+func prefixStrings(ps []netip.Prefix) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = p.String()
+	}
+	return out
 }

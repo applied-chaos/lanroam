@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
-const home = { id: "a", name: "Home LAN", state: "connected", mode: "full", routes: [], lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }], latency_ms: 18 };
+const home = { id: "a", name: "Home LAN", state: "connected", mode: "full", routes: [], lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
 const studio = { id: "b", name: "Studio", state: "disabled", mode: "full", routes: [], lan_ipv4: "", lan_ipv6: "", active_routes: [], latency_ms: null };
 const prefs = { launch_at_login: true, auto_update_check: true, last_checked: 1765703520, version: "1.0.2", app_update: null };
 const logLines = [
@@ -146,6 +146,7 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.getByText("100.96")).toHaveCount(0);
       await expect(card.getByText("192.168.0.0/24 via interface feth100")).toBeVisible();
       await expect(card.getByText("0.0.0.0/1 via 192.168.0.1")).toBeVisible();
+      await expect(card.getByText("2001:db8:5::/48 pending: no IPv6 router on the home LAN yet")).toBeVisible();
       await expect(page.getByRole("region", { name: "Studio connection" })).toHaveCount(0);
     });
 

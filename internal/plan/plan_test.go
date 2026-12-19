@@ -204,3 +204,26 @@ func TestParseLeaseRejectsUnsafeMasksAndDropsBadDomains(t *testing.T) {
 		}
 	}
 }
+
+func TestSubnetIPv6PrefixesWaitForTheLANRouterAndNeverAddADefault(t *testing.T) {
+	l, _ := plan.ParseLease(getpacket)
+	p, err := plan.Make(plan.Input{Mode: plan.Subnet, Lease: l, HostInterface: "feth100",
+		Routes: pfxs("10.30.0.0/16", "2001:db8:5::1/48", "fd00:1::/64")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []plan.Route{
+		{Dest: pfx("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
+		{Dest: pfx("10.30.0.0/16"), Via: plan.NextHop{Gateway: ip("192.168.160.1")}},
+	}
+	if !reflect.DeepEqual(p.Routes, want) {
+		t.Errorf("routes %v", p.Routes)
+	}
+	if !reflect.DeepEqual(p.IPv6, pfxs("2001:db8:5::/48", "fd00:1::/64")) {
+		t.Errorf("ipv6 %v", p.IPv6)
+	}
+	full, _ := plan.Make(plan.Input{Mode: plan.Full, Lease: l, Routes: pfxs("2001:db8::/32")})
+	if full.IPv6 != nil {
+		t.Errorf("full mode planned ipv6 prefixes %v", full.IPv6)
+	}
+}

@@ -24,11 +24,15 @@ impl std::fmt::Display for DaemonError {
     }
 }
 
-/// A route lanroamd installed: `via` is a gateway address or an interface name.
+/// A route lanroamd installed: `via` is a gateway address or an interface name. A `pending` route waits for the
+/// home LAN's IPv6 router and has no `via`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct ActiveRoute {
     pub dest: String,
+    #[serde(default)]
     pub via: String,
+    #[serde(default)]
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -382,7 +386,7 @@ mod tests {
 
     #[test]
     fn status_carries_the_session_addresses_and_routes() {
-        let body = r#"{"networks":[{"network_id":"n1","network":"Home","connected":true,"lan_ipv4":"192.168.161.50","lan_ipv6":"2001:db8:1::57","active_routes":[{"dest":"0.0.0.0/1","via":"192.168.160.1"}]}]}"#;
+        let body = r#"{"networks":[{"network_id":"n1","network":"Home","connected":true,"lan_ipv4":"192.168.161.50","lan_ipv6":"2001:db8:1::57","active_routes":[{"dest":"0.0.0.0/1","via":"192.168.160.1"},{"dest":"2001:db8:5::/48","pending":true}]}]}"#;
         let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         let (d, _h, _t) = serve(Box::leak(reply.into_boxed_str()));
         let st = d.status().unwrap();
@@ -390,10 +394,18 @@ mod tests {
         assert_eq!((n.lan_ipv4.as_str(), n.lan_ipv6.as_str()), ("192.168.161.50", "2001:db8:1::57"));
         assert_eq!(
             n.active_routes,
-            [ActiveRoute {
-                dest: "0.0.0.0/1".into(),
-                via: "192.168.160.1".into()
-            }]
+            [
+                ActiveRoute {
+                    dest: "0.0.0.0/1".into(),
+                    via: "192.168.160.1".into(),
+                    pending: false
+                },
+                ActiveRoute {
+                    dest: "2001:db8:5::/48".into(),
+                    via: "".into(),
+                    pending: true
+                }
+            ]
         );
     }
 

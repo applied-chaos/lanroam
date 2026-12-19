@@ -205,22 +205,22 @@ func TestSubnetRoutesAreNormalisedKeptAndPassedToTheBackend(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	ctx := context.Background()
-	for _, bad := range [][]netip.Prefix{{netip.MustParsePrefix("::/0")}} {
-		if _, err := e.client.SetMode(ctx, "Home", plan.Subnet, bad...); err == nil {
-			t.Errorf("accepted %v", bad)
+	for _, bad := range []netip.Prefix{netip.MustParsePrefix("::/0"), netip.MustParsePrefix("::ffff:10.0.0.0/104"), {}} {
+		if _, err := e.client.SetMode(ctx, "Home", plan.Subnet, bad); err == nil || !strings.Contains(err.Error(), "routes:") {
+			t.Errorf("%v: %v", bad, err)
 		}
 	}
 	if _, err := e.client.SetMode(ctx, "Home", plan.Full, netip.MustParsePrefix("10.0.0.0/8")); err == nil {
 		t.Error("accepted routes in full mode")
 	}
-	if _, err := e.client.SetMode(ctx, "Home", plan.Subnet, netip.MustParsePrefix("10.20.1.5/16"), netip.MustParsePrefix("10.30.0.0/16")); err != nil {
+	if _, err := e.client.SetMode(ctx, "Home", plan.Subnet, netip.MustParsePrefix("10.20.1.5/16"), netip.MustParsePrefix("10.30.0.0/16"), netip.MustParsePrefix("2001:db8:5::1/48")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.client.Up(ctx, "Home"); err != nil {
 		t.Fatal(err)
 	}
 	got := e.os.specs[0].Routes
-	if len(got) != 2 || got[0].String() != "10.20.0.0/16" || got[1].String() != "10.30.0.0/16" {
+	if len(got) != 3 || got[0].String() != "10.20.0.0/16" || got[1].String() != "10.30.0.0/16" || got[2].String() != "2001:db8:5::/48" {
 		t.Fatalf("routes %v", got)
 	}
 	// Back to full mode drops them.

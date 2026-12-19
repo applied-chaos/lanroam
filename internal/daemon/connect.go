@@ -316,7 +316,7 @@ func (d *Daemon) downLocked(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []netip.Prefix) (ipc.NetworkInfo, error) {
+func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []string) (ipc.NetworkInfo, error) {
 	if !m.Valid() {
 		return ipc.NetworkInfo{}, fail(400, "mode must be %q or %q", plan.Full, plan.Subnet)
 	}
@@ -324,9 +324,13 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		return ipc.NetworkInfo{}, fail(400, "routes only apply in %s mode", plan.Subnet)
 	}
 	norm := make([]netip.Prefix, 0, len(routes))
-	for _, p := range routes {
-		if !p.IsValid() || !p.Addr().Is4() {
-			return ipc.NetworkInfo{}, fail(400, "%q is not an IPv4 CIDR", p)
+	for _, s := range routes {
+		p, err := netip.ParsePrefix(s)
+		switch {
+		case err != nil || p.Addr().Is4In6():
+			return ipc.NetworkInfo{}, fail(400, "routes: %q is not an IPv4 or IPv6 CIDR", s)
+		case p.Addr().Is6() && p.Bits() == 0:
+			return ipc.NetworkInfo{}, fail(400, "routes: %s would take all IPv6 traffic; use %s mode", s, plan.Full)
 		}
 		norm = append(norm, p.Masked())
 	}

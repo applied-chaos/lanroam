@@ -1,6 +1,6 @@
 // Package e2e drives the built lanroam CLI and lanroamd against a real Bridge in network namespaces.
 //
-// It needs root, iproute2 and dnsmasq, so it only runs when LANROAM_E2E=1.
+// It needs root, iproute2, dnsmasq and ping, so it only runs when LANROAM_E2E=1.
 package e2e
 
 import (
@@ -108,7 +108,7 @@ func eventually(t *testing.T, what string, f func() bool) {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	if os.Getenv("LANROAM_E2E") == "" {
-		t.Skip("set LANROAM_E2E=1 (root, iproute2 and dnsmasq needed)")
+		t.Skip("set LANROAM_E2E=1 (root, iproute2, dnsmasq and ping needed)")
 	}
 	r := &rig{t: t, dir: t.TempDir(), bins: filepath.Join(t.TempDir(), "bin")}
 	for _, c := range []string{"lanroam", "lanroamd", "lanroam-bridge"} {
@@ -357,6 +357,17 @@ func TestClientAgainstRealBridge(t *testing.T) {
 		}
 		if got := r.read(r.resolv); got != originalResolv {
 			t.Fatalf("subnet mode changed resolv.conf: %q", got)
+		}
+	})
+
+	t.Run("subnet mode sends a listed IPv6 prefix via the advertised LAN router and adds no default", func(t *testing.T) {
+		r.mustCLI("set", "mode", "Home", "subnet", "--routes", "2001:db8:198::/48")
+		eventually(t, "the listed IPv6 prefix", func() bool { return r.ping("2001:db8:198::7") })
+		if out := sh(t, "ip", "-n", nsClient, "-6", "route", "show", "default", "dev", "lanroam-vx"); out != "" {
+			t.Fatalf("subnet mode took an IPv6 default route:\n%s", out)
+		}
+		if out := r.mustCLI("status"); !strings.Contains(out, "2001:db8:198::/48 via fe80::") {
+			t.Fatalf("IPv6 route not in status:\n%s", out)
 		}
 	})
 

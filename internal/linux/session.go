@@ -37,6 +37,10 @@ type session struct {
 	v6Router  netip.Addr // the LAN router the IPv6 defaults currently go through
 	routes    []plan.Route
 
+	ra         *raWatcher // nil unless Subnet mode has IPv6 prefixes
+	v6Prefixes []netip.Prefix
+	subnetGW   netip.Addr // the LAN router v6Prefixes go through; invalid while they wait
+
 	mu      sync.Mutex
 	lease   dhcp.Lease
 	expires time.Time
@@ -105,10 +109,12 @@ func (s *session) handshakeAge() time.Duration {
 func (s *session) Health(context.Context) daemon.Health {
 	s.repin()
 	s.routeIPv6()
+	s.routeSubnet6()
 	s.mu.Lock()
 	lost, lease := s.lost, s.lease
 	s.mu.Unlock()
 	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
+	h.PendingRoutes = s.pendingRoutes()
 	if _, err := s.nl.LinkByName(VXLANInterface); err != nil {
 		h.State, h.Reason = daemon.SessionLost, VXLANInterface+" is gone"
 		return h
@@ -130,7 +136,7 @@ func (s *session) Health(context.Context) daemon.Health {
 	return h
 }
 
-// installedRoutes is every route this session added: the endpoint pin, the lease routes and any IPv6 defaults.
+// installedRoutes is every route this session added: the endpoint pin, the lease routes and any IPv6 routes.
 func (s *session) installedRoutes() []plan.Route {
 	var rs []plan.Route
 	if s.endpoint.IsValid() {
@@ -140,6 +146,11 @@ func (s *session) installedRoutes() []plan.Route {
 	if s.v6Router.IsValid() {
 		for _, d := range plan.IPv6Default {
 			rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(d.Dest), Via: plan.NextHop{Gateway: s.v6Router}})
+		}
+	}
+	if s.subnetGW.IsValid() {
+		for _, p := range s.v6Prefixes {
+			rs = append(rs, plan.Route{Dest: p, Via: plan.NextHop{Gateway: s.subnetGW}})
 		}
 	}
 	return rs
@@ -153,6 +164,9 @@ func (s *session) Close() {
 	}
 	if s.closeConn != nil {
 		_ = s.closeConn()
+	}
+	if s.ra != nil {
+		_ = s.ra.Close()
 	}
 	s.nl.Close()
 	_ = s.wg.Close()
