@@ -28,7 +28,7 @@ func TestParseDesiredPeerKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Role != (bridge.BridgeRole{}) || len(d.Peers) != 2 || d.Peers[0].Link != nil || d.Peers[1].Link != (bridge.RemoteBridgeLink{VNI: 1001}) {
+	if d.Remote != nil || len(d.Peers) != 2 || d.Peers[0].Link != nil || d.Peers[1].Link != (bridge.RemoteBridgeLink{VNI: 1001}) {
 		t.Fatalf("unexpected %+v", d)
 	}
 }
@@ -65,7 +65,7 @@ func TestParseDesiredRemoteRole(t *testing.T) {
 	key, _ := wgtypes.ParseKey(testKey)
 	want := bridge.Peer{Key: key, Address: netip.MustParseAddr("10.200.0.1"),
 		Link: bridge.BridgeLink{VNI: 1001, Endpoint: netip.MustParseAddrPort("203.0.113.1:51820"), KEMPublicKey: "KEM"}}
-	if d.Role != (bridge.RemoteBridgeRole{Self: netip.MustParseAddr("10.200.0.9")}) || d.Address() != netip.MustParsePrefix("10.200.0.9/24") || len(d.Peers) != 1 || d.Peers[0] != want {
+	if d.Remote == nil || *d.Remote != (bridge.RemoteBridge{Self: netip.MustParseAddr("10.200.0.9")}) || d.Address() != netip.MustParsePrefix("10.200.0.9/24") || len(d.Peers) != 1 || d.Peers[0] != want {
 		t.Fatalf("unexpected %+v", d)
 	}
 	for name, edit := range map[string][2]string{

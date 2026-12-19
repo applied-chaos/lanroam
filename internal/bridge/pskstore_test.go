@@ -53,7 +53,7 @@ func (r *pskRig) encapsulate() (string, wgtypes.Key) {
 }
 
 func (r *pskRig) desired(ct string) bridge.Desired {
-	return bridge.Desired{Role: bridge.BridgeRole{}, Subnet: netip.MustParsePrefix("100.96.0.0/16"), MTU: 1420, Keepalive: 25,
+	return bridge.Desired{Subnet: netip.MustParsePrefix("100.96.0.0/16"), MTU: 1420, Keepalive: 25,
 		Peers: []bridge.Peer{{Key: r.dev, Address: netip.MustParseAddr("100.96.0.2"), Ciphertext: ct}}}
 }
 

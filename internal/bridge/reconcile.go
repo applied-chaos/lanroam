@@ -191,7 +191,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	if !cur.Up {
 		acts = append(acts, LinkUp{})
 	}
-	if _, remote := d.Role.(RemoteBridgeRole); remote {
+	if d.Remote != nil {
 		if cur.VXLAN.Exists {
 			acts = append(acts, DeleteVXLAN{})
 		}

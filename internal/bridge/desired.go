@@ -45,24 +45,19 @@ type Desired struct {
 	MTU       int
 	Keepalive int
 	Peers     []Peer
-	Role      Role
+	// Remote makes this node a Remote bridge; nil makes it the Bridge.
+	Remote *RemoteBridge
 }
 
-// Role is BridgeRole or RemoteBridgeRole.
-type Role interface {
-	vtep(subnet netip.Prefix) netip.Addr
-}
-
-type BridgeRole struct{}
-
-type RemoteBridgeRole struct{ Self netip.Addr }
-
-func (BridgeRole) vtep(subnet netip.Prefix) netip.Addr  { return bridgeAddr(subnet) }
-func (r RemoteBridgeRole) vtep(netip.Prefix) netip.Addr { return r.Self }
+type RemoteBridge struct{ Self netip.Addr }
 
 // Address is this node's VTEP address.
 func (d Desired) Address() netip.Prefix {
-	return netip.PrefixFrom(d.Role.vtep(d.Subnet), d.Subnet.Bits())
+	self := bridgeAddr(d.Subnet)
+	if d.Remote != nil {
+		self = d.Remote.Self
+	}
+	return netip.PrefixFrom(self, d.Subnet.Bits())
 }
 
 func bridgeAddr(subnet netip.Prefix) netip.Addr { return subnet.Addr().Next() }
@@ -110,7 +105,7 @@ func ParseDesired(data []byte) (Desired, error) {
 	if j.Keepalive < 0 || j.Keepalive > 65535 {
 		return Desired{}, fmt.Errorf("desired state: keepalive %d out of range", j.Keepalive)
 	}
-	d := Desired{Subnet: j.Subnet.Masked(), MTU: j.MTU, Keepalive: j.Keepalive, Role: BridgeRole{}}
+	d := Desired{Subnet: j.Subnet.Masked(), MTU: j.MTU, Keepalive: j.Keepalive}
 	switch j.Role {
 	case "", "bridge":
 	case "remote_bridge":
@@ -184,7 +179,7 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 	if j.Bridge.KEMPublicKey == "" {
 		return Desired{}, fmt.Errorf("desired state: bridge kem_public_key missing")
 	}
-	d.Role = RemoteBridgeRole{j.Address}
+	d.Remote = &RemoteBridge{j.Address}
 	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: ep, KEMPublicKey: j.Bridge.KEMPublicKey}}}
 	return d, nil
 }

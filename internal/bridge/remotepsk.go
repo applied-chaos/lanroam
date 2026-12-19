@@ -25,8 +25,7 @@ type remotePSK struct {
 // ResolveRemotePSK sets a Remote bridge's preshared key with the Bridge. It encapsulates to the Bridge's ML-KEM key
 // once per Bridge and keeps the result in dir. fresh reports a new ciphertext, which the Bridge needs as this peer's psk.
 func ResolveRemotePSK(dir string, self wgtypes.Key, d Desired) (_ Desired, ciphertext string, fresh bool, _ error) {
-	_, remote := d.Role.(RemoteBridgeRole)
-	if !remote || len(d.Peers) != 1 {
+	if d.Remote == nil || len(d.Peers) != 1 {
 		return d, "", false, errors.New("not a Remote bridge's desired state")
 	}
 	b := d.Peers[0]

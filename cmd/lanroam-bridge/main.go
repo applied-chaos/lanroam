@@ -171,7 +171,7 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, da
 	if err != nil {
 		return err
 	}
-	if _, remote := d.Role.(bridge.RemoteBridgeRole); !remote {
+	if d.Remote == nil {
 		if _, err := psks.TickKernel(k); err != nil {
 			return err
 		}
@@ -187,7 +187,7 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, da
 }
 
 func resolvePSKs(dataDir string, self wgtypes.Key, psks *bridge.PSKStore, d bridge.Desired) (bridge.Desired, error) {
-	if _, remote := d.Role.(bridge.RemoteBridgeRole); !remote {
+	if d.Remote == nil {
 		return psks.Resolve(d)
 	}
 	d, ct, fresh, err := bridge.ResolveRemotePSK(dataDir, self, d)

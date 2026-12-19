@@ -196,7 +196,7 @@ func TestNetlinkForwardsBetweenDevicesOnce(t *testing.T) {
 	priv, err := wgtypes.GeneratePrivateKey()
 	must(t, err)
 	a, b := newDevice(t, 1), newDevice(t, 2)
-	d := bridge.Desired{Role: bridge.BridgeRole{}, Subnet: netip.MustParsePrefix("10.200.0.0/24"), MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
+	d := bridge.Desired{Subnet: netip.MustParsePrefix("10.200.0.0/24"), MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
 		{Key: a.key.PublicKey(), Address: a.vtep}, {Key: b.key.PublicKey(), Address: b.vtep},
 	}}
 	_, err = bridge.Reconcile(k, bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}, d)
@@ -262,7 +262,7 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	a := newDevice(t, 1)
 	subnet, rbAddr := netip.MustParsePrefix("10.200.0.0/24"), netip.MustParseAddr("10.200.0.9")
 	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}
-	d := bridge.Desired{Role: bridge.BridgeRole{}, Subnet: subnet, MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
+	d := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
 		{Key: a.key.PublicKey(), Address: a.vtep},
 		{Key: rpriv.PublicKey(), Address: rbAddr, Link: bridge.RemoteBridgeLink{VNI: 1001}},
 	}}
@@ -271,7 +271,7 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	addDevice(t, ns, priv, 1, a)
 	rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0"}
 	ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(under(3, 1).IP.To4())), 51899)
-	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Role: bridge.RemoteBridgeRole{Self: rbAddr}, Peers: []bridge.Peer{
+	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Remote: &bridge.RemoteBridge{Self: rbAddr}, Peers: []bridge.Peer{
 		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: ep}},
 	}}
 	_, err = bridge.Reconcile(rk, rcfg, rd)
