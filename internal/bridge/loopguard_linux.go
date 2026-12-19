@@ -29,8 +29,6 @@ type loopView struct {
 	lan    map[int]bool
 }
 
-func htons(v uint16) uint16 { return v<<8 | v>>8 }
-
 // beaconFilter keeps frames of the beacon EtherType: ldh [12]; jeq #type, accept, drop.
 var beaconFilter = func() unix.SockFprog {
 	f := []unix.SockFilter{
