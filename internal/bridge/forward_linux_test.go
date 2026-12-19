@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -161,5 +162,27 @@ func TestNetlinkForwardsBetweenDevicesOnce(t *testing.T) {
 	out := ping(t, b.ns, "-b", "192.168.77.255")
 	if strings.Contains(out, "DUP!") || !strings.Contains(out, "from "+a.lan) {
 		t.Fatalf("broadcast not answered once by %s:\n%s", a.lan, out)
+	}
+
+	// hairpin floods each DAD probe back to its sender: with enhanced DAD off, a probe that came back would fail it
+	for i, dev := range []device{a, b} {
+		must(t, exec.Command("ip", "netns", "exec", dev.ns, "sysctl", "-qw", fmt.Sprintf("net.ipv6.conf.vxlan10.enhanced_dad=%d", i)).Run())
+		must(t, exec.Command("ip", "-n", dev.ns, "addr", "add", fmt.Sprintf("fd77::%d/64", i+1), "dev", "vxlan10").Run())
+	}
+	for _, dev := range []device{a, b} {
+		var addrs string
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			o, err := exec.Command("ip", "-n", dev.ns, "-6", "addr", "show", "dev", "vxlan10", "scope", "global").CombinedOutput()
+			must(t, err)
+			if addrs = string(o); !strings.Contains(addrs, "tentative") {
+				break
+			}
+		}
+		if strings.Contains(addrs, "dadfailed") || strings.Contains(addrs, "tentative") || !strings.Contains(addrs, "fd77::") {
+			t.Fatalf("%s IPv6 DAD did not pass:\n%s", dev.ns, addrs)
+		}
+	}
+	if out := ping(t, a.ns, "-6", "fd77::2"); strings.Contains(out, "DUP!") {
+		t.Fatalf("duplicate IPv6 replies:\n%s", out)
 	}
 }
