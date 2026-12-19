@@ -215,3 +215,21 @@ func TestStatusShowsWhyAReconnectFailedAndWhenItRetries(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestTheBridgedMACIsReportedWhileConnectedAndClearedOnDown(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	macs := func() []string { e.admin.Lock(); defer e.admin.Unlock(); return append([]string(nil), e.admin.MACs...) }
+	if got := macs(); got[len(got)-1] != vxlan.MAC(testadmin.DefaultDeviceID).String() {
+		t.Fatalf("reports %v", got)
+	}
+	if err := e.client.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := macs(); got[len(got)-1] != "" {
+		t.Fatalf("not cleared: %v", got)
+	}
+}

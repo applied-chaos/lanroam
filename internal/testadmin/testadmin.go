@@ -32,6 +32,7 @@ type Admin struct {
 	QuotaFull     bool        // device registration gets 403 quota_exceeded
 	LanIPs        []string    // lan_ip of each accepted report
 	NetworkIPs    [][2]string // network_ipv4 and network_ipv6 of each accepted report
+	MACs          []string    // mac of each accepted report
 	NotRegistered int         // the next n lan-ip reports get 409 not_registered
 	LanIPLimited  int         // the next n lan-ip reports get 429 with Retry-After: 1
 	issued        int
@@ -207,6 +208,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			LanIP string `json:"lan_ip"`
 			V4    string `json:"network_ipv4"`
 			V6    string `json:"network_ipv6"`
+			MAC   string `json:"mac"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer lra_") {
@@ -228,6 +230,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		}
 		a.LanIPs = append(a.LanIPs, in.LanIP)
 		a.NetworkIPs = append(a.NetworkIPs, [2]string{in.V4, in.V6})
+		a.MACs = append(a.MACs, in.MAC)
 		w.WriteHeader(204)
 	}))
 	mux.HandleFunc("PUT /api/v1/client/psk", gate(func(w http.ResponseWriter, r *http.Request) {
