@@ -82,6 +82,9 @@ func health() (string, error) {
 	if d, err = resolvePSKs(s.dataDir, key.PublicKey(), pskStore, d); err != nil {
 		return "", err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d, _ = d.ResolveEndpoint(ctx)
 	k, err := bridge.NewNetlink(s.hostBridge)
 	if err != nil {
 		return "", err
@@ -188,6 +191,11 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, da
 	}
 	if d, err = resolvePSKs(dataDir, cfg.PrivateKey.PublicKey(), psks, d); err != nil {
 		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if d, err = d.ResolveEndpoint(ctx); err != nil {
+		slog.Warn("keeping the last Bridge endpoint", "err", err)
 	}
 	acts, err := bridge.Reconcile(k, cfg, d)
 	if len(acts) > 0 {

@@ -8,6 +8,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/endpoint"
 )
 
 const (
@@ -52,6 +53,10 @@ func TestParseDesiredRejectsBadPeerKinds(t *testing.T) {
 			t.Errorf("%s: expected error", name)
 		}
 	}
+	named, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, "203.0.113.1:51820", "home.example.net:51820", 1)))
+	if err != nil || named.Peers[0].Link.(bridge.BridgeLink).Endpoint.String() != "home.example.net:51820" {
+		t.Errorf("dynamic DNS endpoint: %v", err)
+	}
 	if _, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, `"vni":1001`, `"vni":1001,"peers":[]`, 1))); err != nil {
 		t.Errorf("Admin's empty peers list: %v", err)
 	}
@@ -67,7 +72,7 @@ func TestParseDesiredRemoteRole(t *testing.T) {
 	}
 	key, _ := wgtypes.ParseKey(testKey)
 	want := bridge.Peer{Key: key, Address: netip.MustParseAddr("10.200.0.1"),
-		Link: bridge.BridgeLink{VNI: 1001, Endpoint: netip.MustParseAddrPort("203.0.113.1:51820"), KEMPublicKey: "KEM"}}
+		Link: bridge.BridgeLink{VNI: 1001, Endpoint: mustEndpoint(t, "203.0.113.1:51820"), KEMPublicKey: "KEM"}}
 	if d.Remote == nil || *d.Remote != (bridge.RemoteBridge{Self: netip.MustParseAddr("10.200.0.9")}) || d.Address() != netip.MustParsePrefix("10.200.0.9/24") || len(d.Peers) != 1 || d.Peers[0] != want {
 		t.Fatalf("unexpected %+v", d)
 	}
@@ -157,7 +162,7 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 			t.Fatal(err)
 		}
 		bp := rc.Peers[priv.PublicKey()]
-		if rc.VXLAN.Exists || rc.Address != rd.Address() || len(rc.Peers) != 1 || bp.Address != rd.Peers[0].Address || bp.Endpoint != rd.Peers[0].Link.(bridge.BridgeLink).Endpoint.Addr() {
+		if rc.VXLAN.Exists || rc.Address != rd.Address() || len(rc.Peers) != 1 || bp.Address != rd.Peers[0].Address || bp.Endpoint.String() != "203.0.113.1" {
 			t.Fatalf("unexpected remote state %+v", rc)
 		}
 		if want := wantPort(1001, rd.Address().Addr(), rd.Peers[0].Address, "br0"); len(rc.Ports) != 1 || rc.Ports[1001] != want {
@@ -186,5 +191,44 @@ func TestRemoteRoleDropsSharedDevicesPort(t *testing.T) {
 	}
 	if c, _ := k.Current(); c.VXLAN.Exists {
 		t.Fatalf("%s left on a Remote bridge", bridge.VXLANInterface)
+	}
+}
+
+func mustEndpoint(t *testing.T, s string) endpoint.HostPort {
+	t.Helper()
+	h, err := endpoint.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestRemoteBridgeDialsItsBridgeByNameOnceResolved(t *testing.T) {
+	d, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, "203.0.113.1:51820", "localhost:51820", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, _ := wgtypes.GeneratePrivateKey()
+	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51820, HostBridge: "br0"}
+	setPeerEndpoint := func(d bridge.Desired) (netip.AddrPort, bool) {
+		for _, a := range bridge.Plan(cfg, d, bridge.Current{}) {
+			if sp, ok := a.(bridge.SetPeer); ok {
+				return sp.Endpoint, true
+			}
+		}
+		return netip.AddrPort{}, false
+	}
+	if ep, ok := setPeerEndpoint(d); !ok || ep.IsValid() {
+		t.Fatalf("an unresolved name was dialled: %v %v", ep, ok)
+	}
+	r, err := d.ResolveEndpoint(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep, ok := setPeerEndpoint(r); !ok || !ep.Addr().IsLoopback() || ep.Port() != 51820 {
+		t.Fatalf("resolved endpoint not dialled: %v", ep)
+	}
+	if d.Peers[0].Link.(bridge.BridgeLink).Endpoint.String() != "localhost:51820" {
+		t.Fatal("resolving changed the cached desired state")
 	}
 }

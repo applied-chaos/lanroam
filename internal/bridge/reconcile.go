@@ -171,7 +171,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 		got, ok := cur.Peers[p.Key]
 		var ep netip.AddrPort
 		if l, dials := p.Link.(BridgeLink); dials {
-			ep = l.Endpoint
+			ep, _ = l.Endpoint.AddrPort()
 		}
 		moved := ep.IsValid() && got.Endpoint != ep.Addr()
 		if !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK || moved {

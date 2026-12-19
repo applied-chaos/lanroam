@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -22,6 +23,8 @@ import (
 const (
 	nsRemote, nsRemoteLAN = "lre-remote", "lre-rlan"
 	bridgeUnderlay        = "203.0.115.1"
+	// bridgeName is the Bridge's dynamic DNS name, known only to the Remote bridge's resolver
+	bridgeName = "bridge.e2e.test"
 )
 
 type role string
@@ -38,6 +41,7 @@ type bridgeAdmin struct {
 	checkStatus, checkState       func([]byte) error
 	mu                            sync.Mutex
 	conns                         map[role]chan []byte
+	sent                          map[role]string
 	bridgeKey, bridgeKEM          string
 	remoteKey, remoteCT, remoteTo string
 	remoteHandshake               time.Time
@@ -81,6 +85,7 @@ func (a *bridgeAdmin) ws(w http.ResponseWriter, r *http.Request) {
 	out := make(chan []byte, 16)
 	a.mu.Lock()
 	a.conns[who] = out
+	delete(a.sent, who)
 	a.pushLocked()
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.conns, who); close(out); a.mu.Unlock() }()
@@ -135,7 +140,7 @@ func (a *bridgeAdmin) pushLocked() {
 	states[roleBridge] = map[string]any{"subnet": "100.96.0.0/16", "mtu": 1420, "keepalive": 25, "peers": peers}
 	if a.bridgeKEM != "" {
 		states[roleRemote] = map[string]any{"role": "remote_bridge", "subnet": "100.96.0.0/16", "mtu": 1420, "keepalive": 25, "peers": []any{},
-			"address": "100.96.0.9", "vni": 11, "bridge": map[string]string{"public_key": a.bridgeKey, "endpoint": bridgeUnderlay + ":51820", "kem_public_key": a.bridgeKEM}}
+			"address": "100.96.0.9", "vni": 11, "bridge": map[string]string{"public_key": a.bridgeKey, "endpoint": bridgeName + ":51820", "kem_public_key": a.bridgeKEM}}
 	}
 	for who, out := range a.conns {
 		st, ok := states[who]
@@ -143,6 +148,10 @@ func (a *bridgeAdmin) pushLocked() {
 			continue
 		}
 		raw, _ := json.Marshal(st)
+		if a.sent[who] == string(raw) {
+			continue
+		}
+		a.sent[who] = string(raw)
 		if err := a.checkState(raw); err != nil {
 			a.t.Errorf("%s state breaks the contract: %v", who, err)
 		}
@@ -193,7 +202,7 @@ func (a *bridgeAdmin) serveIn(ns, addr string) string {
 }
 
 // TestRemoteBridgeJoinsItsLANToTheNetwork installs a Bridge and a Remote bridge from the same binary, each told its role
-// only by its join token, and checks the Remote bridge goes Online and its LAN shares one segment with the home LAN.
+// only by its join token, the Remote bridge dialling the Bridge by name, and checks the Remote bridge goes Online and its LAN shares one segment with the home LAN.
 func TestRemoteBridgeJoinsItsLANToTheNetwork(t *testing.T) {
 	r := newRig(t)
 	for _, ns := range []string{nsRemote, nsRemoteLAN} {
@@ -201,6 +210,14 @@ func TestRemoteBridgeJoinsItsLANToTheNetwork(t *testing.T) {
 		sh(t, "ip", "netns", "add", ns)
 		t.Cleanup(func() { _, _ = try("ip", "netns", "del", ns) })
 		sh(t, "ip", "-n", ns, "link", "set", "lo", "up")
+	}
+	hosts := filepath.Join("/etc/netns", nsRemote)
+	if err := os.MkdirAll(hosts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(hosts) })
+	if err := os.WriteFile(filepath.Join(hosts, "hosts"), []byte(bridgeUnderlay+" "+bridgeName+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	sh(t, "ip", "link", "add", "ru0", "netns", nsRemote, "type", "veth", "peer", "name", "bu2", "netns", nsBridge)
 	sh(t, "ip", "-n", nsBridge, "addr", "add", bridgeUnderlay+"/24", "dev", "bu2")
@@ -215,7 +232,7 @@ func TestRemoteBridgeJoinsItsLANToTheNetwork(t *testing.T) {
 	sh(t, "ip", "-n", nsRemoteLAN, "addr", "add", "192.168.160.30/24", "dev", "rlan0")
 	sh(t, "ip", "-n", nsRemoteLAN, "link", "set", "rlan0", "up")
 
-	a := &bridgeAdmin{t: t, conns: map[role]chan []byte{},
+	a := &bridgeAdmin{t: t, conns: map[role]chan []byte{}, sent: map[role]string{},
 		checkStatus: testadmin.Schema(t, "BridgeStatus"), checkState: testadmin.Schema(t, "DesiredState")}
 	url := a.serveIn(nsBridge, bridgeUnderlay)
 	bin := filepath.Join(r.bins, "lanroam-bridge")

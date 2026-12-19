@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
+	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
@@ -165,29 +165,13 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 }
 
 // resolveEndpoint turns a host:port Bridge endpoint into an IP literal, preferring IPv4.
-func resolveEndpoint(ctx context.Context, endpoint string) (string, error) {
-	host, port, err := net.SplitHostPort(endpoint)
+func resolveEndpoint(ctx context.Context, s string) (string, error) {
+	h, err := endpoint.Parse(s)
 	if err != nil {
-		return "", fmt.Errorf("bridge endpoint %q: %w", endpoint, err)
+		return "", err
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return endpoint, nil
-	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil || len(addrs) == 0 {
-		return "", fmt.Errorf("cannot resolve the Bridge endpoint %q: %v", host, err)
-	}
-	return net.JoinHostPort(pickEndpoint(addrs).String(), port), nil
-}
-
-// pickEndpoint takes the first IPv4 address, else the first address: a dual-stack Bridge keeps the IPv4 underlay.
-func pickEndpoint(addrs []netip.Addr) netip.Addr {
-	for _, a := range addrs {
-		if a.Unmap().Is4() {
-			return a.Unmap()
-		}
-	}
-	return addrs[0]
+	h, err = h.Resolve(ctx)
+	return h.String(), err
 }
 
 // connectLocked parses the Profile and brings the data plane up, undoing whatever it changed if that fails.

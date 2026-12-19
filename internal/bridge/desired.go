@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -9,6 +10,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
@@ -21,8 +23,9 @@ type RemoteBridgeLink struct{ VNI int }
 
 // BridgeLink is a Remote bridge's port to the Bridge, which it dials and encapsulates its preshared key to.
 type BridgeLink struct {
-	VNI          int
-	Endpoint     netip.AddrPort
+	VNI int
+	// Endpoint is dialled once resolved to an IP; see Desired.ResolveEndpoint.
+	Endpoint     endpoint.HostPort
 	KEMPublicKey string
 }
 
@@ -172,15 +175,35 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 	if err != nil {
 		return Desired{}, fmt.Errorf("desired state: bridge key %q: %w", j.Bridge.PublicKey, err)
 	}
-	ep, err := netip.ParseAddrPort(j.Bridge.Endpoint)
+	ep, err := endpoint.Parse(j.Bridge.Endpoint)
 	if err != nil {
-		return Desired{}, fmt.Errorf("desired state: bridge endpoint: %w", err)
+		return Desired{}, fmt.Errorf("desired state: %w", err)
 	}
 	if j.Bridge.KEMPublicKey == "" {
 		return Desired{}, fmt.Errorf("desired state: bridge kem_public_key missing")
 	}
 	d.Remote = &RemoteBridge{j.Address}
 	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: ep, KEMPublicKey: j.Bridge.KEMPublicKey}}}
+	return d, nil
+}
+
+// ResolveEndpoint looks up the name of a Bridge endpoint a Remote bridge dials, as a Device does. On failure the
+// endpoint stays a name, which Plan leaves alone, so the tunnel keeps its last address.
+func (d Desired) ResolveEndpoint(ctx context.Context) (Desired, error) {
+	if len(d.Peers) != 1 {
+		return d, nil
+	}
+	l, ok := d.Peers[0].Link.(BridgeLink)
+	if !ok {
+		return d, nil
+	}
+	ep, err := l.Endpoint.Resolve(ctx)
+	if err != nil {
+		return d, err
+	}
+	l.Endpoint = ep
+	d.Peers = []Peer{d.Peers[0]}
+	d.Peers[0].Link = l
 	return d, nil
 }
 

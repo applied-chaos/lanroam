@@ -41,6 +41,8 @@ type SyncConfig struct {
 	PSKs         *PSKStore     // derives each peer's preshared key; nil leaves peers without one
 	KEMPublicKey string        // base64 ML-KEM public key reported to Admin
 	PSKInterval  time.Duration // how often rotations are settled (5s)
+	// ResolveInterval is how often a Remote bridge looks up its Bridge's endpoint name again (10s, as a Device does).
+	ResolveInterval time.Duration
 
 	HTTP *http.Client // polling and enrolment; needs a Timeout
 
@@ -78,6 +80,7 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 	def(&cfg.StatusInterval, 10*time.Second)
 	def(&cfg.ProbeInterval, DefaultProbeInterval)
 	def(&cfg.PSKInterval, 5*time.Second)
+	def(&cfg.ResolveInterval, 10*time.Second)
 	def(&cfg.Retry, time.Second)
 	def(&cfg.RetryMax, 30*time.Second)
 	if cfg.ProtocolVersion == 0 {
@@ -113,6 +116,10 @@ func (s *Syncer) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); s.pskLoop(ctx) }()
 	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Add(1)
+	go func() { defer wg.Done(); s.resolveLoop(ctx) }()
 	errs := make(chan error, 2)
 	go func() { errs <- s.wsLoop(ctx) }()
 	go func() { errs <- s.pollLoop(ctx) }()
@@ -133,7 +140,12 @@ func (s *Syncer) reconcile(d Desired, source string) {
 
 func (s *Syncer) reconcileLocked(d Desired, source string) {
 	s.last = &d
-	var err error
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d, err := d.ResolveEndpoint(ctx)
+	if err != nil {
+		s.log.Warn("keeping the last Bridge endpoint", "err", err)
+	}
 	switch {
 	case d.Remote != nil:
 		d, err = s.resolveRemotePSK(d)
@@ -173,6 +185,24 @@ func (s *Syncer) applyState(raw []byte) {
 		return
 	}
 	s.reconcile(d, "admin")
+}
+
+// resolveLoop re-applies a Remote bridge's state so a Bridge endpoint name that now points elsewhere is followed.
+func (s *Syncer) resolveLoop(ctx context.Context) {
+	t := time.NewTicker(s.cfg.ResolveInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		s.mu.Lock()
+		if s.last != nil && s.last.Remote != nil {
+			s.reconcileLocked(*s.last, "endpoint")
+		}
+		s.mu.Unlock()
+	}
 }
 
 // pskLoop settles key rotations and applies the previous key where a new one was never used.
