@@ -19,13 +19,19 @@ import (
 type Link interface{ portVNI() int }
 
 // RemoteBridgeLink is the Bridge's port to a Remote bridge.
-type RemoteBridgeLink struct{ VNI int }
+type RemoteBridgeLink struct {
+	VNI int
+	// BlockDHCP drops DHCP server traffic arriving from the Remote bridge.
+	BlockDHCP bool
+}
 
 // BridgeLink is a Remote bridge's port to the Bridge, which it dials and encapsulates its preshared key to.
 type BridgeLink struct {
 	VNI          int
 	Endpoint     Dial
 	KEMPublicKey string
+	// BlockDHCP drops DHCP server traffic from the LAN toward the Bridge, as Admin sets it; Config.BlockDHCP can only add to it.
+	BlockDHCP bool
 }
 
 // Dial is where a Remote bridge sends to its Bridge: DialAddr, or KeepLastEndpoint while its name has not resolved.
@@ -103,6 +109,7 @@ type desiredJSON struct {
 	Peers     []struct {
 		Kind      string     `json:"kind"`
 		VNI       int        `json:"vni"`
+		BlockDHCP *bool      `json:"block_dhcp"`
 		PublicKey string     `json:"public_key"`
 		Address   netip.Addr `json:"address"`
 		PSK       string     `json:"psk"`
@@ -111,9 +118,10 @@ type desiredJSON struct {
 }
 
 type remoteJSON struct {
-	Address netip.Addr `json:"address"`
-	VNI     int        `json:"vni"`
-	Bridge  *struct {
+	Address   netip.Addr `json:"address"`
+	VNI       int        `json:"vni"`
+	BlockDHCP *bool      `json:"block_dhcp"`
+	Bridge    *struct {
 		PublicKey    string `json:"public_key"`
 		Endpoint     string `json:"endpoint"`
 		KEMPublicKey string `json:"kem_public_key"`
@@ -142,8 +150,8 @@ func ParseDesired(data []byte) (Desired, error) {
 	default:
 		return Desired{}, fmt.Errorf("desired state: unknown role %q", j.Role)
 	}
-	if j.Address.IsValid() || j.VNI != 0 || j.Bridge != nil {
-		return Desired{}, fmt.Errorf("desired state: address, vni and bridge are only for a Remote bridge")
+	if j.Address.IsValid() || j.VNI != 0 || j.Bridge != nil || j.BlockDHCP != nil {
+		return Desired{}, fmt.Errorf("desired state: address, vni, block_dhcp and bridge are only for a Remote bridge")
 	}
 	keys := map[wgtypes.Key]bool{}
 	addrs := map[netip.Addr]bool{}
@@ -159,15 +167,15 @@ func ParseDesired(data []byte) (Desired, error) {
 		peer := Peer{Key: k, Address: p.Address, Ciphertext: p.PSK}
 		switch p.Kind {
 		case "", "device":
-			if p.VNI != 0 {
-				return Desired{}, fmt.Errorf("desired state: device %s has a vni", p.PublicKey)
+			if p.VNI != 0 || p.BlockDHCP != nil {
+				return Desired{}, fmt.Errorf("desired state: device %s has a vni or block_dhcp", p.PublicKey)
 			}
 		case "remote_bridge":
 			if !validPortVNI(p.VNI) || vnis[p.VNI] {
 				return Desired{}, fmt.Errorf("desired state: remote bridge %s has an invalid or duplicate vni %d", p.PublicKey, p.VNI)
 			}
 			vnis[p.VNI] = true
-			peer.Link = RemoteBridgeLink{p.VNI}
+			peer.Link = RemoteBridgeLink{VNI: p.VNI, BlockDHCP: blockDHCPDefaultOn(p.BlockDHCP)}
 		default:
 			return Desired{}, fmt.Errorf("desired state: peer %s has unknown kind %q", p.PublicKey, p.Kind)
 		}
@@ -182,6 +190,8 @@ func ParseDesired(data []byte) (Desired, error) {
 	}
 	return d, nil
 }
+
+func blockDHCPDefaultOn(v *bool) bool { return v == nil || *v }
 
 func usableHost(subnet netip.Prefix, a netip.Addr) bool {
 	return subnet.Contains(a) && a != bridgeAddr(subnet) && a != subnet.Addr()
@@ -209,7 +219,7 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 		return Desired{}, fmt.Errorf("desired state: bridge kem_public_key missing")
 	}
 	d.Remote = &RemoteBridge{j.Address, ep}
-	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: KeepLastEndpoint{}, KEMPublicKey: j.Bridge.KEMPublicKey}}}
+	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: KeepLastEndpoint{}, KEMPublicKey: j.Bridge.KEMPublicKey, BlockDHCP: blockDHCPDefaultOn(j.BlockDHCP)}}}
 	return d, nil
 }
 

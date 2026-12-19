@@ -3770,6 +3770,12 @@ components:
         address: { type: string, maxLength: 255, examples: [172.16.208.20], description: The Remote bridge's WireGuard address in the Network's subnet }
         vni: { type: integer, minimum: 11, maximum: 16777215 }
         block_dhcp: { type: boolean }
+        block_dhcp_local: { type: boolean, description: "Its own config also turns DHCP blocking on; it can only tighten block_dhcp, so this matters when block_dhcp is off" }
+        dhcp_servers:
+          type: array
+          maxItems: 16
+          description: DHCP servers it saw on its LAN in the last day, from its latest status frame
+          items: { $ref: "#/components/schemas/DhcpServer" }
         created_at: { type: string, maxLength: 64, format: date-time }
         public_key: { type: string, maxLength: 64, description: Absent until it enrols }
         last_seen: { type: string, maxLength: 64, format: date-time }
@@ -3807,6 +3813,7 @@ components:
           description: Absent means bridge
         address: { type: string, maxLength: 255, examples: [172.16.208.20], description: "A Remote bridge's own address in the Network's subnet; only with role remote_bridge" }
         vni: { type: integer, minimum: 11, maximum: 16777215, description: "VXLAN network identifier of the Remote bridge's link to the Bridge; only with role remote_bridge" }
+        block_dhcp: { type: boolean, description: "A Remote bridge drops DHCP server traffic from its LAN toward the Bridge; only with role remote_bridge. Its local config can turn this on but never off" }
         bridge:
           $ref: "#/components/schemas/DesiredBridge"
         subnet: { type: string, maxLength: 64, examples: [172.16.208.0/24] }
@@ -3833,6 +3840,7 @@ components:
           type: string
           enum: [device, remote_bridge]
         vni: { type: integer, minimum: 11, maximum: 16777215, description: "Port identifier on the Bridge; only for kind remote_bridge" }
+        block_dhcp: { type: boolean, description: "The Bridge drops DHCP server traffic arriving from this Remote bridge's port; only for kind remote_bridge" }
         public_key: { type: string, maxLength: 64 }
         address: { type: string, maxLength: 255, examples: [172.16.208.2], description: VTEP address }
         psk: { type: string, maxLength: 1600, description: "Base64 ML-KEM ciphertext the Client encapsulated to the Bridge's key. The Bridge decapsulates it and derives the WireGuard preshared key" }
@@ -3849,6 +3857,12 @@ components:
         host_name: { type: string, maxLength: 253, description: "Host name of the machine running the Bridge. Optional; absent or invalid keeps the last reported one", examples: [pi-hole] }
         psk_ciphertext: { type: string, maxLength: 1600, description: "A Remote bridge's base64 ML-KEM ciphertext, encapsulated to psk_bridge_kem_public_key. Optional; Admin relays it to the Bridge as the peer's psk" }
         psk_bridge_kem_public_key: { type: string, maxLength: 1600, description: "The Bridge key psk_ciphertext was made for; Admin ignores the ciphertext once the Bridge's key changes" }
+        dhcp_servers:
+          type: array
+          maxItems: 16
+          description: "A Remote bridge's DHCP servers seen on its LAN in the last day; empty or absent when none. Admin drops entries that are not an IP address, a MAC address and a time"
+          items: { $ref: "#/components/schemas/DhcpServer" }
+        local_block_dhcp: { type: boolean, description: "A Remote bridge's own config turns DHCP blocking on. Absent means off" }
         peers:
           type: array
           maxItems: 4096
@@ -3859,6 +3873,13 @@ components:
           description: "Networks on the host bridge the LAN is bridged through, e.g. 192.168.1.0/24. Optional; Admin drops entries that are not CIDR prefixes"
           maxItems: 16
           items: { type: string, maxLength: 64, examples: [192.168.1.0/24] }
+    DhcpServer:
+      type: object
+      required: [ip, mac, last_offer]
+      properties:
+        ip: { type: string, maxLength: 45, examples: [192.168.50.1], description: "The server's source IP address, IPv4 or IPv6" }
+        mac: { type: string, maxLength: 17, examples: ["b8:27:eb:4a:91:0c"], description: The server's MAC address }
+        last_offer: { type: string, maxLength: 64, format: date-time, description: When the server last offered or acknowledged an address }
     PeerStatus:
       type: object
       required: [public_key, rx_bytes, tx_bytes]

@@ -41,6 +41,7 @@ func main() {
 type settings struct {
 	dataDir, hostBridge, desiredFile, adminURL string
 	port                                       int
+	blockDHCP                                  bool
 }
 
 func loadSettings() (settings, error) {
@@ -54,11 +55,16 @@ func loadSettings() (settings, error) {
 	if s.port, err = strconv.Atoi(env("LANROAM_WG_LISTEN_PORT", "51820")); err != nil {
 		return s, fmt.Errorf("LANROAM_WG_LISTEN_PORT: %w", err)
 	}
+	if v := os.Getenv("LANROAM_BLOCK_DHCP"); v != "" {
+		if s.blockDHCP, err = strconv.ParseBool(v); err != nil {
+			return s, fmt.Errorf("LANROAM_BLOCK_DHCP: %w", err)
+		}
+	}
 	return s, nil
 }
 
 func (s settings) config(key wgtypes.Key) bridge.Config {
-	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge}
+	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge, BlockDHCP: s.blockDHCP}
 }
 
 // health compares the kernel with the cached desired state; it never changes anything.
@@ -137,9 +143,15 @@ func run() error {
 			return fmt.Errorf("enrol: %w", err)
 		}
 		slog.Info("enrolled with Admin", "admin", adminURL)
+		dhcp := &bridge.DHCPLedger{}
+		if w, err := bridge.NewDHCPWatcher(hostBridge, dhcp); err != nil {
+			slog.Warn("not watching for DHCP servers", "err", err)
+		} else {
+			go w.Run(context.Background())
+		}
 		sc := bridge.NewSyncer(bridge.SyncConfig{
 			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(), InstallMode: installMode(), HostName: hostName(),
-			Kernel: k, Config: cfg, PSKs: pskStore, KEMPublicKey: kemPub, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
+			Kernel: k, Config: cfg, DHCP: dhcp, PSKs: pskStore, KEMPublicKey: kemPub, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
 		})
 		go func() { done <- sc.Run(context.Background()) }()
 	}

@@ -68,6 +68,19 @@ type Status struct {
 	// PSKCiphertext is a Remote bridge's ML-KEM ciphertext for the Bridge key PSKBridgeKEMPublicKey; Admin relays it to the Bridge.
 	PSKCiphertext         string `json:"psk_ciphertext,omitempty"`
 	PSKBridgeKEMPublicKey string `json:"psk_bridge_kem_public_key,omitempty"`
+	// DHCPServers are the DHCP servers a Remote bridge saw on its LAN recently; LocalBlockDHCP is its own config turning blocking on.
+	DHCPServers    []DHCPServer `json:"dhcp_servers,omitempty"`
+	LocalBlockDHCP bool         `json:"local_block_dhcp,omitempty"`
+}
+
+// MaxDHCPServers caps the DHCP servers a Remote bridge reports and Admin keeps.
+const MaxDHCPServers = 16
+
+// DHCPServer mirrors the DhcpServer schema.
+type DHCPServer struct {
+	IP        string    `json:"ip"`
+	MAC       string    `json:"mac"`
+	LastOffer time.Time `json:"last_offer"`
 }
 
 type PeerStatus struct {

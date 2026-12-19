@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"net/netip"
 	"os"
@@ -49,6 +50,34 @@ type Config struct {
 	PrivateKey wgtypes.Key
 	ListenPort int
 	HostBridge string
+	// BlockDHCP is this node's own config turning DHCP blocking on at a Remote bridge; it can only tighten Admin's setting.
+	BlockDHCP bool
+}
+
+// DHCPDirection is which way a DHCPBlock drops DHCP server traffic on a Remote bridge link.
+type DHCPDirection string
+
+const (
+	// DHCPFromPort drops what arrives on the port: the Bridge dropping a Remote bridge's LAN.
+	DHCPFromPort DHCPDirection = "from"
+	// DHCPToPort drops what is about to leave through the port: a Remote bridge dropping its own LAN toward the Bridge.
+	DHCPToPort DHCPDirection = "to"
+)
+
+// DHCPBlock drops DHCP server traffic (UDP source port 67 over IPv4, 547 over IPv6) on one Remote bridge link.
+type DHCPBlock struct {
+	VNI int
+	Dir DHCPDirection
+}
+
+func normaliseDHCPBlocks(b []DHCPBlock) []DHCPBlock {
+	slices.SortFunc(b, func(x, y DHCPBlock) int {
+		if c := cmp.Compare(x.VNI, y.VNI); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.Dir, y.Dir)
+	})
+	return slices.Compact(b)
 }
 
 // VXLANState is the kernel state of the shared vxlan device.
@@ -89,6 +118,7 @@ type Current struct {
 	LAN        []netip.Prefix // addresses on the host bridge, as configured
 	VXLAN      VXLANState
 	Ports      map[int]Port // owned Remote bridge ports by VNI
+	DHCPBlocks []DHCPBlock
 }
 
 type Action interface{ action() }
@@ -123,6 +153,9 @@ type (
 	// CreatePort builds the whole port, so any drift is fixed by DeletePort then CreatePort.
 	CreatePort struct{ Port Port }
 	DeletePort struct{ Port Port }
+
+	// SetDHCPBlocks replaces every DHCP drop rule at once.
+	SetDHCPBlocks struct{ Blocks []DHCPBlock }
 )
 
 func (CreateLink) action()      {}
@@ -142,6 +175,7 @@ func (AddFDB) action()          {}
 func (DelFDB) action()          {}
 func (CreatePort) action()      {}
 func (DeletePort) action()      {}
+func (SetDHCPBlocks) action()   {}
 
 // Kernel is the netlink port: the real implementation and an in-memory fake.
 type Kernel interface {
@@ -154,7 +188,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports}
+		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, DHCPBlocks: cur.DHCPBlocks}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -202,7 +236,29 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	} else {
 		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
 	}
+	acts = append(acts, planDHCP(cfg, d, cur.DHCPBlocks)...)
 	return append(acts, planPorts(cfg, d, cur.Ports)...)
+}
+
+func planDHCP(cfg Config, d Desired, cur []DHCPBlock) []Action {
+	var want []DHCPBlock
+	for _, p := range d.Peers {
+		switch l := p.Link.(type) {
+		case RemoteBridgeLink:
+			if l.BlockDHCP {
+				want = append(want, DHCPBlock{l.VNI, DHCPFromPort})
+			}
+		case BridgeLink:
+			if l.BlockDHCP || cfg.BlockDHCP {
+				want = append(want, DHCPBlock{l.VNI, DHCPToPort})
+			}
+		}
+	}
+	want = normaliseDHCPBlocks(want)
+	if slices.Equal(want, cur) {
+		return nil
+	}
+	return []Action{SetDHCPBlocks{want}}
 }
 
 func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {
