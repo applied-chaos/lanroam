@@ -159,7 +159,7 @@ func usableHost(subnet netip.Prefix, a netip.Addr) bool {
 }
 
 func parseRemote(j desiredJSON, d Desired) (Desired, error) {
-	if j.Peers != nil || j.Bridge == nil {
+	if len(j.Peers) != 0 || j.Bridge == nil {
 		return Desired{}, fmt.Errorf("desired state: a Remote bridge has one bridge and no peers")
 	}
 	if !usableHost(d.Subnet, j.Address) {

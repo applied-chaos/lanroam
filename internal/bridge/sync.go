@@ -62,6 +62,8 @@ type Syncer struct {
 	wsUp atomic.Bool
 	mu   sync.Mutex // serialises kernel access
 	last *Desired   // the latest desired state, before preshared keys are resolved
+	// offer is a Remote bridge's preshared key ciphertext for the Bridge, sent in every status frame.
+	offer pskOffer
 
 	probes probeWindow
 }
@@ -131,11 +133,16 @@ func (s *Syncer) reconcile(d Desired, source string) {
 
 func (s *Syncer) reconcileLocked(d Desired, source string) {
 	s.last = &d
-	if s.cfg.PSKs != nil {
-		var err error
-		if d, err = s.cfg.PSKs.Resolve(d); err != nil {
-			s.log.Error("saving preshared keys failed", "source", source, "err", err)
-		}
+	var err error
+	switch {
+	case d.Remote != nil:
+		d, err = s.resolveRemotePSK(d)
+	case s.cfg.PSKs != nil:
+		s.offer = pskOffer{}
+		d, err = s.cfg.PSKs.Resolve(d)
+	}
+	if err != nil {
+		s.log.Error("saving preshared keys failed", "source", source, "err", err)
 	}
 	acts, err := Reconcile(s.cfg.Kernel, s.cfg.Config, d)
 	if err != nil {
@@ -145,6 +152,17 @@ func (s *Syncer) reconcileLocked(d Desired, source string) {
 	if len(acts) > 0 {
 		s.log.Info("reconciled", "source", source, "actions", len(acts), "peers", len(d.Peers))
 	}
+}
+
+type pskOffer struct{ ciphertext, bridgeKEM string }
+
+func (s *Syncer) resolveRemotePSK(d Desired) (Desired, error) {
+	d, ct, _, err := ResolveRemotePSK(s.cfg.DataDir, s.cfg.Config.PrivateKey.PublicKey(), d)
+	if err != nil {
+		return d, err
+	}
+	s.offer = pskOffer{ct, d.Peers[0].Link.(BridgeLink).KEMPublicKey}
+	return d, nil
 }
 
 // applyState validates, caches and reconciles one full desired state.
@@ -187,7 +205,8 @@ func (s *Syncer) status() syncproto.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), KEMPublicKey: s.cfg.KEMPublicKey, SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
-		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName}
+		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName,
+		PSKCiphertext: s.offer.ciphertext, PSKBridgeKEMPublicKey: s.offer.bridgeKEM}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)

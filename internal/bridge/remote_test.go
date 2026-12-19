@@ -52,6 +52,9 @@ func TestParseDesiredRejectsBadPeerKinds(t *testing.T) {
 			t.Errorf("%s: expected error", name)
 		}
 	}
+	if _, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, `"vni":1001`, `"vni":1001,"peers":[]`, 1))); err != nil {
+		t.Errorf("Admin's empty peers list: %v", err)
+	}
 }
 
 const remoteJSON = `{"role":"remote_bridge","subnet":"10.200.0.0/24","address":"10.200.0.9","mtu":1420,"keepalive":25,"vni":1001,
@@ -76,7 +79,7 @@ func TestParseDesiredRemoteRole(t *testing.T) {
 		"no kem key":      {`"kem_public_key":"KEM"`, `"kem_public_key":""`},
 		"bad bridge key":  {testKey, "x"},
 		"unknown role":    {`"role":"remote_bridge"`, `"role":"relay"`},
-		"peers on remote": {`"vni":1001`, `"vni":1001,"peers":[]`},
+		"peers on remote": {`"vni":1001`, `"vni":1001,"peers":[{"public_key":"` + testKey2 + `","address":"10.200.0.3"}]`},
 	} {
 		if _, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, edit[0], edit[1], 1))); err == nil {
 			t.Errorf("%s: expected error", name)

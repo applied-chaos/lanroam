@@ -28,6 +28,8 @@ tags:
     description: Bridge enrolment and status
   - name: devices
     description: Devices enrolled in a Network
+  - name: remote-bridges
+    description: Remote bridges joining another LAN to a Network
   - name: client
     description: Device code sign-in (RFC 8628) and the Client's Profile
   - name: events
@@ -1071,6 +1073,123 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/remote-bridges:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+    get:
+      operationId: listRemoteBridges
+      tags: [remote-bridges]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Network's Remote bridges, oldest first
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 1000
+                items: { $ref: "#/components/schemas/RemoteBridge" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createRemoteBridge
+      tags: [remote-bridges]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: "Add a Remote bridge and issue its join token (owners and admins only). 403 forbidden for a member or quota_exceeded naming the limit; 409 name_taken; 422 for a bad name"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RemoteBridgeCreate" }
+      responses:
+        "201":
+          description: Created; the token is shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteBridgeCreated"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/remote-bridges/{remoteBridgeId}:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+      - $ref: "#/components/parameters/remoteBridgeId"
+    get:
+      operationId: getRemoteBridge
+      tags: [remote-bridges]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: One Remote bridge
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RemoteBridge" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateRemoteBridge
+      tags: [remote-bridges]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Rename, disable or enable a Remote bridge, or change its Block DHCP setting (owners and admins only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RemoteBridgeUpdate" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RemoteBridge" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteRemoteBridge
+      tags: [remote-bridges]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Delete a Remote bridge; its credential and join token stop working (owners and admins only)
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /networks/{networkId}/remote-bridges/{remoteBridgeId}/join-tokens:
+    parameters:
+      - $ref: "#/components/parameters/networkId"
+      - $ref: "#/components/parameters/remoteBridgeId"
+    post:
+      operationId: createRemoteBridgeJoinToken
+      tags: [remote-bridges]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Replace the join token of a Remote bridge that has not enrolled (409 not_pending once it has)
+      responses:
+        "201":
+          description: Created; the token is shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeJoinToken"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /bridge/enrol:
     post:
       operationId: enrolBridge
@@ -1129,6 +1248,7 @@ paths:
                 $ref: "#/components/schemas/DesiredState"
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /bridge/status:
     post:
       operationId: postBridgeStatus
@@ -2500,6 +2620,126 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/remote-bridges:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+    get:
+      operationId: listRemoteBridgesInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: The Network's Remote bridges, oldest first
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 1000
+                items: { $ref: "#/components/schemas/RemoteBridge" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createRemoteBridgeInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: "Add a Remote bridge and issue its join token (owners and admins only). 403 forbidden for a member or quota_exceeded naming the limit; 409 name_taken; 422 for a bad name"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RemoteBridgeCreate" }
+      responses:
+        "201":
+          description: Created; the token is shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoteBridgeCreated"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/remote-bridges/{remoteBridgeId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+      - $ref: "#/components/parameters/remoteBridgeId"
+    get:
+      operationId: getRemoteBridgeInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: One Remote bridge
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RemoteBridge" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateRemoteBridgeInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Rename, disable or enable a Remote bridge, or change its Block DHCP setting (owners and admins only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RemoteBridgeUpdate" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RemoteBridge" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteRemoteBridgeInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Delete a Remote bridge; its credential and join token stop working (owners and admins only)
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/remote-bridges/{remoteBridgeId}/join-tokens:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/networkId"
+      - $ref: "#/components/parameters/remoteBridgeId"
+    post:
+      operationId: createRemoteBridgeJoinTokenInAccount
+      tags: [account-paths]
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      summary: Replace the join token of a Remote bridge that has not enrolled (409 not_pending once it has)
+      responses:
+        "201":
+          description: Created; the token is shown once
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BridgeJoinToken"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}/devices:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -2756,6 +2996,11 @@ components:
       in: path
       required: true
       schema: { $ref: "#/components/schemas/NetworkID" }
+    remoteBridgeId:
+      name: remoteBridgeId
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/RemoteBridgeID" }
     accountId:
       name: accountId
       in: path
@@ -2811,6 +3056,12 @@ components:
       maxLength: 12
       pattern: "^exp_[0-9a-hjkmnp-tv-z]{8}$"
       x-go-type: publicid.AccountExport
+    RemoteBridgeID:
+      description: "A Remote bridge's public ID. Read case-insensitively, with i and l as 1 and o as 0."
+      type: string
+      maxLength: 12
+      pattern: "^rbr_[0-9a-hjkmnp-tv-z]{8}$"
+      x-go-type: publicid.RemoteBridge
     DeviceID:
       description: "A Device's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -3460,13 +3711,79 @@ components:
         listen_port: { type: integer, minimum: 1, maximum: 65535 }
     BridgeEnrolment:
       type: object
-      required: [credential, network_id]
+      required: [credential, network_id, role]
       properties:
+        role:
+          type: string
+          enum: [bridge, remote_bridge]
+          description: What the join token enrolled this node as; the same binary and installer serve both
         credential:
           type: string
           maxLength: 512
           description: Long-lived Bridge credential, returned once; Admin keeps only its hash
         network_id: { $ref: "#/components/schemas/NetworkID" }
+    RemoteBridgeCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: '^[A-Za-z0-9-]+$'
+          description: Letters, numbers and hyphens; unique in the Network ignoring case
+        block_dhcp: { type: boolean, description: "Drop DHCP server traffic from the site's LAN; default true" }
+    RemoteBridgeUpdate:
+      type: object
+      description: Only the fields given change
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: '^[A-Za-z0-9-]+$'
+        disabled: { type: boolean }
+        block_dhcp: { type: boolean }
+    RemoteBridgeCreated:
+      type: object
+      required: [remote_bridge, token]
+      properties:
+        remote_bridge: { $ref: "#/components/schemas/RemoteBridge" }
+        token: { $ref: "#/components/schemas/BridgeJoinToken" }
+    RemoteBridge:
+      type: object
+      required: [id, name, status, address, vni, block_dhcp, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/RemoteBridgeID" }
+        name: { type: string, maxLength: 40 }
+        status:
+          type: string
+          enum: [online, offline, not_set_up, disabled]
+          x-enum-varnames: [RemoteBridgeOnline, RemoteBridgeOffline, RemoteBridgeNotSetUp, RemoteBridgeDisabled]
+          description: "online: sync connection up and a handshake within 3 minutes; not_set_up: the join token has not been used; disabled wins over the rest"
+        address: { type: string, maxLength: 255, examples: [172.16.208.20], description: The Remote bridge's WireGuard address in the Network's subnet }
+        vni: { type: integer, minimum: 11, maximum: 16777215 }
+        block_dhcp: { type: boolean }
+        created_at: { type: string, maxLength: 64, format: date-time }
+        public_key: { type: string, maxLength: 64, description: Absent until it enrols }
+        last_seen: { type: string, maxLength: 64, format: date-time }
+        last_handshake: { type: string, maxLength: 64, format: date-time, description: Latest handshake with the Bridge it reported }
+        latency_ms: { type: number, format: double, minimum: 0, description: "Latest round trip the Bridge measured to it; absent when none" }
+        version: { type: string, maxLength: 64, examples: [1.5.0] }
+        host_name: { type: string, maxLength: 253 }
+        install_mode:
+          type: string
+          enum: [native, docker, unknown]
+        lan_prefixes:
+          type: array
+          maxItems: 16
+          description: The site's LAN subnets from its latest status frame
+          items: { type: string, maxLength: 64, examples: [192.168.50.0/24] }
+        disabled_at: { type: string, maxLength: 64, format: date-time }
+        disabled_by: { type: string, maxLength: 200, description: Name of the member who disabled it }
+        join_token_expires_at: { type: string, maxLength: 64, format: date-time, description: Present while not_set_up and the token is still valid }
+        log_command: { type: string, maxLength: 8192, description: Shell command that prints its recent log on its host }
+        status_command: { type: string, maxLength: 8192, description: Shell command that prints its service status on its host }
     BridgeSelf:
       type: object
       required: [network_id]
@@ -3475,9 +3792,17 @@ components:
         endpoint: { type: string, maxLength: 300 }
     DesiredState:
       type: object
-      description: The full peer list for the Bridge, never a diff. Peers are the enabled Devices.
+      description: The full state for the node, never a diff. For the Bridge the peers are the enabled Devices and Remote bridges; a Remote bridge gets no peers and describes its one Bridge instead.
       required: [subnet, mtu, keepalive, peers]
       properties:
+        role:
+          type: string
+          enum: [bridge, remote_bridge]
+          description: Absent means bridge
+        address: { type: string, maxLength: 255, examples: [172.16.208.20], description: "A Remote bridge's own address in the Network's subnet; only with role remote_bridge" }
+        vni: { type: integer, minimum: 11, maximum: 16777215, description: "VXLAN network identifier of the Remote bridge's link to the Bridge; only with role remote_bridge" }
+        bridge:
+          $ref: "#/components/schemas/DesiredBridge"
         subnet: { type: string, maxLength: 64, examples: [172.16.208.0/24] }
         mtu: { type: integer, maximum: 1500 }
         keepalive: { type: integer, maximum: 3600, description: PersistentKeepalive in seconds }
@@ -3486,10 +3811,22 @@ components:
           items: { $ref: "#/components/schemas/DesiredPeer" }
         min_bridge_version: { type: string, maxLength: 64, description: Minimum Bridge version Admin accepts; absent when none is configured, examples: [1.3.0] }
         recommended_bridge_version: { type: string, maxLength: 64, description: Bridge version Admin recommends; absent when none is configured, examples: [1.5.0] }
+    DesiredBridge:
+      type: object
+      description: The Bridge a Remote bridge dials
+      required: [public_key, endpoint, kem_public_key]
+      properties:
+        public_key: { type: string, maxLength: 64 }
+        endpoint: { type: string, maxLength: 300, examples: ["203.0.113.7:51820"], description: "host:port of the Bridge's WireGuard listener" }
+        kem_public_key: { type: string, maxLength: 1600, description: "Base64 ML-KEM-768 public key the Remote bridge encapsulates its preshared key to" }
     DesiredPeer:
       type: object
-      required: [public_key, address, psk]
+      required: [public_key, address, psk, kind]
       properties:
+        kind:
+          type: string
+          enum: [device, remote_bridge]
+        vni: { type: integer, minimum: 11, maximum: 16777215, description: "Port identifier on the Bridge; only for kind remote_bridge" }
         public_key: { type: string, maxLength: 64 }
         address: { type: string, maxLength: 255, examples: [172.16.208.2], description: VTEP address }
         psk: { type: string, maxLength: 1600, description: "Base64 ML-KEM ciphertext the Client encapsulated to the Bridge's key. The Bridge decapsulates it and derives the WireGuard preshared key" }
@@ -3504,6 +3841,8 @@ components:
         bridge_version: { type: string, maxLength: 64, description: "Bare version of the Bridge, e.g. 1.4.2. Optional; absent keeps the last reported one", examples: [1.4.2] }
         install_mode: { type: string, enum: [native, docker], description: "How the Bridge was installed. Optional; absent keeps the last reported one" }
         host_name: { type: string, maxLength: 253, description: "Host name of the machine running the Bridge. Optional; absent or invalid keeps the last reported one", examples: [pi-hole] }
+        psk_ciphertext: { type: string, maxLength: 1600, description: "A Remote bridge's base64 ML-KEM ciphertext, encapsulated to psk_bridge_kem_public_key. Optional; Admin relays it to the Bridge as the peer's psk" }
+        psk_bridge_kem_public_key: { type: string, maxLength: 1600, description: "The Bridge key psk_ciphertext was made for; Admin ignores the ciphertext once the Bridge's key changes" }
         peers:
           type: array
           maxItems: 4096

@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/applied-chaos/lanroam/internal/bridge"
 )
 
 func TestRunNamesLanroamEnvVars(t *testing.T) {
@@ -41,5 +43,14 @@ func TestValidHostName(t *testing.T) {
 		if got := validHostName(in); got != want {
 			t.Errorf("validHostName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRoleNamesTheDesiredStatesRole(t *testing.T) {
+	if got := role(bridge.Desired{}); got != "bridge" {
+		t.Errorf("Bridge: %q", got)
+	}
+	if got := role(bridge.Desired{Remote: &bridge.RemoteBridge{}}); got != "remote_bridge" {
+		t.Errorf("Remote bridge: %q", got)
 	}
 }

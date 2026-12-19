@@ -24,10 +24,12 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "health" {
-		if err := health(); err != nil {
+		r, err := health()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "unhealthy:", err)
 			os.Exit(1)
 		}
+		fmt.Println(r)
 		return
 	}
 	if err := run(); err != nil {
@@ -59,33 +61,41 @@ func (s settings) config(key wgtypes.Key) bridge.Config {
 	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge}
 }
 
-// health compares the kernel with the cached desired state; it never changes anything.
-func health() error {
+// health compares the kernel with the cached desired state and returns the role it holds; it never changes anything.
+func health() (string, error) {
 	s, err := loadSettings()
 	if err != nil {
-		return err
+		return "", err
 	}
 	d, err := bridge.LoadCachedDesired(s.dataDir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	key, err := bridge.LoadOrCreateKey(s.dataDir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	pskStore, _, err := openPSKs(s.dataDir, key)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if d, err = resolvePSKs(s.dataDir, key.PublicKey(), pskStore, d); err != nil {
-		return err
+		return "", err
 	}
 	k, err := bridge.NewNetlink(s.hostBridge)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = k.Close() }()
-	return bridge.Health(k, s.config(key), d)
+	return role(d), bridge.Health(k, s.config(key), d)
+}
+
+// role is the desired state's role as the API names it.
+func role(d bridge.Desired) string {
+	if d.Remote != nil {
+		return "remote_bridge"
+	}
+	return "bridge"
 }
 
 func run() error {

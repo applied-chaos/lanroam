@@ -14,7 +14,8 @@ const MaxLANPrefixes = 16
 
 // Version is bumped for incompatible protocol changes; Admin rejects others.
 // 2: ML-KEM keys and PSK ciphertexts; Admin refuses version 1 Bridges at hello.
-const Version = 2
+// 3: peer kinds, Remote bridges and their desired state; Admin refuses version 2 nodes at hello.
+const Version = 3
 
 // WireGuard MTU bounds, shared by Admin's validation and the Bridge's.
 const (
@@ -64,6 +65,9 @@ type Status struct {
 	BridgeVersion string `json:"bridge_version,omitempty"`
 	InstallMode   string `json:"install_mode,omitempty"`
 	HostName      string `json:"host_name,omitempty"`
+	// PSKCiphertext is a Remote bridge's ML-KEM ciphertext for the Bridge key PSKBridgeKEMPublicKey; Admin relays it to the Bridge.
+	PSKCiphertext         string `json:"psk_ciphertext,omitempty"`
+	PSKBridgeKEMPublicKey string `json:"psk_bridge_kem_public_key,omitempty"`
 }
 
 type PeerStatus struct {
