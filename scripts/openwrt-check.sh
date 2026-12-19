@@ -25,7 +25,7 @@ x() { "${dk[@]}" exec -e FMT="$fmt" "$name" sh -euc "$1"; }
 if [ "$fmt" = apk ]; then
 	cd "$(dirname "$0")/.."
 	mkdir "$work/stub"
-	for p in kmod-vxlan kmod-wireguard; do
+	for p in kmod-nft-bridge kmod-vxlan kmod-wireguard; do
 		printf 'name: %s\narch: all\nversion: 1\nmaintainer: stub\ndescription: stub\ncontents:\n  - dst: /usr/share/%s\n    type: dir\n' "$p" "$p" > "$work/$p.yaml"
 		go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package --config "$work/$p.yaml" --packager apk --target "$work/stub/$p.apk" >/dev/null
 	done
@@ -36,11 +36,11 @@ for _ in $(seq 20); do x 'ubus list service >/dev/null 2>&1' && break; sleep 1; 
 x '
 mkdir -p /var/lock /root/stub
 if [ "$FMT" = apk ]; then
-	apk add --no-network --allow-untrusted /root/stub/kmod-vxlan.apk /root/stub/kmod-wireguard.apk
+	apk add --no-network --allow-untrusted /root/stub/kmod-nft-bridge.apk /root/stub/kmod-vxlan.apk /root/stub/kmod-wireguard.apk
 	apk add --no-network --allow-untrusted /root/lanroam-bridge.apk
 else
 	arch=$(opkg print-architecture | tail -1 | cut -d" " -f2)
-	for p in kmod-vxlan kmod-wireguard; do
+	for p in kmod-nft-bridge kmod-vxlan kmod-wireguard; do
 		d=/root/stub/$p; mkdir -p $d/c $d/d/x
 		printf "Package: $p\nVersion: 1\nArchitecture: $arch\nDescription: stub\n" > $d/c/control
 		tar czf $d/control.tar.gz -C $d/c ./control
@@ -48,7 +48,7 @@ else
 		echo 2.0 > $d/debian-binary
 		tar czf /root/stub/$p.ipk -C $d ./debian-binary ./control.tar.gz ./data.tar.gz
 	done
-	opkg install /root/stub/kmod-vxlan.ipk /root/stub/kmod-wireguard.ipk
+	opkg install /root/stub/kmod-nft-bridge.ipk /root/stub/kmod-vxlan.ipk /root/stub/kmod-wireguard.ipk
 	opkg install /root/lanroam-bridge.ipk
 fi
 test -x /usr/bin/lanroam-bridge

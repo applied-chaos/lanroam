@@ -9,6 +9,7 @@ homepage: https://github.com/applied-chaos/lanroam
 license: MPL-2.0
 depends:
   - ca-bundle
+  - kmod-nft-bridge
   - kmod-vxlan
   - kmod-wireguard
 contents:
