@@ -211,7 +211,7 @@ func resolvePSKs(dataDir string, self wgtypes.Key, psks *bridge.PSKStore, d brid
 // installMode is set by the installer or image; anything else is reported as unknown.
 func installMode() string {
 	switch m := os.Getenv("LANROAM_INSTALL_MODE"); m {
-	case "native", "docker":
+	case "native", "docker", "openwrt":
 		return m
 	}
 	return ""

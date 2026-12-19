@@ -42,7 +42,7 @@ start_service() {
 		LANROAM_JOIN_TOKEN="$join_token" \
 		LANROAM_HOST_BRIDGE="$host_bridge" \
 		LANROAM_WG_LISTEN_PORT="$listen_port" \
-		LANROAM_INSTALL_MODE=native
+		LANROAM_INSTALL_MODE=openwrt
 	procd_set_param respawn 3600 5 0
 	procd_set_param stderr 1
 	procd_close_instance

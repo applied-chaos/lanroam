@@ -29,7 +29,7 @@ func TestVersionLine(t *testing.T) {
 }
 
 func TestInstallMode(t *testing.T) {
-	for in, want := range map[string]string{"": "", "native": "native", "docker": "docker", "snap": ""} {
+	for in, want := range map[string]string{"": "", "native": "native", "docker": "docker", "openwrt": "openwrt", "snap": ""} {
 		t.Setenv("LANROAM_INSTALL_MODE", in)
 		if got := installMode(); got != want {
 			t.Errorf("LANROAM_INSTALL_MODE=%q: got %q, want %q", in, got, want)
