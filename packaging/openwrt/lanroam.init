@@ -1,0 +1,53 @@
+#!/bin/sh /etc/rc.common
+USE_PROCD=1
+START=95
+STOP=10
+
+EXTRA_COMMANDS="health"
+EXTRA_HELP="	health	Check the kernel matches the Admin's desired state"
+
+load_config() {
+	config_load lanroam
+	config_get_bool enabled main enabled 1
+	config_get join_token main join_token
+	config_get admin_url main admin_url 'https://admin.lanroam.com'
+	config_get host_bridge main host_bridge br-lan
+	config_get listen_port main listen_port 51820
+	config_get data_dir main data_dir /etc/lanroam
+}
+
+health() {
+	load_config
+	LANROAM_DATA_DIR="$data_dir" LANROAM_HOST_BRIDGE="$host_bridge" LANROAM_WG_LISTEN_PORT="$listen_port" \
+		/usr/bin/lanroam-bridge health
+}
+
+start_service() {
+	local enabled join_token admin_url host_bridge listen_port data_dir
+	load_config
+
+	[ "$enabled" = 1 ] || return 0
+	if [ -z "$join_token" ] && [ ! -s "$data_dir/credential" ]; then
+		logger -t lanroam "not enrolled: set lanroam.main.join_token, then restart"
+		return 0
+	fi
+
+	mkdir -p "$data_dir"
+	chmod 700 "$data_dir"
+	procd_open_instance
+	procd_set_param command /usr/bin/lanroam-bridge
+	procd_set_param env \
+		LANROAM_DATA_DIR="$data_dir" \
+		LANROAM_ADMIN_URL="$admin_url" \
+		LANROAM_JOIN_TOKEN="$join_token" \
+		LANROAM_HOST_BRIDGE="$host_bridge" \
+		LANROAM_WG_LISTEN_PORT="$listen_port" \
+		LANROAM_INSTALL_MODE=native
+	procd_set_param respawn 3600 5 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger lanroam
+}

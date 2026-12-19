@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds one OS and arch of a release into dist/: lanroam_VER_OS_ARCH.tar.gz, plus on linux the raw
-# lanroam-bridge_linux_ARCH, lanroam_VER_ARCH.deb and lanroam-VER-1.RPMARCH.rpm. Usage: release-build.sh OS ARCH VERSION
+# lanroam-bridge_linux_ARCH, lanroam_VER_ARCH.deb, lanroam-VER-1.RPMARCH.rpm and the OpenWRT lanroam-bridge_VER_ARCH.ipk. Usage: release-build.sh OS ARCH VERSION
 # VERSION is a tag (v1.2.3) or any string such as 0.0.0-dev. darwin needs cgo and `make boringtun`.
 set -euo pipefail
 os=$1 arch=$2 tag=$3
@@ -21,6 +21,7 @@ if [ "$os" = linux ]; then
   go build -trimpath -ldflags "$ld" -o "dist/lanroam-bridge_linux_$arch" ./cmd/lanroam-bridge
   mkdir -p dist/stage
   cp "$out/lanroam" "$out/lanroamd" dist/stage/
+  cp "dist/lanroam-bridge_linux_$arch" dist/stage/lanroam-bridge
   if [ "${SKIP_PACKAGES:-}" != 1 ]; then
     rpmarch=x86_64
     [ "$arch" = arm64 ] && rpmarch=aarch64
@@ -28,6 +29,8 @@ if [ "$os" = linux ]; then
       env -u GOOS -u GOARCH -u CGO_ENABLED PKG_ARCH="$arch" VERSION="$ver" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
         --config packaging/linux/nfpm.yaml --packager "${target##*.}" --target "dist/$target"
     done
+    env -u GOOS -u GOARCH -u CGO_ENABLED PKG_ARCH="$arch" VERSION="$ver" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
+      --config packaging/openwrt/nfpm.yaml --packager ipk --target "dist/lanroam-bridge_${ver}_${arch}.ipk"
     rm -rf dist/stage
   fi
 fi
