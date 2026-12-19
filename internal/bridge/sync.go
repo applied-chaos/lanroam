@@ -49,6 +49,7 @@ type SyncConfig struct {
 	StatusInterval  time.Duration // status frame and ping cadence over the WebSocket (10s)
 	ProbeInterval   time.Duration // Latency probe cadence (2s)
 	Pinger          Pinger        // nil disables Latency probes
+	Loop            *LoopGuard    // nil reports no loop
 	Retry, RetryMax time.Duration // reconnect backoff bounds (1s, 30s)
 	ProtocolVersion int
 
@@ -234,7 +235,7 @@ func (s *Syncer) status() syncproto.Status {
 	defer s.mu.Unlock()
 	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), KEMPublicKey: s.cfg.KEMPublicKey, SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
 		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName,
-		PSKCiphertext: s.remotePSKOffer.ciphertext, PSKBridgeKEMPublicKey: s.remotePSKOffer.bridgeKEM}
+		PSKCiphertext: s.remotePSKOffer.ciphertext, PSKBridgeKEMPublicKey: s.remotePSKOffer.bridgeKEM, LoopDetected: s.cfg.Loop != nil && s.cfg.Loop.Detected()}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)
@@ -313,6 +314,10 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 
 	tick := time.NewTicker(s.cfg.StatusInterval)
 	defer tick.Stop()
+	var loopChanged <-chan struct{}
+	if s.cfg.Loop != nil {
+		loopChanged = s.cfg.Loop.Changed()
+	}
 	for {
 		select {
 		case err := <-readErr:
@@ -320,6 +325,7 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-kick:
+		case <-loopChanged:
 		case <-tick.C:
 			pctx, cancelPing := context.WithTimeout(ctx, 10*time.Second)
 			err := conn.Ping(pctx)

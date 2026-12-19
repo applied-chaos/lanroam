@@ -68,6 +68,8 @@ type Status struct {
 	// PSKCiphertext is a Remote bridge's ML-KEM ciphertext for the Bridge key PSKBridgeKEMPublicKey; Admin relays it to the Bridge.
 	PSKCiphertext         string `json:"psk_ciphertext,omitempty"`
 	PSKBridgeKEMPublicKey string `json:"psk_bridge_kem_public_key,omitempty"`
+	// LoopDetected is a Remote bridge's: it hears loop guard beacons on its LAN and has paused its tunnel port.
+	LoopDetected bool `json:"loop_detected,omitempty"`
 }
 
 type PeerStatus struct {

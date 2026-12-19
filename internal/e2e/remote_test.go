@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +40,7 @@ type bridgeAdmin struct {
 	bridgeKey, bridgeKEM          string
 	remoteKey, remoteCT, remoteTo string
 	remoteHandshake               time.Time
+	remoteLoop                    bool
 }
 
 var credentials = map[string]bridge.Role{"lrb_bridge": bridge.RoleBridge, "lrb_remote": bridge.RoleRemoteBridge}
@@ -113,7 +115,7 @@ func (a *bridgeAdmin) report(who bridge.Role, st syncproto.Status) {
 		a.bridgeKey, a.bridgeKEM = st.PublicKey, st.KEMPublicKey
 		return
 	}
-	a.remoteKey = st.PublicKey
+	a.remoteKey, a.remoteLoop = st.PublicKey, st.LoopDetected
 	if st.PSKCiphertext != "" {
 		a.remoteCT, a.remoteTo = st.PSKCiphertext, st.PSKBridgeKEMPublicKey
 	}
@@ -161,6 +163,12 @@ func (a *bridgeAdmin) remoteOnline() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.conns[bridge.RoleRemoteBridge] != nil && time.Since(a.remoteHandshake) < syncproto.ConnectedWithin
+}
+
+func (a *bridgeAdmin) loopReported() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.remoteLoop
 }
 
 func (a *bridgeAdmin) serveIn(ns, addr string) string {
@@ -258,5 +266,39 @@ func TestRemoteBridgeJoinsItsLANToTheNetwork(t *testing.T) {
 		if _, err := try("ip", "netns", "exec", nsRemoteLAN, "ping", "-c", "2", "-W", "2", "-M", "do", "-s", "1472", "192.168.160.20"); err != nil {
 			t.Fatal("a full-size frame does not cross the Remote bridge")
 		}
+	})
+	t.Run("a second link between the LANs is caught in seconds, without a lasting flood, and clears", func(t *testing.T) {
+		rx := func() int {
+			out, err := try("ip", "netns", "exec", nsRemoteLAN, "cat", "/sys/class/net/rlan0/statistics/rx_packets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, _ := strconv.Atoi(strings.TrimSpace(out))
+			return n
+		}
+		arp := func() {
+			_, _ = try("ip", "netns", "exec", nsLAN, "ping", "-c", "2", "-i", "0.2", "-W", "1", "192.168.160.99")
+		}
+		sh(t, "ip", "link", "add", "loop-h", "netns", nsBridge, "type", "veth", "peer", "name", "loop-r", "netns", nsRemote)
+		sh(t, "ip", "-n", nsBridge, "link", "set", "loop-h", "master", "br0", "up")
+		sh(t, "ip", "-n", nsRemote, "link", "set", "loop-r", "master", "br0", "up")
+		looped := time.Now()
+		arp()
+		eventually(t, "Admin to hear Loop detected", a.loopReported)
+		t.Logf("Loop detected reached Admin %s after the second link came up", time.Since(looped).Round(100*time.Millisecond))
+
+		before := rx()
+		arp()
+		time.Sleep(2 * time.Second)
+		if n := rx() - before; n > 50 {
+			t.Fatalf("the remote LAN host received %d frames in 2s with the loop paused: the flood goes on", n)
+		}
+
+		sh(t, "ip", "-n", nsBridge, "link", "del", "loop-h")
+		eventually(t, "Admin to hear the loop clear", func() bool { return !a.loopReported() })
+		eventually(t, "the sites to reach each other again", func() bool {
+			_, err := try("ip", "netns", "exec", nsRemoteLAN, "ping", "-c", "1", "-W", "1", "192.168.160.20")
+			return err == nil
+		})
 	})
 }

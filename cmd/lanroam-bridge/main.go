@@ -130,6 +130,8 @@ func run() error {
 	slog.Info("bridge started", "public_key", key.PublicKey().String(), "listen_port", port)
 
 	done := make(chan error, 1)
+	guard := bridge.NewLoopGuard(hostBridge, dataDir, key.PublicKey(), slog.Default())
+	go func() { done <- guard.Run(context.Background()) }()
 	if adminURL != "" {
 		cred, err := bridge.EnsureCredential(context.Background(), adminHTTP, adminURL, dataDir,
 			os.Getenv("LANROAM_JOIN_TOKEN"), key.PublicKey(), port)
@@ -139,7 +141,7 @@ func run() error {
 		slog.Info("enrolled with Admin", "admin", adminURL)
 		sc := bridge.NewSyncer(bridge.SyncConfig{
 			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(), InstallMode: installMode(), HostName: hostName(),
-			Kernel: k, Config: cfg, PSKs: pskStore, KEMPublicKey: kemPub, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
+			Kernel: k, Config: cfg, PSKs: pskStore, KEMPublicKey: kemPub, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Loop: guard, Log: slog.Default(),
 		})
 		go func() { done <- sc.Run(context.Background()) }()
 	}
