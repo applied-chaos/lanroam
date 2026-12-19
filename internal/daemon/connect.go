@@ -170,8 +170,11 @@ func resolveEndpoint(ctx context.Context, s string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	h, err = h.Resolve(ctx)
-	return h.String(), err
+	ap, err := h.Resolve(ctx)
+	if err != nil {
+		return "", err
+	}
+	return ap.String(), nil
 }
 
 // connectLocked parses the Profile and brings the data plane up, undoing whatever it changed if that fails.

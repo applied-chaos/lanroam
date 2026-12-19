@@ -23,11 +23,20 @@ type RemoteBridgeLink struct{ VNI int }
 
 // BridgeLink is a Remote bridge's port to the Bridge, which it dials and encapsulates its preshared key to.
 type BridgeLink struct {
-	VNI int
-	// Endpoint is dialled once resolved to an IP; see Desired.ResolveEndpoint.
-	Endpoint     endpoint.HostPort
+	VNI          int
+	Endpoint     Dial
 	KEMPublicKey string
 }
+
+// Dial is where a Remote bridge sends to its Bridge: DialAddr, or KeepLastEndpoint while its name has not resolved.
+type Dial interface{ dial() }
+
+type DialAddr netip.AddrPort
+
+type KeepLastEndpoint struct{}
+
+func (DialAddr) dial()         {}
+func (KeepLastEndpoint) dial() {}
 
 func (l RemoteBridgeLink) portVNI() int { return l.VNI }
 func (l BridgeLink) portVNI() int       { return l.VNI }
@@ -52,7 +61,24 @@ type Desired struct {
 	Remote *RemoteBridge
 }
 
-type RemoteBridge struct{ Self netip.Addr }
+type RemoteBridge struct {
+	Self   netip.Addr
+	Bridge endpoint.HostPort
+}
+
+type Role string
+
+const (
+	RoleBridge       Role = "bridge"
+	RoleRemoteBridge Role = "remote_bridge"
+)
+
+func (d Desired) Role() Role {
+	if d.Remote != nil {
+		return RoleRemoteBridge
+	}
+	return RoleBridge
+}
 
 // Address is this node's VTEP address.
 func (d Desired) Address() netip.Prefix {
@@ -109,9 +135,9 @@ func ParseDesired(data []byte) (Desired, error) {
 		return Desired{}, fmt.Errorf("desired state: keepalive %d out of range", j.Keepalive)
 	}
 	d := Desired{Subnet: j.Subnet.Masked(), MTU: j.MTU, Keepalive: j.Keepalive}
-	switch j.Role {
-	case "", "bridge":
-	case "remote_bridge":
+	switch Role(j.Role) {
+	case "", RoleBridge:
+	case RoleRemoteBridge:
 		return parseRemote(j, d)
 	default:
 		return Desired{}, fmt.Errorf("desired state: unknown role %q", j.Role)
@@ -182,26 +208,25 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 	if j.Bridge.KEMPublicKey == "" {
 		return Desired{}, fmt.Errorf("desired state: bridge kem_public_key missing")
 	}
-	d.Remote = &RemoteBridge{j.Address}
-	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: ep, KEMPublicKey: j.Bridge.KEMPublicKey}}}
+	d.Remote = &RemoteBridge{j.Address, ep}
+	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: KeepLastEndpoint{}, KEMPublicKey: j.Bridge.KEMPublicKey}}}
 	return d, nil
 }
 
-// ResolveEndpoint looks up the name of a Bridge endpoint a Remote bridge dials, as a Device does. On failure the
-// endpoint stays a name, which Plan leaves alone, so the tunnel keeps its last address.
+// ResolveEndpoint looks up a Remote bridge's Bridge endpoint as a Device does; on failure the tunnel keeps its last address.
 func (d Desired) ResolveEndpoint(ctx context.Context) (Desired, error) {
-	if len(d.Peers) != 1 {
+	if d.Remote == nil || len(d.Peers) != 1 {
 		return d, nil
 	}
 	l, ok := d.Peers[0].Link.(BridgeLink)
 	if !ok {
 		return d, nil
 	}
-	ep, err := l.Endpoint.Resolve(ctx)
+	ep, err := d.Remote.Bridge.Resolve(ctx)
 	if err != nil {
 		return d, err
 	}
-	l.Endpoint = ep
+	l.Endpoint = DialAddr(ep)
 	d.Peers = []Peer{d.Peers[0]}
 	d.Peers[0].Link = l
 	return d, nil

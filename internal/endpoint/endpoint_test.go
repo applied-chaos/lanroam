@@ -22,7 +22,7 @@ func TestPickPrefersIPv4(t *testing.T) {
 }
 
 func TestParseTakesAnIPOrAName(t *testing.T) {
-	for in, literal := range map[string]bool{"203.0.113.1:51820": true, "[2001:db8::1]:51820": true, "home.example.net:51820": false, "localhost:1": false} {
+	for _, in := range []string{"203.0.113.1:51820", "[2001:db8::1]:51820", "home.example.net:51820", "localhost:1"} {
 		h, err := Parse(in)
 		if err != nil {
 			t.Errorf("%s: %v", in, err)
@@ -30,9 +30,6 @@ func TestParseTakesAnIPOrAName(t *testing.T) {
 		}
 		if h.String() != in {
 			t.Errorf("%s: round trip %s", in, h)
-		}
-		if ap, ok := h.AddrPort(); ok != literal || ok && ap.String() != in {
-			t.Errorf("%s: AddrPort %v %v", in, ap, ok)
 		}
 	}
 	for _, bad := range []string{"", "203.0.113.1", "host:0", "host:65536", "host:x", ":51820", "bad host:1", "-x.net:1", "a..b:1", "host:051820"} {
@@ -44,12 +41,12 @@ func TestParseTakesAnIPOrAName(t *testing.T) {
 
 func TestResolveKeepsALiteralAndLooksUpAName(t *testing.T) {
 	ip, _ := Parse("203.0.113.1:51820")
-	if got, err := ip.Resolve(t.Context()); err != nil || got != ip {
+	if got, err := ip.Resolve(t.Context()); err != nil || got.String() != "203.0.113.1:51820" {
 		t.Fatalf("literal: %v %v", got, err)
 	}
 	name, _ := Parse("localhost:51820")
 	got, err := name.Resolve(t.Context())
-	if ap, ok := got.AddrPort(); err != nil || !ok || !ap.Addr().IsLoopback() || ap.Port() != 51820 {
+	if err != nil || !got.Addr().IsLoopback() || got.Port() != 51820 {
 		t.Fatalf("localhost: %v %v", got, err)
 	}
 }

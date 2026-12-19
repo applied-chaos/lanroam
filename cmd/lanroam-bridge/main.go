@@ -61,8 +61,8 @@ func (s settings) config(key wgtypes.Key) bridge.Config {
 	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge}
 }
 
-// health compares the kernel with the cached desired state and returns the role it holds; it never changes anything.
-func health() (string, error) {
+// health compares the kernel with the cached desired state; it never changes anything.
+func health() (bridge.Role, error) {
 	s, err := loadSettings()
 	if err != nil {
 		return "", err
@@ -90,15 +90,7 @@ func health() (string, error) {
 		return "", err
 	}
 	defer func() { _ = k.Close() }()
-	return role(d), bridge.Health(k, s.config(key), d)
-}
-
-// role is the desired state's role as the API names it.
-func role(d bridge.Desired) string {
-	if d.Remote != nil {
-		return "remote_bridge"
-	}
-	return "bridge"
+	return d.Role(), bridge.Health(k, s.config(key), d)
 }
 
 func run() error {

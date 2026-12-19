@@ -54,7 +54,7 @@ func TestParseDesiredRejectsBadPeerKinds(t *testing.T) {
 		}
 	}
 	named, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, "203.0.113.1:51820", "home.example.net:51820", 1)))
-	if err != nil || named.Peers[0].Link.(bridge.BridgeLink).Endpoint.String() != "home.example.net:51820" {
+	if err != nil || named.Remote.Bridge.String() != "home.example.net:51820" {
 		t.Errorf("dynamic DNS endpoint: %v", err)
 	}
 	if _, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, `"vni":1001`, `"vni":1001,"peers":[]`, 1))); err != nil {
@@ -72,8 +72,8 @@ func TestParseDesiredRemoteRole(t *testing.T) {
 	}
 	key, _ := wgtypes.ParseKey(testKey)
 	want := bridge.Peer{Key: key, Address: netip.MustParseAddr("10.200.0.1"),
-		Link: bridge.BridgeLink{VNI: 1001, Endpoint: mustEndpoint(t, "203.0.113.1:51820"), KEMPublicKey: "KEM"}}
-	if d.Remote == nil || *d.Remote != (bridge.RemoteBridge{Self: netip.MustParseAddr("10.200.0.9")}) || d.Address() != netip.MustParsePrefix("10.200.0.9/24") || len(d.Peers) != 1 || d.Peers[0] != want {
+		Link: bridge.BridgeLink{VNI: 1001, Endpoint: bridge.KeepLastEndpoint{}, KEMPublicKey: "KEM"}}
+	if d.Remote == nil || *d.Remote != (bridge.RemoteBridge{Self: netip.MustParseAddr("10.200.0.9"), Bridge: mustEndpoint(t, "203.0.113.1:51820")}) || d.Address() != netip.MustParsePrefix("10.200.0.9/24") || len(d.Peers) != 1 || d.Peers[0] != want {
 		t.Fatalf("unexpected %+v", d)
 	}
 	for name, edit := range map[string][2]string{
@@ -156,6 +156,9 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		if rd, err = rd.ResolveEndpoint(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		reconcile(t, r, rcfg, rd)
 		rc, err := r.Current()
 		if err != nil {
@@ -228,7 +231,7 @@ func TestRemoteBridgeDialsItsBridgeByNameOnceResolved(t *testing.T) {
 	if ep, ok := setPeerEndpoint(r); !ok || !ep.Addr().IsLoopback() || ep.Port() != 51820 {
 		t.Fatalf("resolved endpoint not dialled: %v", ep)
 	}
-	if d.Peers[0].Link.(bridge.BridgeLink).Endpoint.String() != "localhost:51820" {
+	if d.Peers[0].Link.(bridge.BridgeLink).Endpoint != (bridge.KeepLastEndpoint{}) {
 		t.Fatal("resolving changed the cached desired state")
 	}
 }

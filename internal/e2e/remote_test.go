@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/vishvananda/netns"
 
+	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
@@ -27,27 +28,20 @@ const (
 	bridgeName = "bridge.e2e.test"
 )
 
-type role string
-
-const (
-	roleBridge role = "bridge"
-	roleRemote role = "remote_bridge"
-)
-
 // bridgeAdmin is Admin's Bridge-facing sync for one Network with a Bridge and one Remote bridge. Every frame is checked
-// against the pinned contract, and Online uses Admin's rule: connected, with a handshake with the Bridge within 3 minutes.
+// against the pinned contract.
 type bridgeAdmin struct {
 	t                             *testing.T
 	checkStatus, checkState       func([]byte) error
 	mu                            sync.Mutex
-	conns                         map[role]chan []byte
-	sent                          map[role]string
+	conns                         map[bridge.Role]chan []byte
+	sent                          map[bridge.Role]string
 	bridgeKey, bridgeKEM          string
 	remoteKey, remoteCT, remoteTo string
 	remoteHandshake               time.Time
 }
 
-var credentials = map[string]role{"lrb_bridge": roleBridge, "lrb_remote": roleRemote}
+var credentials = map[string]bridge.Role{"lrb_bridge": bridge.RoleBridge, "lrb_remote": bridge.RoleRemoteBridge}
 
 func (a *bridgeAdmin) enrol(w http.ResponseWriter, r *http.Request) {
 	var in struct {
@@ -114,8 +108,8 @@ func (a *bridgeAdmin) ws(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (a *bridgeAdmin) report(who role, st syncproto.Status) {
-	if who == roleBridge {
+func (a *bridgeAdmin) report(who bridge.Role, st syncproto.Status) {
+	if who == bridge.RoleBridge {
 		a.bridgeKey, a.bridgeKEM = st.PublicKey, st.KEMPublicKey
 		return
 	}
@@ -132,14 +126,14 @@ func (a *bridgeAdmin) report(who role, st syncproto.Status) {
 
 // pushLocked sends each connected node its full state; a node not ready yet gets nothing, as Admin answers not_ready.
 func (a *bridgeAdmin) pushLocked() {
-	states := map[role]map[string]any{}
+	states := map[bridge.Role]map[string]any{}
 	peers := []map[string]any{}
 	if a.remoteCT != "" && a.remoteTo == a.bridgeKEM {
 		peers = append(peers, map[string]any{"kind": "remote_bridge", "vni": 11, "public_key": a.remoteKey, "address": "100.96.0.9", "psk": a.remoteCT})
 	}
-	states[roleBridge] = map[string]any{"subnet": "100.96.0.0/16", "mtu": 1420, "keepalive": 25, "peers": peers}
+	states[bridge.RoleBridge] = map[string]any{"subnet": "100.96.0.0/16", "mtu": 1420, "keepalive": 25, "peers": peers}
 	if a.bridgeKEM != "" {
-		states[roleRemote] = map[string]any{"role": "remote_bridge", "subnet": "100.96.0.0/16", "mtu": 1420, "keepalive": 25, "peers": []any{},
+		states[bridge.RoleRemoteBridge] = map[string]any{"role": bridge.RoleRemoteBridge, "subnet": "100.96.0.0/16", "mtu": 1420, "keepalive": 25, "peers": []any{},
 			"address": "100.96.0.9", "vni": 11, "bridge": map[string]string{"public_key": a.bridgeKey, "endpoint": bridgeName + ":51820", "kem_public_key": a.bridgeKEM}}
 	}
 	for who, out := range a.conns {
@@ -166,10 +160,9 @@ func (a *bridgeAdmin) pushLocked() {
 func (a *bridgeAdmin) remoteOnline() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.conns[roleRemote] != nil && time.Since(a.remoteHandshake) < syncproto.ConnectedWithin
+	return a.conns[bridge.RoleRemoteBridge] != nil && time.Since(a.remoteHandshake) < syncproto.ConnectedWithin
 }
 
-// serveIn listens on addr inside ns, so the Bridge and Remote bridge namespaces can reach Admin.
 func (a *bridgeAdmin) serveIn(ns, addr string) string {
 	t := a.t
 	runtime.LockOSThread()
@@ -201,8 +194,6 @@ func (a *bridgeAdmin) serveIn(ns, addr string) string {
 	return s.URL
 }
 
-// TestRemoteBridgeJoinsItsLANToTheNetwork installs a Bridge and a Remote bridge from the same binary, each told its role
-// only by its join token, the Remote bridge dialling the Bridge by name, and checks the Remote bridge goes Online and its LAN shares one segment with the home LAN.
 func TestRemoteBridgeJoinsItsLANToTheNetwork(t *testing.T) {
 	r := newRig(t)
 	for _, ns := range []string{nsRemote, nsRemoteLAN} {
@@ -232,7 +223,7 @@ func TestRemoteBridgeJoinsItsLANToTheNetwork(t *testing.T) {
 	sh(t, "ip", "-n", nsRemoteLAN, "addr", "add", "192.168.160.30/24", "dev", "rlan0")
 	sh(t, "ip", "-n", nsRemoteLAN, "link", "set", "rlan0", "up")
 
-	a := &bridgeAdmin{t: t, conns: map[role]chan []byte{}, sent: map[role]string{},
+	a := &bridgeAdmin{t: t, conns: map[bridge.Role]chan []byte{}, sent: map[bridge.Role]string{},
 		checkStatus: testadmin.Schema(t, "BridgeStatus"), checkState: testadmin.Schema(t, "DesiredState")}
 	url := a.serveIn(nsBridge, bridgeUnderlay)
 	bin := filepath.Join(r.bins, "lanroam-bridge")
@@ -243,22 +234,29 @@ func TestRemoteBridgeJoinsItsLANToTheNetwork(t *testing.T) {
 	node(nsBridge, "bridge", "bridge-token")
 	node(nsRemote, "remote", "remote-token")
 
-	for end := time.Now().Add(60 * time.Second); !a.remoteOnline(); time.Sleep(time.Second) {
-		if time.Now().After(end) {
-			t.Fatal("the Remote bridge never went Online")
+	ok := t.Run("the Remote bridge, told its role by its join token and dialling the Bridge by name, goes Online", func(t *testing.T) {
+		for end := time.Now().Add(60 * time.Second); !a.remoteOnline(); time.Sleep(time.Second) {
+			if time.Now().After(end) {
+				t.Fatal("the Remote bridge never went Online")
+			}
 		}
-	}
-	if _, err := try("ip", "-n", nsRemote, "link", "show", "vxlan10"); err == nil {
-		t.Fatal("the Remote bridge has the Bridge's shared Devices port")
-	}
-	eventually(t, "the remote LAN to reach the home LAN host", func() bool {
-		_, err := try("ip", "netns", "exec", nsRemoteLAN, "ping", "-c", "2", "-W", "2", "192.168.160.20")
-		return err == nil
+		if _, err := try("ip", "-n", nsRemote, "link", "show", "vxlan10"); err == nil {
+			t.Fatal("the Remote bridge has the Bridge's shared Devices port")
+		}
 	})
-	if _, err := try("ip", "netns", "exec", nsLAN, "ping", "-c", "2", "-W", "2", "192.168.160.30"); err != nil {
-		t.Fatal("the home LAN cannot reach the remote LAN host")
+	if !ok {
+		t.FailNow()
 	}
-	if _, err := try("ip", "netns", "exec", nsRemoteLAN, "ping", "-c", "2", "-W", "2", "-M", "do", "-s", "1472", "192.168.160.20"); err != nil {
-		t.Fatal("a full-size frame does not cross the Remote bridge")
-	}
+	t.Run("its LAN shares one segment with the home LAN", func(t *testing.T) {
+		eventually(t, "the remote LAN to reach the home LAN host", func() bool {
+			_, err := try("ip", "netns", "exec", nsRemoteLAN, "ping", "-c", "2", "-W", "2", "192.168.160.20")
+			return err == nil
+		})
+		if _, err := try("ip", "netns", "exec", nsLAN, "ping", "-c", "2", "-W", "2", "192.168.160.30"); err != nil {
+			t.Fatal("the home LAN cannot reach the remote LAN host")
+		}
+		if _, err := try("ip", "netns", "exec", nsRemoteLAN, "ping", "-c", "2", "-W", "2", "-M", "do", "-s", "1472", "192.168.160.20"); err != nil {
+			t.Fatal("a full-size frame does not cross the Remote bridge")
+		}
+	})
 }

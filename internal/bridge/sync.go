@@ -38,11 +38,10 @@ type SyncConfig struct {
 	Kernel Kernel
 	Config Config
 
-	PSKs         *PSKStore     // derives each peer's preshared key; nil leaves peers without one
-	KEMPublicKey string        // base64 ML-KEM public key reported to Admin
-	PSKInterval  time.Duration // how often rotations are settled (5s)
-	// ResolveInterval is how often a Remote bridge looks up its Bridge's endpoint name again (10s, as a Device does).
-	ResolveInterval time.Duration
+	PSKs            *PSKStore     // derives each peer's preshared key; nil leaves peers without one
+	KEMPublicKey    string        // base64 ML-KEM public key reported to Admin
+	PSKInterval     time.Duration // how often rotations are settled (5s)
+	ResolveInterval time.Duration // DefaultResolveInterval
 
 	HTTP *http.Client // polling and enrolment; needs a Timeout
 
@@ -59,13 +58,12 @@ type SyncConfig struct {
 // Syncer keeps the kernel at Admin's desired state, polling only while the
 // WebSocket is down; the cached last state survives restarts.
 type Syncer struct {
-	cfg  SyncConfig
-	log  *slog.Logger
-	wsUp atomic.Bool
-	mu   sync.Mutex // serialises kernel access
-	last *Desired   // the latest desired state, before preshared keys are resolved
-	// offer is a Remote bridge's preshared key ciphertext for the Bridge, sent in every status frame.
-	offer pskOffer
+	cfg            SyncConfig
+	log            *slog.Logger
+	wsUp           atomic.Bool
+	mu             sync.Mutex // serialises kernel access
+	last           *Desired   // the latest desired state, before preshared keys are resolved
+	remotePSKOffer pskOffer
 
 	probes probeWindow
 }
@@ -80,7 +78,7 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 	def(&cfg.StatusInterval, 10*time.Second)
 	def(&cfg.ProbeInterval, DefaultProbeInterval)
 	def(&cfg.PSKInterval, 5*time.Second)
-	def(&cfg.ResolveInterval, 10*time.Second)
+	def(&cfg.ResolveInterval, DefaultResolveInterval)
 	def(&cfg.Retry, time.Second)
 	def(&cfg.RetryMax, 30*time.Second)
 	if cfg.ProtocolVersion == 0 {
@@ -150,7 +148,7 @@ func (s *Syncer) reconcileLocked(d Desired, source string) {
 	case d.Remote != nil:
 		d, err = s.resolveRemotePSK(d)
 	case s.cfg.PSKs != nil:
-		s.offer = pskOffer{}
+		s.remotePSKOffer = pskOffer{}
 		d, err = s.cfg.PSKs.Resolve(d)
 	}
 	if err != nil {
@@ -173,7 +171,7 @@ func (s *Syncer) resolveRemotePSK(d Desired) (Desired, error) {
 	if err != nil {
 		return d, err
 	}
-	s.offer = pskOffer{ct, d.Peers[0].Link.(BridgeLink).KEMPublicKey}
+	s.remotePSKOffer = pskOffer{ct, d.Peers[0].Link.(BridgeLink).KEMPublicKey}
 	return d, nil
 }
 
@@ -236,7 +234,7 @@ func (s *Syncer) status() syncproto.Status {
 	defer s.mu.Unlock()
 	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), KEMPublicKey: s.cfg.KEMPublicKey, SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
 		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName,
-		PSKCiphertext: s.offer.ciphertext, PSKBridgeKEMPublicKey: s.offer.bridgeKEM}
+		PSKCiphertext: s.remotePSKOffer.ciphertext, PSKBridgeKEMPublicKey: s.remotePSKOffer.bridgeKEM}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)

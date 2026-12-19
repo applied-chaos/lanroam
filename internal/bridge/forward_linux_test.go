@@ -17,7 +17,6 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
-	"github.com/applied-chaos/lanroam/internal/endpoint"
 )
 
 func within(t *testing.T, ns netns.NsHandle, f func()) {
@@ -271,10 +270,9 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	must(t, err)
 	addDevice(t, ns, priv, 1, a)
 	rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0"}
-	ep, err := endpoint.Parse(netip.AddrPortFrom(netip.AddrFrom4([4]byte(under(3, 1).IP.To4())), 51899).String())
-	must(t, err)
+	ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(under(3, 1).IP.To4())), 51899)
 	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Remote: &bridge.RemoteBridge{Self: rbAddr}, Peers: []bridge.Peer{
-		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: ep}},
+		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: bridge.DialAddr(ep)}},
 	}}
 	_, err = bridge.Reconcile(rk, rcfg, rd)
 	must(t, err)

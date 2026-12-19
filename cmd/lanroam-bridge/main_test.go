@@ -47,10 +47,10 @@ func TestValidHostName(t *testing.T) {
 }
 
 func TestRoleNamesTheDesiredStatesRole(t *testing.T) {
-	if got := role(bridge.Desired{}); got != "bridge" {
+	if got := (bridge.Desired{}).Role(); got != "bridge" {
 		t.Errorf("Bridge: %q", got)
 	}
-	if got := role(bridge.Desired{Remote: &bridge.RemoteBridge{}}); got != "remote_bridge" {
+	if got := (bridge.Desired{Remote: &bridge.RemoteBridge{}}).Role(); got != "remote_bridge" {
 		t.Errorf("Remote bridge: %q", got)
 	}
 }

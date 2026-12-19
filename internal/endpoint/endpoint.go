@@ -44,22 +44,16 @@ func Parse(s string) (HostPort, error) {
 
 func (h HostPort) String() string { return net.JoinHostPort(h.host, strconv.Itoa(int(h.port))) }
 
-// AddrPort is the endpoint when its host is an IP literal.
-func (h HostPort) AddrPort() (netip.AddrPort, bool) {
-	a, err := netip.ParseAddr(h.host)
-	return netip.AddrPortFrom(a, h.port), err == nil
-}
-
-// Resolve returns the endpoint with its name looked up, preferring IPv4; an IP literal comes back unchanged.
-func (h HostPort) Resolve(ctx context.Context) (HostPort, error) {
-	if _, ok := h.AddrPort(); ok {
-		return h, nil
+// Resolve returns the address to dial, looking up a name and preferring IPv4.
+func (h HostPort) Resolve(ctx context.Context) (netip.AddrPort, error) {
+	if a, err := netip.ParseAddr(h.host); err == nil {
+		return netip.AddrPortFrom(a, h.port), nil
 	}
 	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h.host)
 	if err != nil || len(addrs) == 0 {
-		return h, fmt.Errorf("cannot resolve the Bridge endpoint %q: %v", h.host, err)
+		return netip.AddrPort{}, fmt.Errorf("cannot resolve the Bridge endpoint %q: %v", h.host, err)
 	}
-	return HostPort{pick(addrs).String(), h.port}, nil
+	return netip.AddrPortFrom(pick(addrs), h.port), nil
 }
 
 // pick takes the first IPv4 address, else the first address: a dual-stack Bridge keeps the IPv4 underlay.
