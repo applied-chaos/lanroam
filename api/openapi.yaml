@@ -574,7 +574,7 @@ paths:
       operationId: createNetwork
       tags: [networks]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Add a Network (403 quota_exceeded naming the limit when the Account is at its Quota); without a subnet it gets the lowest free /24 from 100.96.0.0/16 (409 pool_exhausted when none is left, 409 subnet_overlap)
+      summary: Add a Network (403 quota_exceeded naming the limit when the Account is at its Quota); without a subnet it gets the lowest free /24 from 172.16.208.0/20 (409 pool_exhausted when none is left, 409 subnet_overlap)
       requestBody:
         required: true
         content:
@@ -1690,6 +1690,12 @@ components:
         last4: { type: string, maxLength: 4 }
         exp_month: { type: integer, maximum: 12 }
         exp_year: { type: integer, maximum: 9999 }
+    BillingPaymentMethod:
+      type: object
+      required: [type, label]
+      properties:
+        type: { type: string, maxLength: 64, description: "Stripe payment method type: card, link, paypal, bacs_debit, sepa_debit and so on" }
+        label: { type: string, maxLength: 255, description: "What identifies it: brand and last 4 for a card, the email for Link or PayPal, last 4 for a bank debit; may be empty" }
     BillingInvoice:
       type: object
       required: [number, issued_at, amount_pence, status, view_url, pdf_url]
@@ -1710,6 +1716,7 @@ components:
         plans: { type: array, items: { $ref: "#/components/schemas/BillingPlan" } }
         subscription: { $ref: "#/components/schemas/BillingSubscription" }
         card: { $ref: "#/components/schemas/BillingCard" }
+        payment_method: { $ref: "#/components/schemas/BillingPaymentMethod", description: "The method Stripe charges, of any type; card is also set when it is a card" }
         invoices: { type: array, items: { $ref: "#/components/schemas/BillingInvoice" } }
         over_quota: { $ref: "#/components/schemas/OverQuota" }
         synced_at: { type: [string, "null"], maxLength: 64, format: date-time }
@@ -2070,7 +2077,7 @@ components:
       type: object
       required: [subnet]
       properties:
-        subnet: { type: string, maxLength: 64, examples: [100.96.4.0/24] }
+        subnet: { type: string, maxLength: 64, examples: [172.16.209.0/24] }
     SetupVisibility:
       type: object
       required: [hidden]
@@ -2082,7 +2089,7 @@ components:
       properties:
         id: { $ref: "#/components/schemas/NetworkID" }
         name: { type: string, maxLength: 255 }
-        subnet: { type: string, maxLength: 64, examples: [100.96.0.0/16] }
+        subnet: { type: string, maxLength: 64, examples: [172.16.208.0/24] }
         mtu: { type: integer, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, maximum: 3600, examples: [25] }
         suspended: { type: boolean, description: "True while the Network is Suspended: read-only, its Devices cannot connect" }
@@ -2253,7 +2260,7 @@ components:
       description: The full peer list for the Bridge, never a diff. Peers are the enabled Devices.
       required: [subnet, mtu, keepalive, peers]
       properties:
-        subnet: { type: string, maxLength: 64, examples: [100.96.0.0/16] }
+        subnet: { type: string, maxLength: 64, examples: [172.16.208.0/24] }
         mtu: { type: integer, maximum: 1500 }
         keepalive: { type: integer, maximum: 3600, description: PersistentKeepalive in seconds }
         peers:
@@ -2266,7 +2273,7 @@ components:
       required: [public_key, address, psk]
       properties:
         public_key: { type: string, maxLength: 64 }
-        address: { type: string, maxLength: 255, examples: [100.96.0.2], description: VTEP address }
+        address: { type: string, maxLength: 255, examples: [172.16.208.2], description: VTEP address }
         psk: { type: string, maxLength: 1600, description: "Base64 ML-KEM ciphertext the Client encapsulated to the Bridge's key. The Bridge decapsulates it and derives the WireGuard preshared key" }
     BridgeStatus:
       type: object
@@ -2457,12 +2464,13 @@ components:
         id: { $ref: "#/components/schemas/DeviceID" }
         name: { type: string, maxLength: 255 }
         owner: { type: string, maxLength: 320, format: email, description: Email of the User who added it }
-        address: { type: string, maxLength: 255, examples: [100.96.0.2], description: WireGuard and VTEP address }
+        address: { type: string, maxLength: 255, examples: [172.16.208.2], description: WireGuard and VTEP address }
         public_key: { type: string, maxLength: 64, description: Empty while the Device is pending }
         os: { type: string, maxLength: 100, description: Reported by the Client at sign-in; absent for manually added Devices }
         lan_ip: { type: string, maxLength: 45, examples: [192.168.1.23], description: "Reported by the Client (PUT /client/lan-ip); only in the Device list; absent until reported" }
         network_ipv4: { type: string, maxLength: 15, examples: [192.168.1.57], description: "The Device's IPv4 address on the Network's LAN while connected (its DHCP lease), reported by the Client; only in the Device list; absent until reported" }
         network_ipv6: { type: string, maxLength: 45, examples: ["2001:db8:1::57"], description: "The Device's IPv6 address on the Network's LAN while connected, reported by the Client; only in the Device list; absent until reported" }
+        mac: { type: string, maxLength: 17, pattern: "^([0-9a-f]{2}:){5}[0-9a-f]{2}$", examples: ["02:4c:52:a1:b2:c3"], description: "The MAC address of the Device's bridged interface on the Network's LAN, reported by the Client (PUT /client/lan-ip); only in the Device list; absent until reported" }
         app_version: { type: string, maxLength: 50, description: Reported by the Client at sign-in; absent for manually added Devices }
         status: { type: string, enum: [enabled, disabled, pending, suspended], description: "pending: created with an Enrolment token, no key yet; it holds an address and counts towards Quota" }
         created_at: { type: string, maxLength: 64, format: date-time }
@@ -2505,13 +2513,13 @@ components:
       required: [name]
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/NetworkName" }], maxLength: 100, examples: [Home LAN] }
-        subnet: { type: string, maxLength: 64, pattern: "^[ \\t\\n\\v\\f\\r]*([0-9.]+/[0-9]{1,2})?[ \\t\\n\\v\\f\\r]*$", description: "Optional; must lie in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10 and not overlap the Account's other Networks", examples: [100.96.4.0/24] }
+        subnet: { type: string, maxLength: 64, pattern: "^[ \\t\\n\\v\\f\\r]*([0-9.]+/[0-9]{1,2})?[ \\t\\n\\v\\f\\r]*$", description: "Optional; must lie in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10 and not overlap the Account's other Networks", examples: [172.16.209.0/24] }
     UpdateNetworkRequest:
       type: object
       minProperties: 1
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/NetworkName" }], maxLength: 100 }
-        subnet: { type: string, maxLength: 64, pattern: "^[ \\t\\n\\v\\f\\r]*([0-9.]+/[0-9]{1,2})?[ \\t\\n\\v\\f\\r]*$", examples: [100.96.0.0/16] }
+        subnet: { type: string, maxLength: 64, pattern: "^[ \\t\\n\\v\\f\\r]*([0-9.]+/[0-9]{1,2})?[ \\t\\n\\v\\f\\r]*$", examples: [172.16.208.0/24] }
         mtu: { type: integer, minimum: 1280, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, minimum: 0, maximum: 3600, examples: [25] }
     UpdateDeviceRequest:
@@ -2633,6 +2641,7 @@ components:
         lan_ip: { type: string, maxLength: 45, description: "The Client's IPv4 or IPv6 address on the LAN it is on now", examples: [192.168.1.23] }
         network_ipv4: { type: string, maxLength: 15, description: "The Device's IPv4 address on the Network's LAN while connected (its DHCP lease); omitted when not connected", examples: [192.168.1.57] }
         network_ipv6: { type: string, maxLength: 45, description: "The Device's IPv6 address on the Network's LAN while connected; omitted when not connected or none", examples: ["2001:db8:1::57"] }
+        mac: { type: string, maxLength: 17, pattern: "^([0-9a-f]{2}:){5}[0-9a-f]{2}$", description: "The MAC address of the Device's bridged interface, lower-case and colon-separated; omitted when not connected or unknown", examples: ["02:4c:52:a1:b2:c3"] }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_name]
@@ -2654,8 +2663,8 @@ components:
         bridge_public_key: { type: string, maxLength: 64 }
         bridge_kem_public_key: { type: string, maxLength: 1600, description: The Bridge's ML-KEM-768 public key the Client encapsulates to; absent until the Bridge has reported one }
         psk: { type: string, maxLength: 1600, description: The Client's current PSK ciphertext for that Bridge key; absent when the Client has none and must encapsulate }
-        device_address: { type: string, maxLength: 45, examples: [100.96.0.2], description: This Device's WireGuard and VTEP address }
-        bridge_address: { type: string, maxLength: 45, examples: [100.96.0.1], description: The Bridge's WireGuard and VTEP address }
+        device_address: { type: string, maxLength: 45, examples: [172.16.208.2], description: This Device's WireGuard and VTEP address }
+        bridge_address: { type: string, maxLength: 45, examples: [172.16.208.1], description: The Bridge's WireGuard and VTEP address }
         mtu: { type: integer, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, maximum: 3600, examples: [25] }
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
