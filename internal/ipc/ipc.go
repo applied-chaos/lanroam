@@ -84,6 +84,8 @@ type ActiveRoute struct {
 type NetworkInfo struct {
 	NetworkID string `json:"network_id"`
 	Network   string `json:"network"`
+	// Account is the name of the Account that owns the Network; empty until Admin has sent it.
+	Account   string `json:"account,omitempty"`
 	DeviceID  string `json:"device_id"`
 	Address   string `json:"address"`
 	Connected bool   `json:"connected"`

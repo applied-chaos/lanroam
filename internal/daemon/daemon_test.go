@@ -332,6 +332,24 @@ func TestStatusAndNetworksListDevicesWithConnectedState(t *testing.T) {
 	}
 }
 
+func TestNetworksCarryTheirAccountNameAndFollowARename(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.AddToken("lre_acct", 1)
+	n, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_acct", Name: "box", OS: "linux"})
+	if err != nil || n.Account != "Pat Lee" {
+		t.Fatalf("%+v %v", n, err)
+	}
+	e.admin.AccountName = "Lee Family"
+	n, err = e.client.Refresh(context.Background(), "Home")
+	if err != nil || n.Account != "Lee Family" {
+		t.Fatalf("%+v %v", n, err)
+	}
+	ns, _ := e.client.Networks(context.Background())
+	if len(ns) != 1 || ns[0].Account != "Lee Family" {
+		t.Fatalf("%+v", ns)
+	}
+}
+
 func TestRefreshRotatesTokenBeforeUseAndUpdatesProfile(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()

@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -227,10 +229,34 @@ func networks(ctx context.Context, c *ipc.Client, args []string, out io.Writer) 
 	return table(out, ns)
 }
 
+// table lists Networks, grouped by Account name when they belong to more than one Account.
 func table(out io.Writer, ns []ipc.NetworkInfo) error {
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE")
+	grouped := false
 	for _, n := range ns {
+		grouped = grouped || n.Account != ns[0].Account
+	}
+	if grouped {
+		ns = slices.Clone(ns)
+		slices.SortStableFunc(ns, func(a, b ipc.NetworkInfo) int {
+			return cmp.Or(strings.Compare(a.Account, b.Account), strings.Compare(a.Network, b.Network))
+		})
+	}
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	if grouped {
+		fmt.Fprint(tw, "ACCOUNT\t")
+	}
+	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE")
+	for i, n := range ns {
+		if grouped {
+			acct := n.Account
+			switch {
+			case acct == "":
+				acct = "-"
+			case i > 0 && ns[i-1].Account == n.Account:
+				acct = ""
+			}
+			fmt.Fprintf(tw, "%s\t", acct)
+		}
 		s := "disconnected"
 		switch {
 		case n.Revoked:

@@ -23,6 +23,8 @@ import (
 
 // Profile is the cached connection profile for a Device.
 type Profile struct {
+	// AccountName is the Account that owns the Network; empty until Admin has sent it.
+	AccountName     string `json:"account_name,omitempty"`
 	Endpoint        string `json:"endpoint"`
 	BridgePublicKey string `json:"bridge_public_key"`
 	// BridgeKEMPublicKey is empty until the Bridge has published its ML-KEM key.
