@@ -94,7 +94,7 @@ func bridgeWithRemote(t *testing.T) bridge.Desired {
 
 func wantPort(vni int, local, remote netip.Addr, master string) bridge.Port {
 	return bridge.Port{VNI: vni, DstPort: bridge.VXLANPort, Local: local, Remote: remote, Master: master,
-		MTU: bridge.RemoteMTU, RouteMTU: bridge.RemoteRouteMTU, Up: true}
+		MTU: bridge.RemoteMTU, RouteMTU: bridge.PMTUCheckBypassMTU, Up: true}
 }
 
 func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) {

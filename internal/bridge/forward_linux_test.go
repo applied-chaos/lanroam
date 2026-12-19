@@ -296,15 +296,16 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	rh, err := netlink.NewHandleAt(rns)
 	must(t, err)
 	defer rh.Close()
-	underlayTx := func() uint64 {
-		u, err := rh.LinkByName("u0")
+	tx := func(name string) uint64 {
+		l, err := rh.LinkByName(name)
 		must(t, err)
-		return u.Attrs().Statistics.TxPackets
+		return l.Attrs().Statistics.TxPackets
 	}
-	before := underlayTx()
+	wg0, u0 := tx("wg0"), tx("u0")
 	assertUDPArrivesWhole(t, rlan, home, "192.168.77.10:9001", 1472)
-	if n := underlayTx() - before; n != 2 {
-		t.Fatalf("a full frame took %d underlay packets, want 2", n)
+	// fragmented inside WireGuard: one underlay packet per WireGuard packet
+	if w, u := tx("wg0")-wg0, tx("u0")-u0; w != 3 || u != 3 {
+		t.Fatalf("a full frame took %d WireGuard and %d underlay packets, want 3 and 3", w, u)
 	}
 
 	// no echo into the remote LAN: with enhanced DAD off, its own probe coming back would fail DAD

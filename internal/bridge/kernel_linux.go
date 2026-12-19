@@ -219,7 +219,7 @@ func (n *Netlink) routeMTU(wg netlink.Link, p Port) (int, error) {
 		return 0, nil
 	}
 	rs, err := n.nl.RouteListFiltered(netlink.FAMILY_V4, n.portRoute(wg, p), netlink.RT_FILTER_DST|netlink.RT_FILTER_OIF)
-	if err != nil || len(rs) != 1 || !rs[0].MTULock {
+	if err != nil || len(rs) != 1 {
 		return 0, err
 	}
 	return rs[0].MTU, nil
@@ -227,7 +227,7 @@ func (n *Netlink) routeMTU(wg netlink.Link, p Port) (int, error) {
 
 func (n *Netlink) portRoute(wg netlink.Link, p Port) *netlink.Route {
 	return &netlink.Route{LinkIndex: wg.Attrs().Index, Dst: &net.IPNet{IP: p.Remote.AsSlice(), Mask: net.CIDRMask(32, 32)},
-		Scope: netlink.SCOPE_LINK, MTU: p.RouteMTU, MTULock: true}
+		Scope: netlink.SCOPE_LINK, MTU: p.RouteMTU}
 }
 
 func (n *Netlink) createPort(p Port) error {

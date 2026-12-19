@@ -27,9 +27,8 @@ const (
 
 	// RemoteMTU is a Remote bridge link's L2 MTU; its VXLAN packets are fragmented inside WireGuard.
 	RemoteMTU = 1500
-	// RemoteRouteMTU is locked on the route to the far VTEP. With the wg0 MTU there, the kernel's bridged-tunnel PMTU
-	// check answers full frames with Fragmentation Needed; WireGuard sends the larger packet with DF clear instead.
-	RemoteRouteMTU = RemoteMTU + vxlanOverhead
+	// Below 576 inner bytes the kernel's bridged-tunnel PMTU check lets full frames through to fragment inside WireGuard.
+	PMTUCheckBypassMTU = 575 + vxlanOverhead
 	ownedPortPrefix = "lrb"
 )
 
@@ -208,7 +207,7 @@ func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {
 		}
 		want[p.VNI] = true
 		port := Port{VNI: p.VNI, DstPort: VXLANPort, Local: d.Address().Addr(), Remote: p.Address, Master: cfg.HostBridge,
-			MTU: RemoteMTU, RouteMTU: RemoteRouteMTU, Up: true}
+			MTU: RemoteMTU, RouteMTU: PMTUCheckBypassMTU, Up: true}
 		got, ok := cur[p.VNI]
 		if ok && got == port {
 			continue
