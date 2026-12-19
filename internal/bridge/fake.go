@@ -25,6 +25,7 @@ func (f *Fake) Current() (Current, error) {
 	c := f.cur
 	c.Peers = maps.Clone(c.Peers)
 	c.VXLAN.FDB = maps.Clone(c.VXLAN.FDB)
+	c.Ports = maps.Clone(c.Ports)
 	c.HostBridge = !f.NoHostBridge
 	c.LAN = f.LAN
 	return c, nil
@@ -65,6 +66,9 @@ func (f *Fake) Apply(a Action) error {
 	case SetPeer:
 		ps := f.cur.Peers[a.Key]
 		ps.Address, ps.Keepalive, ps.PSK = a.Address, a.Keepalive, a.PSK
+		if a.Endpoint.IsValid() {
+			ps.Endpoint = a.Endpoint.Addr()
+		}
 		f.cur.Peers[a.Key] = ps
 	case RemovePeer:
 		delete(f.cur.Peers, a.Key)
@@ -86,6 +90,13 @@ func (f *Fake) Apply(a Action) error {
 		f.cur.VXLAN.FDB[a.Dst] = true
 	case DelFDB:
 		delete(f.cur.VXLAN.FDB, a.Dst)
+	case CreatePort:
+		if f.cur.Ports == nil {
+			f.cur.Ports = map[int]Port{}
+		}
+		f.cur.Ports[a.Port.VNI] = a.Port
+	case DeletePort:
+		delete(f.cur.Ports, a.Port.VNI)
 	}
 	return nil
 }

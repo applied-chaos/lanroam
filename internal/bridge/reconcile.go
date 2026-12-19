@@ -24,7 +24,26 @@ const (
 	VXLANPort      = 4789
 	// vxlan over IPv4 adds 50 bytes to the inner Ethernet frame
 	vxlanOverhead = 50
+
+	// RemoteMTU is a Remote bridge link's L2 MTU; its VXLAN packets are fragmented inside WireGuard.
+	RemoteMTU = 1500
+	// Below 576 inner bytes the kernel's bridged-tunnel PMTU check lets full frames through to fragment inside WireGuard.
+	PMTUCheckBypassMTU = 575 + vxlanOverhead
+	ownedPortPrefix    = "lrb"
 )
+
+func PortName(vni int) string { return fmt.Sprintf("%s%d", ownedPortPrefix, vni) }
+
+// Port is one Remote bridge link: a VXLAN device with a single far VTEP, on the host bridge. Hairpin stays off, so
+// a frame is never sent back into the LAN it came from.
+type Port struct {
+	VNI, DstPort  int
+	Local, Remote netip.Addr
+	Master        string
+	MTU           int
+	RouteMTU      int // of the route to Remote; zero if none
+	Up, Hairpin   bool
+}
 
 type Config struct {
 	PrivateKey wgtypes.Key
@@ -69,6 +88,7 @@ type Current struct {
 	HostBridge bool           // the configured host bridge exists
 	LAN        []netip.Prefix // addresses on the host bridge, as configured
 	VXLAN      VXLANState
+	Ports      map[int]Port // owned Remote bridge ports by VNI
 }
 
 type Action interface{ action() }
@@ -83,6 +103,7 @@ type (
 		Address   netip.Addr
 		Keepalive int
 		PSK       wgtypes.Key
+		Endpoint  netip.AddrPort // zero leaves the peer to dial in
 	}
 	RemovePeer struct{ Key wgtypes.Key }
 	LinkUp     struct{}
@@ -98,6 +119,10 @@ type (
 	VXLANUp      struct{}
 	AddFDB       struct{ Dst netip.Addr }
 	DelFDB       struct{ Dst netip.Addr }
+
+	// CreatePort builds the whole port, so any drift is fixed by DeletePort then CreatePort.
+	CreatePort struct{ Port Port }
+	DeletePort struct{ Port Port }
 )
 
 func (CreateLink) action()      {}
@@ -115,6 +140,8 @@ func (VXLANHairpin) action()    {}
 func (VXLANUp) action()         {}
 func (AddFDB) action()          {}
 func (DelFDB) action()          {}
+func (CreatePort) action()      {}
+func (DeletePort) action()      {}
 
 // Kernel is the netlink port: the real implementation and an in-memory fake.
 type Kernel interface {
@@ -127,7 +154,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true, VXLAN: cur.VXLAN}
+		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -141,8 +168,14 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	want := map[wgtypes.Key]bool{}
 	for _, p := range d.Peers {
 		want[p.Key] = true
-		if got, ok := cur.Peers[p.Key]; !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK {
-			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK})
+		got, ok := cur.Peers[p.Key]
+		var ep netip.AddrPort
+		if l, dials := p.Link.(BridgeLink); dials {
+			ep = l.Endpoint
+		}
+		moved := ep.IsValid() && got.Endpoint != ep.Addr()
+		if !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK || moved {
+			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK, ep})
 		}
 	}
 	var stale []wgtypes.Key
@@ -158,7 +191,47 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	if !cur.Up {
 		acts = append(acts, LinkUp{})
 	}
-	return append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
+	if d.Remote != nil {
+		if cur.VXLAN.Exists {
+			acts = append(acts, DeleteVXLAN{})
+		}
+	} else {
+		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
+	}
+	return append(acts, planPorts(cfg, d, cur.Ports)...)
+}
+
+func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {
+	var acts []Action
+	want := map[int]bool{}
+	for _, p := range d.Peers {
+		if p.Link == nil {
+			continue
+		}
+		vni := p.Link.portVNI()
+		want[vni] = true
+		port := Port{VNI: vni, DstPort: VXLANPort, Local: d.Address().Addr(), Remote: p.Address, Master: cfg.HostBridge,
+			MTU: RemoteMTU, RouteMTU: PMTUCheckBypassMTU, Up: true}
+		got, ok := cur[vni]
+		if ok && got == port {
+			continue
+		}
+		if ok {
+			acts = append(acts, DeletePort{got})
+		}
+		acts = append(acts, CreatePort{port})
+	}
+	var stale []int
+	for vni := range cur {
+		if !want[vni] {
+			stale = append(stale, vni)
+		}
+	}
+	slices.Sort(stale)
+	for _, vni := range stale {
+		acts = append(acts, DeletePort{cur[vni]})
+	}
+	return acts
 }
 
 func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
@@ -184,6 +257,9 @@ func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
 	}
 	want := map[netip.Addr]bool{}
 	for _, p := range d.Peers {
+		if p.Link != nil {
+			continue
+		}
 		want[p.Address] = true
 		if !v.FDB[p.Address] {
 			acts = append(acts, AddFDB{p.Address})

@@ -77,7 +77,7 @@ func health() error {
 	if err != nil {
 		return err
 	}
-	if d, err = pskStore.Resolve(d); err != nil {
+	if d, err = resolvePSKs(s.dataDir, key.PublicKey(), pskStore, d); err != nil {
 		return err
 	}
 	k, err := bridge.NewNetlink(s.hostBridge)
@@ -171,10 +171,12 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, da
 	if err != nil {
 		return err
 	}
-	if _, err := psks.TickKernel(k); err != nil {
-		return err
+	if d.Remote == nil {
+		if _, err := psks.TickKernel(k); err != nil {
+			return err
+		}
 	}
-	if d, err = psks.Resolve(d); err != nil {
+	if d, err = resolvePSKs(dataDir, cfg.PrivateKey.PublicKey(), psks, d); err != nil {
 		return err
 	}
 	acts, err := bridge.Reconcile(k, cfg, d)
@@ -182,6 +184,18 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, da
 		slog.Info("reconciled", "actions", len(acts))
 	}
 	return err
+}
+
+func resolvePSKs(dataDir string, self wgtypes.Key, psks *bridge.PSKStore, d bridge.Desired) (bridge.Desired, error) {
+	if d.Remote == nil {
+		return psks.Resolve(d)
+	}
+	d, ct, fresh, err := bridge.ResolveRemotePSK(dataDir, self, d)
+	if fresh {
+		slog.Info("new preshared key with the Bridge: set this Remote bridge's psk to the ciphertext in the Bridge's desired state",
+			"public_key", self.String(), "psk", ct)
+	}
+	return d, err
 }
 
 // installMode is set by the installer or image; anything else is reported as unknown.

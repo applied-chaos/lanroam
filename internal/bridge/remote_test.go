@@ -1,0 +1,187 @@
+package bridge_test
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/applied-chaos/lanroam/internal/bridge"
+)
+
+const (
+	testKey  = "TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0="
+	testKey2 = "gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA="
+)
+
+func fixturePSK(t *testing.T) string {
+	t.Helper()
+	return loadFixture(t).Peers[0].Ciphertext
+}
+
+func TestParseDesiredPeerKinds(t *testing.T) {
+	ct := fixturePSK(t)
+	d, err := bridge.ParseDesired([]byte(`{"subnet":"10.200.0.0/24","mtu":1420,"keepalive":25,"peers":[
+		{"public_key":"` + testKey + `","address":"10.200.0.2","psk":"` + ct + `"},
+		{"kind":"remote_bridge","vni":1001,"public_key":"` + testKey2 + `","address":"10.200.0.9","psk":"` + ct + `"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Remote != nil || len(d.Peers) != 2 || d.Peers[0].Link != nil || d.Peers[1].Link != (bridge.RemoteBridgeLink{VNI: 1001}) {
+		t.Fatalf("unexpected %+v", d)
+	}
+}
+
+func TestParseDesiredRejectsBadPeerKinds(t *testing.T) {
+	ct := fixturePSK(t)
+	peer := func(key, addr, extra string) string {
+		return `{"public_key":"` + key + `","address":"` + addr + `","psk":"` + ct + `"` + extra + `}`
+	}
+	for name, peers := range map[string]string{
+		"unknown kind":      peer(testKey, "10.200.0.2", `,"kind":"router"`),
+		"device with vni":   peer(testKey, "10.200.0.2", `,"vni":1001`),
+		"remote no vni":     peer(testKey, "10.200.0.2", `,"kind":"remote_bridge"`),
+		"remote device vni": peer(testKey, "10.200.0.2", `,"kind":"remote_bridge","vni":10`),
+		"remote vni range":  peer(testKey, "10.200.0.2", `,"kind":"remote_bridge","vni":16777216`),
+		"bridge kind":       peer(testKey, "10.200.0.2", `,"kind":"bridge","vni":1001`),
+		"duplicate vni":     peer(testKey, "10.200.0.2", `,"kind":"remote_bridge","vni":1001`) + "," + peer(testKey2, "10.200.0.3", `,"kind":"remote_bridge","vni":1001`),
+	} {
+		in := `{"subnet":"10.200.0.0/24","mtu":1420,"keepalive":25,"peers":[` + peers + `]}`
+		if _, err := bridge.ParseDesired([]byte(in)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+const remoteJSON = `{"role":"remote_bridge","subnet":"10.200.0.0/24","address":"10.200.0.9","mtu":1420,"keepalive":25,"vni":1001,
+	"bridge":{"public_key":"` + testKey + `","endpoint":"203.0.113.1:51820","kem_public_key":"KEM"}}`
+
+func TestParseDesiredRemoteRole(t *testing.T) {
+	d, err := bridge.ParseDesired([]byte(remoteJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := wgtypes.ParseKey(testKey)
+	want := bridge.Peer{Key: key, Address: netip.MustParseAddr("10.200.0.1"),
+		Link: bridge.BridgeLink{VNI: 1001, Endpoint: netip.MustParseAddrPort("203.0.113.1:51820"), KEMPublicKey: "KEM"}}
+	if d.Remote == nil || *d.Remote != (bridge.RemoteBridge{Self: netip.MustParseAddr("10.200.0.9")}) || d.Address() != netip.MustParsePrefix("10.200.0.9/24") || len(d.Peers) != 1 || d.Peers[0] != want {
+		t.Fatalf("unexpected %+v", d)
+	}
+	for name, edit := range map[string][2]string{
+		"bridge address":  {`"address":"10.200.0.9"`, `"address":"10.200.0.1"`},
+		"outside subnet":  {`"address":"10.200.0.9"`, `"address":"10.9.0.9"`},
+		"no endpoint":     {`"endpoint":"203.0.113.1:51820"`, `"endpoint":""`},
+		"device vni":      {`"vni":1001`, `"vni":10`},
+		"no kem key":      {`"kem_public_key":"KEM"`, `"kem_public_key":""`},
+		"bad bridge key":  {testKey, "x"},
+		"unknown role":    {`"role":"remote_bridge"`, `"role":"relay"`},
+		"peers on remote": {`"vni":1001`, `"vni":1001,"peers":[]`},
+	} {
+		if _, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, edit[0], edit[1], 1))); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func bridgeWithRemote(t *testing.T) bridge.Desired {
+	d := loadFixture(t)
+	d.Peers = append([]bridge.Peer(nil), d.Peers...)
+	d.Peers[1].Link = bridge.RemoteBridgeLink{VNI: 1001}
+	return d
+}
+
+func wantPort(vni int, local, remote netip.Addr, master string) bridge.Port {
+	return bridge.Port{VNI: vni, DstPort: bridge.VXLANPort, Local: local, Remote: remote, Master: master,
+		MTU: bridge.RemoteMTU, RouteMTU: bridge.PMTUCheckBypassMTU, Up: true}
+}
+
+func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) {
+	priv, _ := wgtypes.GeneratePrivateKey()
+	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}
+	d := bridgeWithRemote(t)
+	reconcile := func(t *testing.T, k bridge.Kernel, cfg bridge.Config, d bridge.Desired) []bridge.Action {
+		t.Helper()
+		acts, err := bridge.Reconcile(k, cfg, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return acts
+	}
+	reconcile(t, k, cfg, d)
+	c, err := k.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, rb := d.Peers[0], d.Peers[1]
+	if len(c.Peers) != 2 || c.Peers[rb.Key].Address != rb.Address {
+		t.Fatalf("remote bridge is not a WireGuard peer: %+v", c.Peers)
+	}
+	if !c.VXLAN.FDB[dev.Address] || c.VXLAN.FDB[rb.Address] || len(c.VXLAN.FDB) != 1 {
+		t.Fatalf("a remote bridge must never sit behind %s: fdb %v", bridge.VXLANInterface, c.VXLAN.FDB)
+	}
+	if want := wantPort(1001, d.Address().Addr(), rb.Address, "br0"); len(c.Ports) != 1 || c.Ports[1001] != want {
+		t.Fatalf("ports %+v, want %+v", c.Ports, want)
+	}
+	if acts := reconcile(t, k, cfg, d); len(acts) != 0 {
+		t.Fatalf("not idempotent: %#v", acts)
+	}
+
+	t.Run("moves then becomes a Device", func(t *testing.T) {
+		d.Peers[1].Address = netip.MustParseAddr("100.96.0.7")
+		reconcile(t, k, cfg, d)
+		if c, _ := k.Current(); c.Ports[1001].Remote != d.Peers[1].Address || len(c.Ports) != 1 {
+			t.Fatalf("port not moved: %+v", c.Ports)
+		}
+		d.Peers[1].Link = nil
+		reconcile(t, k, cfg, d)
+		if c, _ := k.Current(); len(c.Ports) != 0 || !c.VXLAN.FDB[d.Peers[1].Address] {
+			t.Fatalf("stale port left: %+v fdb %v", c.Ports, c.VXLAN.FDB)
+		}
+	})
+
+	t.Run("Remote bridge role", func(t *testing.T) {
+		r := newRemote()
+		rpriv, _ := wgtypes.GeneratePrivateKey()
+		rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0"}
+		rd, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, testKey, priv.PublicKey().String(), 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconcile(t, r, rcfg, rd)
+		rc, err := r.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bp := rc.Peers[priv.PublicKey()]
+		if rc.VXLAN.Exists || rc.Address != rd.Address() || len(rc.Peers) != 1 || bp.Address != rd.Peers[0].Address || bp.Endpoint != rd.Peers[0].Link.(bridge.BridgeLink).Endpoint.Addr() {
+			t.Fatalf("unexpected remote state %+v", rc)
+		}
+		if want := wantPort(1001, rd.Address().Addr(), rd.Peers[0].Address, "br0"); len(rc.Ports) != 1 || rc.Ports[1001] != want {
+			t.Fatalf("remote ports %+v, want %+v", rc.Ports, want)
+		}
+		if acts := reconcile(t, r, rcfg, rd); len(acts) != 0 {
+			t.Fatalf("remote not idempotent: %#v", acts)
+		}
+	})
+}
+
+func TestRemoteBridgeFake(t *testing.T) {
+	remoteSuite(t, bridge.NewFake(), func() bridge.Kernel { return bridge.NewFake() })
+}
+
+func TestRemoteRoleDropsSharedDevicesPort(t *testing.T) {
+	k := bridge.NewFake()
+	_ = k.Apply(bridge.CreateVXLAN{Local: netip.MustParseAddr("10.200.0.9"), MTU: 1370})
+	d, err := bridge.ParseDesired([]byte(remoteJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, _ := wgtypes.GeneratePrivateKey()
+	if _, err := bridge.Reconcile(k, bridge.Config{PrivateKey: priv, ListenPort: 51898, HostBridge: "br0"}, d); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := k.Current(); c.VXLAN.Exists {
+		t.Fatalf("%s left on a Remote bridge", bridge.VXLANInterface)
+	}
+}
