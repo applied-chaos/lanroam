@@ -11,6 +11,7 @@ import (
 var (
 	local  = netip.MustParseAddr("100.96.0.2")
 	bridge = netip.MustParseAddr("100.96.0.1")
+	self   = vxlan.MAC("seed")
 )
 
 func TestInnerHeadersRoundTrip(t *testing.T) {
@@ -19,11 +20,11 @@ func TestInnerHeadersRoundTrip(t *testing.T) {
 	vxlan.WriteInnerHeaders(pkt, local, bridge, len(frame))
 	copy(pkt[vxlan.InnerHeaderLen:], frame)
 
-	got, ok := vxlan.InnerFrame(pkt, local)
+	got, ok := vxlan.InnerFrame(pkt, local, self)
 	if !ok || !bytes.Equal(got, frame) {
 		t.Fatalf("round trip: ok=%v got=%x", ok, got)
 	}
-	if _, ok := vxlan.InnerFrame(pkt, bridge); ok {
+	if _, ok := vxlan.InnerFrame(pkt, bridge, self); ok {
 		t.Fatal("accepted a packet from the wrong source")
 	}
 }
@@ -46,7 +47,7 @@ func TestInnerFrameRejects(t *testing.T) {
 	frame := make([]byte, 40)
 	good := make([]byte, vxlan.InnerHeaderLen+len(frame))
 	vxlan.WriteInnerHeaders(good, bridge, local, len(frame))
-	if _, ok := vxlan.InnerFrame(good, bridge); !ok {
+	if _, ok := vxlan.InnerFrame(good, bridge, self); !ok {
 		t.Fatal("good packet rejected")
 	}
 	for name, mut := range map[string]func([]byte){
@@ -56,14 +57,15 @@ func TestInnerFrameRejects(t *testing.T) {
 		"wrong vni":  func(p []byte) { p[34] = 11 },
 		"no I flag":  func(p []byte) { p[28] = 0 },
 		"truncated":  func(p []byte) { p[3] = 250 },
+		"own frame":  func(p []byte) { copy(p[vxlan.InnerHeaderLen+6:], self) },
 	} {
 		p := bytes.Clone(good)
 		mut(p)
-		if _, ok := vxlan.InnerFrame(p, bridge); ok {
+		if _, ok := vxlan.InnerFrame(p, bridge, self); ok {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if _, ok := vxlan.InnerFrame(good[:10], bridge); ok {
+	if _, ok := vxlan.InnerFrame(good[:10], bridge, self); ok {
 		t.Error("short packet accepted")
 	}
 }

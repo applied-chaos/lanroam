@@ -77,7 +77,9 @@ func (f *Fake) Apply(a Action) error {
 	case SetVXLANMTU:
 		f.cur.VXLAN.MTU = a.MTU
 	case EnslaveVXLAN:
-		f.cur.VXLAN.Master = a.Master
+		f.cur.VXLAN.Master, f.cur.VXLAN.Hairpin = a.Master, false
+	case VXLANHairpin:
+		f.cur.VXLAN.Hairpin = true
 	case VXLANUp:
 		f.cur.VXLAN.Up = true
 	case AddFDB:

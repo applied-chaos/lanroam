@@ -152,6 +152,11 @@ func (n *Netlink) vxlanState() (VXLANState, error) {
 			return VXLANState{}, err
 		}
 		s.Master = m.Attrs().Name
+		pi, err := n.nl.LinkGetProtinfo(v)
+		if err != nil {
+			return VXLANState{}, err
+		}
+		s.Hairpin = pi.Hairpin
 	}
 	ns, err := n.nl.NeighList(v.Index, syscall.AF_BRIDGE)
 	if err != nil {
@@ -190,7 +195,7 @@ func (n *Netlink) applyVXLAN(a Action) (bool, error) {
 			LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: a.MTU},
 			VxlanId:   VNI, Port: VXLANPort, SrcAddr: net.IP(a.Local.AsSlice()), Learning: true,
 		})
-	case DeleteVXLAN, SetVXLANMTU, EnslaveVXLAN, VXLANUp, AddFDB, DelFDB:
+	case DeleteVXLAN, SetVXLANMTU, EnslaveVXLAN, VXLANHairpin, VXLANUp, AddFDB, DelFDB:
 		v, err := n.vxlan()
 		if err != nil {
 			return true, err
@@ -206,6 +211,8 @@ func (n *Netlink) applyVXLAN(a Action) (bool, error) {
 				return true, err
 			}
 			return true, n.nl.LinkSetMaster(v, m)
+		case VXLANHairpin:
+			return true, n.nl.LinkSetHairpin(v, true)
 		case VXLANUp:
 			return true, n.nl.LinkSetUp(v)
 		case AddFDB:

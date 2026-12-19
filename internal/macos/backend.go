@@ -237,6 +237,7 @@ func newSession(b *Backend, spec daemon.Spec) *session {
 	return &session{b: b, spec: spec, mtu: c.MTU - vxlan.Overhead, cfg: PlaneConfig{
 		FrameInterface: peerIface, Endpoint: c.Endpoint, Local: c.Device, Remote: c.Bridge,
 		PrivateKey: c.PrivateKey.String(), PeerPublicKey: c.BridgeKey.String(), PresharedKey: c.PSK.String(), Keepalive: c.Keepalive,
+		MAC: vxlan.MAC(spec.MACSeed),
 	}}
 }
 
@@ -279,7 +280,7 @@ func (s *session) establish(ctx context.Context) error {
 	mtu := fmt.Sprint(s.mtu)
 	for _, args := range [][]string{
 		{hostIface, "peer", peerIface},
-		{hostIface, "lladdr", vxlan.MAC(s.spec.MACSeed).String(), "mtu", mtu, "up"},
+		{hostIface, "lladdr", s.cfg.MAC.String(), "mtu", mtu, "up"},
 		{peerIface, "mtu", mtu, "up"},
 	} {
 		if _, err := s.tool(ctx, cmdIfconfig, args...); err != nil {

@@ -113,7 +113,7 @@ func reconcileSuite(t *testing.T, k bridge.Kernel, hostBridge string) {
 	checkVXLAN := func(d bridge.Desired) {
 		t.Helper()
 		v := current().VXLAN
-		if !v.Exists || !v.Up || v.VNI != 10 || v.Port != 4789 || v.Master != hostBridge || v.Local != d.Address().Addr() || v.MTU != d.MTU-50 {
+		if !v.Exists || !v.Up || v.VNI != 10 || v.Port != 4789 || v.Master != hostBridge || v.Local != d.Address().Addr() || v.MTU != d.MTU-50 || !v.Hairpin {
 			t.Fatalf("unexpected vxlan %+v", v)
 		}
 		if len(v.FDB) != len(d.Peers) {

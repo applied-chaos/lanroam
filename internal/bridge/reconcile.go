@@ -41,7 +41,9 @@ type VXLANState struct {
 	Port   int
 	Local  netip.Addr
 	Master string
-	FDB    map[netip.Addr]bool // head-end replication entries by remote VTEP
+	// Hairpin sends frames back out the port they came in on: every Device sits behind this one port.
+	Hairpin bool
+	FDB     map[netip.Addr]bool // head-end replication entries by remote VTEP
 }
 
 type PeerState struct {
@@ -92,6 +94,7 @@ type (
 	DeleteVXLAN  struct{}
 	SetVXLANMTU  struct{ MTU int }
 	EnslaveVXLAN struct{ Master string }
+	VXLANHairpin struct{}
 	VXLANUp      struct{}
 	AddFDB       struct{ Dst netip.Addr }
 	DelFDB       struct{ Dst netip.Addr }
@@ -108,6 +111,7 @@ func (CreateVXLAN) action()     {}
 func (DeleteVXLAN) action()     {}
 func (SetVXLANMTU) action()     {}
 func (EnslaveVXLAN) action()    {}
+func (VXLANHairpin) action()    {}
 func (VXLANUp) action()         {}
 func (AddFDB) action()          {}
 func (DelFDB) action()          {}
@@ -173,6 +177,10 @@ func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
 	}
 	if v.Master != cfg.HostBridge {
 		acts = append(acts, EnslaveVXLAN{cfg.HostBridge})
+		v.Hairpin = false
+	}
+	if !v.Hairpin {
+		acts = append(acts, VXLANHairpin{})
 	}
 	want := map[netip.Addr]bool{}
 	for _, p := range d.Peers {
