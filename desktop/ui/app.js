@@ -179,7 +179,7 @@ const addrRow = (term, value) => (value ? `<div><dt>${term}</dt><dd><code>${esc(
 
 const connection = (n) => {
   const routes = n.active_routes?.length
-    ? `<div><dt>Routes</dt><dd>${n.active_routes.map((r) => `<code>${esc(r.dest)} via ${/[.:]/.test(r.via) ? "" : "interface "}${esc(r.via)}</code>`).join("<br>")}</dd></div>`
+    ? `<div><dt>Routes</dt><dd>${n.active_routes.map((r) => `<code>${esc(r.dest)} ${r.pending ? "pending: no IPv6 router on the home LAN yet" : `via ${/[.:]/.test(r.via) ? "" : "interface "}${esc(r.via)}`}</code>`).join("<br>")}</dd></div>`
     : "";
   return `<section class="ae-card" aria-labelledby="conn-${esc(n.id)}"><header class="ae-card__header"><h2 class="ae-card__title" id="conn-${esc(n.id)}">${esc(n.name)} connection</h2></header><div class="ae-card__body"><dl class="ae-dl ae-dl--cols">${addrRow("LAN IPv4", n.lan_ipv4)}${addrRow("LAN IPv6", n.lan_ipv6)}${routes}</dl></div></section>`;
 };
@@ -220,7 +220,7 @@ function settingsPage(s) {
     <div class="ae-field"><label class="ae-label" for="route">Extra routes</label>
       ${routes.length ? `<ul class="ae-list" aria-label="Extra routes">${routes.map(route).join("")}</ul>` : ""}
       <form class="ae-input-group" id="add-route"><input class="ae-input ae-input--mono" id="route" name="route" placeholder="192.168.50.0/24" required aria-describedby="route-h"${off}><button class="ae-btn ae-btn--ghost" type="submit"${off}>Add route</button></form>
-      <span class="ae-help" id="route-h">${n && !subnet ? "Switch to Subnet mode to add routes." : "Used in Subnet mode, in CIDR form."}</span></div>
+      <span class="ae-help" id="route-h">${n && !subnet ? "Switch to Subnet mode to add routes." : "Used in Subnet mode, as an IPv4 or IPv6 CIDR."}</span></div>
   </div>
 </section>`;
   const start = `<section class="ae-card" aria-labelledby="c-start"><header class="ae-card__header"><h2 class="ae-card__title" id="c-start">Startup</h2></header><div class="ae-card__body">${toggle("launch", "Launch at login", st?.launch_at_login)}</div></section>`;

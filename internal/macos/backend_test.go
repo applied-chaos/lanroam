@@ -636,3 +636,83 @@ func TestBridgedMACIgnoresDeviceIDSoLeaseSurvivesRename(t *testing.T) {
 		t.Fatalf("MAC moved:\n%s", strings.Join(r.sys.commands(), "\n"))
 	}
 }
+
+const (
+	lanRouter6 = "fe80::5a9c:fcff:fe10:2717%feth100"
+	v6Addr     = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+)
+
+func advertisedBy(router string) (ndpR, ndpP string) {
+	return router + " if=feth100, flags=, pref=high, expire=29m\n",
+		"2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    " + router + " (reachable)\n"
+}
+
+func TestIPv6SubnetRoutesGoThroughTheLANRouterAndNoDefault(t *testing.T) {
+	r := newRig(t)
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	s := r.connect(plan.Subnet, "10.20.0.0/16", "2001:db8:5::/48")
+	if !r.sys.saw("/sbin/route -n add -inet6 2001:db8:5::/48 " + lanRouter6) {
+		t.Fatalf("no IPv6 route:\n%s", strings.Join(r.sys.commands(), "\n"))
+	}
+	for _, c := range r.sys.commands() {
+		if strings.Contains(c, "::/1") || strings.Contains(c, "8000::/1") || strings.Contains(c, "-inet6 default") {
+			t.Errorf("subnet mode added an IPv6 default: %s", c)
+		}
+	}
+	h := s.Health(context.Background())
+	if len(h.PendingRoutes) != 0 || !slices.Contains(h.Routes, plan.Route{Dest: netip.MustParsePrefix("2001:db8:5::/48"), Via: plan.NextHop{Gateway: netip.MustParseAddr(lanRouter6)}}) {
+		t.Fatalf("%+v", h)
+	}
+
+	r.sys.ndpR, r.sys.ndpP = advertisedBy("fe80::2%feth100")
+	s.Health(context.Background())
+	inOrder(t, r.sys.commands(), "/sbin/route -n delete -inet6 2001:db8:5::/48 "+lanRouter6, "/sbin/route -n add -inet6 2001:db8:5::/48 fe80::2%feth100")
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.saw("/sbin/route -n delete -inet6 2001:db8:5::/48 fe80::2%feth100") {
+		t.Errorf("IPv6 route not undone:\n%s", strings.Join(r.sys.commands(), "\n"))
+	}
+}
+
+func TestIPv6SubnetRoutesStayPendingWithoutALANRouter(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(plan.Subnet, "2001:db8:5::/48")
+	h := s.Health(context.Background())
+	if h.State != daemon.SessionConnected || !slices.Equal(h.PendingRoutes, []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}) || r.sys.saw("/sbin/route -n add -inet6") {
+		t.Fatalf("%+v", h)
+	}
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	if h := s.Health(context.Background()); len(h.PendingRoutes) != 0 || !r.sys.saw("/sbin/route -n add -inet6 2001:db8:5::/48 "+lanRouter6) {
+		t.Fatalf("router not picked up: %+v", h)
+	}
+}
+
+func TestIPv6EndpointInsideASubnetRouteIsPinned(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2001:db8:5::9]:51820"
+	r.sys.ifconfig = v6Addr
+	ndpR, ndpP := advertisedBy(lanRouter6)
+	r.sys.ndpR, r.sys.ndpP = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n"+ndpR, ndpP
+	r.connect(plan.Subnet, "2001:db8:5::/48")
+	inOrder(t, r.sys.commands(), "/sbin/route -n add -inet6 2001:db8:5::9/128 fe80::1%en0", "/sbin/route -n add -inet6 2001:db8:5::/48 "+lanRouter6)
+}
+
+func TestIPv6SubnetRoutesGoPendingWhenTheLANRouterLeaves(t *testing.T) {
+	r := newRig(t)
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	s := r.connect(plan.Subnet, "2001:db8:5::/48")
+	r.sys.ndpR, r.sys.ndpP = "", ""
+	h := s.Health(context.Background())
+	if !r.sys.saw("/sbin/route -n delete -inet6 2001:db8:5::/48 "+lanRouter6) || len(h.PendingRoutes) != 1 ||
+		slices.ContainsFunc(h.Routes, func(x plan.Route) bool { return x.Dest.String() == "2001:db8:5::/48" }) {
+		t.Fatalf("routes kept after the router left: %+v\n%s", h, strings.Join(r.sys.commands(), "\n"))
+	}
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	if h := s.Health(context.Background()); len(h.PendingRoutes) != 0 {
+		t.Fatalf("not re-added: %+v", h)
+	}
+}

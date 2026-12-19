@@ -24,7 +24,7 @@ func TestTableLeadsWithTheHomeLANAddressAndShowsConnectProgress(t *testing.T) {
 		details(&b, d)
 	}
 	out := b.String()
-	for _, want := range []string{"LAN ADDRESS", "192.168.1.57", "connecting: waiting for the WireGuard handshake", "reconnecting", "Error     no DHCP lease", "Retry at  " + at.Local().Format(time.TimeOnly)} {
+	for _, want := range []string{"LAN ADDRESS", "192.168.1.57", "connecting: waiting for the WireGuard handshake", "reconnecting", "Error        no DHCP lease", "Retry at     " + at.Local().Format(time.TimeOnly)} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}

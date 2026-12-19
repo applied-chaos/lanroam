@@ -89,7 +89,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			return 2
 		}
 		fs, parse := flags("set mode", args[4:])
-		routes := fs.String("routes", "", "extra CIDRs through the Network, comma separated (subnet mode)")
+		routes := fs.String("routes", "", "extra IPv4 or IPv6 CIDRs through the Network, comma separated (subnet mode)")
 		if err = parse(); err != nil {
 			break
 		}
@@ -98,7 +98,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			for _, r := range strings.Split(*routes, ",") {
 				p, perr := netip.ParsePrefix(strings.TrimSpace(r))
 				if perr != nil {
-					err = fmt.Errorf("%q is not a CIDR", r)
+					err = fmt.Errorf("--routes: %q is not an IPv4 or IPv6 CIDR", r)
 					break
 				}
 				rs = append(rs, p)
@@ -291,26 +291,32 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 	}
 	fmt.Fprintf(out, "\n%s\n", n.Network)
 	if n.LastError != "" {
-		fmt.Fprintf(out, "  Error     %s\n", n.LastError)
+		fmt.Fprintf(out, "  Error        %s\n", n.LastError)
 		if t, err := time.Parse(time.RFC3339, n.NextAttempt); err == nil {
-			fmt.Fprintf(out, "  Retry at  %s\n", t.Local().Format(time.TimeOnly))
+			fmt.Fprintf(out, "  Retry at     %s\n", t.Local().Format(time.TimeOnly))
 		}
 	}
 	if n.LANIPv4 != "" {
-		fmt.Fprintf(out, "  LAN IPv4  %s\n", n.LANIPv4)
+		fmt.Fprintf(out, "  LAN IPv4     %s\n", n.LANIPv4)
 	}
 	if n.LANIPv6 != "" {
-		fmt.Fprintf(out, "  LAN IPv6  %s\n", n.LANIPv6)
+		fmt.Fprintf(out, "  LAN IPv6     %s\n", n.LANIPv6)
+	}
+	if n.MACAddress != "" {
+		fmt.Fprintf(out, "  MAC address  %s\n", n.MACAddress)
 	}
 	for i, r := range n.ActiveRoutes {
-		label, hop := "            ", "dev "
+		label, hop := "               ", "dev "+r.Via
 		if i == 0 {
-			label = "  Routes    "
+			label = "  Routes       "
 		}
 		if _, err := netip.ParseAddr(r.Via); err == nil {
-			hop = "via "
+			hop = "via " + r.Via
 		}
-		fmt.Fprintf(out, "%s%s %s%s\n", label, r.Dest, hop, r.Via)
+		if r.Pending {
+			hop = "pending: no IPv6 router on the home LAN yet"
+		}
+		fmt.Fprintf(out, "%s%s %s\n", label, r.Dest, hop)
 	}
 }
 

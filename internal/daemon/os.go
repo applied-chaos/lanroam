@@ -64,11 +64,13 @@ const (
 type Health struct {
 	State SessionState
 	// Reason says which check failed when State is SessionLost.
-	Reason       string
-	Lease        string
-	IPv6         string
-	Routes       []plan.Route // routes the session installed
-	RxBytes      uint64
-	TxBytes      uint64
-	HandshakeAge time.Duration
+	Reason string
+	Lease  string
+	IPv6   string
+	Routes []plan.Route // routes the session installed
+	// PendingRoutes are IPv6 routes waiting for the home LAN's IPv6 router.
+	PendingRoutes []netip.Prefix
+	RxBytes       uint64
+	TxBytes       uint64
+	HandshakeAge  time.Duration
 }
