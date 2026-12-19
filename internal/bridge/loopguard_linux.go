@@ -28,8 +28,7 @@ type loopView struct {
 	lan     map[int]bool
 }
 
-// forwarding holds the tunnel ports set to forwarding since the last pause.
-type forwarding map[int]bool
+type forwardedSincePause map[int]bool
 
 // beaconFilter keeps frames of the beacon EtherType: ldh [12]; jeq #type, accept, drop.
 var beaconFilter = func() unix.SockFprog {
@@ -61,7 +60,7 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 	frame, st, buf := beaconFrame(g.senderKey), newLoopState(), make([]byte, 256)
 	var view loopView
 	var next time.Time
-	fwd := forwarding{}
+	fwd := forwardedSincePause{}
 	for ctx.Err() == nil {
 		if now := time.Now(); !now.Before(next) {
 			next = now.Add(BeaconInterval)
@@ -122,7 +121,7 @@ func (g *LoopGuard) view() (loopView, error) {
 	return v, nil
 }
 
-func (g *LoopGuard) enforce(v loopView, paused bool, fwd forwarding) {
+func (g *LoopGuard) enforce(v loopView, paused bool, fwd forwardedSincePause) {
 	paused = paused && v.remote
 	g.set(paused)
 	if paused {
