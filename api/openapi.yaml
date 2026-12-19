@@ -3862,8 +3862,9 @@ components:
         mac: { type: string, maxLength: 17, pattern: "^([0-9a-f]{2}:){5}[0-9a-f]{2}$", description: "The MAC address of the Device's bridged interface, lower-case and colon-separated; omitted when not connected or unknown", examples: ["02:4c:52:a1:b2:c3"] }
     Profile:
       type: object
-      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_name]
+      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_id, account_name]
       properties:
+        account_id: { $ref: "#/components/schemas/AccountID" }
         account_name: { type: string, maxLength: 255, description: Name of the Account that owns the Network }
         network:
           type: object
