@@ -1,0 +1,27 @@
+name: lanroam-bridge
+arch: all
+platform: linux
+version: ${VERSION}
+section: net
+maintainer: Applied Chaos
+description: LANRoam Bridge and Remote bridge for OpenWRT, configured with UCI.
+homepage: https://github.com/applied-chaos/lanroam
+license: MPL-2.0
+depends:
+  - ca-bundle
+  - kmod-nft-bridge
+  - kmod-vxlan
+  - kmod-wireguard
+contents:
+  - src: dist/stage/lanroam-bridge
+    dst: /usr/bin/lanroam-bridge
+  - src: packaging/openwrt/lanroam.init
+    dst: /etc/init.d/lanroam
+    file_info:
+      mode: 0755
+  - src: packaging/openwrt/lanroam.config
+    dst: /etc/config/lanroam
+    type: config|noreplace
+scripts:
+  postinstall: packaging/openwrt/postinst.sh
+  preremove: packaging/openwrt/prerm.sh

@@ -13,6 +13,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/applied-chaos/lanroam/internal/psk"
+	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/version"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -223,13 +224,8 @@ func resolvePSKs(dataDir string, self wgtypes.Key, psks *bridge.PSKStore, d brid
 	return d, err
 }
 
-// installMode is set by the installer or image; anything else is reported as unknown.
-func installMode() string {
-	switch m := os.Getenv("LANROAM_INSTALL_MODE"); m {
-	case "native", "docker":
-		return m
-	}
-	return ""
+func installMode() syncproto.InstallMode {
+	return syncproto.ParseInstallMode(os.Getenv("LANROAM_INSTALL_MODE"))
 }
 
 var dnsName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)

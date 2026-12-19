@@ -38,11 +38,36 @@ type Envelope struct {
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
+type InstallMode string
+
+const (
+	InstallModeUnknown InstallMode = ""
+	InstallModeNative  InstallMode = "native"
+	InstallModeDocker  InstallMode = "docker"
+	InstallModeOpenWRT InstallMode = "openwrt"
+)
+
+func ParseInstallMode(s string) InstallMode {
+	switch m := InstallMode(s); m {
+	case InstallModeNative, InstallModeDocker, InstallModeOpenWRT:
+		return m
+	}
+	return InstallModeUnknown
+}
+
+func (m *InstallMode) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	*m = ParseInstallMode(s)
+	return nil
+}
+
 type Hello struct {
-	BridgeVersion   string `json:"bridge_version"`
-	ProtocolVersion int    `json:"protocol_version"`
-	// InstallMode is native or docker; empty when the Bridge doesn't know.
-	InstallMode string `json:"install_mode,omitempty"`
+	BridgeVersion   string      `json:"bridge_version"`
+	ProtocolVersion int         `json:"protocol_version"`
+	InstallMode     InstallMode `json:"install_mode,omitempty"`
 	// HostName is the Bridge machine's host name; empty when unknown.
 	HostName string `json:"host_name,omitempty"`
 }
@@ -61,10 +86,10 @@ type Status struct {
 	Peers        []PeerStatus `json:"peers"`
 	// LANPrefixes are the networks on the host bridge, e.g. 192.168.1.0/24.
 	LANPrefixes []string `json:"lan_prefixes,omitempty"`
-	// BridgeVersion is bare semver; InstallMode is native or docker. Both are omitted when unknown.
-	BridgeVersion string `json:"bridge_version,omitempty"`
-	InstallMode   string `json:"install_mode,omitempty"`
-	HostName      string `json:"host_name,omitempty"`
+	// BridgeVersion is bare semver; omitted when unknown.
+	BridgeVersion string      `json:"bridge_version,omitempty"`
+	InstallMode   InstallMode `json:"install_mode,omitempty"`
+	HostName      string      `json:"host_name,omitempty"`
 	// PSKCiphertext is a Remote bridge's ML-KEM ciphertext for the Bridge key PSKBridgeKEMPublicKey; Admin relays it to the Bridge.
 	PSKCiphertext         string `json:"psk_ciphertext,omitempty"`
 	PSKBridgeKEMPublicKey string `json:"psk_bridge_kem_public_key,omitempty"`

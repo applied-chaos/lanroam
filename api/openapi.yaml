@@ -3658,7 +3658,7 @@ components:
         host_name: { type: string, maxLength: 253, description: "Host name the Bridge last reported; absent until reported", examples: [pi-hole] }
         install_mode:
           type: string
-          enum: [native, docker, unknown]
+          enum: [native, docker, openwrt, unknown]
           description: How the Bridge was installed, as it reported; unknown until reported
         update_status:
           type: string
@@ -3694,7 +3694,7 @@ components:
         port: { type: integer, minimum: 1, maximum: 65535, description: "WireGuard listen port; default 51820" }
     BridgeJoinToken:
       type: object
-      required: [token, expires_at, install_command, native_command, docker_command, docker_run_command]
+      required: [token, expires_at, install_command, native_command, docker_command, docker_run_command, openwrt_command, openwrt_uci_command]
       properties:
         token: { type: string, maxLength: 512 }
         expires_at: { type: string, maxLength: 64, format: date-time }
@@ -3702,6 +3702,8 @@ components:
         native_command: { type: string, maxLength: 8192, description: curl | sh line for a systemd install }
         docker_command: { type: string, maxLength: 8192, description: curl | sh line that runs the Bridge in Docker }
         docker_run_command: { type: string, maxLength: 8192, description: docker run line for hosts that already have Docker }
+        openwrt_command: { type: string, maxLength: 8192, description: uclient-fetch | sh line that installs the OpenWRT package and configures it }
+        openwrt_uci_command: { type: string, maxLength: 8192, description: uci lines that set the join token on a router that already has the package }
     BridgeEnrolRequest:
       type: object
       required: [join_token, public_key, listen_port]
@@ -3783,7 +3785,7 @@ components:
         host_name: { type: string, maxLength: 253 }
         install_mode:
           type: string
-          enum: [native, docker, unknown]
+          enum: [native, docker, openwrt, unknown]
         lan_prefixes:
           type: array
           maxItems: 16
@@ -3851,7 +3853,7 @@ components:
         listen_port: { type: integer, minimum: 1, maximum: 65535 }
         sent_at: { type: string, maxLength: 64, format: date-time, description: "When the Bridge built the frame. Admin records status-frame lag as receipt time minus this, and none when absent" }
         bridge_version: { type: string, maxLength: 64, description: "Bare version of the Bridge, e.g. 1.4.2. Optional; absent keeps the last reported one", examples: [1.4.2] }
-        install_mode: { type: string, enum: [native, docker], description: "How the Bridge was installed. Optional; absent keeps the last reported one" }
+        install_mode: { type: string, enum: [native, docker, openwrt], description: "How the Bridge was installed. Optional; absent keeps the last reported one" }
         host_name: { type: string, maxLength: 253, description: "Host name of the machine running the Bridge. Optional; absent or invalid keeps the last reported one", examples: [pi-hole] }
         psk_ciphertext: { type: string, maxLength: 1600, description: "A Remote bridge's base64 ML-KEM ciphertext, encapsulated to psk_bridge_kem_public_key. Optional; Admin relays it to the Bridge as the peer's psk" }
         psk_bridge_kem_public_key: { type: string, maxLength: 1600, description: "The Bridge key psk_ciphertext was made for; Admin ignores the ciphertext once the Bridge's key changes" }

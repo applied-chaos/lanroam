@@ -32,7 +32,7 @@ type SyncConfig struct {
 	Credential  string
 	DataDir     string
 	Version     string
-	InstallMode string // native or docker; empty when unknown
+	InstallMode syncproto.InstallMode
 	HostName    string // valid DNS name; empty when unknown
 
 	Kernel Kernel
