@@ -1,6 +1,4 @@
 #!/bin/bash
-# Installs a built OpenWRT package (ipk or apk) in the official rootfs image, configures it with UCI, starts it
-# under procd, and checks it enrols with a stub Admin, survives a restart without its token, and removes cleanly.
 # Usage: openwrt-check.sh PACKAGE IMAGE [DOCKER_PLATFORM]   e.g. dist/lanroam-bridge_linux_amd64.apk openwrt/rootfs:x86-64-openwrt-25.12
 # Needs Docker and a host kernel with bridge, vxlan and wireguard. The kmod packages are stubbed: the container shares the host kernel.
 set -euo pipefail
