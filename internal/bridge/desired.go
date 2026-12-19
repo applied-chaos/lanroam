@@ -13,9 +13,28 @@ import (
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
 
+// PeerKind says how a peer joins the Network's L2 segment.
+type PeerKind int
+
+const (
+	// KindDevice sits behind the Bridge's shared VXLANInterface port.
+	KindDevice PeerKind = iota
+	// KindRemoteBridge joins a second LAN through its own port on the Bridge's host bridge.
+	KindRemoteBridge
+	// KindBridge is the Bridge, as seen by a Remote bridge.
+	KindBridge
+)
+
 type Peer struct {
+	Kind    PeerKind
 	Key     wgtypes.Key
 	Address netip.Addr
+	// VNI of the peer's own port; zero for Devices.
+	VNI int
+	// Endpoint is set only when this node dials the peer.
+	Endpoint netip.AddrPort
+	// KEMPublicKey is the Bridge's ML-KEM key that a Remote bridge encapsulates its preshared key to.
+	KEMPublicKey string
 	// Ciphertext is the Client's ML-KEM ciphertext as Admin relays it.
 	Ciphertext string
 	// PSK is the WireGuard preshared key derived from Ciphertext; zero until PSKStore.Resolve fills it in.
@@ -28,22 +47,47 @@ type Desired struct {
 	MTU       int
 	Keepalive int
 	Peers     []Peer
+	// Remote is this node's address when it runs as a Remote bridge; invalid on the Bridge.
+	Remote netip.Addr
 }
 
-// Address is the Bridge's own VTEP address: the first host in the subnet.
+// Address is this node's VTEP address: a Remote bridge's own, else the Bridge's, the first host in the subnet.
 func (d Desired) Address() netip.Prefix {
-	return netip.PrefixFrom(d.Subnet.Addr().Next(), d.Subnet.Bits())
+	if d.Remote.IsValid() {
+		return netip.PrefixFrom(d.Remote, d.Subnet.Bits())
+	}
+	return netip.PrefixFrom(bridgeAddr(d.Subnet), d.Subnet.Bits())
 }
+
+func bridgeAddr(subnet netip.Prefix) netip.Addr { return subnet.Addr().Next() }
+
+const maxVNI = 1<<24 - 1
+
+func validPortVNI(vni int) bool { return vni > 0 && vni <= maxVNI && vni != VNI }
 
 type desiredJSON struct {
+	Role      string       `json:"role"`
 	Subnet    netip.Prefix `json:"subnet"`
 	MTU       int          `json:"mtu"`
 	Keepalive int          `json:"keepalive"`
 	Peers     []struct {
+		Kind      string     `json:"kind"`
+		VNI       int        `json:"vni"`
 		PublicKey string     `json:"public_key"`
 		Address   netip.Addr `json:"address"`
 		PSK       string     `json:"psk"`
 	} `json:"peers"`
+	remoteJSON
+}
+
+type remoteJSON struct {
+	Address netip.Addr `json:"address"`
+	VNI     int        `json:"vni"`
+	Bridge  *struct {
+		PublicKey    string `json:"public_key"`
+		Endpoint     string `json:"endpoint"`
+		KEMPublicKey string `json:"kem_public_key"`
+	} `json:"bridge"`
 }
 
 func ParseDesired(data []byte) (Desired, error) {
@@ -61,16 +105,41 @@ func ParseDesired(data []byte) (Desired, error) {
 		return Desired{}, fmt.Errorf("desired state: keepalive %d out of range", j.Keepalive)
 	}
 	d := Desired{Subnet: j.Subnet.Masked(), MTU: j.MTU, Keepalive: j.Keepalive}
-	bridge := d.Address().Addr()
+	switch j.Role {
+	case "", "bridge":
+	case "remote_bridge":
+		return parseRemote(j, d)
+	default:
+		return Desired{}, fmt.Errorf("desired state: unknown role %q", j.Role)
+	}
+	if j.Address.IsValid() || j.VNI != 0 || j.Bridge != nil {
+		return Desired{}, fmt.Errorf("desired state: address, vni and bridge are only for a Remote bridge")
+	}
 	keys := map[wgtypes.Key]bool{}
 	addrs := map[netip.Addr]bool{}
+	vnis := map[int]bool{}
 	for _, p := range j.Peers {
 		k, err := wgtypes.ParseKey(p.PublicKey)
 		if err != nil {
 			return Desired{}, fmt.Errorf("desired state: peer key %q: %w", p.PublicKey, err)
 		}
-		if !d.Subnet.Contains(p.Address) || p.Address == bridge || p.Address == d.Subnet.Addr() {
+		if !usableHost(d.Subnet, p.Address) {
 			return Desired{}, fmt.Errorf("desired state: peer address %s not a usable host in %s", p.Address, d.Subnet)
+		}
+		peer := Peer{Key: k, Address: p.Address, Ciphertext: p.PSK}
+		switch p.Kind {
+		case "", "device":
+			if p.VNI != 0 {
+				return Desired{}, fmt.Errorf("desired state: device %s has a vni", p.PublicKey)
+			}
+		case "remote_bridge":
+			if !validPortVNI(p.VNI) || vnis[p.VNI] {
+				return Desired{}, fmt.Errorf("desired state: remote bridge %s has an invalid or duplicate vni %d", p.PublicKey, p.VNI)
+			}
+			vnis[p.VNI] = true
+			peer.Kind, peer.VNI = KindRemoteBridge, p.VNI
+		default:
+			return Desired{}, fmt.Errorf("desired state: peer %s has unknown kind %q", p.PublicKey, p.Kind)
 		}
 		if !psk.ValidCiphertext(p.PSK) {
 			return Desired{}, fmt.Errorf("desired state: peer %s has no valid psk ciphertext", p.PublicKey)
@@ -79,8 +148,38 @@ func ParseDesired(data []byte) (Desired, error) {
 			return Desired{}, fmt.Errorf("desired state: duplicate peer %s (%s)", p.PublicKey, p.Address)
 		}
 		keys[k], addrs[p.Address] = true, true
-		d.Peers = append(d.Peers, Peer{Key: k, Address: p.Address, Ciphertext: p.PSK})
+		d.Peers = append(d.Peers, peer)
 	}
+	return d, nil
+}
+
+func usableHost(subnet netip.Prefix, a netip.Addr) bool {
+	return subnet.Contains(a) && a != bridgeAddr(subnet) && a != subnet.Addr()
+}
+
+func parseRemote(j desiredJSON, d Desired) (Desired, error) {
+	if j.Peers != nil || j.Bridge == nil {
+		return Desired{}, fmt.Errorf("desired state: a Remote bridge has one bridge and no peers")
+	}
+	if !usableHost(d.Subnet, j.Address) {
+		return Desired{}, fmt.Errorf("desired state: remote bridge address %s not a usable host in %s", j.Address, d.Subnet)
+	}
+	if !validPortVNI(j.VNI) {
+		return Desired{}, fmt.Errorf("desired state: remote bridge vni %d invalid", j.VNI)
+	}
+	k, err := wgtypes.ParseKey(j.Bridge.PublicKey)
+	if err != nil {
+		return Desired{}, fmt.Errorf("desired state: bridge key %q: %w", j.Bridge.PublicKey, err)
+	}
+	ep, err := netip.ParseAddrPort(j.Bridge.Endpoint)
+	if err != nil {
+		return Desired{}, fmt.Errorf("desired state: bridge endpoint: %w", err)
+	}
+	if j.Bridge.KEMPublicKey == "" {
+		return Desired{}, fmt.Errorf("desired state: bridge kem_public_key missing")
+	}
+	d.Remote = j.Address
+	d.Peers = []Peer{{Kind: KindBridge, Key: k, Address: bridgeAddr(d.Subnet), VNI: j.VNI, Endpoint: ep, KEMPublicKey: j.Bridge.KEMPublicKey}}
 	return d, nil
 }
 
