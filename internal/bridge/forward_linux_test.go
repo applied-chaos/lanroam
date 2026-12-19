@@ -271,7 +271,7 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	addDevice(t, ns, priv, 1, a)
 	rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0"}
 	ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(under(3, 1).IP.To4())), 51899)
-	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Remote: rbAddr, Peers: []bridge.Peer{
+	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Role: bridge.RoleRemoteBridge, Self: rbAddr, Peers: []bridge.Peer{
 		{Kind: bridge.KindBridge, Key: priv.PublicKey(), Address: d.Address().Addr(), VNI: 1001, Endpoint: ep},
 	}}
 	_, err = bridge.Reconcile(rk, rcfg, rd)

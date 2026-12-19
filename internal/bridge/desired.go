@@ -47,14 +47,23 @@ type Desired struct {
 	MTU       int
 	Keepalive int
 	Peers     []Peer
-	// Remote is this node's address when it runs as a Remote bridge; invalid on the Bridge.
-	Remote netip.Addr
+	Role      Role
+	// Self is a Remote bridge's own address; the Bridge's is always the subnet's first host.
+	Self netip.Addr
 }
+
+// Role is what this node is in the Network.
+type Role int
+
+const (
+	RoleBridge Role = iota
+	RoleRemoteBridge
+)
 
 // Address is this node's VTEP address: a Remote bridge's own, else the Bridge's, the first host in the subnet.
 func (d Desired) Address() netip.Prefix {
-	if d.Remote.IsValid() {
-		return netip.PrefixFrom(d.Remote, d.Subnet.Bits())
+	if d.Role == RoleRemoteBridge {
+		return netip.PrefixFrom(d.Self, d.Subnet.Bits())
 	}
 	return netip.PrefixFrom(bridgeAddr(d.Subnet), d.Subnet.Bits())
 }
@@ -178,7 +187,7 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 	if j.Bridge.KEMPublicKey == "" {
 		return Desired{}, fmt.Errorf("desired state: bridge kem_public_key missing")
 	}
-	d.Remote = j.Address
+	d.Role, d.Self = RoleRemoteBridge, j.Address
 	d.Peers = []Peer{{Kind: KindBridge, Key: k, Address: bridgeAddr(d.Subnet), VNI: j.VNI, Endpoint: ep, KEMPublicKey: j.Bridge.KEMPublicKey}}
 	return d, nil
 }
