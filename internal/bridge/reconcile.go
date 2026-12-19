@@ -27,9 +27,9 @@ const (
 
 	// RemoteMTU is a Remote bridge link's L2 MTU; its VXLAN packets are fragmented inside WireGuard.
 	RemoteMTU = 1500
-	// RemoteRouteMTU caps the route to the far VTEP. Below 576 inner bytes the kernel's bridged-tunnel PMTU check
-	// stops answering full frames with Fragmentation Needed and lets the outer packet fragment instead.
-	RemoteRouteMTU = 575 + vxlanOverhead
+	// RemoteRouteMTU is locked on the route to the far VTEP. With the wg0 MTU there, the kernel's bridged-tunnel PMTU
+	// check answers full frames with Fragmentation Needed; WireGuard sends the larger packet with DF clear instead.
+	RemoteRouteMTU = RemoteMTU + vxlanOverhead
 	ownedPortPrefix = "lrb"
 )
 

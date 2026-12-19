@@ -293,6 +293,19 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	ping(t, "lrt-rlan", "-M", "do", "-s", "1472", "192.168.77.10")
 	assertUDPArrivesWhole(t, home, rlan, "192.168.77.20:9000", 1472)
 	assertUDPArrivesWhole(t, rlan, home, "192.168.77.10:9000", 1472)
+	rh, err := netlink.NewHandleAt(rns)
+	must(t, err)
+	defer rh.Close()
+	underlayTx := func() uint64 {
+		u, err := rh.LinkByName("u0")
+		must(t, err)
+		return u.Attrs().Statistics.TxPackets
+	}
+	before := underlayTx()
+	assertUDPArrivesWhole(t, rlan, home, "192.168.77.10:9001", 1472)
+	if n := underlayTx() - before; n != 2 {
+		t.Fatalf("a full frame took %d underlay packets, want 2", n)
+	}
 
 	// no echo into the remote LAN: with enhanced DAD off, its own probe coming back would fail DAD
 	must(t, exec.Command("ip", "netns", "exec", "lrt-rlan", "sysctl", "-qw", "net.ipv6.conf.eth0.enhanced_dad=0").Run())
@@ -310,6 +323,7 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 		t.Fatalf("remote LAN IPv6 DAD did not pass:\n%s", addrs)
 	}
 	ping(t, "lrt-home", "-6", "-M", "do", "-s", "1452", "fd77::20")
+	ping(t, "lrt-rlan", "-6", "-M", "do", "-s", "1452", "fd77::10")
 
 	must(t, exec.Command("ip", "netns", "exec", "lrt-home", "sysctl", "-qw", "net.ipv4.icmp_echo_ignore_broadcasts=0").Run())
 	if out := ping(t, "lrt-rlan", "-b", "192.168.77.255"); strings.Contains(out, "DUP!") || !strings.Contains(out, "from 192.168.77.10") {
