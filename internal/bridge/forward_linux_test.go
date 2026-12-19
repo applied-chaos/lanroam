@@ -196,7 +196,7 @@ func TestNetlinkForwardsBetweenDevicesOnce(t *testing.T) {
 	priv, err := wgtypes.GeneratePrivateKey()
 	must(t, err)
 	a, b := newDevice(t, 1), newDevice(t, 2)
-	d := bridge.Desired{Subnet: netip.MustParsePrefix("10.200.0.0/24"), MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
+	d := bridge.Desired{Role: bridge.BridgeRole{}, Subnet: netip.MustParsePrefix("10.200.0.0/24"), MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
 		{Key: a.key.PublicKey(), Address: a.vtep}, {Key: b.key.PublicKey(), Address: b.vtep},
 	}}
 	_, err = bridge.Reconcile(k, bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}, d)
@@ -262,17 +262,17 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	a := newDevice(t, 1)
 	subnet, rbAddr := netip.MustParsePrefix("10.200.0.0/24"), netip.MustParseAddr("10.200.0.9")
 	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}
-	d := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
+	d := bridge.Desired{Role: bridge.BridgeRole{}, Subnet: subnet, MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
 		{Key: a.key.PublicKey(), Address: a.vtep},
-		{Kind: bridge.KindRemoteBridge, Key: rpriv.PublicKey(), Address: rbAddr, VNI: 1001},
+		{Key: rpriv.PublicKey(), Address: rbAddr, Link: bridge.RemoteBridgeLink{VNI: 1001}},
 	}}
 	_, err = bridge.Reconcile(k, cfg, d)
 	must(t, err)
 	addDevice(t, ns, priv, 1, a)
 	rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0"}
 	ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(under(3, 1).IP.To4())), 51899)
-	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Role: bridge.RoleRemoteBridge, Self: rbAddr, Peers: []bridge.Peer{
-		{Kind: bridge.KindBridge, Key: priv.PublicKey(), Address: d.Address().Addr(), VNI: 1001, Endpoint: ep},
+	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Role: bridge.RemoteBridgeRole{Self: rbAddr}, Peers: []bridge.Peer{
+		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: ep}},
 	}}
 	_, err = bridge.Reconcile(rk, rcfg, rd)
 	must(t, err)
@@ -303,9 +303,8 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	}
 	wg0, u0 := tx("wg0"), tx("u0")
 	assertUDPArrivesWhole(t, rlan, home, "192.168.77.10:9001", 1472)
-	// fragmented inside WireGuard: one underlay packet per WireGuard packet
 	if w, u := tx("wg0")-wg0, tx("u0")-u0; w != 3 || u != 3 {
-		t.Fatalf("a full frame took %d WireGuard and %d underlay packets, want 3 and 3", w, u)
+		t.Fatalf("a full frame took %d WireGuard and %d underlay packets, want 3 and 3: fragmented inside WireGuard only", w, u)
 	}
 
 	// no echo into the remote LAN: with enhanced DAD off, its own probe coming back would fail DAD

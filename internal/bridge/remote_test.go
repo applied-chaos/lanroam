@@ -28,8 +28,7 @@ func TestParseDesiredPeerKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Role != bridge.RoleBridge || d.Self.IsValid() || len(d.Peers) != 2 || d.Peers[0].Kind != bridge.KindDevice || d.Peers[0].VNI != 0 ||
-		d.Peers[1].Kind != bridge.KindRemoteBridge || d.Peers[1].VNI != 1001 {
+	if d.Role != (bridge.BridgeRole{}) || len(d.Peers) != 2 || d.Peers[0].Link != nil || d.Peers[1].Link != (bridge.RemoteBridgeLink{VNI: 1001}) {
 		t.Fatalf("unexpected %+v", d)
 	}
 }
@@ -64,9 +63,9 @@ func TestParseDesiredRemoteRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, _ := wgtypes.ParseKey(testKey)
-	want := bridge.Peer{Kind: bridge.KindBridge, Key: key, Address: netip.MustParseAddr("10.200.0.1"), VNI: 1001,
-		Endpoint: netip.MustParseAddrPort("203.0.113.1:51820"), KEMPublicKey: "KEM"}
-	if d.Role != bridge.RoleRemoteBridge || d.Self != netip.MustParseAddr("10.200.0.9") || d.Address() != netip.MustParsePrefix("10.200.0.9/24") || len(d.Peers) != 1 || d.Peers[0] != want {
+	want := bridge.Peer{Key: key, Address: netip.MustParseAddr("10.200.0.1"),
+		Link: bridge.BridgeLink{VNI: 1001, Endpoint: netip.MustParseAddrPort("203.0.113.1:51820"), KEMPublicKey: "KEM"}}
+	if d.Role != (bridge.RemoteBridgeRole{Self: netip.MustParseAddr("10.200.0.9")}) || d.Address() != netip.MustParsePrefix("10.200.0.9/24") || len(d.Peers) != 1 || d.Peers[0] != want {
 		t.Fatalf("unexpected %+v", d)
 	}
 	for name, edit := range map[string][2]string{
@@ -88,7 +87,7 @@ func TestParseDesiredRemoteRole(t *testing.T) {
 func bridgeWithRemote(t *testing.T) bridge.Desired {
 	d := loadFixture(t)
 	d.Peers = append([]bridge.Peer(nil), d.Peers...)
-	d.Peers[1].Kind, d.Peers[1].VNI = bridge.KindRemoteBridge, 1001
+	d.Peers[1].Link = bridge.RemoteBridgeLink{VNI: 1001}
 	return d
 }
 
@@ -134,7 +133,7 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 		if c, _ := k.Current(); c.Ports[1001].Remote != d.Peers[1].Address || len(c.Ports) != 1 {
 			t.Fatalf("port not moved: %+v", c.Ports)
 		}
-		d.Peers[1].Kind, d.Peers[1].VNI = bridge.KindDevice, 0
+		d.Peers[1].Link = nil
 		reconcile(t, k, cfg, d)
 		if c, _ := k.Current(); len(c.Ports) != 0 || !c.VXLAN.FDB[d.Peers[1].Address] {
 			t.Fatalf("stale port left: %+v fdb %v", c.Ports, c.VXLAN.FDB)
@@ -155,10 +154,10 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 			t.Fatal(err)
 		}
 		bp := rc.Peers[priv.PublicKey()]
-		if rc.VXLAN.Exists || rc.Address != rd.Address() || len(rc.Peers) != 1 || bp.Address != rd.Peers[0].Address || bp.Endpoint != rd.Peers[0].Endpoint.Addr() {
+		if rc.VXLAN.Exists || rc.Address != rd.Address() || len(rc.Peers) != 1 || bp.Address != rd.Peers[0].Address || bp.Endpoint != rd.Peers[0].Link.(bridge.BridgeLink).Endpoint.Addr() {
 			t.Fatalf("unexpected remote state %+v", rc)
 		}
-		if want := wantPort(1001, rd.Self, rd.Peers[0].Address, "br0"); len(rc.Ports) != 1 || rc.Ports[1001] != want {
+		if want := wantPort(1001, rd.Address().Addr(), rd.Peers[0].Address, "br0"); len(rc.Ports) != 1 || rc.Ports[1001] != want {
 			t.Fatalf("remote ports %+v, want %+v", rc.Ports, want)
 		}
 		if acts := reconcile(t, r, rcfg, rd); len(acts) != 0 {

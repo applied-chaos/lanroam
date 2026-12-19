@@ -13,28 +13,26 @@ import (
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
 
-// PeerKind says how a peer joins the Network's L2 segment.
-type PeerKind int
+// Link is a peer's own VXLAN port: RemoteBridgeLink or BridgeLink. A Device has none and sits behind VXLANInterface.
+type Link interface{ portVNI() int }
 
-const (
-	// KindDevice sits behind the Bridge's shared VXLANInterface port.
-	KindDevice PeerKind = iota
-	// KindRemoteBridge joins a second LAN through its own port on the Bridge's host bridge.
-	KindRemoteBridge
-	// KindBridge is the Bridge, as seen by a Remote bridge.
-	KindBridge
-)
+// RemoteBridgeLink is the Bridge's port to a Remote bridge.
+type RemoteBridgeLink struct{ VNI int }
+
+// BridgeLink is a Remote bridge's port to the Bridge, which it dials and encapsulates its preshared key to.
+type BridgeLink struct {
+	VNI          int
+	Endpoint     netip.AddrPort
+	KEMPublicKey string
+}
+
+func (l RemoteBridgeLink) portVNI() int { return l.VNI }
+func (l BridgeLink) portVNI() int       { return l.VNI }
 
 type Peer struct {
-	Kind    PeerKind
 	Key     wgtypes.Key
 	Address netip.Addr
-	// VNI of the peer's own port; zero for Devices.
-	VNI int
-	// Endpoint is set only when this node dials the peer.
-	Endpoint netip.AddrPort
-	// KEMPublicKey is the Bridge's ML-KEM key that a Remote bridge encapsulates its preshared key to.
-	KEMPublicKey string
+	Link    Link
 	// Ciphertext is the Client's ML-KEM ciphertext as Admin relays it.
 	Ciphertext string
 	// PSK is the WireGuard preshared key derived from Ciphertext; zero until PSKStore.Resolve fills it in.
@@ -48,24 +46,23 @@ type Desired struct {
 	Keepalive int
 	Peers     []Peer
 	Role      Role
-	// Self is a Remote bridge's own address; the Bridge's is always the subnet's first host.
-	Self netip.Addr
 }
 
-// Role is what this node is in the Network.
-type Role int
+// Role is BridgeRole or RemoteBridgeRole.
+type Role interface {
+	vtep(subnet netip.Prefix) netip.Addr
+}
 
-const (
-	RoleBridge Role = iota
-	RoleRemoteBridge
-)
+type BridgeRole struct{}
 
-// Address is this node's VTEP address: a Remote bridge's own, else the Bridge's, the first host in the subnet.
+type RemoteBridgeRole struct{ Self netip.Addr }
+
+func (BridgeRole) vtep(subnet netip.Prefix) netip.Addr  { return bridgeAddr(subnet) }
+func (r RemoteBridgeRole) vtep(netip.Prefix) netip.Addr { return r.Self }
+
+// Address is this node's VTEP address.
 func (d Desired) Address() netip.Prefix {
-	if d.Role == RoleRemoteBridge {
-		return netip.PrefixFrom(d.Self, d.Subnet.Bits())
-	}
-	return netip.PrefixFrom(bridgeAddr(d.Subnet), d.Subnet.Bits())
+	return netip.PrefixFrom(d.Role.vtep(d.Subnet), d.Subnet.Bits())
 }
 
 func bridgeAddr(subnet netip.Prefix) netip.Addr { return subnet.Addr().Next() }
@@ -113,7 +110,7 @@ func ParseDesired(data []byte) (Desired, error) {
 	if j.Keepalive < 0 || j.Keepalive > 65535 {
 		return Desired{}, fmt.Errorf("desired state: keepalive %d out of range", j.Keepalive)
 	}
-	d := Desired{Subnet: j.Subnet.Masked(), MTU: j.MTU, Keepalive: j.Keepalive}
+	d := Desired{Subnet: j.Subnet.Masked(), MTU: j.MTU, Keepalive: j.Keepalive, Role: BridgeRole{}}
 	switch j.Role {
 	case "", "bridge":
 	case "remote_bridge":
@@ -146,7 +143,7 @@ func ParseDesired(data []byte) (Desired, error) {
 				return Desired{}, fmt.Errorf("desired state: remote bridge %s has an invalid or duplicate vni %d", p.PublicKey, p.VNI)
 			}
 			vnis[p.VNI] = true
-			peer.Kind, peer.VNI = KindRemoteBridge, p.VNI
+			peer.Link = RemoteBridgeLink{p.VNI}
 		default:
 			return Desired{}, fmt.Errorf("desired state: peer %s has unknown kind %q", p.PublicKey, p.Kind)
 		}
@@ -187,8 +184,8 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 	if j.Bridge.KEMPublicKey == "" {
 		return Desired{}, fmt.Errorf("desired state: bridge kem_public_key missing")
 	}
-	d.Role, d.Self = RoleRemoteBridge, j.Address
-	d.Peers = []Peer{{Kind: KindBridge, Key: k, Address: bridgeAddr(d.Subnet), VNI: j.VNI, Endpoint: ep, KEMPublicKey: j.Bridge.KEMPublicKey}}
+	d.Role = RemoteBridgeRole{j.Address}
+	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: ep, KEMPublicKey: j.Bridge.KEMPublicKey}}}
 	return d, nil
 }
 

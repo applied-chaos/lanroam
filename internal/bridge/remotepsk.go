@@ -25,10 +25,15 @@ type remotePSK struct {
 // ResolveRemotePSK sets a Remote bridge's preshared key with the Bridge. It encapsulates to the Bridge's ML-KEM key
 // once per Bridge and keeps the result in dir. fresh reports a new ciphertext, which the Bridge needs as this peer's psk.
 func ResolveRemotePSK(dir string, self wgtypes.Key, d Desired) (_ Desired, ciphertext string, fresh bool, _ error) {
-	if d.Role != RoleRemoteBridge || len(d.Peers) != 1 {
+	_, remote := d.Role.(RemoteBridgeRole)
+	if !remote || len(d.Peers) != 1 {
 		return d, "", false, errors.New("not a Remote bridge's desired state")
 	}
 	b := d.Peers[0]
+	link, ok := b.Link.(BridgeLink)
+	if !ok {
+		return d, "", false, errors.New("a Remote bridge's peer must be the Bridge")
+	}
 	path := filepath.Join(dir, remotePSKFile)
 	var saved remotePSK
 	if data, err := os.ReadFile(path); err == nil {
@@ -39,12 +44,12 @@ func ResolveRemotePSK(dir string, self wgtypes.Key, d Desired) (_ Desired, ciphe
 		return d, "", false, err
 	}
 	key, err := psk.ParseKey(saved.PSK)
-	if err != nil || saved.KEMPublicKey != b.KEMPublicKey || saved.Bridge != b.Key.String() {
-		ct, k, err := psk.Encapsulate(b.KEMPublicKey, psk.Peers{Device: self, Bridge: b.Key})
+	if err != nil || saved.KEMPublicKey != link.KEMPublicKey || saved.Bridge != b.Key.String() {
+		ct, k, err := psk.Encapsulate(link.KEMPublicKey, psk.Peers{Device: self, Bridge: b.Key})
 		if err != nil {
 			return d, "", false, err
 		}
-		saved = remotePSK{KEMPublicKey: b.KEMPublicKey, Bridge: b.Key.String(), Ciphertext: ct, PSK: k.String()}
+		saved = remotePSK{KEMPublicKey: link.KEMPublicKey, Bridge: b.Key.String(), Ciphertext: ct, PSK: k.String()}
 		data, err := json.Marshal(saved)
 		if err != nil {
 			return d, "", false, err

@@ -37,7 +37,9 @@ func TestRemotePSKMatchesTheBridgesAndPersists(t *testing.T) {
 	}
 
 	_, kemPub2, _ := psk.Generate()
-	d.Peers[0].KEMPublicKey = kemPub2
+	l := d.Peers[0].Link.(bridge.BridgeLink)
+	l.KEMPublicKey = kemPub2
+	d.Peers[0].Link = l
 	if _, ct3, fresh, err := bridge.ResolveRemotePSK(dir, self.PublicKey(), d); err != nil || !fresh || ct3 == ct {
 		t.Fatalf("new Bridge key kept the old ciphertext: fresh %v err %v", fresh, err)
 	}

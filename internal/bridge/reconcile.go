@@ -29,10 +29,9 @@ const (
 	RemoteMTU = 1500
 	// Below 576 inner bytes the kernel's bridged-tunnel PMTU check lets full frames through to fragment inside WireGuard.
 	PMTUCheckBypassMTU = 575 + vxlanOverhead
-	ownedPortPrefix = "lrb"
+	ownedPortPrefix    = "lrb"
 )
 
-// PortName is the VXLAN device for one Remote bridge link.
 func PortName(vni int) string { return fmt.Sprintf("%s%d", ownedPortPrefix, vni) }
 
 // Port is one Remote bridge link: a VXLAN device with a single far VTEP, on the host bridge. Hairpin stays off, so
@@ -170,9 +169,13 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	for _, p := range d.Peers {
 		want[p.Key] = true
 		got, ok := cur.Peers[p.Key]
-		moved := p.Endpoint.IsValid() && got.Endpoint != p.Endpoint.Addr()
+		var ep netip.AddrPort
+		if l, dials := p.Link.(BridgeLink); dials {
+			ep = l.Endpoint
+		}
+		moved := ep.IsValid() && got.Endpoint != ep.Addr()
 		if !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK || moved {
-			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK, p.Endpoint})
+			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK, ep})
 		}
 	}
 	var stale []wgtypes.Key
@@ -188,7 +191,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	if !cur.Up {
 		acts = append(acts, LinkUp{})
 	}
-	if d.Role == RoleRemoteBridge {
+	if _, remote := d.Role.(RemoteBridgeRole); remote {
 		if cur.VXLAN.Exists {
 			acts = append(acts, DeleteVXLAN{})
 		}
@@ -202,13 +205,14 @@ func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {
 	var acts []Action
 	want := map[int]bool{}
 	for _, p := range d.Peers {
-		if p.Kind == KindDevice {
+		if p.Link == nil {
 			continue
 		}
-		want[p.VNI] = true
-		port := Port{VNI: p.VNI, DstPort: VXLANPort, Local: d.Address().Addr(), Remote: p.Address, Master: cfg.HostBridge,
+		vni := p.Link.portVNI()
+		want[vni] = true
+		port := Port{VNI: vni, DstPort: VXLANPort, Local: d.Address().Addr(), Remote: p.Address, Master: cfg.HostBridge,
 			MTU: RemoteMTU, RouteMTU: PMTUCheckBypassMTU, Up: true}
-		got, ok := cur[p.VNI]
+		got, ok := cur[vni]
 		if ok && got == port {
 			continue
 		}
@@ -253,7 +257,7 @@ func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
 	}
 	want := map[netip.Addr]bool{}
 	for _, p := range d.Peers {
-		if p.Kind != KindDevice {
+		if p.Link != nil {
 			continue
 		}
 		want[p.Address] = true
