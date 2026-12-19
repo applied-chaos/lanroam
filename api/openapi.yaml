@@ -3131,7 +3131,7 @@ components:
         size_bytes: { type: [integer, "null"], maximum: 9007199254740991, format: int64 }
     BillingPlan:
       type: object
-      required: [key, name, description, support, networks, devices, current]
+      required: [key, name, description, support, networks, devices, remote_bridges, current]
       properties:
         key: { type: string, maxLength: 255 }
         name: { type: string, maxLength: 255 }
@@ -3139,6 +3139,7 @@ components:
         support: { type: string, maxLength: 255 }
         networks: { type: integer, maximum: 9007199254740991 }
         devices: { type: integer, maximum: 9007199254740991 }
+        remote_bridges: { type: integer, maximum: 9007199254740991 }
         monthly_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         annual_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         current: { type: boolean }
@@ -3421,18 +3422,20 @@ components:
         quota:
           type: object
           description: Effective limits, including any staff override
-          required: [networks, devices, devices_per_network]
+          required: [networks, devices, devices_per_network, remote_bridges]
           properties:
             networks: { type: integer, maximum: 9007199254740991 }
             devices: { type: integer, maximum: 9007199254740991 }
             devices_per_network: { type: integer, maximum: 9007199254740991 }
+            remote_bridges: { type: integer, maximum: 9007199254740991 }
         usage:
           type: object
-          required: [networks, devices, busiest_network_devices]
+          required: [networks, devices, busiest_network_devices, remote_bridges]
           properties:
             networks: { type: integer, maximum: 9007199254740991, format: int64 }
             devices: { type: integer, maximum: 9007199254740991, format: int64 }
             busiest_network_devices: { type: integer, maximum: 9007199254740991, format: int64 }
+            remote_bridges: { type: integer, maximum: 9007199254740991, format: int64 }
         over_quota_since: { type: [string, "null"], maxLength: 64, format: date-time }
         grace:
           description: Set while the Account is over its Quota in the grace period
@@ -3758,9 +3761,10 @@ components:
         name: { type: string, maxLength: 40 }
         status:
           type: string
-          enum: [online, offline, not_set_up, disabled]
-          x-enum-varnames: [RemoteBridgeOnline, RemoteBridgeOffline, RemoteBridgeNotSetUp, RemoteBridgeDisabled]
-          description: "online: sync connection up and a handshake within 3 minutes; not_set_up: the join token has not been used; disabled wins over the rest"
+          enum: [online, offline, not_set_up, loop_detected, disabled, suspended]
+          x-enum-varnames: [RemoteBridgeOnline, RemoteBridgeOffline, RemoteBridgeNotSetUp, RemoteBridgeLoopDetected, RemoteBridgeDisabled, RemoteBridgeSuspended]
+          description: "online: sync connection up and a handshake within 3 minutes; loop_detected: online, but it hears a loop on its LAN and has paused forwarding until the loop clears; not_set_up: the join token has not been used; suspended: over the Account's Remote bridges Quota after the grace, or its Network is Suspended; suspended wins over disabled, which wins over the rest"
+        suspends_at: { type: string, maxLength: 64, format: date-time, description: Set while the Account is over its Quota in the grace period and this Remote bridge is among those Admin will Suspend when it ends }
         address: { type: string, maxLength: 255, examples: [172.16.208.20], description: The Remote bridge's WireGuard address in the Network's subnet }
         vni: { type: integer, minimum: 11, maximum: 16777215 }
         block_dhcp: { type: boolean }
@@ -3843,6 +3847,7 @@ components:
         host_name: { type: string, maxLength: 253, description: "Host name of the machine running the Bridge. Optional; absent or invalid keeps the last reported one", examples: [pi-hole] }
         psk_ciphertext: { type: string, maxLength: 1600, description: "A Remote bridge's base64 ML-KEM ciphertext, encapsulated to psk_bridge_kem_public_key. Optional; Admin relays it to the Bridge as the peer's psk" }
         psk_bridge_kem_public_key: { type: string, maxLength: 1600, description: "The Bridge key psk_ciphertext was made for; Admin ignores the ciphertext once the Bridge's key changes" }
+        loop_detected: { type: boolean, description: "Remote bridge only: it hears loop guard beacons on its LAN and has paused forwarding on its tunnel. Absent means false" }
         peers:
           type: array
           maxItems: 4096
