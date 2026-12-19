@@ -57,7 +57,7 @@ func TestLoopPauseHoldsUntilBeaconsStop(t *testing.T) {
 }
 
 func TestLoopGuardReportsOnlyChanges(t *testing.T) {
-	g := NewLoopGuard("br0", t.TempDir(), wgtypes.Key{}, nil)
+	g := NewLoopGuard("br0", wgtypes.Key{}, nil)
 	g.set(false)
 	select {
 	case <-g.Changed():
@@ -78,7 +78,7 @@ func TestLoopGuardReportsOnlyChanges(t *testing.T) {
 }
 
 func TestStatusCarriesTheLoop(t *testing.T) {
-	g := NewLoopGuard("br0", t.TempDir(), wgtypes.Key{}, nil)
+	g := NewLoopGuard("br0", wgtypes.Key{}, nil)
 	s := NewSyncer(SyncConfig{Kernel: NewFake(), Loop: g})
 	if s.status().LoopDetected {
 		t.Fatal("loop reported before one was heard")
@@ -89,5 +89,18 @@ func TestStatusCarriesTheLoop(t *testing.T) {
 	}
 	if NewSyncer(SyncConfig{Kernel: NewFake()}).status().LoopDetected {
 		t.Fatal("no guard reported a loop")
+	}
+}
+
+func TestSyncerTellsTheGuardItsRole(t *testing.T) {
+	g := NewLoopGuard("br0", wgtypes.Key{}, nil)
+	s := NewSyncer(SyncConfig{Kernel: NewFake(), DataDir: t.TempDir(), Loop: g})
+	s.reconcile(Desired{Remote: &RemoteBridge{}}, "test")
+	if !g.remote.Load() {
+		t.Fatal("guard not told it is a Remote bridge")
+	}
+	s.reconcile(Desired{}, "test")
+	if g.remote.Load() {
+		t.Fatal("guard still a Remote bridge after becoming the Bridge")
 	}
 }

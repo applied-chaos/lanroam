@@ -136,7 +136,7 @@ func run() error {
 	slog.Info("bridge started", "public_key", key.PublicKey().String(), "listen_port", port)
 
 	done := make(chan error, 1)
-	guard := bridge.NewLoopGuard(hostBridge, dataDir, key.PublicKey(), slog.Default())
+	guard := bridge.NewLoopGuard(hostBridge, key.PublicKey(), slog.Default())
 	go func() { done <- guard.Run(context.Background()) }()
 	if adminURL != "" {
 		cred, err := bridge.EnsureCredential(context.Background(), adminHTTP, adminURL, dataDir,
@@ -161,7 +161,7 @@ func run() error {
 		// TODO: poll the file; swap for fsnotify or the sync client when it lands
 		go func() {
 			for {
-				if err := reconcileFile(k, cfg, pskStore, dataDir, desiredFile); err != nil {
+				if err := reconcileFile(k, cfg, pskStore, guard, dataDir, desiredFile); err != nil {
 					slog.Error("reconcile failed", "err", err)
 				}
 				time.Sleep(2 * time.Second)
@@ -185,11 +185,12 @@ func openPSKs(dataDir string, key wgtypes.Key) (*bridge.PSKStore, string, error)
 	return store, pub, err
 }
 
-func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, dataDir, path string) error {
+func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, guard *bridge.LoopGuard, dataDir, path string) error {
 	d, err := bridge.LoadDesired(dataDir, func() ([]byte, error) { return os.ReadFile(path) })
 	if err != nil {
 		return err
 	}
+	guard.SetRole(d.Role())
 	if d.Remote == nil {
 		if _, err := psks.TickKernel(k); err != nil {
 			return err

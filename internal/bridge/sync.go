@@ -156,6 +156,9 @@ func (s *Syncer) reconcileLocked(d Desired, source string) {
 	if err != nil {
 		s.log.Error("saving preshared keys failed", "source", source, "err", err)
 	}
+	if s.cfg.Loop != nil {
+		s.cfg.Loop.SetRole(d.Role())
+	}
 	acts, err := Reconcile(s.cfg.Kernel, s.cfg.Config, d)
 	if err != nil {
 		s.log.Error("reconcile failed", "source", source, "err", err)

@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -25,8 +24,6 @@ func ipIn(t *testing.T, args ...string) {
 	}
 }
 
-// TestNetlinkLoopGuardPausesALoopedRemoteBridge links a home bridge and a Remote bridge by VXLAN, then adds a second
-// cable between their LANs.
 func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	if os.Getenv("LANROAM_NETLINK_TESTS") == "" {
 		t.Skip("set LANROAM_NETLINK_TESTS=1 (root needed)")
@@ -50,19 +47,16 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	ipIn(t, "-n", remote, "link", "set", "rl", "master", "br0", "up")
 	ipIn(t, "-n", host, "link", "set", "h0", "up")
 
-	remoteDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(remoteDir, "desired-state.json"), []byte(remoteJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	guards := map[string]*bridge.LoopGuard{}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	t.Cleanup(func() { cancel(); wg.Wait() })
-	for n, dir := range map[string]string{home: t.TempDir(), remote: remoteDir} {
+	for n, role := range map[string]bridge.Role{home: bridge.RoleBridge, remote: bridge.RoleRemoteBridge} {
 		k, err := wgtypes.GeneratePrivateKey()
 		must(t, err)
-		g := bridge.NewLoopGuard("br0", dir, k.PublicKey(), log.With("node", n))
+		g := bridge.NewLoopGuard("br0", k.PublicKey(), log.With("node", n))
+		g.SetRole(role)
 		guards[n] = g
 		wg.Add(1)
 		go func() {

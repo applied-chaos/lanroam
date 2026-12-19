@@ -22,12 +22,14 @@ type tunnelPort struct {
 	index int
 }
 
-// loopView is the host bridge as the guard sees it: its own tunnel ports and every other port, the LAN side.
 type loopView struct {
-	remote bool
-	ports  []tunnelPort
-	lan    map[int]bool
+	remote  bool
+	tunnels []tunnelPort
+	lan     map[int]bool
 }
+
+// forwarding holds the tunnel ports set to forwarding since the last pause.
+type forwarding map[int]bool
 
 // beaconFilter keeps frames of the beacon EtherType: ldh [12]; jeq #type, accept, drop.
 var beaconFilter = func() unix.SockFprog {
@@ -56,10 +58,10 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
 		return err
 	}
-	frame, st, buf := beaconFrame(g.id), newLoopState(), make([]byte, 256)
+	frame, st, buf := beaconFrame(g.senderKey), newLoopState(), make([]byte, 256)
 	var view loopView
 	var next time.Time
-	resumed := map[int]bool{}
+	fwd := forwarding{}
 	for ctx.Err() == nil {
 		if now := time.Now(); !now.Before(next) {
 			next = now.Add(BeaconInterval)
@@ -69,8 +71,8 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 			if st.tick(now) {
 				g.log.Info("loop cleared: resuming forwarding on the tunnel")
 			}
-			g.pause(view, st.paused, resumed)
-			for _, p := range view.ports {
+			g.enforce(view, st.paused, fwd)
+			for _, p := range view.tunnels {
 				to := &unix.SockaddrLinklayer{Ifindex: p.index, Protocol: htons(beaconEtherType), Halen: 6}
 				copy(to.Addr[:], beaconDst)
 				if err := unix.Sendto(fd, frame, 0, to); err != nil && !errors.Is(err, unix.ENETDOWN) {
@@ -91,14 +93,14 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 		id, ok := parseBeacon(buf[:n])
 		if ok && st.heard(time.Now()) {
 			g.log.Warn("loop detected: pausing forwarding on the tunnel until it clears", "beacon_from", id.String(), "lan_ifindex", ll.Ifindex)
-			g.pause(view, true, resumed)
+			g.enforce(view, true, fwd)
 		}
 	}
 	return nil
 }
 
 func (g *LoopGuard) view() (loopView, error) {
-	v := loopView{remote: g.remote(), lan: map[int]bool{}}
+	v := loopView{remote: g.remote.Load(), lan: map[int]bool{}}
 	hb, err := netlink.LinkByName(g.hostBridge)
 	if err != nil {
 		return v, err
@@ -112,7 +114,7 @@ func (g *LoopGuard) view() (loopView, error) {
 		switch {
 		case a.MasterIndex != hb.Attrs().Index:
 		case l.Type() == "vxlan" && strings.HasPrefix(a.Name, ownedPortPrefix):
-			v.ports = append(v.ports, tunnelPort{a.Name, a.Index})
+			v.tunnels = append(v.tunnels, tunnelPort{a.Name, a.Index})
 		default:
 			v.lan[a.Index] = true
 		}
@@ -120,23 +122,26 @@ func (g *LoopGuard) view() (loopView, error) {
 	return v, nil
 }
 
-// pause runs every beacon interval, so a port the reconciler rebuilt is paused again. Resuming sets each port to
-// forwarding once per port and pause, which also frees a port a crashed run left paused.
-func (g *LoopGuard) pause(v loopView, on bool, resumed map[int]bool) {
-	on = on && v.remote
-	g.set(on)
-	for _, p := range v.ports {
-		state := byte(brStateForwarding)
-		if on {
-			clear(resumed)
-			state = brStateDisabled
-		} else if resumed[p.index] {
-			continue
+func (g *LoopGuard) enforce(v loopView, paused bool, fwd forwarding) {
+	paused = paused && v.remote
+	g.set(paused)
+	if paused {
+		clear(fwd)
+	}
+	for _, t := range v.tunnels {
+		switch {
+		case paused:
+			g.setPortState(t, brStateDisabled)
+		case !fwd[t.index]:
+			fwd[t.index] = true
+			g.setPortState(t, brStateForwarding)
 		}
-		resumed[p.index] = !on
-		if err := setPortState(p.index, state); err != nil {
-			g.log.Error("loop guard: setting the tunnel port state failed", "port", p.name, "err", err)
-		}
+	}
+}
+
+func (g *LoopGuard) setPortState(t tunnelPort, state byte) {
+	if err := setPortState(t.index, state); err != nil {
+		g.log.Error("loop guard: setting the tunnel port state failed", "port", t.name, "err", err)
 	}
 }
 

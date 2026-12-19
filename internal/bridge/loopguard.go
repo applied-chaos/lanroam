@@ -12,8 +12,6 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-// Beacons go to a local group address, flooded like any unknown multicast: bridges drop 01:80:C2:00:00:0X, and
-// group_fwd_mask cannot pass 00 to 02, so a beacon there would never come back round a loop.
 const (
 	BeaconInterval  = time.Second
 	beaconEtherType = 0x88b5
@@ -23,20 +21,21 @@ const (
 )
 
 var (
+	// Beacons go to a local group address, flooded like any unknown multicast: bridges drop 01:80:C2:00:00:0X, and
+	// group_fwd_mask cannot pass 00 to 02, so a beacon there would never come back round a loop.
 	beaconDst   = net.HardwareAddr{0x03, 0x6c, 0x72, 0x6c, 0x67, 0x00}
 	beaconMagic = []byte("LRLG\x01")
 )
 
-// beaconFrame carries the sender's WireGuard public key as its ID. The source MAC is made up from the ID: a port's own
-// address coming back through a loop makes the kernel log "own address as source address" for every frame.
-func beaconFrame(id wgtypes.Key) []byte {
+// A port's own address coming back through a loop makes the kernel log "own address as source address" per frame.
+func beaconFrame(senderKey wgtypes.Key) []byte {
 	f := make([]byte, beaconLen)
 	copy(f, beaconDst)
 	f[6] = 0x02
-	copy(f[7:12], id[:5])
+	copy(f[7:12], senderKey[:5])
 	binary.BigEndian.PutUint16(f[12:], beaconEtherType)
 	copy(f[14:], beaconMagic)
-	copy(f[14+len(beaconMagic):], id[:])
+	copy(f[14+len(beaconMagic):], senderKey[:])
 	return f
 }
 
@@ -49,8 +48,6 @@ func parseBeacon(f []byte) (wgtypes.Key, bool) {
 	return wgtypes.Key(f[body : body+len(wgtypes.Key{})]), true
 }
 
-// loopState is a Remote bridge's pause: on at the first beacon heard on the LAN, off once none has been heard for the
-// hold plus jitter.
 type loopState struct {
 	hold    time.Duration
 	jitter  func() time.Duration
@@ -62,37 +59,36 @@ func newLoopState() loopState {
 	return loopState{hold: loopHold, jitter: func() time.Duration { return rand.N(loopHold) }}
 }
 
-// heard reports whether this beacon starts a pause.
-func (s *loopState) heard(now time.Time) bool {
+func (s *loopState) heard(now time.Time) (started bool) {
 	s.release = now.Add(s.hold + s.jitter())
-	started := !s.paused
+	started = !s.paused
 	s.paused = true
 	return started
 }
 
-// tick reports whether the pause ended.
-func (s *loopState) tick(now time.Time) bool {
-	if s.paused && !now.Before(s.release) {
+func (s *loopState) tick(now time.Time) (ended bool) {
+	ended = s.paused && !now.Before(s.release)
+	if ended {
 		s.paused = false
-		return true
 	}
-	return false
+	return ended
 }
 
 // LoopGuard: only a Remote bridge pauses. Every loop crosses some Remote bridge's only tunnel port, while the Bridge
 // cannot tell which of its ports closed the loop.
 type LoopGuard struct {
-	hostBridge, dataDir string
-	id                  wgtypes.Key
-	log                 *slog.Logger
-	detected            atomic.Bool
-	changed             chan struct{}
+	hostBridge       string
+	senderKey        wgtypes.Key
+	log              *slog.Logger
+	remote, detected atomic.Bool
+	changed          chan struct{}
 }
 
-// NewLoopGuard reads the node's role from the cached desired state in dataDir.
-func NewLoopGuard(hostBridge, dataDir string, id wgtypes.Key, log *slog.Logger) *LoopGuard {
-	return &LoopGuard{hostBridge: hostBridge, dataDir: dataDir, id: id, log: log, changed: make(chan struct{}, 1)}
+func NewLoopGuard(hostBridge string, senderKey wgtypes.Key, log *slog.Logger) *LoopGuard {
+	return &LoopGuard{hostBridge: hostBridge, senderKey: senderKey, log: log, changed: make(chan struct{}, 1)}
 }
+
+func (g *LoopGuard) SetRole(r Role) { g.remote.Store(r == RoleRemoteBridge) }
 
 func (g *LoopGuard) Detected() bool { return g.detected.Load() }
 
@@ -106,9 +102,4 @@ func (g *LoopGuard) set(v bool) {
 		default:
 		}
 	}
-}
-
-func (g *LoopGuard) remote() bool {
-	d, err := LoadCachedDesired(g.dataDir)
-	return err == nil && d.Role() == RoleRemoteBridge
 }
