@@ -229,16 +229,19 @@ func networks(ctx context.Context, c *ipc.Client, args []string, out io.Writer) 
 	return table(out, ns)
 }
 
+// accountKey tells Accounts apart, since two can share a name.
+func accountKey(n ipc.NetworkInfo) string { return cmp.Or(n.AccountID, n.Account) }
+
 // table lists Networks, grouped by Account name when they belong to more than one Account.
 func table(out io.Writer, ns []ipc.NetworkInfo) error {
 	grouped := false
 	for _, n := range ns {
-		grouped = grouped || n.Account != ns[0].Account
+		grouped = grouped || accountKey(n) != accountKey(ns[0])
 	}
 	if grouped {
 		ns = slices.Clone(ns)
 		slices.SortStableFunc(ns, func(a, b ipc.NetworkInfo) int {
-			return cmp.Or(strings.Compare(a.Account, b.Account), strings.Compare(a.Network, b.Network))
+			return cmp.Or(strings.Compare(a.Account, b.Account), strings.Compare(accountKey(a), accountKey(b)), strings.Compare(a.Network, b.Network))
 		})
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
@@ -252,7 +255,7 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 			switch {
 			case acct == "":
 				acct = "-"
-			case i > 0 && ns[i-1].Account == n.Account:
+			case i > 0 && accountKey(ns[i-1]) == accountKey(n):
 				acct = ""
 			}
 			fmt.Fprintf(tw, "%s\t", acct)

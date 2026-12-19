@@ -100,6 +100,7 @@ type DeviceRef struct {
 // Profile is the connection profile.
 type Profile struct {
 	Network         NetworkRef `json:"network"`
+	AccountID       string     `json:"account_id"`
 	AccountName     string     `json:"account_name"`
 	Endpoint        string     `json:"endpoint"`
 	BridgePublicKey string     `json:"bridge_public_key"`

@@ -47,8 +47,8 @@ type Admin struct {
 	CodeNonce, CodeError string
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
-	NetworkID, NetworkName, AccountName         string
-	Endpoint, BridgeKey, DeviceAddr, BridgeAddr string
+	NetworkID, NetworkName, AccountID, AccountName string
+	Endpoint, BridgeKey, DeviceAddr, BridgeAddr    string
 	// DeviceID is the Device the Profile names.
 	DeviceID string
 
@@ -68,6 +68,7 @@ type Admin struct {
 // Public IDs the double hands out by default.
 const (
 	DefaultNetworkID = "net_k7m2q9ab"
+	DefaultAccountID = "acc_3fh8w2xs"
 	OtherNetworkID   = "net_p5r6s7t8"
 	DefaultDeviceID  = "dev_t4x8c2dz"
 )
@@ -78,7 +79,7 @@ func New() *Admin { return NewWith(nil) }
 // NewWith is New with wrap around the API handler, for tests that watch every exchange.
 func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	a := &Admin{
-		NetworkID: DefaultNetworkID, DeviceID: DefaultDeviceID, NetworkName: "Home", AccountName: "Pat Lee",
+		NetworkID: DefaultNetworkID, DeviceID: DefaultDeviceID, NetworkName: "Home", AccountID: DefaultAccountID, AccountName: "Pat Lee",
 		live: map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
@@ -266,6 +267,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		defer a.mu.Unlock()
 		p := map[string]any{
 			"network":      map[string]string{"id": a.NetworkID, "name": a.NetworkName},
+			"account_id":   a.AccountID,
 			"account_name": a.AccountName,
 			"endpoint":     a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25,

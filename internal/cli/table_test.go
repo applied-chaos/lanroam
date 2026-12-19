@@ -70,3 +70,19 @@ func TestTableHasNoAccountColumnForOneAccount(t *testing.T) {
 		t.Fatalf("one Account shown:\n%s", b.String())
 	}
 }
+
+func TestTableKeepsAccountsApartThatShareAName(t *testing.T) {
+	var b bytes.Buffer
+	ns := []ipc.NetworkInfo{
+		{Network: "Home", Account: "Pat", AccountID: "acc_bbbbbbbb", Mode: "full"},
+		{Network: "Den", Account: "Pat", AccountID: "acc_aaaaaaaa", Mode: "full"},
+		{Network: "Lab", Account: "Pat", AccountID: "acc_bbbbbbbb", Mode: "full"},
+	}
+	if err := table(&b, ns); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(b.String(), "\n")
+	if strings.Count(b.String(), "Pat") != 2 || !strings.Contains(lines[1], "Den") || !strings.Contains(lines[2], "Home") || !strings.Contains(lines[3], "Lab") || strings.Contains(lines[3], "Pat") {
+		t.Fatalf("groups merged or misordered:\n%s", b.String())
+	}
+}

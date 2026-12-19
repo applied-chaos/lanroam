@@ -23,7 +23,8 @@ import (
 
 // Profile is the cached connection profile for a Device.
 type Profile struct {
-	// AccountName is the Account that owns the Network; empty until Admin has sent it.
+	// AccountID and AccountName identify the Account that owns the Network; empty until Admin has sent them.
+	AccountID       string `json:"account_id,omitempty"`
 	AccountName     string `json:"account_name,omitempty"`
 	Endpoint        string `json:"endpoint"`
 	BridgePublicKey string `json:"bridge_public_key"`
