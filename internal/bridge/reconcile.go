@@ -118,7 +118,7 @@ type Current struct {
 	LAN        []netip.Prefix // addresses on the host bridge, as configured
 	VXLAN      VXLANState
 	Ports      map[int]Port // owned Remote bridge ports by VNI
-	DHCPBlocks []DHCPBlock  // sorted
+	DHCPBlocks []DHCPBlock
 }
 
 type Action interface{ action() }

@@ -90,14 +90,14 @@ func newDHCPRig(t *testing.T, bridgeBlocks, remoteBlocks, remoteLocal bool) dhcp
 	return dhcpRig{home: home, rlan: rlan, bridgeK: k, bridgeCfg: cfg, bridgeD: d, ledger: ledger, rlanMAC: eth.Attrs().HardwareAddr}
 }
 
-// serverReaches sends a DHCP server message (UDP source port 67 or 547) between the LANs and reports whether it arrived;
-// over IPv6 it goes to the address given.
-func serverReaches(t *testing.T, from, to netns.NsHandle, v6To string) bool {
+func serverReachesV4(t *testing.T, from, to netns.NsHandle) bool {
 	t.Helper()
-	if v6To != "" {
-		return udpArrives(t, from, to, "udp6", 547, "["+v6To+"]:546", 546, []byte{2, 0, 0, 1})
-	}
 	return udpArrives(t, from, to, "udp4", 67, "192.168.77.255:68", 68, bootp(2, 2))
+}
+
+func serverReachesV6(t *testing.T, from, to netns.NsHandle, dst string) bool {
+	t.Helper()
+	return udpArrives(t, from, to, "udp6", 547, "["+dst+"]:546", 546, []byte{2, 0, 0, 1})
 }
 
 func udpArrives(t *testing.T, from, to netns.NsHandle, network string, srcPort int, dst string, listen int, payload []byte) bool {
@@ -141,7 +141,7 @@ func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
 			if r.ledger.Servers(time.Now()) != nil {
 				t.Fatalf("servers before any offer: %+v", r.ledger.Servers(time.Now()))
 			}
-			if !serverReaches(t, r.home, r.rlan, "") || !serverReaches(t, r.home, r.rlan, "fd77::20") {
+			if !serverReachesV4(t, r.home, r.rlan) || !serverReachesV6(t, r.home, r.rlan, "fd77::20") {
 				t.Fatal("blocking is one way: the home LAN's DHCP must reach the remote LAN")
 			}
 			time.Sleep(200 * time.Millisecond)
@@ -151,10 +151,10 @@ func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
 			if !udpArrives(t, r.rlan, r.home, "udp4", 9999, "192.168.77.255:68", 68, []byte("x")) {
 				t.Fatal("other UDP from the remote LAN must pass")
 			}
-			if got := serverReaches(t, r.rlan, r.home, ""); got != tc.arrives {
+			if got := serverReachesV4(t, r.rlan, r.home); got != tc.arrives {
 				t.Fatalf("IPv4 offer reached the home LAN: %v, want %v", got, tc.arrives)
 			}
-			if got := serverReaches(t, r.rlan, r.home, "fd77::10"); got != tc.arrives {
+			if got := serverReachesV6(t, r.rlan, r.home, "fd77::10"); got != tc.arrives {
 				t.Fatalf("IPv6 advertise reached the home LAN: %v, want %v", got, tc.arrives)
 			}
 			var got []syncproto.DHCPServer
@@ -170,7 +170,7 @@ func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
 				if _, err := bridge.Reconcile(r.bridgeK, r.bridgeCfg, d); err != nil {
 					t.Fatal(err)
 				}
-				if !serverReaches(t, r.rlan, r.home, "") {
+				if !serverReachesV4(t, r.rlan, r.home) {
 					t.Fatal("offer still blocked after the setting was turned off")
 				}
 			}

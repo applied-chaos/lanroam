@@ -41,8 +41,7 @@ func main() {
 type settings struct {
 	dataDir, hostBridge, desiredFile, adminURL string
 	port                                       int
-	// blockDHCP is LANROAM_BLOCK_DHCP: a Remote bridge drops its LAN's DHCP server traffic even if Admin says not to.
-	blockDHCP bool
+	blockDHCP                                  bool
 }
 
 func loadSettings() (settings, error) {

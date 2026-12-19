@@ -175,7 +175,7 @@ func ParseDesired(data []byte) (Desired, error) {
 				return Desired{}, fmt.Errorf("desired state: remote bridge %s has an invalid or duplicate vni %d", p.PublicKey, p.VNI)
 			}
 			vnis[p.VNI] = true
-			peer.Link = RemoteBridgeLink{VNI: p.VNI, BlockDHCP: blockDHCP(p.BlockDHCP)}
+			peer.Link = RemoteBridgeLink{VNI: p.VNI, BlockDHCP: blockDHCPDefaultOn(p.BlockDHCP)}
 		default:
 			return Desired{}, fmt.Errorf("desired state: peer %s has unknown kind %q", p.PublicKey, p.Kind)
 		}
@@ -191,8 +191,7 @@ func ParseDesired(data []byte) (Desired, error) {
 	return d, nil
 }
 
-// blockDHCP is on unless Admin says otherwise: blocking is the default setting.
-func blockDHCP(v *bool) bool { return v == nil || *v }
+func blockDHCPDefaultOn(v *bool) bool { return v == nil || *v }
 
 func usableHost(subnet netip.Prefix, a netip.Addr) bool {
 	return subnet.Contains(a) && a != bridgeAddr(subnet) && a != subnet.Addr()
@@ -220,7 +219,7 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 		return Desired{}, fmt.Errorf("desired state: bridge kem_public_key missing")
 	}
 	d.Remote = &RemoteBridge{j.Address, ep}
-	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: KeepLastEndpoint{}, KEMPublicKey: j.Bridge.KEMPublicKey, BlockDHCP: blockDHCP(j.BlockDHCP)}}}
+	d.Peers = []Peer{{Key: k, Address: bridgeAddr(d.Subnet), Link: BridgeLink{VNI: j.VNI, Endpoint: KeepLastEndpoint{}, KEMPublicKey: j.Bridge.KEMPublicKey, BlockDHCP: blockDHCPDefaultOn(j.BlockDHCP)}}}
 	return d, nil
 }
 
