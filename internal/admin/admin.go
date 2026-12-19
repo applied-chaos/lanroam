@@ -262,6 +262,7 @@ type LANReport struct {
 	LANIP       string `json:"lan_ip"`
 	NetworkIPv4 string `json:"network_ipv4,omitempty"`
 	NetworkIPv6 string `json:"network_ipv6,omitempty"`
+	MAC         string `json:"mac,omitempty"` // the bridged MAC, so the owner can reserve its lease
 }
 
 // ReportLANIP replaces the addresses Admin holds for this Device.

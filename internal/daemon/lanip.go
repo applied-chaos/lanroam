@@ -12,6 +12,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 // DefaultLANIP is the Client's address on the network it is physically on: a private IPv4, else a global unicast
@@ -62,6 +63,9 @@ func (d *Daemon) wantReport(network string) reported {
 	}
 	if v := d.sess.Load(); v != nil && v.network == network {
 		w.NetworkIPv4, w.NetworkIPv6 = v.h.Lease, v.h.IPv6
+		if r, ok, _ := d.store.Get(network); ok && r.MACSeed != "" {
+			w.MAC = vxlan.MAC(r.MACSeed).String()
+		}
 	}
 	return w
 }
