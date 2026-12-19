@@ -38,6 +38,7 @@ type SyncConfig struct {
 	Kernel Kernel
 	Config Config
 
+	DHCP            *DHCPLedger   // DHCP servers seen on the LAN, reported by a Remote bridge; nil reports none
 	PSKs            *PSKStore     // derives each peer's preshared key; nil leaves peers without one
 	KEMPublicKey    string        // base64 ML-KEM public key reported to Admin
 	PSKInterval     time.Duration // how often rotations are settled (5s)
@@ -235,6 +236,12 @@ func (s *Syncer) status() syncproto.Status {
 	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), KEMPublicKey: s.cfg.KEMPublicKey, SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
 		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName,
 		PSKCiphertext: s.remotePSKOffer.ciphertext, PSKBridgeKEMPublicKey: s.remotePSKOffer.bridgeKEM}
+	if s.last != nil && s.last.Remote != nil {
+		st.LocalBlockDHCP = s.cfg.Config.BlockDHCP
+		if s.cfg.DHCP != nil {
+			st.DHCPServers = s.cfg.DHCP.Servers(time.Now())
+		}
+	}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)

@@ -10,7 +10,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/nftables"
 	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netns"
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -19,6 +21,8 @@ import (
 type Netlink struct {
 	nl         *netlink.Handle
 	wg         *wgctrl.Client
+	nft        *nftables.Conn
+	ns         netns.NsHandle
 	hostBridge string
 }
 
@@ -33,11 +37,25 @@ func NewNetlink(hostBridge string) (*Netlink, error) {
 		nl.Close()
 		return nil, err
 	}
-	return &Netlink{nl, wg, hostBridge}, nil
+	ns, err := netns.Get()
+	if err != nil {
+		nl.Close()
+		_ = wg.Close()
+		return nil, err
+	}
+	nft, err := nftables.New(nftables.WithNetNSFd(int(ns)))
+	if err != nil {
+		nl.Close()
+		_ = wg.Close()
+		_ = ns.Close()
+		return nil, err
+	}
+	return &Netlink{nl: nl, wg: wg, nft: nft, ns: ns, hostBridge: hostBridge}, nil
 }
 
 func (n *Netlink) Close() error {
 	n.nl.Close()
+	_ = n.ns.Close()
 	return n.wg.Close()
 }
 
@@ -78,6 +96,9 @@ func (n *Netlink) Current() (Current, error) {
 		return Current{}, err
 	}
 	if c.Ports, err = n.ports(); err != nil {
+		return Current{}, err
+	}
+	if c.DHCPBlocks, err = n.dhcpBlocks(); err != nil {
 		return Current{}, err
 	}
 	if l == nil {
@@ -331,6 +352,8 @@ func (n *Netlink) Apply(a Action) error {
 		return n.createPort(a.Port)
 	case DeletePort:
 		return n.deletePort(a.Port)
+	case SetDHCPBlocks:
+		return n.setDHCPBlocks(a.Blocks)
 	}
 	if _, ok := a.(CreateLink); ok {
 		return n.nl.LinkAdd(&netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Name: Interface}, LinkType: "wireguard"})

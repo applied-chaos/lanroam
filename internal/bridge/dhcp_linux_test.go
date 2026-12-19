@@ -1,0 +1,179 @@
+package bridge_test
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netns"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/syncproto"
+)
+
+type dhcpRig struct {
+	home, rlan netns.NsHandle
+	bridgeK    bridge.Kernel
+	bridgeCfg  bridge.Config
+	bridgeD    bridge.Desired
+	ledger     *bridge.DHCPLedger
+	rlanMAC    net.HardwareAddr
+}
+
+func newDHCPRig(t *testing.T, bridgeBlocks, remoteBlocks, remoteLocal bool) dhcpRig {
+	t.Helper()
+	k, ns := newNetns(t, "br0")
+	hostBridgeUp(t, ns)
+	home := lanHost(t, ns, "lrt-home", "192.168.77.10")
+	rns := namedNetns(t, "lrt-rb")
+	underlay(t, ns, rns, 3).Close()
+	hostBridgeUp(t, rns)
+	rlan := lanHost(t, rns, "lrt-rlan", "192.168.77.20")
+	var rk *bridge.Netlink
+	ledger := &bridge.DHCPLedger{}
+	within(t, rns, func() {
+		var err error
+		rk, err = bridge.NewNetlink("br0")
+		must(t, err)
+		w, err := bridge.NewDHCPWatcher("br0", ledger)
+		must(t, err)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { w.Run(ctx); close(done) }()
+		t.Cleanup(func() { cancel(); <-done })
+	})
+	t.Cleanup(func() { _ = rk.Close() })
+
+	priv, err := wgtypes.GeneratePrivateKey()
+	must(t, err)
+	rpriv, err := wgtypes.GeneratePrivateKey()
+	must(t, err)
+	subnet, rbAddr := netip.MustParsePrefix("10.200.0.0/24"), netip.MustParseAddr("10.200.0.9")
+	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}
+	d := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
+		{Key: rpriv.PublicKey(), Address: rbAddr, Link: bridge.RemoteBridgeLink{VNI: 1001, BlockDHCP: bridgeBlocks}},
+	}}
+	_, err = bridge.Reconcile(k, cfg, d)
+	must(t, err)
+	rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0", BlockDHCP: remoteLocal}
+	ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(under(3, 1).IP.To4())), 51899)
+	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Remote: &bridge.RemoteBridge{Self: rbAddr}, Peers: []bridge.Peer{
+		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: bridge.DialAddr(ep), BlockDHCP: remoteBlocks}},
+	}}
+	_, err = bridge.Reconcile(rk, rcfg, rd)
+	must(t, err)
+	for _, kc := range []struct {
+		k   bridge.Kernel
+		cfg bridge.Config
+		d   bridge.Desired
+	}{{k, cfg, d}, {rk, rcfg, rd}} {
+		if acts, err := bridge.Reconcile(kc.k, kc.cfg, kc.d); err != nil || len(acts) != 0 {
+			t.Fatalf("not converged: %#v %v", acts, err)
+		}
+		must(t, bridge.Health(kc.k, kc.cfg, kc.d))
+	}
+	ping(t, "lrt-rlan", "192.168.77.10")
+	must(t, exec.Command("ip", "-n", "lrt-home", "addr", "add", "fd77::10/64", "dev", "eth0", "nodad").Run())
+	must(t, exec.Command("ip", "-n", "lrt-rlan", "addr", "add", "fd77::20/64", "dev", "eth0", "nodad").Run())
+	ping(t, "lrt-rlan", "-6", "fd77::10")
+
+	rh, err := netlink.NewHandleAt(rlan)
+	must(t, err)
+	defer rh.Close()
+	eth, err := rh.LinkByName("eth0")
+	must(t, err)
+	return dhcpRig{home: home, rlan: rlan, bridgeK: k, bridgeCfg: cfg, bridgeD: d, ledger: ledger, rlanMAC: eth.Attrs().HardwareAddr}
+}
+
+// serverReaches sends a DHCP server message (UDP source port 67 or 547) between the LANs and reports whether it arrived;
+// over IPv6 it goes to the address given.
+func serverReaches(t *testing.T, from, to netns.NsHandle, v6To string) bool {
+	t.Helper()
+	if v6To != "" {
+		return udpArrives(t, from, to, "udp6", 547, "["+v6To+"]:546", 546, []byte{2, 0, 0, 1})
+	}
+	return udpArrives(t, from, to, "udp4", 67, "192.168.77.255:68", 68, bootp(2, 2))
+}
+
+func udpArrives(t *testing.T, from, to netns.NsHandle, network string, srcPort int, dst string, listen int, payload []byte) bool {
+	t.Helper()
+	var rx, tx *net.UDPConn
+	within(t, to, func() {
+		var err error
+		rx, err = net.ListenUDP(network, &net.UDPAddr{Port: listen})
+		must(t, err)
+	})
+	defer func() { _ = rx.Close() }()
+	within(t, from, func() {
+		var err error
+		tx, err = net.ListenUDP(network, &net.UDPAddr{Port: srcPort})
+		must(t, err)
+	})
+	defer func() { _ = tx.Close() }()
+	addr, err := net.ResolveUDPAddr(network, dst)
+	must(t, err)
+	_, err = tx.WriteTo(payload, addr)
+	must(t, err)
+	must(t, rx.SetReadDeadline(time.Now().Add(1500*time.Millisecond)))
+	_, _, err = rx.ReadFrom(make([]byte, 2048))
+	return err == nil
+}
+
+func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		bridgeBlocks, remoteAdmin bool
+		remoteLocal               bool
+		arrives                   bool
+	}{
+		{"blocking off lets the offer through", false, false, false, true},
+		{"blocked on the Bridge's port", true, false, false, false},
+		{"blocked on the Remote bridge", false, true, false, false},
+		{"local config tightens the Remote bridge", false, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDHCPRig(t, tc.bridgeBlocks, tc.remoteAdmin, tc.remoteLocal)
+			if r.ledger.Servers(time.Now()) != nil {
+				t.Fatalf("servers before any offer: %+v", r.ledger.Servers(time.Now()))
+			}
+			if !serverReaches(t, r.home, r.rlan, "") || !serverReaches(t, r.home, r.rlan, "fd77::20") {
+				t.Fatal("blocking is one way: the home LAN's DHCP must reach the remote LAN")
+			}
+			time.Sleep(200 * time.Millisecond)
+			if got := r.ledger.Servers(time.Now()); got != nil {
+				t.Fatalf("the home LAN's server reported as on the remote LAN: %+v", got)
+			}
+			if !udpArrives(t, r.rlan, r.home, "udp4", 9999, "192.168.77.255:68", 68, []byte("x")) {
+				t.Fatal("other UDP from the remote LAN must pass")
+			}
+			if got := serverReaches(t, r.rlan, r.home, ""); got != tc.arrives {
+				t.Fatalf("IPv4 offer reached the home LAN: %v, want %v", got, tc.arrives)
+			}
+			if got := serverReaches(t, r.rlan, r.home, "fd77::10"); got != tc.arrives {
+				t.Fatalf("IPv6 advertise reached the home LAN: %v, want %v", got, tc.arrives)
+			}
+			var got []syncproto.DHCPServer
+			for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && len(got) < 2; time.Sleep(50 * time.Millisecond) {
+				got = r.ledger.Servers(time.Now())
+			}
+			if len(got) != 2 || got[0].MAC != r.rlanMAC.String() || got[1].MAC != r.rlanMAC.String() {
+				t.Fatalf("watcher saw %+v, want the remote LAN's server over IPv4 and IPv6 from %s", got, r.rlanMAC)
+			}
+			if tc.name == "blocked on the Bridge's port" {
+				d := r.bridgeD
+				d.Peers = []bridge.Peer{{Key: d.Peers[0].Key, Address: d.Peers[0].Address, Link: bridge.RemoteBridgeLink{VNI: 1001}}}
+				if _, err := bridge.Reconcile(r.bridgeK, r.bridgeCfg, d); err != nil {
+					t.Fatal(err)
+				}
+				if !serverReaches(t, r.rlan, r.home, "") {
+					t.Fatal("offer still blocked after the setting was turned off")
+				}
+			}
+		})
+	}
+}
