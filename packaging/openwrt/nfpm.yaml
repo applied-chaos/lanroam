@@ -10,6 +10,7 @@ license: MPL-2.0
 depends:
   - ca-bundle
   - kmod-nft-bridge
+  - kmod-nft-core
   - kmod-vxlan
   - kmod-wireguard
 contents:
@@ -22,6 +23,9 @@ contents:
   - src: packaging/openwrt/lanroam.config
     dst: /etc/config/lanroam
     type: config|noreplace
+    file_info:
+      mode: 0600
 scripts:
+  preinstall: dist/stage/openwrt-preinst.sh
   postinstall: packaging/openwrt/postinst.sh
   preremove: packaging/openwrt/prerm.sh

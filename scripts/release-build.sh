@@ -3,6 +3,7 @@
 # lanroam-bridge_linux_ARCH, lanroam_VER_ARCH.deb, lanroam-VER-1.RPMARCH.rpm and the OpenWRT lanroam-bridge_linux_ARCH.ipk and .apk. Usage: release-build.sh OS ARCH VERSION
 # VERSION is a tag (v1.2.3) or any string such as 0.0.0-dev. darwin needs cgo and `make boringtun`.
 set -euo pipefail
+nfpm=github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0
 os=$1 arch=$2 tag=$3
 ver=${tag#v}
 ld="-s -w -X github.com/applied-chaos/lanroam/internal/version.Version=$ver"
@@ -23,16 +24,15 @@ if [ "$os" = linux ]; then
   cp "$out/lanroam" "$out/lanroamd" dist/stage/
   cp "dist/lanroam-bridge_linux_$arch" dist/stage/lanroam-bridge
   if [ "${SKIP_PACKAGES:-}" != 1 ]; then
-    rpmarch=x86_64
-    [ "$arch" = arm64 ] && rpmarch=aarch64
-    for target in "lanroam_${ver}_${arch}.deb" "lanroam-${ver}-1.${rpmarch}.rpm"; do
-      env -u GOOS -u GOARCH -u CGO_ENABLED PKG_ARCH="$arch" VERSION="$ver" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
-        --config packaging/linux/nfpm.yaml --packager "${target##*.}" --target "dist/$target"
+    machine=x86_64
+    [ "$arch" = arm64 ] && machine=aarch64
+    sed "s/@MACHINE@/$machine/g" packaging/openwrt/preinst.sh > dist/stage/openwrt-preinst.sh
+    for target in "lanroam_${ver}_${arch}.deb:linux" "lanroam-${ver}-1.${machine}.rpm:linux" \
+      "lanroam-bridge_linux_${arch}.ipk:openwrt" "lanroam-bridge_linux_${arch}.apk:openwrt"; do
+      file=${target%:*}
+      env -u GOOS -u GOARCH -u CGO_ENABLED PKG_ARCH="$arch" VERSION="$ver" go run "$nfpm" package \
+        --config "packaging/${target##*:}/nfpm.yaml" --packager "${file##*.}" --target "dist/$file"
     done
-    env -u GOOS -u GOARCH -u CGO_ENABLED PKG_ARCH="$arch" VERSION="$ver" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
-      --config packaging/openwrt/nfpm.yaml --packager ipk --target "dist/lanroam-bridge_linux_${arch}.ipk"
-    env -u GOOS -u GOARCH -u CGO_ENABLED PKG_ARCH="$arch" VERSION="$ver" go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0 package \
-      --config packaging/openwrt/nfpm.yaml --packager apk --target "dist/lanroam-bridge_linux_${arch}.apk"
     rm -rf dist/stage
   fi
 fi
