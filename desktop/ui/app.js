@@ -184,9 +184,20 @@ const connection = (n) => {
   return `<section class="ae-card" aria-labelledby="conn-${esc(n.id)}"><header class="ae-card__header"><h2 class="ae-card__title" id="conn-${esc(n.id)}">${esc(n.name)} connection</h2></header><div class="ae-card__body"><dl class="ae-dl ae-dl--cols">${addrRow("LAN IPv4", n.lan_ipv4)}${addrRow("LAN IPv6", n.lan_ipv6)}${routes}</dl></div></section>`;
 };
 
+const networkList = (nets) => {
+  const groups = [];
+  for (const n of nets) {
+    const g = groups.at(-1);
+    if (g && g.id === n.account_id) g.nets.push(n);
+    else groups.push({ id: n.account_id, name: n.account, nets: [n] });
+  }
+  if (groups.length < 2) return `<ul class="ae-list" aria-label="Networks">${nets.map(networkRow).join("")}</ul>`;
+  return `<div class="ae-stack">${groups.map((g, i) => `<section aria-labelledby="g${i}"><h2 class="ae-card__title" id="g${i}">${esc(g.name)}</h2><ul class="ae-list" aria-label="${esc(g.name)} networks">${g.nets.map(networkRow).join("")}</ul></section>`).join("")}</div>`;
+};
+
 function networks(s) {
   const body = s.networks.length
-    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}<ul class="ae-list" aria-label="Networks">${s.networks.map(networkRow).join("")}</ul>${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
+    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}${networkList(s.networks)}${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
     : `${header("Networks")}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
   return shell(s, body);
 }

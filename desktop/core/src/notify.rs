@@ -48,6 +48,8 @@ mod tests {
         NetworkView {
             id: "a".into(),
             name: "Home LAN".into(),
+            account_id: String::new(),
+            account: String::new(),
             state: if connected { NetState::Connected } else { NetState::Offline },
             mode: "full".into(),
             routes: vec![],
