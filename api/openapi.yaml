@@ -944,6 +944,48 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/members/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    delete:
+      operationId: removeMember
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Remove a Member, or leave the Account when it is the caller; deletes their Devices there and revokes the API keys and Enrolment tokens they made
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/UserID" }
+      responses:
+        "204": { description: Removed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/members/{userId}/removal:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: previewMemberRemoval
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: What removing a Member, or the caller leaving, deletes or revokes
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/UserID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemberRemoval" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/invites:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -2362,6 +2404,18 @@ components:
         role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "owner, admin or member" }
         devices: { type: integer, minimum: 0, maximum: 1000000, description: Devices this User owns in the Account }
         joined_at: { type: string, maxLength: 64, format: date-time }
+    MemberRemoval:
+      type: object
+      required: [devices, api_keys, enrolment_tokens]
+      properties:
+        devices: { $ref: "#/components/schemas/RemovalNames" }
+        api_keys: { $ref: "#/components/schemas/RemovalNames" }
+        enrolment_tokens: { $ref: "#/components/schemas/RemovalNames" }
+    RemovalNames:
+      type: array
+      maxItems: 100000
+      description: Names, in order
+      items: { type: string, maxLength: 255 }
     Invite:
       type: object
       required: [id, email, role, expired, invited_by, created_at, sent_at, expires_at]
