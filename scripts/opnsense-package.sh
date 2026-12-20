@@ -17,8 +17,8 @@ mkdir -p "$stage/root/usr/local/bin"
 cp -R packaging/opnsense/src/. "$stage/root/usr/local/"
 install -m 755 "dist/lanroam-bridge_freebsd_$arch" "$stage/root/usr/local/bin/lanroam-bridge"
 (cd "$stage/root" && find . -type f | sed 's|^\.||' | sort) > "$stage/plist"
-# the join token and the credential live here
-echo '@dir(root,wheel,700) /usr/local/etc/lanroam' >> "$stage/plist"
+secrets_dir=/usr/local/etc/lanroam
+echo "@dir(root,wheel,700) $secrets_dir" >> "$stage/plist"
 # pkg versions allow no hyphen: 1.2.3-rc.1 becomes 1.2.3.rc.1
 pkgver=$(printf '%s' "$ver" | tr - .)
 cat > "$stage/+MANIFEST" <<MANIFEST
