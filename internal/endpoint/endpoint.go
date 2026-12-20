@@ -31,15 +31,23 @@ func Parse(s string) (HostPort, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
 		return HostPort{a.String(), uint16(p)}, nil
 	}
-	if host == "" || len(host) > 253 {
+	if !ValidDNSName(host) {
 		return HostPort{}, fmt.Errorf("bridge endpoint %q: invalid host", s)
 	}
-	for l := range strings.SplitSeq(host, ".") {
+	return HostPort{host, uint16(p)}, nil
+}
+
+// ValidDNSName reports whether s is a DNS name of letters, digits and inner hyphens.
+func ValidDNSName(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for l := range strings.SplitSeq(s, ".") {
 		if !label.MatchString(l) {
-			return HostPort{}, fmt.Errorf("bridge endpoint %q: invalid host", s)
+			return false
 		}
 	}
-	return HostPort{host, uint16(p)}, nil
+	return true
 }
 
 func (h HostPort) String() string { return net.JoinHostPort(h.host, strconv.Itoa(int(h.port))) }

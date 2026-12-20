@@ -6,12 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/version"
@@ -82,12 +82,16 @@ func health() (bridge.Role, error) {
 	if err != nil {
 		return "", err
 	}
-	pskStore, _, err := openPSKs(s.dataDir, key)
-	if err != nil {
-		return "", err
-	}
-	if d, err = resolvePSKs(s.dataDir, key.PublicKey(), pskStore, d); err != nil {
-		return "", err
+	if d.Remote != nil {
+		if d, err = bridge.LookupRemotePSK(s.dataDir, d); err != nil {
+			return "", err
+		}
+	} else {
+		pskStore, _, err := openPSKs(s.dataDir, key)
+		if err != nil {
+			return "", err
+		}
+		d = pskStore.Peek(d)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -138,7 +142,7 @@ func run() error {
 
 	done := make(chan error, 1)
 	guard := bridge.NewLoopGuard(hostBridge, key.PublicKey(), slog.Default())
-	go func() { done <- guard.Run(context.Background()) }()
+	go func() { done <- guard.Supervise(context.Background()) }()
 	if adminURL != "" {
 		cred, err := bridge.EnsureCredential(context.Background(), adminHTTP, adminURL, dataDir,
 			os.Getenv("LANROAM_JOIN_TOKEN"), key.PublicKey(), port)
@@ -228,12 +232,10 @@ func installMode() syncproto.InstallMode {
 	return syncproto.ParseInstallMode(os.Getenv("LANROAM_INSTALL_MODE"))
 }
 
-var dnsName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
-
 // validHostName returns the trimmed name, or empty when it isn't a valid DNS name.
 func validHostName(h string) string {
 	h = strings.TrimSpace(h)
-	if len(h) > 253 || !dnsName.MatchString(h) {
+	if !endpoint.ValidDNSName(h) {
 		return ""
 	}
 	return h

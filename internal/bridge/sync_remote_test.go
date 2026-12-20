@@ -44,6 +44,12 @@ func TestSyncerAsRemoteBridgeSendsItsPSKToAdmin(t *testing.T) {
 	if got := cur.Peers[bridgeKey.PublicKey()].PSK; got != wgtypes.Key(want) || got == (wgtypes.Key{}) {
 		t.Fatalf("kernel psk %v, Bridge derives %v", got, want)
 	}
+
+	s.cfg.PSKs = nil
+	s.applyState([]byte(`{"subnet":"10.200.0.0/24","mtu":1420,"keepalive":25,"peers":[]}`))
+	if st := s.status(); st.PSKCiphertext != "" || st.PSKBridgeKEMPublicKey != "" {
+		t.Fatalf("a Bridge still offers its old Remote bridge psk: %+v", st)
+	}
 }
 
 func TestSyncerAsRemoteBridgeReportsDHCPServersAndItsLocalBlocking(t *testing.T) {

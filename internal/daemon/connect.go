@@ -70,8 +70,15 @@ func sameRouting(a, b state.Device) bool {
 	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes)
 }
 
+// uploadPendingRouting sends the Route mode an older Client stored locally, once. Admin keeps a mode someone already
+// set there; only its default (full, no routes) is replaced.
 func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.Device) state.Device {
 	if r.PendingRouting == nil {
+		return r
+	}
+	if r.Profile.RouteMode != plan.Full || len(r.Profile.Routes) > 0 {
+		log.Printf("%s: Admin already has a route mode; using it instead of the local one", r.NetworkName)
+		r.PendingRouting = nil
 		return r
 	}
 	got, err := d.adm().SetRouteMode(ctx, at, admin.Routing{RouteMode: r.PendingRouting.Mode, Routes: r.PendingRouting.Routes})
@@ -79,6 +86,8 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 	switch {
 	case err == nil:
 		r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
+	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
+		return r
 	case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests:
 		log.Printf("%s: Admin refused the local route mode (%v); using Admin's", r.NetworkName, err)
 	default:
@@ -86,6 +95,10 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 	}
 	r.PendingRouting = nil
 	return r
+}
+
+func errRevoked(r state.Device) error {
+	return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
 }
 
 // pick finds the Device to connect: the named one, or the only one.
@@ -119,7 +132,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 		return ipc.NetworkInfo{}, err
 	}
 	if r.Revoked {
-		return ipc.NetworkInfo{}, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+		return ipc.NetworkInfo{}, errRevoked(r)
 	}
 	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
 		return d.info(r), nil
@@ -160,7 +173,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	at, err := d.access(ctx, &r)
 	if err != nil {
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
-			return r, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+			return r, errRevoked(r)
 		}
 		if _, ok := admin.IsUpdateRequired(err); ok {
 			return r, d.adminErr(err)
@@ -355,7 +368,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		return ipc.NetworkInfo{}, err
 	}
 	if r.Revoked {
-		return ipc.NetworkInfo{}, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+		return ipc.NetworkInfo{}, errRevoked(r)
 	}
 	at, err := d.access(ctx, &r)
 	if err != nil {
@@ -384,7 +397,7 @@ func (d *Daemon) routingErr(r state.Device, err error) error {
 	var ae *admin.Error
 	switch {
 	case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
-		return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+		return errRevoked(r)
 	case errors.As(err, &ae) && ae.Code == "client_update_required":
 		return d.adminErr(err)
 	case errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Description != "":

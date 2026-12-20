@@ -1,7 +1,11 @@
 package bridge
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +126,39 @@ func TestBridgeStatusNamesTheRemoteBridgeALoopCameBackThrough(t *testing.T) {
 	}
 	if !got[remoteKey.String()] || got[deviceKey.String()] {
 		t.Fatalf("peer loops %v", got)
+	}
+}
+
+func TestLoopGuardFailureStopsOnlyARemoteBridge(t *testing.T) {
+	broken := func(context.Context) error { return errors.New("no CAP_NET_RAW") }
+	g := NewLoopGuard("br0", wgtypes.Key{}, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- g.supervise(ctx, broken, time.Millisecond) }()
+	select {
+	case err := <-done:
+		t.Fatalf("a plain Bridge stopped: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	g.SetRole(RoleRemoteBridge)
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "Remote bridge needs the loop guard") {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a Remote bridge carried on without its loop guard")
+	}
+	cancel()
+
+	g = NewLoopGuard("br0", wgtypes.Key{}, slog.New(slog.DiscardHandler))
+	g.SetRole(RoleRemoteBridge)
+	if err := g.supervise(context.Background(), broken, time.Millisecond); err == nil {
+		t.Fatal("a Remote bridge started without its loop guard")
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	cancel()
+	if err := NewLoopGuard("br0", wgtypes.Key{}, slog.New(slog.DiscardHandler)).supervise(ctx, broken, time.Millisecond); err != nil {
+		t.Fatalf("shutdown reported %v", err)
 	}
 }

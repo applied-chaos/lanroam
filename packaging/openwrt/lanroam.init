@@ -14,16 +14,28 @@ load_config() {
 	config_get host_bridge main host_bridge br-lan
 	config_get listen_port main listen_port 51820
 	config_get data_dir main data_dir /etc/lanroam
+	config_get_bool block_dhcp main block_dhcp 0
 }
 
 health() {
 	load_config
 	LANROAM_DATA_DIR="$data_dir" LANROAM_HOST_BRIDGE="$host_bridge" LANROAM_WG_LISTEN_PORT="$listen_port" \
-		/usr/bin/lanroam-bridge health
+		LANROAM_BLOCK_DHCP="$block_dhcp" /usr/bin/lanroam-bridge health
+}
+
+# The token is single use; once the credential is saved, it is cleared so it is not left in backups.
+clear_join_token_once_enrolled() {
+	for _ in $(seq 300); do
+		if [ -s "$data_dir/credential" ]; then
+			uci -q set lanroam.main.join_token='' && uci commit lanroam
+			return
+		fi
+		sleep 1
+	done
 }
 
 start_service() {
-	local enabled join_token admin_url host_bridge listen_port data_dir
+	local enabled join_token admin_url host_bridge listen_port data_dir block_dhcp
 	load_config
 
 	[ "$enabled" = 1 ] || return 0
@@ -42,10 +54,12 @@ start_service() {
 		LANROAM_JOIN_TOKEN="$join_token" \
 		LANROAM_HOST_BRIDGE="$host_bridge" \
 		LANROAM_WG_LISTEN_PORT="$listen_port" \
+		LANROAM_BLOCK_DHCP="$block_dhcp" \
 		LANROAM_INSTALL_MODE=openwrt
 	procd_set_param respawn 3600 5 0
 	procd_set_param stderr 1
 	procd_close_instance
+	[ -n "$join_token" ] && clear_join_token_once_enrolled </dev/null >/dev/null 2>&1 &
 }
 
 service_triggers() {

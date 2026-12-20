@@ -46,7 +46,7 @@ func TestSyncerAppliesPSKsAndFallsBack(t *testing.T) {
 	s.mu.Lock()
 	swapped, _ := store.TickKernel(k)
 	if swapped && s.last != nil {
-		s.reconcileLocked(*s.last, "test")
+		s.reconcileLocked(s.resolved, "test")
 	}
 	s.mu.Unlock()
 	if got() != wgtypes.Key(k1) {

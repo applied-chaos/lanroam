@@ -12,6 +12,9 @@ import (
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
 
+// MaxDHCPLedger caps the servers remembered, as any LAN host can spoof offers from many addresses.
+const MaxDHCPLedger = 4 * syncproto.MaxDHCPServers
+
 // DHCPServerMemory is how long a DHCP server stays reported after its last offer.
 const DHCPServerMemory = 24 * time.Hour
 
@@ -105,6 +108,18 @@ func (l *DHCPLedger) Observe(s syncproto.DHCPServer) {
 	defer l.mu.Unlock()
 	if l.seen == nil {
 		l.seen = map[string]syncproto.DHCPServer{}
+	}
+	if _, ok := l.seen[s.IP]; !ok && len(l.seen) >= MaxDHCPLedger {
+		oldest := s
+		for _, o := range l.seen {
+			if o.LastOffer.Before(oldest.LastOffer) {
+				oldest = o
+			}
+		}
+		if oldest.IP == s.IP {
+			return
+		}
+		delete(l.seen, oldest.IP)
 	}
 	l.seen[s.IP] = s
 }

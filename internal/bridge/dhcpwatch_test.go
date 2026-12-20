@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -106,5 +107,21 @@ func TestDHCPLedgerKeepsServersForADayNewestFirst(t *testing.T) {
 	}
 	if got := l.Servers(at.Add(bridge.DHCPServerMemory)); len(got) != 0 {
 		t.Fatalf("servers after a day: %+v", got)
+	}
+}
+
+func TestDHCPLedgerStaysBoundedUnderASprayOfOffers(t *testing.T) {
+	var l bridge.DHCPLedger
+	real := syncproto.DHCPServer{IP: "192.168.1.1", MAC: serverMAC.String(), LastOffer: at.Add(time.Hour)}
+	l.Observe(real)
+	for i := range 100_000 {
+		l.Observe(syncproto.DHCPServer{IP: fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255), LastOffer: at.Add(time.Duration(i) * time.Millisecond)})
+	}
+	if n := l.Len(); n > bridge.MaxDHCPLedger {
+		t.Fatalf("ledger holds %d servers, want at most %d", n, bridge.MaxDHCPLedger)
+	}
+	got := l.Servers(at.Add(2 * time.Hour))
+	if len(got) != syncproto.MaxDHCPServers || got[0].LastOffer.Before(at.Add(99*time.Second)) {
+		t.Fatalf("not the newest offers: %+v", got[0])
 	}
 }

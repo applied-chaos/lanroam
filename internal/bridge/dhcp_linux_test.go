@@ -177,3 +177,20 @@ func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
 		})
 	}
 }
+
+func TestNetlinkDHCPBlockingCoversVLANTaggedOffers(t *testing.T) {
+	r := newDHCPRig(t, true, false, false)
+	for _, host := range []struct{ ns, addr string }{{"lrt-home", "192.168.78.10"}, {"lrt-rlan", "192.168.78.20"}} {
+		ip := func(args ...string) { must(t, exec.Command("ip", append([]string{"-n", host.ns}, args...)...).Run()) }
+		ip("link", "add", "link", "eth0", "name", "vl", "type", "vlan", "id", "100")
+		ip("link", "set", "vl", "up")
+		ip("addr", "add", host.addr+"/24", "dev", "vl")
+	}
+	ping(t, "lrt-rlan", "192.168.78.10")
+	if !udpArrives(t, r.rlan, r.home, "udp4", 9999, "192.168.78.255:68", 68, []byte("x")) {
+		t.Fatal("other tagged UDP from the remote LAN must pass")
+	}
+	if udpArrives(t, r.rlan, r.home, "udp4", 67, "192.168.78.255:68", 68, bootp(2, 2)) {
+		t.Fatal("an 802.1Q-tagged DHCP offer reached the home LAN")
+	}
+}
