@@ -91,7 +91,7 @@ paths:
       operationId: getMe
       tags: [auth]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: The signed-in User and their Account
+      summary: The signed-in User
       responses:
         "200":
           description: OK
@@ -232,6 +232,7 @@ paths:
                 $ref: "#/components/schemas/Account"
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /bridge/enrol:
     post:
       operationId: enrolBridge
@@ -1115,6 +1116,7 @@ paths:
               schema: { $ref: "#/components/schemas/Ownership" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/ownership-offer:
     parameters:
@@ -2665,20 +2667,22 @@ components:
         total: { type: integer, maximum: 9007199254740991, format: int64, description: "Events matching the filters, across all pages" }
     Me:
       type: object
-      required: [user, account]
+      required: [user]
       properties:
         user: { $ref: "#/components/schemas/User" }
-        account: { $ref: "#/components/schemas/Account" }
+        account:
+          $ref: "#/components/schemas/Account"
+          description: "The API key's own Account; absent for a browser session, which has no current Account (list them with GET /accounts)"
         setup_hidden: { type: boolean, description: The User hid the getting-started card }
         address_suppressed: { type: boolean, description: "Email to the User bounced or was reported, so only security email is sent" }
         site_url: { type: string, maxLength: 2048, description: "The public site, for links such as Contact" }
     UserProfile:
       type: object
-      required: [name, email, account_name, mail_enabled, methods, email_options]
+      required: [name, email, mail_enabled, methods, email_options]
       properties:
         name: { type: string, maxLength: 255, description: Display name; empty until set }
         email: { type: string, maxLength: 320 }
-        account_name: { type: string, maxLength: 255 }
+        account_name: { type: string, maxLength: 255, deprecated: true, description: "Never set: a User has no single Account; list them with GET /accounts" }
         mail_enabled: { type: boolean, description: "LANRoam can send email, so the test email works" }
         methods:
           type: array
@@ -2968,6 +2972,9 @@ components:
         last_seen: { type: string, maxLength: 64, format: date-time }
         last_handshake: { type: string, maxLength: 64, format: date-time, description: Latest handshake with the Bridge it reported }
         latency_ms: { type: number, format: double, minimum: 0, description: "Latest round trip the Bridge measured to it; absent when none" }
+        loss_percent: { type: number, format: double, minimum: 0, maximum: 100, examples: [0.2], description: "Probe packet loss over the last 24 hours; absent without probes" }
+        rx_bytes_24h: { type: integer, format: int64, minimum: 0, maximum: 9007199254740991, description: "Bytes the Bridge received from it in the last 24 hours; absent without samples" }
+        tx_bytes_24h: { type: integer, format: int64, minimum: 0, maximum: 9007199254740991, description: "Bytes the Bridge sent to it in the last 24 hours; absent without samples" }
         version: { type: string, maxLength: 64, examples: [1.5.0] }
         host_name: { type: string, maxLength: 253 }
         install_mode:
