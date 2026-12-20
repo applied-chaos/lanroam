@@ -24,26 +24,27 @@ func genKey(t *testing.T) wgtypes.Key {
 	return k
 }
 
-// guardPair is a Bridge's and a Remote bridge's guard, each told the other's key for VNI 1001.
+const testVNI = 1001
+
 func guardPair(t *testing.T) (home, remote *LoopGuard, homeKey, remoteKey wgtypes.Key) {
 	t.Helper()
 	homeKey, remoteKey = genKey(t), genKey(t)
 	home = NewLoopGuard("br0", homeKey, slog.New(slog.DiscardHandler))
 	remote = NewLoopGuard("br0", remoteKey, slog.New(slog.DiscardHandler))
-	home.SetPeers(Desired{Peers: []Peer{{Key: remoteKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1001}}}})
-	remote.SetPeers(Desired{Remote: &RemoteBridge{}, Peers: []Peer{{Key: homeKey.PublicKey(), Link: BridgeLink{VNI: 1001}}}})
+	home.SetPeers(Desired{Peers: []Peer{{Key: remoteKey.PublicKey(), Link: RemoteBridgeLink{VNI: testVNI}}}})
+	remote.SetPeers(Desired{Remote: &RemoteBridge{}, Peers: []Peer{{Key: homeKey.PublicKey(), Link: BridgeLink{VNI: testVNI}}}})
 	return
 }
 
 func TestBeaconCarriesItsSendersID(t *testing.T) {
 	home, remote, homeKey, _ := guardPair(t)
 	now := time.Unix(1000, 0)
-	f, ok := home.beaconFrame(1001, now)
+	f, ok := home.beaconFrame(testVNI, now)
 	if !ok || f[0]&0x03 != 0x03 || len(f) < 60 {
 		t.Fatalf("not a minimum-size frame to a locally administered group address: % x", f[:6])
 	}
 	b, ok := parseBeacon(f)
-	if !ok || b.sender != homeKey.PublicKey() || b.vni != 1001 {
+	if !ok || b.sender != homeKey.PublicKey() || b.vni != testVNI {
 		t.Fatalf("parse = %+v %v", b, ok)
 	}
 	if err := remote.verify(b, now); err != nil {
@@ -75,50 +76,51 @@ func TestBeaconsOnlyAuthenticateForKnownNodes(t *testing.T) {
 		}
 		return f
 	}
-	parse := func(f []byte) beacon {
+	parse := func(f []byte) unverifiedBeacon {
 		b, ok := parseBeacon(f)
 		if !ok {
 			t.Fatal("unparseable")
 		}
 		return b
 	}
-	good := frameOf(home, 1001, now)
+	good := frameOf(home, testVNI, now)
 
-	if err := remote.verify(parse(frameOf(remote, 1001, now)), now); err != nil {
+	if err := remote.verify(parse(frameOf(remote, testVNI, now)), now); err != nil {
 		t.Errorf("a Remote bridge's own beacon: %v", err)
 	}
-	if err := home.verify(parse(frameOf(remote, 1001, now)), now); err != nil {
+	if err := home.verify(parse(frameOf(remote, testVNI, now)), now); err != nil {
 		t.Errorf("a Remote bridge's beacon at the Bridge: %v", err)
 	}
-	if err := home.verify(parse(frameOf(home, 1001, now)), now); err != nil {
+	if err := home.verify(parse(frameOf(home, testVNI, now)), now); err != nil {
 		t.Errorf("the Bridge's own beacon: %v", err)
 	}
 
-	// a node without the keys can name any sender and VNI but cannot MAC it
-	attackerGuard := NewLoopGuard("br0", genKey(t), nil)
-	attackerGuard.SetPeers(Desired{Peers: []Peer{
-		{Key: homeKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1001}},
-		{Key: remoteKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1002}},
-	}})
-	mutated := func(at int) []byte { f := append([]byte(nil), good...); f[at] ^= 1; return f }
-	claimingTheBridge := frameOf(attackerGuard, 1001, now)
-	hk := homeKey.PublicKey()
-	copy(claimingTheBridge[19:], hk[:])
-	cases := map[string][]byte{
-		"zero MAC":            append(append([]byte(nil), good[:len(good)-beaconMACLen]...), make([]byte, beaconMACLen)...),
-		"flipped MAC":         mutated(len(good) - 1),
-		"altered VNI":         mutated(19 + 32 + 3),
-		"altered time":        mutated(19 + 32 + 4 + 7),
-		"unknown sender":      frameOf(attackerGuard, 1001, now),
-		"claiming the Bridge": claimingTheBridge,
-		"older than the skew": frameOf(home, 1001, now.Add(-beaconMaxSkew-time.Second)),
-		"newer than the skew": frameOf(home, 1001, now.Add(beaconMaxSkew+time.Second)),
-	}
-	for name, f := range cases {
-		if err := remote.verify(parse(f), now); err == nil {
-			t.Errorf("%s accepted", name)
+	t.Run("unkeyed node cannot MAC", func(t *testing.T) {
+		attackerGuard := NewLoopGuard("br0", genKey(t), nil)
+		attackerGuard.SetPeers(Desired{Peers: []Peer{
+			{Key: homeKey.PublicKey(), Link: RemoteBridgeLink{VNI: testVNI}},
+			{Key: remoteKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1002}},
+		}})
+		mutated := func(at int) []byte { f := append([]byte(nil), good...); f[at] ^= 1; return f }
+		claimingTheBridge := frameOf(attackerGuard, testVNI, now)
+		hk := homeKey.PublicKey()
+		copy(claimingTheBridge[19:], hk[:])
+		cases := map[string][]byte{
+			"zero MAC":            append(append([]byte(nil), good[:len(good)-beaconMACLen]...), make([]byte, beaconMACLen)...),
+			"flipped MAC":         mutated(len(good) - 1),
+			"altered VNI":         mutated(19 + 32 + 3),
+			"altered time":        mutated(19 + 32 + 4 + 7),
+			"unknown sender":      frameOf(attackerGuard, testVNI, now),
+			"claiming the Bridge": claimingTheBridge,
+			"older than the skew": frameOf(home, testVNI, now.Add(-beaconMaxSkew-time.Second)),
+			"newer than the skew": frameOf(home, testVNI, now.Add(beaconMaxSkew+time.Second)),
 		}
-	}
+		for name, f := range cases {
+			if err := remote.verify(parse(f), now); err == nil {
+				t.Errorf("%s accepted", name)
+			}
+		}
+	})
 	if err := remote.verify(parse(good), now.Add(beaconMaxSkew-time.Second)); err != nil {
 		t.Errorf("a beacon within the clock skew: %v", err)
 	}
@@ -216,10 +218,10 @@ func TestBridgeStatusNamesTheRemoteBridgeALoopCameBackThrough(t *testing.T) {
 	k := NewFake()
 	s := NewSyncer(SyncConfig{Kernel: k, DataDir: t.TempDir(), Loop: g})
 	s.reconcile(Desired{Subnet: netip.MustParsePrefix("10.200.0.0/24"), MTU: 1420, Keepalive: 25, Peers: []Peer{
-		{Key: remoteKey, Address: netip.MustParseAddr("10.200.0.9"), Link: RemoteBridgeLink{VNI: 1001}},
+		{Key: remoteKey, Address: netip.MustParseAddr("10.200.0.9"), Link: RemoteBridgeLink{VNI: testVNI}},
 		{Key: deviceKey, Address: netip.MustParseAddr("10.200.0.2")},
 	}}, "test")
-	g.setLooped(map[int]bool{1001: true})
+	g.setLooped(map[int]bool{testVNI: true})
 	got := map[string]bool{}
 	for _, p := range s.status().Peers {
 		got[p.PublicKey] = p.LoopDetected
@@ -316,7 +318,7 @@ func (f *fakeLoopIO) state(index int) (bool, bool) {
 func runOnFakeLAN(t *testing.T, g *LoopGuard, frames ...[]byte) *fakeLoopIO {
 	t.Helper()
 	io := &fakeLoopIO{
-		v:       loopView{tunnels: []tunnelPort{{name: PortName(1001), index: 5, vni: 1001}}, lan: map[int]bool{2: true}},
+		v:       loopView{tunnels: []tunnelPort{{name: PortName(testVNI), index: 5, vni: testVNI}}, lan: map[int]bool{2: true}},
 		forward: map[int]bool{},
 	}
 	for _, f := range frames {
@@ -339,7 +341,7 @@ func runOnFakeLAN(t *testing.T, g *LoopGuard, frames ...[]byte) *fakeLoopIO {
 
 func TestLoopGuardRunPausesARemoteBridgeThatHearsItsOwnBeaconOnItsLAN(t *testing.T) {
 	_, remote, _, _ := guardPair(t)
-	f, _ := remote.beaconFrame(1001, time.Now())
+	f, _ := remote.beaconFrame(testVNI, time.Now())
 	io := runOnFakeLAN(t, remote, f)
 	if fwd, ok := io.state(5); !remote.Detected() || !ok || fwd {
 		t.Fatalf("detected %v, port forwarding %v (set %v)", remote.Detected(), fwd, ok)
@@ -355,10 +357,10 @@ func TestLoopGuardRunIgnoresBeaconsThatDoNotAuthenticate(t *testing.T) {
 	home, remote, homeKey, _ := guardPair(t)
 	now := time.Now()
 	attacker := NewLoopGuard("br0", genKey(t), nil)
-	attacker.SetPeers(Desired{Peers: []Peer{{Key: homeKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1001}}}})
-	unknown, _ := attacker.beaconFrame(1001, now)
-	replayed, _ := home.beaconFrame(1001, now.Add(-beaconMaxSkew-time.Second))
-	forged, _ := home.beaconFrame(1001, now)
+	attacker.SetPeers(Desired{Peers: []Peer{{Key: homeKey.PublicKey(), Link: RemoteBridgeLink{VNI: testVNI}}}})
+	unknown, _ := attacker.beaconFrame(testVNI, now)
+	replayed, _ := home.beaconFrame(testVNI, now.Add(-beaconMaxSkew-time.Second))
+	forged, _ := home.beaconFrame(testVNI, now)
 	forged[len(forged)-1] ^= 1
 	if runOnFakeLAN(t, remote, unknown, replayed, forged); remote.Detected() {
 		t.Fatal("paused on a beacon that did not authenticate")
@@ -367,7 +369,7 @@ func TestLoopGuardRunIgnoresBeaconsThatDoNotAuthenticate(t *testing.T) {
 
 func TestLoopGuardRunIgnoresAReplayedBridgeBeaconOnARemoteBridgeLAN(t *testing.T) {
 	home, remote, _, _ := guardPair(t)
-	f, _ := home.beaconFrame(1001, time.Now())
+	f, _ := home.beaconFrame(testVNI, time.Now())
 	if runOnFakeLAN(t, remote, f); remote.Detected() {
 		t.Fatal("a fresh Bridge beacon replayed on the LAN paused the Remote bridge")
 	}

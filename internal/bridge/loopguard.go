@@ -24,15 +24,22 @@ import (
 const beaconKeyLabel = "lanroam loop guard beacon v2"
 
 const (
+	ethHeaderLen   = 14
+	beaconMagicLen = 5
+	beaconKeyLen   = 32
+	beaconVNILen   = 4
+	beaconTimeLen  = 8
+)
+
+const (
 	BeaconInterval  = 250 * time.Millisecond
 	beaconEtherType = 0x88b5
 	// Paused sites hear nothing from each other; up to loopHold of jitter makes one resume first and keep the other paused.
 	loopHold = 3 * time.Second
 	// beaconMaxSkew is how far a beacon's timestamp may be from the receiver's clock, which bounds replay.
-	beaconMaxSkew = 5 * time.Second
-	beaconMACLen  = 16
-	// frame: Ethernet header, magic, sender key, VNI, Unix milliseconds, MAC over everything from the magic on.
-	beaconSignedEnd = 14 + 5 + 32 + 4 + 8
+	beaconMaxSkew   = 5 * time.Second
+	beaconMACLen    = 16
+	beaconSignedEnd = ethHeaderLen + beaconMagicLen + beaconKeyLen + beaconVNILen + beaconTimeLen
 	beaconLen       = beaconSignedEnd + beaconMACLen
 	beaconRejectLog = time.Minute
 )
@@ -75,16 +82,15 @@ func beaconFrame(sender wgtypes.Key, secret []byte, vni int, now time.Time) []by
 	f[6] = 0x02
 	copy(f[7:12], sender[:5])
 	binary.BigEndian.PutUint16(f[12:], beaconEtherType)
-	body := copy(f[14:], beaconMagic) + 14
+	body := copy(f[ethHeaderLen:], beaconMagic) + ethHeaderLen
 	body += copy(f[body:], sender[:])
 	binary.BigEndian.PutUint32(f[body:], uint32(vni))
 	binary.BigEndian.PutUint64(f[body+4:], uint64(now.UnixMilli()))
-	copy(f[beaconSignedEnd:], beaconMAC(secret, f[14:beaconSignedEnd]))
+	copy(f[beaconSignedEnd:], beaconMAC(secret, f[ethHeaderLen:beaconSignedEnd]))
 	return f
 }
 
-// beacon is a parsed beacon frame, not yet authenticated: who claims to have sent it, the tunnel it names and when.
-type beacon struct {
+type unverifiedBeacon struct {
 	sender wgtypes.Key
 	vni    int
 	at     time.Time
@@ -92,29 +98,27 @@ type beacon struct {
 	mac    []byte
 }
 
-func parseBeacon(f []byte) (beacon, bool) {
-	body := 14 + len(beaconMagic)
+func parseBeacon(f []byte) (unverifiedBeacon, bool) {
+	body := ethHeaderLen + len(beaconMagic)
 	if len(f) < beaconLen || !bytes.Equal(f[:6], beaconDst) ||
-		binary.BigEndian.Uint16(f[12:]) != beaconEtherType || !bytes.Equal(f[14:body], beaconMagic) {
-		return beacon{}, false
+		binary.BigEndian.Uint16(f[12:]) != beaconEtherType || !bytes.Equal(f[ethHeaderLen:body], beaconMagic) {
+		return unverifiedBeacon{}, false
 	}
 	keyEnd := body + len(wgtypes.Key{})
-	return beacon{
+	return unverifiedBeacon{
 		sender: wgtypes.Key(f[body:keyEnd]),
 		vni:    int(binary.BigEndian.Uint32(f[keyEnd:])),
 		at:     time.UnixMilli(int64(binary.BigEndian.Uint64(f[keyEnd+4:]))),
-		signed: f[14:beaconSignedEnd],
+		signed: f[ethHeaderLen:beaconSignedEnd],
 		mac:    f[beaconSignedEnd:beaconLen],
 	}, true
 }
 
-// beaconPeer is the node on the other end of one tunnel and the secret shared with it.
 type beaconPeer struct {
 	key    wgtypes.Key
 	secret []byte
 }
 
-// rateLimit lets one event through per interval and counts those it held back.
 type rateLimit struct {
 	every   time.Duration
 	last    time.Time
@@ -197,7 +201,6 @@ func (g *LoopGuard) SetPeers(d Desired) {
 	g.mu.Unlock()
 }
 
-// beaconFrame is this node's beacon for the tunnel with that VNI; false if no peer is known there.
 func (g *LoopGuard) beaconFrame(vni int, now time.Time) ([]byte, bool) {
 	g.mu.Lock()
 	p, ok := g.peers[vni]
@@ -214,9 +217,7 @@ var (
 	errBeaconStale         = errors.New("timestamp outside the allowed clock skew")
 )
 
-// verify accepts a beacon only from this node or the far end of the tunnel it names, MACed under the secret the two
-// share and stamped within beaconMaxSkew.
-func (g *LoopGuard) verify(b beacon, now time.Time) error {
+func (g *LoopGuard) verify(b unverifiedBeacon, now time.Time) error {
 	g.mu.Lock()
 	p, ok := g.peers[b.vni]
 	g.mu.Unlock()
