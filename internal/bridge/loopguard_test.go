@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdh"
 	"errors"
 	"log/slog"
 	"net/netip"
@@ -368,5 +370,24 @@ func TestLoopGuardRunIgnoresAReplayedBridgeBeaconOnARemoteBridgeLAN(t *testing.T
 	f, _ := home.beaconFrame(1001, time.Now())
 	if runOnFakeLAN(t, remote, f); remote.Detected() {
 		t.Fatal("a fresh Bridge beacon replayed on the LAN paused the Remote bridge")
+	}
+}
+
+func TestBeaconKeyIsDerivedNotTheRawSharedSecret(t *testing.T) {
+	a, b := genKey(t), genKey(t)
+	ka, err := beaconSecret(a, b.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, err := beaconSecret(b, a.PublicKey())
+	if err != nil || !bytes.Equal(ka, kb) {
+		t.Fatalf("the two ends derive different keys: %v", err)
+	}
+	priv, _ := ecdh.X25519().NewPrivateKey(a[:])
+	pubKey := b.PublicKey()
+	pub, _ := ecdh.X25519().NewPublicKey(pubKey[:])
+	raw, _ := priv.ECDH(pub)
+	if bytes.Equal(ka, raw) {
+		t.Fatal("the MAC key is the raw X25519 secret")
 	}
 }

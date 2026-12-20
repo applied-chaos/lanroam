@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
@@ -19,6 +20,8 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
+
+const beaconKeyLabel = "lanroam loop guard beacon v2"
 
 const (
 	BeaconInterval  = 250 * time.Millisecond
@@ -41,8 +44,8 @@ var (
 	beaconMagic = []byte("LRLG\x02")
 )
 
-// beaconSecret is the X25519 secret two WireGuard keys share. Only the two nodes can compute it, so a MAC under it
-// proves the sender holds one of the two private keys.
+// beaconSecret is the MAC key for a tunnel: HKDF of the X25519 secret two WireGuard keys share, which only the two
+// nodes can compute, so a MAC under it proves the sender holds one of the two private keys.
 func beaconSecret(self, peer wgtypes.Key) ([]byte, error) {
 	priv, err := ecdh.X25519().NewPrivateKey(self[:])
 	if err != nil {
@@ -52,7 +55,11 @@ func beaconSecret(self, peer wgtypes.Key) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return priv.ECDH(pub)
+	shared, err := priv.ECDH(pub)
+	if err != nil {
+		return nil, err
+	}
+	return hkdf.Key(sha256.New, shared, nil, beaconKeyLabel, sha256.Size)
 }
 
 func beaconMAC(secret, signed []byte) []byte {
