@@ -19,6 +19,9 @@ type bsdHost struct {
 	ifs    map[string]*bsdIf
 	wg     bsdWG
 	pf     *string
+	pfil   [2]string
+	pfErr  error
+	failOn string
 	clones int
 	calls  [][]string
 }
@@ -48,7 +51,7 @@ type bsdPeer struct {
 }
 
 func newBSDHost(t *testing.T, hostBridge string) *bsdHost {
-	h := &bsdHost{t: t, ifs: map[string]*bsdIf{
+	h := &bsdHost{t: t, pfil: [2]string{"1", "0"}, ifs: map[string]*bsdIf{
 		"igb1":     {up: true, mtu: 1500, groups: []string{"lan"}},
 		hostBridge: {up: true, mtu: 1500, groups: []string{"bridge"}, members: []string{"igb1"}, inet: []netip.Prefix{netip.MustParsePrefix("192.168.1.1/24")}, inet6: []string{"fe80::1%" + hostBridge}},
 	}}
@@ -66,11 +69,18 @@ func (h *bsdHost) run(stdin []byte, name string, args ...string) ([]byte, error)
 		return h.wgCmd(stdin, args)
 	case "/sbin/pfctl":
 		return h.pfctl(stdin, args)
+	case "/sbin/sysctl":
+		if slices.Equal(args, []string{"-n", "net.link.bridge.pfil_member", "net.link.bridge.pfil_onlyip"}) {
+			return []byte(h.pfil[0] + "\n" + h.pfil[1] + "\n"), nil
+		}
 	}
 	return nil, fmt.Errorf("unexpected command %s", name)
 }
 
 func (h *bsdHost) ifconfig(a []string) ([]byte, error) {
+	if h.failOn != "" && slices.Contains(a, h.failOn) {
+		return nil, fmt.Errorf("ifconfig: %s failed", h.failOn)
+	}
 	if len(a) == 1 && a[0] == "-a" {
 		return []byte(h.render()), nil
 	}
@@ -273,6 +283,15 @@ func (h *bsdHost) wgCmd(stdin []byte, a []string) ([]byte, error) {
 }
 
 func (h *bsdHost) pfctl(stdin []byte, a []string) ([]byte, error) {
+	if h.pfErr != nil {
+		return nil, h.pfErr
+	}
+	if slices.Equal(a, []string{"-sA"}) {
+		if h.pf == nil {
+			return nil, nil
+		}
+		return []byte("  lanroam\n"), nil
+	}
 	if len(a) < 3 || a[0] != "-a" || a[1] != "lanroam" {
 		return nil, fmt.Errorf("pfctl: unexpected %v", a)
 	}
@@ -356,6 +375,46 @@ func TestFreeBSDRefusesForeignDevice(t *testing.T) {
 	h := newBSDHost(t, "br0")
 	h.ifs["wg0"] = &bsdIf{mtu: 1500, groups: []string{"tun"}}
 	if _, err := h.kernel("br0").Current(); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFreeBSDNeedsPfOnBridgeMembersAndNonIPFramesPassed(t *testing.T) {
+	for _, pfil := range [][2]string{{"0", "0"}, {"1", "1"}, {"0", "1"}} {
+		h := newBSDHost(t, "br0")
+		h.pfil = pfil
+		if _, err := h.kernel("br0").Current(); err == nil || !strings.Contains(err.Error(), "net.link.bridge.pfil_member=1") {
+			t.Errorf("pfil_member %s pfil_onlyip %s: err = %v", pfil[0], pfil[1], err)
+		}
+	}
+}
+
+func TestFreeBSDLeavesNoHalfBuiltPort(t *testing.T) {
+	for _, step := range []string{"name", "mtu", "addm", "up"} {
+		h := newBSDHost(t, "br0")
+		h.failOn = step
+		err := h.kernel("br0").Apply(bridge.CreatePort{Port: wantPort(1001, netip.MustParseAddr("100.96.0.1"), netip.MustParseAddr("100.96.0.3"), "br0")})
+		if err == nil {
+			t.Fatalf("%s: no error", step)
+		}
+		for name := range h.ifs {
+			if name != "br0" && name != "igb1" {
+				t.Errorf("%s failed and left %s behind", step, name)
+			}
+		}
+		if m := h.ifs["br0"].members; len(m) != 1 {
+			t.Errorf("%s failed and left members %v", step, m)
+		}
+	}
+}
+
+func TestFreeBSDSurfacesPfctlFailures(t *testing.T) {
+	h := newBSDHost(t, "br0")
+	if _, err := h.kernel("br0").Current(); err != nil {
+		t.Fatalf("an anchor never loaded is empty: %v", err)
+	}
+	h.pfErr = errors.New("pfctl: /dev/pf: Permission denied")
+	if _, err := h.kernel("br0").Current(); err == nil || !strings.Contains(err.Error(), "Permission denied") {
 		t.Fatalf("err = %v", err)
 	}
 }

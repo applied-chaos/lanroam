@@ -41,6 +41,7 @@ comment-lint:
 test-scripts:
 	sh scripts/comment-lint.test.sh
 	sh scripts/diagnose-test.sh
+	sh scripts/opnsense-plugin.test.sh
 
 # Linux, matching the CI lint job.
 $(GOLANGCI_LINT_BIN):

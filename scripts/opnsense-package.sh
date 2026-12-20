@@ -9,31 +9,35 @@ amd64) abi_arch=amd64 ;;
 arm64) abi_arch=aarch64 ;;
 *) echo "unknown arch $arch" >&2; exit 1 ;;
 esac
+meta() { sed -n "s/^PLUGIN_$1=[[:space:]]*//p" packaging/opnsense/Makefile; }
+name=os-$(meta NAME) dep=$(meta DEPENDS)
 stage=dist/opnsense-$arch
 rm -rf "$stage"
 mkdir -p "$stage/root/usr/local/bin"
 cp -R packaging/opnsense/src/. "$stage/root/usr/local/"
 install -m 755 "dist/lanroam-bridge_freebsd_$arch" "$stage/root/usr/local/bin/lanroam-bridge"
 (cd "$stage/root" && find . -type f | sed 's|^\.||' | sort) > "$stage/plist"
+# the join token and the credential live here
+echo '@dir(root,wheel,700) /usr/local/etc/lanroam' >> "$stage/plist"
 # pkg versions allow no hyphen: 1.2.3-rc.1 becomes 1.2.3.rc.1
 pkgver=$(printf '%s' "$ver" | tr - .)
 cat > "$stage/+MANIFEST" <<MANIFEST
-name: os-lanroam
+name: $name
 version: "$pkgver"
-origin: opnsense/os-lanroam
-comment: "LANRoam Bridge and Remote bridge"
+origin: opnsense/$name
+comment: "$(meta COMMENT)"
 desc: <<EOD
 $(cat packaging/opnsense/pkg-descr)
 EOD
-maintainer: "Applied Chaos"
-www: "https://github.com/applied-chaos/lanroam"
+maintainer: "$(meta MAINTAINER)"
+www: "$(meta WWW)"
 prefix: "/usr/local"
 abi: "FreeBSD:*:$abi_arch"
 arch: "freebsd:*:$abi_arch"
 licenselogic: "single"
-licenses: [ "MPL20" ]
+licenses: [ "$(meta LICENSE)" ]
 categories: [ "net" ]
-deps: { wireguard-tools: { origin: "net/wireguard-tools", version: "1.0" } }
+deps: { $dep: { origin: "net/$dep", version: "1.0" } }
 scripts: {
   post-install: <<EOD
 if [ -f /usr/local/etc/rc.d/configd ]; then /usr/local/etc/rc.d/configd restart; fi
@@ -50,5 +54,5 @@ EOD
 }
 MANIFEST
 pkg create -M "$stage/+MANIFEST" -r "$stage/root" -p "$stage/plist" -o "$stage"
-mv "$stage"/os-lanroam-*.pkg "dist/os-lanroam_freebsd_$arch.pkg"
+mv "$stage/$name"-*.pkg "dist/${name}_freebsd_$arch.pkg"
 rm -rf "$stage"

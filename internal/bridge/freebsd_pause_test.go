@@ -18,3 +18,9 @@ func TestFreeBSDReportsALoopPausedPortUp(t *testing.T) {
 		t.Fatal("the reconciler would undo the loop guard's pause")
 	}
 }
+
+func TestParseIfconfigSurvivesEmptyFields(t *testing.T) {
+	for _, in := range []string{"lo0: flags=8049<UP> metric 0 mtu\n\t   \n", "lo0: flags=8049<UP\n\tinet\n\tvxlan vni\n", "\t\n", "x: \n"} {
+		_, _ = parseIfconfig([]byte(in))
+	}
+}

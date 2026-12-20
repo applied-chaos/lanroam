@@ -1,1 +1,2 @@
 lanroam:/etc/rc.conf.d/lanroam
+join_token:/usr/local/etc/lanroam/join_token::600
