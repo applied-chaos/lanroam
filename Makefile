@@ -28,8 +28,11 @@ check-fast: $(NEEDS_BORINGTUN) $(FAST_CHECKS)
 tidy-check:
 	go mod tidy -diff
 
+# The Bridge also runs on FreeBSD (OPNsense); cross-vetting keeps the backend building there.
 vet: $(NEEDS_BORINGTUN)
 	go vet ./...
+	GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go vet ./cmd/lanroam-bridge ./internal/...
+	GOOS=freebsd GOARCH=arm64 CGO_ENABLED=0 go vet ./cmd/lanroam-bridge ./internal/...
 
 comment-lint:
 	scripts/comment-lint.sh
@@ -45,6 +48,7 @@ $(GOLANGCI_LINT_BIN):
 
 lint: $(NEEDS_BORINGTUN) $(GOLANGCI_LINT_BIN)
 	GOOS=linux $(GOLANGCI_LINT_BIN) run
+	GOOS=freebsd $(GOLANGCI_LINT_BIN) run ./cmd/lanroam-bridge/... ./internal/bridge/...
 
 test: $(NEEDS_BORINGTUN)
 	go test -race ./...

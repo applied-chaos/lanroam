@@ -1,0 +1,52 @@
+#!/bin/sh
+#
+# PROVIDE: lanroam
+# REQUIRE: NETWORKING pf
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=lanroam
+rcvar=lanroam_enable
+extra_commands="health"
+health_cmd=lanroam_health
+start_precmd=lanroam_prestart
+
+load_rc_config $name
+
+: ${lanroam_enable:=NO}
+: ${lanroam_admin_url:=https://admin.lanroam.com}
+: ${lanroam_join_token:=}
+: ${lanroam_host_bridge:=bridge0}
+: ${lanroam_listen_port:=51820}
+: ${lanroam_block_dhcp:=false}
+: ${lanroam_data_dir:=/usr/local/etc/lanroam}
+
+pidfile=/var/run/${name}.pid
+procname=/usr/sbin/daemon
+command=/usr/sbin/daemon
+command_args="-r -R 5 -P ${pidfile} -S -T ${name} /usr/bin/env LANROAM_DATA_DIR=${lanroam_data_dir} \
+	LANROAM_ADMIN_URL=${lanroam_admin_url} LANROAM_JOIN_TOKEN=${lanroam_join_token} \
+	LANROAM_HOST_BRIDGE=${lanroam_host_bridge} LANROAM_WG_LISTEN_PORT=${lanroam_listen_port} \
+	LANROAM_BLOCK_DHCP=${lanroam_block_dhcp} /usr/local/bin/lanroam-bridge"
+
+lanroam_prestart()
+{
+	if [ -z "${lanroam_join_token}" ] && [ ! -s "${lanroam_data_dir}/credential" ]; then
+		echo "not enrolled: set a join token, then restart"
+		return 1
+	fi
+	install -d -m 700 "${lanroam_data_dir}"
+	# the template holds the join token
+	chmod 600 /etc/rc.conf.d/lanroam 2>/dev/null
+	kldload -n if_wg if_vxlan if_bridge
+}
+
+lanroam_health()
+{
+	LANROAM_DATA_DIR=${lanroam_data_dir} LANROAM_HOST_BRIDGE=${lanroam_host_bridge} \
+		LANROAM_WG_LISTEN_PORT=${lanroam_listen_port} LANROAM_BLOCK_DHCP=${lanroam_block_dhcp} \
+		/usr/local/bin/lanroam-bridge health
+}
+
+run_rc_command "$1"

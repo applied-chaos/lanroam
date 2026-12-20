@@ -1,0 +1,5 @@
+<menu>
+    <Services>
+        <LANRoam VisibleName="LANRoam" cssClass="fa fa-sitemap" url="/ui/lanroam/general/index"/>
+    </Services>
+</menu>
