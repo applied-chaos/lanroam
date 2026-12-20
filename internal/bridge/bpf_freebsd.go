@@ -178,28 +178,33 @@ func (t *bpfTap) close() {
 	_ = t.watch(nil)
 }
 
-func hostBridgeMembers(k *FreeBSD, hostBridge string) ([]tunnelPort, map[string]int, map[string]bool, error) {
+type bridgeMembers struct {
+	tunnels []tunnelPort
+	lan     map[string]int
+	paused  map[string]bool
+}
+
+func hostBridgeMembers(k *FreeBSD, hostBridge string) (bridgeMembers, error) {
 	ifs, err := k.ifconfigAll()
 	if err != nil {
-		return nil, nil, nil, err
+		return bridgeMembers{}, err
 	}
 	hb := ifs[hostBridge]
 	if hb == nil {
-		return nil, nil, nil, fmt.Errorf("host bridge %q does not exist", hostBridge)
+		return bridgeMembers{}, fmt.Errorf("host bridge %q does not exist", hostBridge)
 	}
-	var tunnels []tunnelPort
-	lan, paused := map[string]int{}, map[string]bool{}
-	for _, m := range hb.members {
-		i, err := net.InterfaceByName(m)
+	m := bridgeMembers{lan: map[string]int{}, paused: map[string]bool{}}
+	for _, name := range hb.members {
+		i, err := net.InterfaceByName(name)
 		if err != nil {
 			continue
 		}
-		if info := ifs[m]; strings.HasPrefix(m, ownedPortPrefix) && info.vxlan != nil {
-			tunnels = append(tunnels, tunnelPort{m, i.Index, info.vxlan.vni})
-			paused[m] = info.inGroup(loopPausedGroup)
+		if info := ifs[name]; strings.HasPrefix(name, ownedPortPrefix) && info.vxlan != nil {
+			m.tunnels = append(m.tunnels, tunnelPort{name, i.Index, info.vxlan.vni})
+			m.paused[name] = info.inGroup(loopPausedGroup)
 		} else {
-			lan[m] = i.Index
+			m.lan[name] = i.Index
 		}
 	}
-	return tunnels, lan, paused, nil
+	return m, nil
 }

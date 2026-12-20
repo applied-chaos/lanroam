@@ -42,22 +42,22 @@ func (b *bpfLoopIO) close() {
 }
 
 func (b *bpfLoopIO) view() (loopView, error) {
-	tunnels, lan, paused, err := hostBridgeMembers(b.k, b.hostBridge)
+	m, err := hostBridgeMembers(b.k, b.hostBridge)
 	if err != nil {
 		return loopView{}, err
 	}
-	b.paused = paused
-	v := loopView{tunnels: tunnels, lan: map[int]bool{}}
-	for _, i := range lan {
+	b.paused = m.paused
+	v := loopView{tunnels: m.tunnels, lan: map[int]bool{}}
+	for _, i := range m.lan {
 		v.lan[i] = true
 	}
 	for name, fd := range b.out {
-		if !containsTunnel(tunnels, name) {
+		if !containsTunnel(m.tunnels, name) {
 			_ = unix.Close(fd)
 			delete(b.out, name)
 		}
 	}
-	return v, b.tap.watch(lan)
+	return v, b.tap.watch(m.lan)
 }
 
 func containsTunnel(ts []tunnelPort, name string) bool {

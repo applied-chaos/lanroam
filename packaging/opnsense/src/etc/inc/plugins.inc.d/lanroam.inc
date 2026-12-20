@@ -6,6 +6,8 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
+const LANROAM_PF_ANCHOR = 'lanroam';
+
 function lanroam_enabled()
 {
     return (string)(new \OPNsense\LANRoam\General())->enabled == '1';
@@ -33,6 +35,6 @@ function lanroam_firewall($fw)
     if (!lanroam_enabled()) {
         return;
     }
-    $fw->registerAnchor('lanroam', 'rdr');
-    $fw->registerAnchor('lanroam', 'fw', 0, 'head');
+    $fw->registerAnchor(LANROAM_PF_ANCHOR, 'rdr');
+    $fw->registerAnchor(LANROAM_PF_ANCHOR, 'fw', 0, 'head');
 }

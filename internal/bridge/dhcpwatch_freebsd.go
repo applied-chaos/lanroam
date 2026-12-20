@@ -30,8 +30,8 @@ func (w *DHCPWatcher) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		if now := time.Now(); now.Sub(at) >= lanLookupInterval {
 			at = now
-			if _, lan, _, err := hostBridgeMembers(w.k, w.hostBridge); err == nil {
-				_ = w.tap.watch(lan)
+			if m, err := hostBridgeMembers(w.k, w.hostBridge); err == nil {
+				_ = w.tap.watch(m.lan)
 			}
 		}
 		if f, ok := w.tap.next(lanLookupInterval); ok {
