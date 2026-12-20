@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdh"
 	"errors"
 	"log/slog"
 	"net/netip"
@@ -335,9 +337,9 @@ func runOnFakeLAN(t *testing.T, g *LoopGuard, frames ...[]byte) *fakeLoopIO {
 	return io
 }
 
-func TestLoopGuardRunPausesARemoteBridgeThatHearsABeaconOnItsLAN(t *testing.T) {
-	home, remote, _, _ := guardPair(t)
-	f, _ := home.beaconFrame(1001, time.Now())
+func TestLoopGuardRunPausesARemoteBridgeThatHearsItsOwnBeaconOnItsLAN(t *testing.T) {
+	_, remote, _, _ := guardPair(t)
+	f, _ := remote.beaconFrame(1001, time.Now())
 	io := runOnFakeLAN(t, remote, f)
 	if fwd, ok := io.state(5); !remote.Detected() || !ok || fwd {
 		t.Fatalf("detected %v, port forwarding %v (set %v)", remote.Detected(), fwd, ok)
@@ -360,5 +362,32 @@ func TestLoopGuardRunIgnoresBeaconsThatDoNotAuthenticate(t *testing.T) {
 	forged[len(forged)-1] ^= 1
 	if runOnFakeLAN(t, remote, unknown, replayed, forged); remote.Detected() {
 		t.Fatal("paused on a beacon that did not authenticate")
+	}
+}
+
+func TestLoopGuardRunIgnoresAReplayedBridgeBeaconOnARemoteBridgeLAN(t *testing.T) {
+	home, remote, _, _ := guardPair(t)
+	f, _ := home.beaconFrame(1001, time.Now())
+	if runOnFakeLAN(t, remote, f); remote.Detected() {
+		t.Fatal("a fresh Bridge beacon replayed on the LAN paused the Remote bridge")
+	}
+}
+
+func TestBeaconKeyIsDerivedNotTheRawSharedSecret(t *testing.T) {
+	a, b := genKey(t), genKey(t)
+	ka, err := beaconSecret(a, b.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, err := beaconSecret(b, a.PublicKey())
+	if err != nil || !bytes.Equal(ka, kb) {
+		t.Fatalf("the two ends derive different keys: %v", err)
+	}
+	priv, _ := ecdh.X25519().NewPrivateKey(a[:])
+	pubKey := b.PublicKey()
+	pub, _ := ecdh.X25519().NewPublicKey(pubKey[:])
+	raw, _ := priv.ECDH(pub)
+	if bytes.Equal(ka, raw) {
+		t.Fatal("the MAC key is the raw X25519 secret")
 	}
 }
