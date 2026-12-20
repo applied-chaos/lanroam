@@ -65,6 +65,7 @@ type Syncer struct {
 	wsUp           atomic.Bool
 	mu             sync.Mutex // serialises kernel access
 	last           *Desired   // the latest desired state, before preshared keys are resolved
+	resolved       Desired    // last with the Bridge endpoint looked up, as last applied
 	remotePSKOffer pskOffer
 
 	probes probeWindow
@@ -104,22 +105,15 @@ func (s *Syncer) Run(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if s.cfg.Pinger != nil {
-		var wg sync.WaitGroup
-		defer wg.Wait()
-		wg.Add(1)
-		go func() { defer wg.Done(); s.probeLoop(ctx) }()
-	}
-	if s.cfg.PSKs != nil {
-		var wg sync.WaitGroup
-		defer wg.Wait()
-		wg.Add(1)
-		go func() { defer wg.Done(); s.pskLoop(ctx) }()
-	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	wg.Add(1)
-	go func() { defer wg.Done(); s.resolveLoop(ctx) }()
+	if s.cfg.Pinger != nil {
+		wg.Go(func() { s.probeLoop(ctx) })
+	}
+	if s.cfg.PSKs != nil {
+		wg.Go(func() { s.pskLoop(ctx) })
+	}
+	wg.Go(func() { s.resolveLoop(ctx) })
 	errs := make(chan error, 2)
 	go func() { errs <- s.wsLoop(ctx) }()
 	go func() { errs <- s.pollLoop(ctx) }()
@@ -132,25 +126,36 @@ func (s *Syncer) Run(ctx context.Context) error {
 	return err
 }
 
+// reconcile looks up the Bridge endpoint before taking the lock, so a slow resolver holds up neither status nor the kernel.
 func (s *Syncer) reconcile(d Desired, source string) {
+	r := s.resolveEndpoint(d)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reconcileLocked(d, source)
+	s.last = &d
+	s.reconcileLocked(r, source)
 }
 
-func (s *Syncer) reconcileLocked(d Desired, source string) {
-	s.last = &d
+func (s *Syncer) resolveEndpoint(d Desired) Desired {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	d, err := d.ResolveEndpoint(ctx)
+	r, err := d.ResolveEndpoint(ctx)
 	if err != nil {
 		s.log.Warn("keeping the last Bridge endpoint", "err", err)
+	}
+	return r
+}
+
+// reconcileLocked applies d, the last desired state with its Bridge endpoint looked up.
+func (s *Syncer) reconcileLocked(d Desired, source string) {
+	s.resolved = d
+	var err error
+	if d.Remote == nil {
+		s.remotePSKOffer = pskOffer{}
 	}
 	switch {
 	case d.Remote != nil:
 		d, err = s.resolveRemotePSK(d)
 	case s.cfg.PSKs != nil:
-		s.remotePSKOffer = pskOffer{}
 		d, err = s.cfg.PSKs.Resolve(d)
 	}
 	if err != nil {
@@ -179,7 +184,8 @@ func (s *Syncer) resolveRemotePSK(d Desired) (Desired, error) {
 	if fresh {
 		s.log.Info("new preshared key with the Bridge; offering it to Admin")
 	}
-	s.remotePSKOffer = pskOffer{ct, d.Peers[0].Link.(BridgeLink).KEMPublicKey}
+	_, link, _ := remoteBridgePeer(d)
+	s.remotePSKOffer = pskOffer{ct, link.KEMPublicKey}
 	return d, nil
 }
 
@@ -204,8 +210,15 @@ func (s *Syncer) resolveLoop(ctx context.Context) {
 		case <-t.C:
 		}
 		s.mu.Lock()
-		if s.last != nil && s.last.Remote != nil {
-			s.reconcileLocked(*s.last, "endpoint")
+		last := s.last
+		s.mu.Unlock()
+		if last == nil || last.Remote == nil {
+			continue
+		}
+		r := s.resolveEndpoint(*last)
+		s.mu.Lock()
+		if s.last == last {
+			s.reconcileLocked(r, "endpoint")
 		}
 		s.mu.Unlock()
 	}
@@ -227,7 +240,7 @@ func (s *Syncer) pskLoop(ctx context.Context) {
 			s.log.Warn("settling preshared keys failed", "err", err)
 		}
 		if swapped && s.last != nil {
-			s.reconcileLocked(*s.last, "psk fallback")
+			s.reconcileLocked(s.resolved, "psk fallback")
 		}
 		s.mu.Unlock()
 	}

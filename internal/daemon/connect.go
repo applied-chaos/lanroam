@@ -97,6 +97,10 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 	return r
 }
 
+func errRevoked(r state.Device) error {
+	return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+}
+
 // pick finds the Device to connect: the named one, or the only one.
 func (d *Daemon) pick(ref string) (state.Device, error) {
 	if ref != "" {
@@ -128,7 +132,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 		return ipc.NetworkInfo{}, err
 	}
 	if r.Revoked {
-		return ipc.NetworkInfo{}, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+		return ipc.NetworkInfo{}, errRevoked(r)
 	}
 	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
 		return d.info(r), nil
@@ -169,7 +173,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	at, err := d.access(ctx, &r)
 	if err != nil {
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
-			return r, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+			return r, errRevoked(r)
 		}
 		if _, ok := admin.IsUpdateRequired(err); ok {
 			return r, d.adminErr(err)
@@ -364,7 +368,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		return ipc.NetworkInfo{}, err
 	}
 	if r.Revoked {
-		return ipc.NetworkInfo{}, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+		return ipc.NetworkInfo{}, errRevoked(r)
 	}
 	at, err := d.access(ctx, &r)
 	if err != nil {
@@ -393,7 +397,7 @@ func (d *Daemon) routingErr(r state.Device, err error) error {
 	var ae *admin.Error
 	switch {
 	case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
-		return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+		return errRevoked(r)
 	case errors.As(err, &ae) && ae.Code == "client_update_required":
 		return d.adminErr(err)
 	case errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Description != "":

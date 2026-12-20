@@ -6,12 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/version"
@@ -232,12 +232,10 @@ func installMode() syncproto.InstallMode {
 	return syncproto.ParseInstallMode(os.Getenv("LANROAM_INSTALL_MODE"))
 }
 
-var dnsName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
-
 // validHostName returns the trimmed name, or empty when it isn't a valid DNS name.
 func validHostName(h string) string {
 	h = strings.TrimSpace(h)
-	if len(h) > 253 || !dnsName.MatchString(h) {
+	if !endpoint.ValidDNSName(h) {
 		return ""
 	}
 	return h
