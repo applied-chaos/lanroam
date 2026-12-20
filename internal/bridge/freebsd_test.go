@@ -331,7 +331,7 @@ func TestFreeBSDBridgeConvergesAfterARestart(t *testing.T) {
 		t.Fatalf("lan %v", c.LAN)
 	}
 	if !strings.Contains(*h.pf, "block drop in quick on lrb1001 inet proto udp from any port 67 label \"lanroam from 1001\"") ||
-		!strings.Contains(*h.pf, "rdr pass on wg0 inet proto udp from 100.96.0.2 to 100.96.0.1 port 4789 -> 100.96.0.1 port 47900") {
+		!strings.Contains(*h.pf, "rdr pass on wg0 inet proto udp from 100.96.0.2 to 100.96.0.1 port 4789 -> 100.96.0.1 port 40000") {
 		t.Fatalf("pf anchor:\n%s", *h.pf)
 	}
 }

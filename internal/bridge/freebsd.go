@@ -45,7 +45,7 @@ const (
 	// FreeBSD's vxlan has no head-end replication and one VNI per socket, so each Device gets its own port on a
 	// local UDP port of its own, and pf redirects the Device's VXLAN traffic to it.
 	devicePortPrefix = "lrd"
-	devicePortBase   = 47900
+	devicePortBase   = 40000
 	maxDevicePorts   = 4096
 )
 
@@ -403,7 +403,7 @@ func (f *FreeBSD) readRules() (BridgeRules, error) {
 	return r, nil
 }
 
-// readRedirects reads "rdr pass on wg0 inet proto udp from 10.0.0.5 to 10.0.0.1 port = 4789 -> 10.0.0.1 port 47900".
+// readRedirects reads "rdr pass on wg0 inet proto udp from 10.0.0.5 to 10.0.0.1 port = 4789 -> 10.0.0.1 port 40000".
 func (f *FreeBSD) readRedirects() (map[netip.Addr]uint16, error) {
 	out, err := f.pfShow("-sn")
 	if err != nil {
