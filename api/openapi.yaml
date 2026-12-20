@@ -116,6 +116,22 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+  /me/last-account:
+    put:
+      operationId: setLastAccount
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: Remember the Account the caller last used, so sign-in on any browser lands there (idempotent; 404 when the caller has no access to it)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LastAccount" }
+      responses:
+        "204": { description: Saved }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /profile:
     get:
       operationId: getProfile
@@ -2707,6 +2723,9 @@ components:
           $ref: "#/components/schemas/Account"
           description: "The API key's own Account; absent for a browser session, which has no current Account (list them with GET /accounts)"
         setup_hidden: { type: boolean, description: The User hid the getting-started card }
+        last_account_id:
+          $ref: "#/components/schemas/AccountID"
+          description: "The Account the User last used; absent when they have not used one or can no longer reach it"
         address_suppressed: { type: boolean, description: "Email to the User bounced or was reported, so only security email is sent" }
         site_url: { type: string, maxLength: 2048, description: "The public site, for links such as Contact" }
     UserProfile:
@@ -2772,6 +2791,11 @@ components:
       required: [subnet]
       properties:
         subnet: { type: string, maxLength: 64, examples: [172.16.209.0/24] }
+    LastAccount:
+      type: object
+      required: [account_id]
+      properties:
+        account_id: { $ref: "#/components/schemas/AccountID" }
     SetupVisibility:
       type: object
       required: [hidden]
