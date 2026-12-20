@@ -1,0 +1,9 @@
+<acl>
+    <page-lanroam>
+        <name>Services: LANRoam</name>
+        <patterns>
+            <pattern>ui/lanroam/*</pattern>
+            <pattern>api/lanroam/*</pattern>
+        </patterns>
+    </page-lanroam>
+</acl>

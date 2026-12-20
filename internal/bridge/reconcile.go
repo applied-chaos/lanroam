@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -70,6 +72,19 @@ type DHCPBlock struct {
 	Dir DHCPDirection
 }
 
+func parseDHCPBlock(comment string) (DHCPBlock, bool) {
+	f := strings.Fields(comment)
+	if len(f) != 3 || f[0] != "lanroam" {
+		return DHCPBlock{}, false
+	}
+	vni, err := strconv.Atoi(f[2])
+	dir := DHCPDirection(f[1])
+	if err != nil || (dir != DHCPFromPort && dir != DHCPToPort) {
+		return DHCPBlock{}, false
+	}
+	return DHCPBlock{VNI: vni, Dir: dir}, true
+}
+
 func normaliseDHCPBlocks(b []DHCPBlock) []DHCPBlock {
 	slices.SortFunc(b, func(x, y DHCPBlock) int {
 		if c := cmp.Compare(x.VNI, y.VNI); c != 0 {
@@ -119,6 +134,8 @@ type Current struct {
 	VXLAN      VXLANState
 	Ports      map[int]Port // owned Remote bridge ports by VNI
 	Rules      BridgeRules
+	// NoBeaconDrop is a kernel that cannot drop beacons heard on LAN ports.
+	NoBeaconDrop bool
 }
 
 // BridgeRules are the host bridge's nftables drop rules.
@@ -188,10 +205,16 @@ func (CreatePort) action()      {}
 func (DeletePort) action()      {}
 func (SetBridgeRules) action()  {}
 
-// Kernel is the netlink port: the real implementation and an in-memory fake.
+// Kernel is the reconciler's port to the OS: one implementation per kernel and an in-memory fake.
 type Kernel interface {
 	Current() (Current, error)
 	Apply(Action) error
+}
+
+// OSKernel is the running OS's Kernel, opened by OpenKernel.
+type OSKernel interface {
+	Kernel
+	Close() error
 }
 
 // Plan returns the actions that move cur to the desired state.
@@ -199,7 +222,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules}
+		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules, NoBeaconDrop: cur.NoBeaconDrop}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -247,21 +270,21 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	} else {
 		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
 	}
-	acts = append(acts, planRules(cfg, d, cur.Rules)...)
+	acts = append(acts, planRules(cfg, d, cur.Rules, !cur.NoBeaconDrop)...)
 	return append(acts, planPorts(cfg, d, cur.Ports)...)
 }
 
-func planRules(cfg Config, d Desired, cur BridgeRules) []Action {
+func planRules(cfg Config, d Desired, cur BridgeRules, dropBeacons bool) []Action {
 	var want BridgeRules
 	for _, p := range d.Peers {
 		switch l := p.Link.(type) {
 		case RemoteBridgeLink:
-			want.DropLANBeacons = true
+			want.DropLANBeacons = dropBeacons
 			if l.BlockDHCP {
 				want.DHCP = append(want.DHCP, DHCPBlock{l.VNI, DHCPFromPort})
 			}
 		case BridgeLink:
-			want.DropLANBeacons = true
+			want.DropLANBeacons = dropBeacons
 			if l.BlockDHCP || cfg.BlockDHCP {
 				want.DHCP = append(want.DHCP, DHCPBlock{l.VNI, DHCPToPort})
 			}

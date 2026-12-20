@@ -172,6 +172,47 @@ jobs:
           name: dist-darwin
           path: dist/lanroam*
 
+  freebsd:
+    name: OPNsense plugin, checked on a FreeBSD VM
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the Bridge and the backend's kernel tests
+        run: |
+          set -euxo pipefail
+          for arch in amd64 arm64; do scripts/release-build.sh freebsd "$arch" "${{ needs.check.outputs.version }}"; done
+          GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go test -c -o dist/bridge.test ./internal/bridge
+      - name: Package, test on the FreeBSD kernel, install and remove
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: "14.3"
+          usesh: true
+          prepare: pkg install -y wireguard-tools
+          run: |
+            set -eux
+            for arch in amd64 arm64; do scripts/opnsense-package.sh "$arch" "${{ needs.check.outputs.version }}"; done
+            (cd internal/bridge && LANROAM_FREEBSD_TESTS=1 ../../dist/bridge.test -test.run RealFreeBSD -test.v)
+            rm dist/bridge.test
+            pkg add dist/os-lanroam_freebsd_amd64.pkg
+            /usr/local/bin/lanroam-bridge version
+            test -f /usr/local/opnsense/mvc/app/models/OPNsense/LANRoam/General.xml
+            sh -n /usr/local/etc/rc.d/lanroam
+            service lanroam onestatus || true
+            pkg delete -y os-lanroam
+            ! test -e /usr/local/bin/lanroam-bridge
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-freebsd
+          path: |
+            dist/lanroam-bridge_freebsd_*
+            dist/os-lanroam_freebsd_*.pkg
+
   # The Linux Tauri desktop app; the macOS one is built in the darwin job. Unsigned unless the signing secrets exist, see docs/desktop-release.md.
   desktop:
     needs: check
@@ -228,7 +269,7 @@ jobs:
           path: dist/lanroam*
 
   release:
-    needs: [check, linux, darwin, desktop]
+    needs: [check, linux, darwin, desktop, freebsd]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -246,11 +287,12 @@ jobs:
         run: scripts/updater-manifest.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
       - name: Checksums
         working-directory: dist
-        run: sha256sum -- lanroam* > SHA256SUMS
+        run: sha256sum -- lanroam* os-lanroam* > SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/lanroam*
+            dist/os-lanroam*
             dist/SHA256SUMS
             dist/latest.json
       - name: Publish
@@ -262,4 +304,4 @@ jobs:
           flags=(--latest)
           [ "$PRERELEASE" = true ] && flags=(--prerelease --latest=false)
           [ -f dist/latest.json ] && flags+=(dist/latest.json)
-          gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/os-lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"

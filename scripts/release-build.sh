@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds one OS and arch of a release into dist/: lanroam_VER_OS_ARCH.tar.gz, plus on linux the raw
-# lanroam-bridge_linux_ARCH, lanroam_VER_ARCH.deb, lanroam-VER-1.RPMARCH.rpm and the OpenWRT lanroam-bridge_linux_ARCH.ipk and .apk. Usage: release-build.sh OS ARCH VERSION
+# lanroam-bridge_linux_ARCH, lanroam_VER_ARCH.deb, lanroam-VER-1.RPMARCH.rpm and the OpenWRT lanroam-bridge_linux_ARCH.ipk and .apk.
+# freebsd builds only lanroam-bridge_freebsd_ARCH, which scripts/opnsense-package.sh packages. Usage: release-build.sh OS ARCH VERSION
 # VERSION is a tag (v1.2.3) or any string such as 0.0.0-dev. darwin needs cgo and `make boringtun`.
 set -euo pipefail
 nfpm=github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.0
@@ -8,6 +9,11 @@ os=$1 arch=$2 tag=$3
 ver=${tag#v}
 ld="-s -w -X github.com/applied-chaos/lanroam/internal/version.Version=$ver"
 cd "$(dirname "$0")/.."
+if [ "$os" = freebsd ]; then
+  mkdir -p dist
+  GOOS=freebsd GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o "dist/lanroam-bridge_freebsd_$arch" ./cmd/lanroam-bridge
+  exit 0
+fi
 name=lanroam_${ver}_${os}_${arch}
 out=dist/$name
 rm -rf "$out"

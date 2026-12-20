@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -257,5 +258,107 @@ func TestLoopGuardFailureStopsOnlyARemoteBridge(t *testing.T) {
 	cancel()
 	if err := NewLoopGuard("br0", wgtypes.Key{1}, slog.New(slog.DiscardHandler)).supervise(ctx, broken, time.Millisecond); err != nil {
 		t.Fatalf("shutdown reported %v", err)
+	}
+}
+
+type fakeLoopIO struct {
+	mu      sync.Mutex
+	v       loopView
+	frames  []loopFrame
+	sent    []int
+	forward map[int]bool
+}
+
+type loopFrame struct {
+	ifindex int
+	b       []byte
+}
+
+func (f *fakeLoopIO) view() (loopView, error) { return f.v, nil }
+
+func (f *fakeLoopIO) send(p tunnelPort, _ []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, p.index)
+	return nil
+}
+
+func (f *fakeLoopIO) recv(buf []byte) (int, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.frames) == 0 {
+		f.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		f.mu.Lock()
+		return 0, 0, errLoopRecvTimeout
+	}
+	fr := f.frames[0]
+	f.frames = f.frames[1:]
+	return copy(buf, fr.b), fr.ifindex, nil
+}
+
+func (f *fakeLoopIO) setPortState(t tunnelPort, forwarding bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forward[t.index] = forwarding
+	return nil
+}
+
+func (f *fakeLoopIO) state(index int) (bool, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.forward[index]
+	return v, ok
+}
+
+func runOnFakeLAN(t *testing.T, g *LoopGuard, frames ...[]byte) *fakeLoopIO {
+	t.Helper()
+	io := &fakeLoopIO{
+		v:       loopView{tunnels: []tunnelPort{{name: PortName(1001), index: 5, vni: 1001}}, lan: map[int]bool{2: true}},
+		forward: map[int]bool{},
+	}
+	for _, f := range frames {
+		io.frames = append(io.frames, loopFrame{9, f}, loopFrame{2, f})
+	}
+	g.SetRole(RoleRemoteBridge)
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- g.run(ctx, io) }()
+	for ctx.Err() == nil && !g.Detected() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	return io
+}
+
+func TestLoopGuardRunPausesARemoteBridgeThatHearsABeaconOnItsLAN(t *testing.T) {
+	home, remote, _, _ := guardPair(t)
+	f, _ := home.beaconFrame(1001, time.Now())
+	io := runOnFakeLAN(t, remote, f)
+	if fwd, ok := io.state(5); !remote.Detected() || !ok || fwd {
+		t.Fatalf("detected %v, port forwarding %v (set %v)", remote.Detected(), fwd, ok)
+	}
+	io.mu.Lock()
+	defer io.mu.Unlock()
+	if len(io.sent) == 0 || io.sent[0] != 5 {
+		t.Fatalf("beacons sent on %v", io.sent)
+	}
+}
+
+func TestLoopGuardRunIgnoresBeaconsThatDoNotAuthenticate(t *testing.T) {
+	home, remote, homeKey, _ := guardPair(t)
+	now := time.Now()
+	attacker := NewLoopGuard("br0", genKey(t), nil)
+	attacker.SetPeers(Desired{Peers: []Peer{{Key: homeKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1001}}}})
+	unknown, _ := attacker.beaconFrame(1001, now)
+	replayed, _ := home.beaconFrame(1001, now.Add(-beaconMaxSkew-time.Second))
+	forged, _ := home.beaconFrame(1001, now)
+	forged[len(forged)-1] ^= 1
+	if runOnFakeLAN(t, remote, unknown, replayed, forged); remote.Detected() {
+		t.Fatal("paused on a beacon that did not authenticate")
 	}
 }

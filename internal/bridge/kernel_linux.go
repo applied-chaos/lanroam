@@ -53,6 +53,15 @@ func NewNetlink(hostBridge string) (*Netlink, error) {
 	return &Netlink{nl: nl, wg: wg, nft: nft, ns: ns, hostBridge: hostBridge}, nil
 }
 
+// OpenKernel opens the Linux backend in the calling thread's network namespace.
+func OpenKernel(hostBridge string) (OSKernel, error) {
+	n, err := NewNetlink(hostBridge)
+	if err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
 func (n *Netlink) Close() error {
 	n.nl.Close()
 	_ = n.ns.Close()

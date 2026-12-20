@@ -3,8 +3,6 @@ package bridge
 import (
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
@@ -196,17 +194,4 @@ func (n *Netlink) bridgeRules() (BridgeRules, error) {
 	}
 	out.DHCP = normaliseDHCPBlocks(out.DHCP)
 	return out, nil
-}
-
-func parseDHCPBlock(comment string) (DHCPBlock, bool) {
-	f := strings.Fields(comment)
-	if len(f) != 3 || f[0] != "lanroam" {
-		return DHCPBlock{}, false
-	}
-	vni, err := strconv.Atoi(f[2])
-	dir := DHCPDirection(f[1])
-	if err != nil || (dir != DHCPFromPort && dir != DHCPToPort) {
-		return DHCPBlock{}, false
-	}
-	return DHCPBlock{VNI: vni, Dir: dir}, true
 }
