@@ -44,12 +44,13 @@ const (
 	InstallModeUnknown InstallMode = ""
 	InstallModeNative  InstallMode = "native"
 	InstallModeDocker  InstallMode = "docker"
-	InstallModeOpenWRT InstallMode = "openwrt"
+	InstallModeOpenWRT  InstallMode = "openwrt"
+	InstallModeOPNsense InstallMode = "opnsense"
 )
 
 func ParseInstallMode(s string) InstallMode {
 	switch m := InstallMode(s); m {
-	case InstallModeNative, InstallModeDocker, InstallModeOpenWRT:
+	case InstallModeNative, InstallModeDocker, InstallModeOpenWRT, InstallModeOPNsense:
 		return m
 	}
 	return InstallModeUnknown

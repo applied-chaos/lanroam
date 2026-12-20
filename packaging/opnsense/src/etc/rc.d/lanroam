@@ -11,6 +11,7 @@ rcvar=lanroam_enable
 extra_commands="health"
 health_cmd=lanroam_health
 start_precmd=lanroam_prestart
+start_postcmd=lanroam_poststart
 
 load_rc_config $name
 
@@ -28,7 +29,7 @@ command=/usr/sbin/daemon
 command_args="-r -R 5 -P ${pidfile} -S -T ${name} /usr/bin/env LANROAM_DATA_DIR=${lanroam_data_dir} \
 	LANROAM_ADMIN_URL=${lanroam_admin_url} LANROAM_JOIN_TOKEN=${lanroam_join_token} \
 	LANROAM_HOST_BRIDGE=${lanroam_host_bridge} LANROAM_WG_LISTEN_PORT=${lanroam_listen_port} \
-	LANROAM_BLOCK_DHCP=${lanroam_block_dhcp} /usr/local/bin/lanroam-bridge"
+	LANROAM_BLOCK_DHCP=${lanroam_block_dhcp} LANROAM_INSTALL_MODE=opnsense /usr/local/bin/lanroam-bridge"
 
 lanroam_prestart()
 {
@@ -40,6 +41,24 @@ lanroam_prestart()
 	# the template holds the join token
 	chmod 600 /etc/rc.conf.d/lanroam 2>/dev/null
 	kldload -n if_wg if_vxlan if_bridge
+}
+
+# The token is single use; once the credential is saved, it is cleared so it is not left in config backups.
+lanroam_clear_join_token_once_enrolled()
+{
+	for _ in $(seq 300); do
+		if [ -s "${lanroam_data_dir}/credential" ]; then
+			/usr/local/opnsense/scripts/OPNsense/LANRoam/clear_join_token.php &&
+				/usr/local/sbin/configctl template reload OPNsense/LANRoam
+			return
+		fi
+		sleep 1
+	done
+}
+
+lanroam_poststart()
+{
+	[ -z "${lanroam_join_token}" ] || lanroam_clear_join_token_once_enrolled </dev/null >/dev/null 2>&1 &
 }
 
 lanroam_health()
