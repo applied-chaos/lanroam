@@ -62,6 +62,7 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 	var view loopView
 	var next time.Time
 	fwd := forwardedSincePause{}
+	rejects := rateLimit{every: beaconRejectLog}
 	for ctx.Err() == nil {
 		if now := time.Now(); !now.Before(next) {
 			next = now.Add(BeaconInterval)
@@ -74,7 +75,10 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 			g.enforce(view, st.paused, fwd)
 			g.tickTunnelLoops(tunnelLoops, now)
 			for _, p := range view.tunnels {
-				frame := beaconFrame(g.senderKey, p.vni)
+				frame, ok := g.beaconFrame(p.vni, now)
+				if !ok {
+					continue
+				}
 				to := &unix.SockaddrLinklayer{Ifindex: p.index, Protocol: htons(beaconEtherType), Halen: 6}
 				copy(to.Addr[:], beaconDst)
 				if err := unix.Sendto(fd, frame, 0, to); err != nil && !errors.Is(err, unix.ENETDOWN) {
@@ -93,8 +97,16 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 			continue
 		}
 		b, ok := parseBeacon(buf[:n])
+		if !ok {
+			continue
+		}
+		if err := g.verify(b, time.Now()); err != nil {
+			if ok, skipped := rejects.allow(time.Now()); ok {
+				g.log.Warn("ignoring a loop guard beacon that did not authenticate", "err", err, "claimed_sender", b.sender.String(), "lan_ifindex", ll.Ifindex, "also_ignored", skipped)
+			}
+			continue
+		}
 		switch {
-		case !ok:
 		case view.remote:
 			if st.heard(time.Now()) {
 				g.log.Warn("loop detected: pausing forwarding on the tunnel until it clears", "beacon_from", b.sender.String(), "lan_ifindex", ll.Ifindex)

@@ -12,17 +12,39 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-func TestBeaconCarriesItsSendersID(t *testing.T) {
+func genKey(t *testing.T) wgtypes.Key {
+	t.Helper()
 	k, err := wgtypes.GeneratePrivateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := beaconFrame(k.PublicKey(), 1001)
-	if len(f) != 60 || f[0]&0x03 != 0x03 {
+	return k
+}
+
+// guardPair is a Bridge's and a Remote bridge's guard, each told the other's key for VNI 1001.
+func guardPair(t *testing.T) (home, remote *LoopGuard, homeKey, remoteKey wgtypes.Key) {
+	t.Helper()
+	homeKey, remoteKey = genKey(t), genKey(t)
+	home = NewLoopGuard("br0", homeKey, slog.New(slog.DiscardHandler))
+	remote = NewLoopGuard("br0", remoteKey, slog.New(slog.DiscardHandler))
+	home.SetPeers(Desired{Peers: []Peer{{Key: remoteKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1001}}}})
+	remote.SetPeers(Desired{Remote: &RemoteBridge{}, Peers: []Peer{{Key: homeKey.PublicKey(), Link: BridgeLink{VNI: 1001}}}})
+	return
+}
+
+func TestBeaconCarriesItsSendersID(t *testing.T) {
+	home, remote, homeKey, _ := guardPair(t)
+	now := time.Unix(1000, 0)
+	f, ok := home.beaconFrame(1001, now)
+	if !ok || f[0]&0x03 != 0x03 || len(f) < 60 {
 		t.Fatalf("not a minimum-size frame to a locally administered group address: % x", f[:6])
 	}
-	if b, ok := parseBeacon(f); !ok || b.sender != k.PublicKey() || b.vni != 1001 {
+	b, ok := parseBeacon(f)
+	if !ok || b.sender != homeKey.PublicKey() || b.vni != 1001 {
 		t.Fatalf("parse = %+v %v", b, ok)
+	}
+	if err := remote.verify(b, now); err != nil {
+		t.Fatalf("a beacon from the Bridge: %v", err)
 	}
 	for name, mutate := range map[string]func([]byte){
 		"other destination": func(b []byte) { b[0] = 0x01 },
@@ -37,6 +59,81 @@ func TestBeaconCarriesItsSendersID(t *testing.T) {
 	}
 	if _, ok := parseBeacon(f[:50]); ok {
 		t.Error("a truncated frame parsed as a beacon")
+	}
+}
+
+func TestBeaconsOnlyAuthenticateForKnownNodes(t *testing.T) {
+	home, remote, homeKey, remoteKey := guardPair(t)
+	now := time.Unix(1000, 0)
+	frameOf := func(g *LoopGuard, vni int, at time.Time) []byte {
+		f, ok := g.beaconFrame(vni, at)
+		if !ok {
+			t.Fatal("no beacon")
+		}
+		return f
+	}
+	parse := func(f []byte) beacon {
+		b, ok := parseBeacon(f)
+		if !ok {
+			t.Fatal("unparseable")
+		}
+		return b
+	}
+	good := frameOf(home, 1001, now)
+
+	if err := remote.verify(parse(frameOf(remote, 1001, now)), now); err != nil {
+		t.Errorf("a Remote bridge's own beacon: %v", err)
+	}
+	if err := home.verify(parse(frameOf(remote, 1001, now)), now); err != nil {
+		t.Errorf("a Remote bridge's beacon at the Bridge: %v", err)
+	}
+	if err := home.verify(parse(frameOf(home, 1001, now)), now); err != nil {
+		t.Errorf("the Bridge's own beacon: %v", err)
+	}
+
+	// a node without the keys can name any sender and VNI but cannot MAC it
+	attackerGuard := NewLoopGuard("br0", genKey(t), nil)
+	attackerGuard.SetPeers(Desired{Peers: []Peer{
+		{Key: homeKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1001}},
+		{Key: remoteKey.PublicKey(), Link: RemoteBridgeLink{VNI: 1002}},
+	}})
+	mutated := func(at int) []byte { f := append([]byte(nil), good...); f[at] ^= 1; return f }
+	claimingTheBridge := frameOf(attackerGuard, 1001, now)
+	hk := homeKey.PublicKey()
+	copy(claimingTheBridge[19:], hk[:])
+	cases := map[string][]byte{
+		"zero MAC":            append(append([]byte(nil), good[:len(good)-beaconMACLen]...), make([]byte, beaconMACLen)...),
+		"flipped MAC":         mutated(len(good) - 1),
+		"altered VNI":         mutated(19 + 32 + 3),
+		"altered time":        mutated(19 + 32 + 4 + 7),
+		"unknown sender":      frameOf(attackerGuard, 1001, now),
+		"claiming the Bridge": claimingTheBridge,
+		"older than the skew": frameOf(home, 1001, now.Add(-beaconMaxSkew-time.Second)),
+		"newer than the skew": frameOf(home, 1001, now.Add(beaconMaxSkew+time.Second)),
+	}
+	for name, f := range cases {
+		if err := remote.verify(parse(f), now); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if err := remote.verify(parse(good), now.Add(beaconMaxSkew-time.Second)); err != nil {
+		t.Errorf("a beacon within the clock skew: %v", err)
+	}
+}
+
+func TestBeaconRejectsAreLoggedOncePerInterval(t *testing.T) {
+	r := rateLimit{every: time.Minute}
+	t0 := time.Unix(1000, 0)
+	if ok, skipped := r.allow(t0); !ok || skipped != 0 {
+		t.Fatal("first reject not logged")
+	}
+	for i := range 3 {
+		if ok, _ := r.allow(t0.Add(time.Duration(i+1) * time.Second)); ok {
+			t.Fatal("logged inside the interval")
+		}
+	}
+	if ok, skipped := r.allow(t0.Add(time.Minute)); !ok || skipped != 3 {
+		t.Fatalf("after the interval: %v, %d skipped", ok, skipped)
 	}
 }
 
@@ -62,7 +159,7 @@ func TestLoopPauseHoldsUntilBeaconsStop(t *testing.T) {
 }
 
 func TestLoopGuardReportsOnlyChanges(t *testing.T) {
-	g := NewLoopGuard("br0", wgtypes.Key{}, nil)
+	g := NewLoopGuard("br0", wgtypes.Key{1}, nil)
 	g.set(false)
 	select {
 	case <-g.Changed():
@@ -83,7 +180,7 @@ func TestLoopGuardReportsOnlyChanges(t *testing.T) {
 }
 
 func TestStatusCarriesTheLoop(t *testing.T) {
-	g := NewLoopGuard("br0", wgtypes.Key{}, nil)
+	g := NewLoopGuard("br0", wgtypes.Key{1}, nil)
 	s := NewSyncer(SyncConfig{Kernel: NewFake(), Loop: g})
 	if s.status().LoopDetected {
 		t.Fatal("loop reported before one was heard")
@@ -98,7 +195,7 @@ func TestStatusCarriesTheLoop(t *testing.T) {
 }
 
 func TestSyncerTellsTheGuardItsRole(t *testing.T) {
-	g := NewLoopGuard("br0", wgtypes.Key{}, nil)
+	g := NewLoopGuard("br0", wgtypes.Key{1}, nil)
 	s := NewSyncer(SyncConfig{Kernel: NewFake(), DataDir: t.TempDir(), Loop: g})
 	s.reconcile(Desired{Remote: &RemoteBridge{}}, "test")
 	if !g.remote.Load() {
@@ -111,7 +208,7 @@ func TestSyncerTellsTheGuardItsRole(t *testing.T) {
 }
 
 func TestBridgeStatusNamesTheRemoteBridgeALoopCameBackThrough(t *testing.T) {
-	g := NewLoopGuard("br0", wgtypes.Key{}, nil)
+	g := NewLoopGuard("br0", wgtypes.Key{1}, nil)
 	remoteKey, deviceKey := wgtypes.Key{1}, wgtypes.Key{2}
 	k := NewFake()
 	s := NewSyncer(SyncConfig{Kernel: k, DataDir: t.TempDir(), Loop: g})
@@ -131,7 +228,7 @@ func TestBridgeStatusNamesTheRemoteBridgeALoopCameBackThrough(t *testing.T) {
 
 func TestLoopGuardFailureStopsOnlyARemoteBridge(t *testing.T) {
 	broken := func(context.Context) error { return errors.New("no CAP_NET_RAW") }
-	g := NewLoopGuard("br0", wgtypes.Key{}, slog.New(slog.DiscardHandler))
+	g := NewLoopGuard("br0", wgtypes.Key{1}, slog.New(slog.DiscardHandler))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- g.supervise(ctx, broken, time.Millisecond) }()
@@ -151,14 +248,14 @@ func TestLoopGuardFailureStopsOnlyARemoteBridge(t *testing.T) {
 	}
 	cancel()
 
-	g = NewLoopGuard("br0", wgtypes.Key{}, slog.New(slog.DiscardHandler))
+	g = NewLoopGuard("br0", wgtypes.Key{1}, slog.New(slog.DiscardHandler))
 	g.SetRole(RoleRemoteBridge)
 	if err := g.supervise(context.Background(), broken, time.Millisecond); err == nil {
 		t.Fatal("a Remote bridge started without its loop guard")
 	}
 	ctx, cancel = context.WithCancel(context.Background())
 	cancel()
-	if err := NewLoopGuard("br0", wgtypes.Key{}, slog.New(slog.DiscardHandler)).supervise(ctx, broken, time.Millisecond); err != nil {
+	if err := NewLoopGuard("br0", wgtypes.Key{1}, slog.New(slog.DiscardHandler)).supervise(ctx, broken, time.Millisecond); err != nil {
 		t.Fatalf("shutdown reported %v", err)
 	}
 }
