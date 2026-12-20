@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -68,6 +70,19 @@ const (
 type DHCPBlock struct {
 	VNI int
 	Dir DHCPDirection
+}
+
+func parseDHCPBlock(comment string) (DHCPBlock, bool) {
+	f := strings.Fields(comment)
+	if len(f) != 3 || f[0] != "lanroam" {
+		return DHCPBlock{}, false
+	}
+	vni, err := strconv.Atoi(f[2])
+	dir := DHCPDirection(f[1])
+	if err != nil || (dir != DHCPFromPort && dir != DHCPToPort) {
+		return DHCPBlock{}, false
+	}
+	return DHCPBlock{VNI: vni, Dir: dir}, true
 }
 
 func normaliseDHCPBlocks(b []DHCPBlock) []DHCPBlock {
