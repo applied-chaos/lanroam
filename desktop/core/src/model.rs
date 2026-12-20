@@ -363,6 +363,64 @@ mod tests {
     }
 
     #[test]
+    fn the_two_account_tray_menus_match_the_mockup() {
+        let nets = |home_up: bool| {
+            vec![
+                in_account(net("h", "Home LAN", home_up), "acc_a", "Smith household"),
+                in_account(net("s", "Studio", false), "acc_a", "Smith household"),
+                in_account(net("r", "Render farm", false), "acc_b", "Studio Collective"),
+                in_account(net("o", "Office", false), "acc_b", "Studio Collective"),
+            ]
+        };
+        let body = [
+            "Smith household",
+            "Home LAN",
+            "Studio",
+            "Studio Collective",
+            "Render farm",
+            "Office",
+            "-",
+            "Join another network…",
+        ];
+        assert_eq!(
+            texts(&tray_menu(&view(st(nets(false), false))))[..10],
+            [
+                "LANRoam: Disconnected",
+                "-",
+                body[0],
+                body[1],
+                body[2],
+                body[3],
+                body[4],
+                body[5],
+                body[6],
+                body[7]
+            ]
+        );
+        let mut connected = vec![
+            "LANRoam: Connected",
+            "Home LAN · 18 ms",
+            "Disconnect",
+            "-",
+            "Smith household",
+            "✓ Home LAN",
+        ];
+        connected.extend(&body[2..]);
+        let mut n = nets(true);
+        n[0].latency_ms = Some(18);
+        assert_eq!(texts(&tray_menu(&view(st(n, false))))[..connected.len()], connected[..]);
+        let mut required = vec![
+            "Update required to connect",
+            "Installed 1.0.2, minimum 1.1.0",
+            "Update LANRoam…",
+            "-",
+        ];
+        required.extend(["Smith household", "Home LAN"]);
+        required.extend(&body[2..]);
+        assert_eq!(texts(&tray_menu(&view(st(nets(false), true))))[..required.len()], required[..]);
+    }
+
+    #[test]
     fn accounts_sharing_a_name_stay_separate_groups() {
         let v = view(st(
             vec![
