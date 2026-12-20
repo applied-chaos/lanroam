@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 // Client talks to one Admin instance.
@@ -111,6 +114,10 @@ type Profile struct {
 	BridgeAddress      string `json:"bridge_address"`
 	MTU                int    `json:"mtu"`
 	Keepalive          int    `json:"keepalive"`
+
+	// RouteMode and Routes are empty from Admins that predate Route mode.
+	RouteMode plan.Mode      `json:"route_mode"`
+	Routes    []netip.Prefix `json:"routes"`
 
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`
@@ -275,6 +282,22 @@ func (c *Client) ReportLANIP(ctx context.Context, access string, r LANReport) er
 func (c *Client) Profile(ctx context.Context, access string) (Profile, error) {
 	var out Profile
 	err := c.do(ctx, "GET", "/client/profile", access, nil, nil, &out)
+	return out, err
+}
+
+// Routing is a Device's Route mode and the extra routes it carries in subnet mode.
+type Routing struct {
+	RouteMode plan.Mode      `json:"route_mode"`
+	Routes    []netip.Prefix `json:"routes"`
+}
+
+// SetRouteMode replaces this Device's Route mode and routes (idempotent) and returns what Admin stored.
+func (c *Client) SetRouteMode(ctx context.Context, access string, r Routing) (Routing, error) {
+	if r.Routes == nil {
+		r.Routes = []netip.Prefix{}
+	}
+	var out Routing
+	err := c.do(ctx, "PUT", "/client/route-mode", access, nil, r, &out)
 	return out, err
 }
 

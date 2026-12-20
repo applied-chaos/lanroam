@@ -493,16 +493,17 @@ func (d *Daemon) Handler() http.Handler {
 
 func toProfile(p admin.Profile) state.Profile {
 	return state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
-		MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
+		RouteMode: p.RouteMode, Routes: p.Routes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	live := d.isLive(r.NetworkID)
 	restoring := d.isRestoring(r.NetworkID)
+	mode, routes := routingOf(r)
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
 		Connected: live && !restoring && !d.connecting(r.NetworkID), Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
-		Mode: modeOf(r), Routes: r.Routes, Revoked: r.Revoked,
+		Mode: mode, Routes: routes, Revoked: r.Revoked,
 	}
 	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
 		n.ConnectPhase = p.step
@@ -644,6 +645,7 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 		return ipc.NetworkInfo{}, err
 	}
 	r.Profile = toProfile(prof)
+	d.uploadLocalRouting(ctx, at, &r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err

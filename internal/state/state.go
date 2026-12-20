@@ -35,25 +35,31 @@ type Profile struct {
 	MTU                int    `json:"mtu"`
 	Keepalive          int    `json:"keepalive"`
 
+	// RouteMode and Routes are Admin's routing for this Device; empty RouteMode means Admin has not sent one (full).
+	RouteMode plan.Mode      `json:"route_mode,omitempty"`
+	Routes    []netip.Prefix `json:"routes,omitempty"`
+
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
 }
 
 // Device is one machine-Network enrolment. The machine holds one per Network.
 type Device struct {
-	NetworkID    string         `json:"network_id"`
-	NetworkName  string         `json:"network_name"`
-	DeviceID     string         `json:"device_id"`
-	PrivateKey   string         `json:"private_key"`
-	PublicKey    string         `json:"public_key"`
-	KEMPrivate   string         `json:"kem_private_key,omitempty"` // ML-KEM-768 seed; never leaves the machine
-	KEMPublic    string         `json:"kem_public_key,omitempty"`
-	PSK          *PSK           `json:"psk,omitempty"`
-	RefreshToken string         `json:"refresh_token"`
-	Revoked      bool           `json:"revoked,omitempty"`
-	Mode         plan.Mode      `json:"mode,omitempty"`
-	Routes       []netip.Prefix `json:"routes,omitempty"` // extra CIDRs through the LAN in Subnet mode
-	Profile      Profile        `json:"profile"`
+	NetworkID    string `json:"network_id"`
+	NetworkName  string `json:"network_name"`
+	DeviceID     string `json:"device_id"`
+	PrivateKey   string `json:"private_key"`
+	PublicKey    string `json:"public_key"`
+	KEMPrivate   string `json:"kem_private_key,omitempty"` // ML-KEM-768 seed; never leaves the machine
+	KEMPublic    string `json:"kem_public_key,omitempty"`
+	PSK          *PSK   `json:"psk,omitempty"`
+	RefreshToken string `json:"refresh_token"`
+	Revoked      bool   `json:"revoked,omitempty"`
+	// LocalMode and LocalRoutes are a routing set on this machine before Admin held it. They are uploaded once, on
+	// the next sync, then cleared; the Profile is the only source after that.
+	LocalMode   plan.Mode      `json:"mode,omitempty"`
+	LocalRoutes []netip.Prefix `json:"routes,omitempty"`
+	Profile     Profile        `json:"profile"`
 
 	// MACSeed is the Device ID when the Device was first stored. The bridged MAC derives from it, so a renamed
 	// Device keeps its DHCP lease.

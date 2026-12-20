@@ -15,7 +15,7 @@ func TestSaveLoadAndRootOnlyModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", MACSeed: "d1", PrivateKey: "priv", RefreshToken: "rt", Mode: "subnet", Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", MACSeed: "d1", PrivateKey: "priv", RefreshToken: "rt", LocalMode: "subnet", LocalRoutes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
 	if err := s.Save(d); err != nil {
 		t.Fatal(err)
 	}
