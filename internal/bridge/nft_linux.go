@@ -20,8 +20,8 @@ const (
 	tpidDot1ad = 0x88a8
 )
 
-// vlanStacks are the inline tag layouts a double-tagged frame reaches the hook in: the kernel moves one outer tag
-// into metadata, except an 802.1ad tag in front of an 802.1Q one.
+// vlanStacks are every two-tag layout; the hook sees both tags inline. A lone tag is moved into metadata, so the
+// untagged rule covers it.
 var vlanStacks = [][]uint16{{tpidDot1ad, tpidDot1Q}, {tpidDot1Q, tpidDot1Q}}
 
 var dhcpServerPorts = []struct {
@@ -72,8 +72,8 @@ func dhcpMatch(server int, stack []uint16) []expr.Any {
 	return append(e, payloadEq(ip+p.srcPort, be16(p.port)...)...)
 }
 
-// ipv6ExtensionHeaders: hop-by-hop, routing, fragment, destination options.
-var ipv6ExtensionHeaders = []byte{0, 43, 44, 60}
+// ipv6ExtensionHeaders: hop-by-hop, routing, fragment, AH, destination options, mobility, HIP, Shim6.
+var ipv6ExtensionHeaders = []byte{0, 43, 44, 51, 60, 135, 139, 140}
 
 // evasionMatches are the tagged frames dhcpMatch's fixed offsets cannot read, which a rogue server could use to slip
 // past it: IPv4 UDP with options, and IPv6 with an extension header. They are dropped whatever the port.

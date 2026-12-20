@@ -250,6 +250,17 @@ func TestNetlinkDHCPBlockingCoversStackedVLANTags(t *testing.T) {
 			if udpArrivesWith(t, r.rlan, r.home, "udp6", 547, "["+net6+"10]:546", 546, []byte{2, 0, 0, 1}, ipv6DestOpts) {
 				t.Fatal("a tagged DHCPv6 advertise with an extension header reached the home LAN")
 			}
+			if !rawV6Arrives(t, r.rlan, r.home, 253, net6+"20", net6+"10") {
+				t.Fatal("an IPv6 frame with no extension header must pass")
+			}
+			for _, h := range []int{51, 135, 139, 140} {
+				if len(tc.protos) < 2 {
+					break // the kernel parses a lone tag's headers, so the untagged rule sees these as real
+				}
+				if rawV6Arrives(t, r.rlan, r.home, h, net6+"20", net6+"10") {
+					t.Fatalf("a tagged IPv6 frame with next header %d reached the home LAN", h)
+				}
+			}
 		})
 	}
 }
@@ -271,4 +282,25 @@ func TestNetlinkDHCPBlockingCoversIPOptionsWithoutTags(t *testing.T) {
 	if udpArrivesWith(t, r.rlan, r.home, "udp6", 547, "[fd77::10]:546", 546, []byte{2, 0, 0, 1}, ipv6DestOpts) {
 		t.Fatal("an untagged DHCPv6 advertise with an extension header reached the home LAN")
 	}
+}
+
+// rawV6Arrives sends a packet whose IPv6 next header is proto, which a rule on the UDP port cannot see.
+func rawV6Arrives(t *testing.T, from, to netns.NsHandle, proto int, src, dst string) bool {
+	t.Helper()
+	sock := func(ns netns.NsHandle) (fd int) {
+		within(t, ns, func() {
+			var err error
+			fd, err = unix.Socket(unix.AF_INET6, unix.SOCK_RAW|unix.SOCK_CLOEXEC, proto)
+			must(t, err)
+		})
+		return fd
+	}
+	rx, tx := sock(to), sock(from)
+	defer func() { _ = unix.Close(rx); _ = unix.Close(tx) }()
+	tv := unix.NsecToTimeval((1500 * time.Millisecond).Nanoseconds())
+	must(t, unix.SetsockoptTimeval(rx, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv))
+	must(t, unix.Bind(tx, &unix.SockaddrInet6{Addr: netip.MustParseAddr(src).As16()}))
+	must(t, unix.Sendto(tx, make([]byte, 16), 0, &unix.SockaddrInet6{Addr: netip.MustParseAddr(dst).As16()}))
+	_, _, err := unix.Recvfrom(rx, make([]byte, 2048), 0)
+	return err == nil
 }
