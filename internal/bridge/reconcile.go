@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"net/netip"
 	"os"
@@ -24,12 +25,59 @@ const (
 	VXLANPort      = 4789
 	// vxlan over IPv4 adds 50 bytes to the inner Ethernet frame
 	vxlanOverhead = 50
+
+	// RemoteMTU is a Remote bridge link's L2 MTU; its VXLAN packets are fragmented inside WireGuard.
+	RemoteMTU = 1500
+	// Below 576 inner bytes the kernel's bridged-tunnel PMTU check lets full frames through to fragment inside WireGuard.
+	PMTUCheckBypassMTU = 575 + vxlanOverhead
+	ownedPortPrefix    = "lrb"
 )
+
+func PortName(vni int) string { return fmt.Sprintf("%s%d", ownedPortPrefix, vni) }
+
+// Port is one Remote bridge link: a VXLAN device with a single far VTEP, on the host bridge. Hairpin stays off, so
+// a frame is never sent back into the LAN it came from.
+type Port struct {
+	VNI, DstPort  int
+	Local, Remote netip.Addr
+	Master        string
+	MTU           int
+	RouteMTU      int // of the route to Remote; zero if none
+	Up, Hairpin   bool
+}
 
 type Config struct {
 	PrivateKey wgtypes.Key
 	ListenPort int
 	HostBridge string
+	// BlockDHCP is this node's own config turning DHCP blocking on at a Remote bridge; it can only tighten Admin's setting.
+	BlockDHCP bool
+}
+
+// DHCPDirection is which way a DHCPBlock drops DHCP server traffic on a Remote bridge link.
+type DHCPDirection string
+
+const (
+	// DHCPFromPort drops what arrives on the port: the Bridge dropping a Remote bridge's LAN.
+	DHCPFromPort DHCPDirection = "from"
+	// DHCPToPort drops what is about to leave through the port: a Remote bridge dropping its own LAN toward the Bridge.
+	DHCPToPort DHCPDirection = "to"
+)
+
+// DHCPBlock drops DHCP server traffic (UDP source port 67 over IPv4, 547 over IPv6) on one Remote bridge link.
+type DHCPBlock struct {
+	VNI int
+	Dir DHCPDirection
+}
+
+func normaliseDHCPBlocks(b []DHCPBlock) []DHCPBlock {
+	slices.SortFunc(b, func(x, y DHCPBlock) int {
+		if c := cmp.Compare(x.VNI, y.VNI); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.Dir, y.Dir)
+	})
+	return slices.Compact(b)
 }
 
 // VXLANState is the kernel state of the shared vxlan device.
@@ -41,7 +89,9 @@ type VXLANState struct {
 	Port   int
 	Local  netip.Addr
 	Master string
-	FDB    map[netip.Addr]bool // head-end replication entries by remote VTEP
+	// Hairpin sends frames back out the port they came in on: every Device sits behind this one port.
+	Hairpin bool
+	FDB     map[netip.Addr]bool // head-end replication entries by remote VTEP
 }
 
 type PeerState struct {
@@ -67,6 +117,19 @@ type Current struct {
 	HostBridge bool           // the configured host bridge exists
 	LAN        []netip.Prefix // addresses on the host bridge, as configured
 	VXLAN      VXLANState
+	Ports      map[int]Port // owned Remote bridge ports by VNI
+	Rules      BridgeRules
+}
+
+// BridgeRules are the host bridge's nftables drop rules.
+type BridgeRules struct {
+	DHCP []DHCPBlock
+	// DropLANBeacons stops a loop guard beacon heard on a LAN port going round the loop again, which would flood it.
+	DropLANBeacons bool
+}
+
+func (r BridgeRules) Equal(o BridgeRules) bool {
+	return r.DropLANBeacons == o.DropLANBeacons && slices.Equal(r.DHCP, o.DHCP)
 }
 
 type Action interface{ action() }
@@ -81,6 +144,7 @@ type (
 		Address   netip.Addr
 		Keepalive int
 		PSK       wgtypes.Key
+		Endpoint  netip.AddrPort // zero leaves the peer to dial in
 	}
 	RemovePeer struct{ Key wgtypes.Key }
 	LinkUp     struct{}
@@ -92,9 +156,17 @@ type (
 	DeleteVXLAN  struct{}
 	SetVXLANMTU  struct{ MTU int }
 	EnslaveVXLAN struct{ Master string }
+	VXLANHairpin struct{}
 	VXLANUp      struct{}
 	AddFDB       struct{ Dst netip.Addr }
 	DelFDB       struct{ Dst netip.Addr }
+
+	// CreatePort builds the whole port, so any drift is fixed by DeletePort then CreatePort.
+	CreatePort struct{ Port Port }
+	DeletePort struct{ Port Port }
+
+	// SetBridgeRules replaces every drop rule at once.
+	SetBridgeRules struct{ Rules BridgeRules }
 )
 
 func (CreateLink) action()      {}
@@ -108,9 +180,13 @@ func (CreateVXLAN) action()     {}
 func (DeleteVXLAN) action()     {}
 func (SetVXLANMTU) action()     {}
 func (EnslaveVXLAN) action()    {}
+func (VXLANHairpin) action()    {}
 func (VXLANUp) action()         {}
 func (AddFDB) action()          {}
 func (DelFDB) action()          {}
+func (CreatePort) action()      {}
+func (DeletePort) action()      {}
+func (SetBridgeRules) action()  {}
 
 // Kernel is the netlink port: the real implementation and an in-memory fake.
 type Kernel interface {
@@ -123,7 +199,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true, VXLAN: cur.VXLAN}
+		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -137,8 +213,18 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	want := map[wgtypes.Key]bool{}
 	for _, p := range d.Peers {
 		want[p.Key] = true
-		if got, ok := cur.Peers[p.Key]; !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK {
-			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK})
+		got, ok := cur.Peers[p.Key]
+		var ep netip.AddrPort
+		if l, dials := p.Link.(BridgeLink); dials {
+			switch e := l.Endpoint.(type) {
+			case DialAddr:
+				ep = netip.AddrPort(e)
+			case KeepLastEndpoint:
+			}
+		}
+		moved := ep.IsValid() && got.Endpoint != ep.Addr()
+		if !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK || moved {
+			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK, ep})
 		}
 	}
 	var stale []wgtypes.Key
@@ -154,7 +240,71 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	if !cur.Up {
 		acts = append(acts, LinkUp{})
 	}
-	return append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
+	if d.Remote != nil {
+		if cur.VXLAN.Exists {
+			acts = append(acts, DeleteVXLAN{})
+		}
+	} else {
+		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
+	}
+	acts = append(acts, planRules(cfg, d, cur.Rules)...)
+	return append(acts, planPorts(cfg, d, cur.Ports)...)
+}
+
+func planRules(cfg Config, d Desired, cur BridgeRules) []Action {
+	var want BridgeRules
+	for _, p := range d.Peers {
+		switch l := p.Link.(type) {
+		case RemoteBridgeLink:
+			want.DropLANBeacons = true
+			if l.BlockDHCP {
+				want.DHCP = append(want.DHCP, DHCPBlock{l.VNI, DHCPFromPort})
+			}
+		case BridgeLink:
+			want.DropLANBeacons = true
+			if l.BlockDHCP || cfg.BlockDHCP {
+				want.DHCP = append(want.DHCP, DHCPBlock{l.VNI, DHCPToPort})
+			}
+		}
+	}
+	want.DHCP = normaliseDHCPBlocks(want.DHCP)
+	if want.Equal(cur) {
+		return nil
+	}
+	return []Action{SetBridgeRules{want}}
+}
+
+func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {
+	var acts []Action
+	want := map[int]bool{}
+	for _, p := range d.Peers {
+		if p.Link == nil {
+			continue
+		}
+		vni := p.Link.portVNI()
+		want[vni] = true
+		port := Port{VNI: vni, DstPort: VXLANPort, Local: d.Address().Addr(), Remote: p.Address, Master: cfg.HostBridge,
+			MTU: RemoteMTU, RouteMTU: PMTUCheckBypassMTU, Up: true}
+		got, ok := cur[vni]
+		if ok && got == port {
+			continue
+		}
+		if ok {
+			acts = append(acts, DeletePort{got})
+		}
+		acts = append(acts, CreatePort{port})
+	}
+	var stale []int
+	for vni := range cur {
+		if !want[vni] {
+			stale = append(stale, vni)
+		}
+	}
+	slices.Sort(stale)
+	for _, vni := range stale {
+		acts = append(acts, DeletePort{cur[vni]})
+	}
+	return acts
 }
 
 func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
@@ -173,9 +323,16 @@ func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
 	}
 	if v.Master != cfg.HostBridge {
 		acts = append(acts, EnslaveVXLAN{cfg.HostBridge})
+		v.Hairpin = false
+	}
+	if !v.Hairpin {
+		acts = append(acts, VXLANHairpin{})
 	}
 	want := map[netip.Addr]bool{}
 	for _, p := range d.Peers {
+		if p.Link != nil {
+			continue
+		}
 		want[p.Address] = true
 		if !v.FDB[p.Address] {
 			acts = append(acts, AddFDB{p.Address})

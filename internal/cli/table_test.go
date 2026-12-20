@@ -33,3 +33,56 @@ func TestTableLeadsWithTheHomeLANAddressAndShowsConnectProgress(t *testing.T) {
 		t.Errorf("WireGuard address shown:\n%s", out)
 	}
 }
+
+func TestTableGroupsNetworksByAccountName(t *testing.T) {
+	var b bytes.Buffer
+	ns := []ipc.NetworkInfo{
+		{Network: "Lab", Account: "Sam Roe", Mode: "full"},
+		{Network: "Home", Account: "Pat Lee", Mode: "full"},
+		{Network: "Work", Account: "Sam Roe", Mode: "full"},
+		{Network: "Attic", Account: "Pat Lee", Mode: "full"},
+	}
+	if err := table(&b, ns); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if strings.Count(out, "Pat Lee") != 1 || strings.Count(out, "Sam Roe") != 1 {
+		t.Fatalf("Account names not shown once each:\n%s", out)
+	}
+	lines := strings.Split(out, "\n")
+	for i, want := range []string{"Attic", "Home", "Lab", "Work"} {
+		if !strings.Contains(lines[i+1], want) {
+			t.Errorf("row %d lacks %q in:\n%s", i+1, want, out)
+		}
+	}
+	if !strings.HasPrefix(lines[1], "Pat Lee") || !strings.HasPrefix(lines[3], "Sam Roe") || !strings.HasPrefix(lines[0], "ACCOUNT") {
+		t.Errorf("grouping wrong:\n%s", out)
+	}
+}
+
+func TestTableHasNoAccountColumnForOneAccount(t *testing.T) {
+	var b bytes.Buffer
+	ns := []ipc.NetworkInfo{{Network: "Home", Account: "Pat Lee", Mode: "full"}, {Network: "Work", Account: "Pat Lee", Mode: "full"}}
+	if err := table(&b, ns); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "ACCOUNT") || strings.Contains(b.String(), "Pat Lee") {
+		t.Fatalf("one Account shown:\n%s", b.String())
+	}
+}
+
+func TestTableKeepsAccountsApartThatShareAName(t *testing.T) {
+	var b bytes.Buffer
+	ns := []ipc.NetworkInfo{
+		{Network: "Home", Account: "Pat", AccountID: "acc_bbbbbbbb", Mode: "full"},
+		{Network: "Den", Account: "Pat", AccountID: "acc_aaaaaaaa", Mode: "full"},
+		{Network: "Lab", Account: "Pat", AccountID: "acc_bbbbbbbb", Mode: "full"},
+	}
+	if err := table(&b, ns); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(b.String(), "\n")
+	if strings.Count(b.String(), "Pat") != 2 || !strings.Contains(lines[1], "Den") || !strings.Contains(lines[2], "Home") || !strings.Contains(lines[3], "Lab") || strings.Contains(lines[3], "Pat") {
+		t.Fatalf("groups merged or misordered:\n%s", b.String())
+	}
+}

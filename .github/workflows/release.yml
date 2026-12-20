@@ -45,10 +45,17 @@ jobs:
 
   linux:
     needs: check
-    runs-on: ubuntu-latest
+    # Native runners, so each arch's OpenWRT packages are checked on that CPU.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            openwrt: x86-64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            openwrt: armsr-armv8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,6 +86,11 @@ jobs:
             lanroam version
             rpm -e lanroam
             ! test -e /usr/bin/lanroamd'
+      - name: Check the OpenWRT packages install, enrol and remove
+        run: |
+          set -euxo pipefail
+          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.ipk" "openwrt/rootfs:${{ matrix.openwrt }}-openwrt-24.10"
+          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.apk" "openwrt/rootfs:${{ matrix.openwrt }}-openwrt-25.12"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-linux-${{ matrix.arch }}

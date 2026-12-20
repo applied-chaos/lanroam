@@ -14,6 +14,9 @@ import (
 // DefaultProbeInterval is the Latency probe cadence.
 const DefaultProbeInterval = 2 * time.Second
 
+// DefaultResolveInterval is how often a Remote bridge looks up its Bridge's endpoint name again.
+const DefaultResolveInterval = 10 * time.Second
+
 const probeTimeout = time.Second
 
 // Pinger sends one ICMP echo from src to dst and returns the round-trip time.

@@ -17,6 +17,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/macos"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 const getpacket = `op = BOOTREPLY
@@ -264,7 +265,8 @@ func TestConnectFullMode(t *testing.T) {
 	)
 	if !r.plane.started || r.plane.cfg.FrameInterface != "feth101" || r.plane.cfg.Endpoint != netip.MustParseAddrPort("203.0.113.9:51820") ||
 		r.plane.cfg.Local != netip.MustParseAddr("100.96.0.2") || r.plane.cfg.Remote != netip.MustParseAddr("100.96.0.1") ||
-		r.plane.cfg.PrivateKey != (state.Key{1}).String() || r.plane.cfg.PeerPublicKey != (state.Key{2}).String() || r.plane.cfg.Keepalive != 25 {
+		r.plane.cfg.PrivateKey != (state.Key{1}).String() || r.plane.cfg.PeerPublicKey != (state.Key{2}).String() || r.plane.cfg.Keepalive != 25 ||
+		r.plane.cfg.MAC.String() != vxlan.MAC("dev-1").String() {
 		t.Fatalf("plane %+v started=%v", r.plane.cfg, r.plane.started)
 	}
 	if !slices.ContainsFunc(cmds, func(c string) bool {

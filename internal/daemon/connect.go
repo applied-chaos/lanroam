@@ -1,18 +1,20 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
 	"math/rand/v2"
-	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
+	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
@@ -56,11 +58,47 @@ func backoff(base time.Duration, failures int) time.Duration {
 	return d + time.Duration((rand.Float64()*0.4-0.2)*float64(d))
 }
 
-func modeOf(r state.Device) plan.Mode {
-	if r.Mode == "" {
-		return plan.Full
+func routingOf(r state.Device) state.Routing {
+	if r.PendingRouting != nil {
+		return *r.PendingRouting
 	}
-	return r.Mode
+	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes}
+}
+
+func sameRouting(a, b state.Device) bool {
+	x, y := routingOf(a), routingOf(b)
+	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes)
+}
+
+// uploadPendingRouting sends the Route mode an older Client stored locally, once. Admin keeps a mode someone already
+// set there; only its default (full, no routes) is replaced.
+func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.Device) state.Device {
+	if r.PendingRouting == nil {
+		return r
+	}
+	if r.Profile.RouteMode != plan.Full || len(r.Profile.Routes) > 0 {
+		log.Printf("%s: Admin already has a route mode; using it instead of the local one", r.NetworkName)
+		r.PendingRouting = nil
+		return r
+	}
+	got, err := d.adm().SetRouteMode(ctx, at, admin.Routing{RouteMode: r.PendingRouting.Mode, Routes: r.PendingRouting.Routes})
+	var ae *admin.Error
+	switch {
+	case err == nil:
+		r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
+	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
+		return r
+	case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests:
+		log.Printf("%s: Admin refused the local route mode (%v); using Admin's", r.NetworkName, err)
+	default:
+		return r
+	}
+	r.PendingRouting = nil
+	return r
+}
+
+func errRevoked(r state.Device) error {
+	return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
 }
 
 // pick finds the Device to connect: the named one, or the only one.
@@ -94,7 +132,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 		return ipc.NetworkInfo{}, err
 	}
 	if r.Revoked {
-		return ipc.NetworkInfo{}, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+		return ipc.NetworkInfo{}, errRevoked(r)
 	}
 	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
 		return d.info(r), nil
@@ -135,7 +173,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	at, err := d.access(ctx, &r)
 	if err != nil {
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
-			return r, fail(403, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+			return r, errRevoked(r)
 		}
 		if _, ok := admin.IsUpdateRequired(err); ok {
 			return r, d.adminErr(err)
@@ -159,35 +197,23 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		return r, err
 	}
 	r.Profile = toProfile(prof)
+	r = d.uploadPendingRouting(pctx, at, r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
 	return r, d.store.Save(r)
 }
 
 // resolveEndpoint turns a host:port Bridge endpoint into an IP literal, preferring IPv4.
-func resolveEndpoint(ctx context.Context, endpoint string) (string, error) {
-	host, port, err := net.SplitHostPort(endpoint)
+func resolveEndpoint(ctx context.Context, s string) (string, error) {
+	h, err := endpoint.Parse(s)
 	if err != nil {
-		return "", fmt.Errorf("bridge endpoint %q: %w", endpoint, err)
+		return "", err
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return endpoint, nil
+	ap, err := h.Resolve(ctx)
+	if err != nil {
+		return "", err
 	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-	if err != nil || len(addrs) == 0 {
-		return "", fmt.Errorf("cannot resolve the Bridge endpoint %q: %v", host, err)
-	}
-	return net.JoinHostPort(pickEndpoint(addrs).String(), port), nil
-}
-
-// pickEndpoint takes the first IPv4 address, else the first address: a dual-stack Bridge keeps the IPv4 underlay.
-func pickEndpoint(addrs []netip.Addr) netip.Addr {
-	for _, a := range addrs {
-		if a.Unmap().Is4() {
-			return a.Unmap()
-		}
-	}
-	return addrs[0]
+	return ap.String(), nil
 }
 
 // connectLocked parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
@@ -204,8 +230,9 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	progress := func(step string) { d.phase.Store(&connectPhase{r.NetworkID, step}) }
 	progress("starting")
 	defer d.phase.Store(nil)
+	rt := routingOf(r)
 	connect := func(conn state.Connection) (Session, error) {
-		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: modeOf(r), Routes: r.Routes, Journal: d.journal, Progress: progress})
+		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, Journal: d.journal, Progress: progress})
 	}
 	sess, err := connect(conn)
 	if errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
@@ -340,10 +367,21 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	r.Mode, r.Routes = m, norm
-	if len(norm) == 0 {
-		r.Routes = nil
+	if r.Revoked {
+		return ipc.NetworkInfo{}, errRevoked(r)
 	}
+	at, err := d.access(ctx, &r)
+	if err != nil {
+		return ipc.NetworkInfo{}, d.routingErr(r, err)
+	}
+	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
+	defer cancel()
+	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm})
+	if err != nil {
+		return ipc.NetworkInfo{}, d.routingErr(r, err)
+	}
+	r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
+	r.PendingRouting = nil
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -353,6 +391,21 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		}
 	}
 	return d.info(r), nil
+}
+
+func (d *Daemon) routingErr(r state.Device, err error) error {
+	var ae *admin.Error
+	switch {
+	case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
+		return errRevoked(r)
+	case errors.As(err, &ae) && ae.Code == "client_update_required":
+		return d.adminErr(err)
+	case errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Description != "":
+		return fail(http.StatusBadRequest, "%s", ae.Description)
+	case errors.As(err, &ae):
+		return fail(http.StatusBadGateway, "Admin refused the route mode change: %s", cmp.Or(ae.Description, ae.Code))
+	}
+	return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the route mode was not changed; try again when you are online")
 }
 
 // rebuildLocked tears the session down and connects again from the stored Device.
@@ -412,19 +465,21 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
 	if lost && a.failures == 0 {
 		log.Printf("%s: session lost (%s); rebuilding", r.NetworkName, reason)
 	}
+	routingChanged := false
 	if lost || stale {
 		fresh, err := d.refreshProfile(ctx, r)
 		a.lastProfile = time.Now()
 		if err != nil {
 			log.Printf("%s: %v", r.NetworkName, err)
 		} else {
+			routingChanged = !sameRouting(r, fresh)
 			r = fresh
 		}
 	}
 	lost = lost || a.sess == nil
 	if !lost {
 		conn, err := d.connectionOf(ctx, r)
-		if err != nil || conn == a.conn {
+		if err != nil || (conn == a.conn && !routingChanged) {
 			return
 		}
 		log.Printf("%s: Profile changed; reconnecting", r.NetworkName)

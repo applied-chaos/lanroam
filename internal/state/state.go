@@ -23,6 +23,9 @@ import (
 
 // Profile is the cached connection profile for a Device.
 type Profile struct {
+	// AccountID and AccountName identify the Account that owns the Network; empty until Admin has sent them.
+	AccountID       string `json:"account_id,omitempty"`
+	AccountName     string `json:"account_name,omitempty"`
 	Endpoint        string `json:"endpoint"`
 	BridgePublicKey string `json:"bridge_public_key"`
 	// BridgeKEMPublicKey is empty until the Bridge has published its ML-KEM key.
@@ -32,25 +35,54 @@ type Profile struct {
 	MTU                int    `json:"mtu"`
 	Keepalive          int    `json:"keepalive"`
 
+	RouteMode plan.Mode      `json:"route_mode,omitempty"`
+	Routes    []netip.Prefix `json:"routes,omitempty"`
+
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
 }
 
+// Routing is a Route mode with its extra routes.
+type Routing struct {
+	Mode   plan.Mode      `json:"mode"`
+	Routes []netip.Prefix `json:"routes,omitempty"`
+}
+
+// UnmarshalJSON lifts the mode and routes older Clients stored on the Device into PendingRouting, and defaults a
+// Profile without a Route mode to full.
+func (d *Device) UnmarshalJSON(b []byte) error {
+	type plain Device
+	v := struct {
+		*plain
+		Mode   plan.Mode      `json:"mode"`
+		Routes []netip.Prefix `json:"routes"`
+	}{plain: (*plain)(d)}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	if d.PendingRouting == nil && v.Mode != "" {
+		d.PendingRouting = &Routing{Mode: v.Mode, Routes: v.Routes}
+	}
+	if d.Profile.RouteMode == "" {
+		d.Profile.RouteMode = plan.Full
+	}
+	return nil
+}
+
 // Device is one machine-Network enrolment. The machine holds one per Network.
 type Device struct {
-	NetworkID    string         `json:"network_id"`
-	NetworkName  string         `json:"network_name"`
-	DeviceID     string         `json:"device_id"`
-	PrivateKey   string         `json:"private_key"`
-	PublicKey    string         `json:"public_key"`
-	KEMPrivate   string         `json:"kem_private_key,omitempty"` // ML-KEM-768 seed; never leaves the machine
-	KEMPublic    string         `json:"kem_public_key,omitempty"`
-	PSK          *PSK           `json:"psk,omitempty"`
-	RefreshToken string         `json:"refresh_token"`
-	Revoked      bool           `json:"revoked,omitempty"`
-	Mode         plan.Mode      `json:"mode,omitempty"`
-	Routes       []netip.Prefix `json:"routes,omitempty"` // extra CIDRs through the LAN in Subnet mode
-	Profile      Profile        `json:"profile"`
+	NetworkID      string   `json:"network_id"`
+	NetworkName    string   `json:"network_name"`
+	DeviceID       string   `json:"device_id"`
+	PrivateKey     string   `json:"private_key"`
+	PublicKey      string   `json:"public_key"`
+	KEMPrivate     string   `json:"kem_private_key,omitempty"` // ML-KEM-768 seed; never leaves the machine
+	KEMPublic      string   `json:"kem_public_key,omitempty"`
+	PSK            *PSK     `json:"psk,omitempty"`
+	RefreshToken   string   `json:"refresh_token"`
+	Revoked        bool     `json:"revoked,omitempty"`
+	PendingRouting *Routing `json:"pending_routing,omitempty"`
+	Profile        Profile  `json:"profile"`
 
 	// MACSeed is the Device ID when the Device was first stored. The bridged MAC derives from it, so a renamed
 	// Device keeps its DHCP lease.

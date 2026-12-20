@@ -332,6 +332,45 @@ func TestStatusAndNetworksListDevicesWithConnectedState(t *testing.T) {
 	}
 }
 
+func TestNetworksCarryTheirAccountNameAndFollowARename(t *testing.T) {
+	e := newEnv(t, nil)
+	e.admin.AddToken("lre_acct", 1)
+	n, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_acct", Name: "box", OS: "linux"})
+	if err != nil || n.Account != "Pat Lee" || n.AccountID != testadmin.DefaultAccountID {
+		t.Fatalf("%+v %v", n, err)
+	}
+	e.admin.AccountName = "Lee Family"
+	n, err = e.client.Refresh(context.Background(), "Home")
+	if err != nil || n.Account != "Lee Family" {
+		t.Fatalf("%+v %v", n, err)
+	}
+	ns, _ := e.client.Networks(context.Background())
+	if len(ns) != 1 || ns[0].Account != "Lee Family" {
+		t.Fatalf("%+v", ns)
+	}
+}
+
+func TestAmbiguousNetworkNameNamesTheAccounts(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, d := range []state.Device{
+		{NetworkID: "net_aaaaaaaa", NetworkName: "Home", DeviceID: "dev_1", Profile: state.Profile{AccountName: "Pat Lee", AccountID: "acc_aaaaaaaa"}},
+		{NetworkID: "net_bbbbbbbb", NetworkName: "Home", DeviceID: "dev_2", Profile: state.Profile{AccountName: "Sam Roe", AccountID: "acc_bbbbbbbb"}},
+	} {
+		if err := e.store().Save(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := e.client.SetMode(context.Background(), "Home", "full")
+	if err == nil {
+		t.Fatal("ambiguous name accepted")
+	}
+	for _, want := range []string{"ambiguous", "Pat Lee", "net_aaaaaaaa", "Sam Roe", "net_bbbbbbbb"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
+	}
+}
+
 func TestRefreshRotatesTokenBeforeUseAndUpdatesProfile(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()

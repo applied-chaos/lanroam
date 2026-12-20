@@ -2,7 +2,9 @@
 package vxlan
 
 import (
+	"bytes"
 	"encoding/binary"
+	"net"
 	"net/netip"
 )
 
@@ -55,8 +57,9 @@ func WriteInnerHeaders(p []byte, src, dst netip.Addr, frameLen int) {
 	p[32], p[33], p[34] = byte(VNI>>16), byte(VNI>>8), byte(VNI)
 }
 
-// InnerFrame returns the Ethernet frame in an unfragmented IPv4/UDP/VXLAN packet from src, or false for anything else.
-func InnerFrame(p []byte, src netip.Addr) ([]byte, bool) {
+// InnerFrame returns the Ethernet frame in an unfragmented IPv4/UDP/VXLAN packet from src, or false for anything else,
+// including a frame from self: the Bridge floods a Device's broadcasts back to it.
+func InnerFrame(p []byte, src netip.Addr, self net.HardwareAddr) ([]byte, bool) {
 	if len(p) < ipv4Len || p[0]>>4 != 4 {
 		return nil, false
 	}
@@ -73,7 +76,11 @@ func InnerFrame(p []byte, src netip.Addr) ([]byte, bool) {
 	if v[0]&0x08 == 0 || uint32(v[4])<<16|uint32(v[5])<<8|uint32(v[6]) != VNI {
 		return nil, false
 	}
-	return v[HeaderLen:], true
+	f := v[HeaderLen:]
+	if len(f) < ethernetLen || bytes.Equal(f[6:12], self) {
+		return nil, false
+	}
+	return f, true
 }
 
 // EchoReply answers an ICMP echo request from bridge to local (the Bridge's latency probe), or returns nil for any other packet.

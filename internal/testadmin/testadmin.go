@@ -47,8 +47,8 @@ type Admin struct {
 	CodeNonce, CodeError string
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
-	NetworkID, NetworkName, AccountName         string
-	Endpoint, BridgeKey, DeviceAddr, BridgeAddr string
+	NetworkID, NetworkName, AccountID, AccountName string
+	Endpoint, BridgeKey, DeviceAddr, BridgeAddr    string
 	// DeviceID is the Device the Profile names.
 	DeviceID string
 
@@ -61,6 +61,12 @@ type Admin struct {
 	PSKSubmissions           []string // ciphertext of each accepted PUT /client/psk
 	FailPSK                  int      // the next n PUT /client/psk get 409 bridge_not_ready
 
+	// RouteMode and Routes are the Device's routing the Profile carries; PUT /client/route-mode replaces them.
+	RouteMode   string
+	Routes      []string
+	RoutingPuts []string // JSON body of each accepted PUT /client/route-mode
+	NoRouteMode bool     // answer PUT /client/route-mode 404, as an Admin that predates it
+
 	MinClient, RecClient string
 	Versions             []string // X-Client-Version of each Client call, in order
 }
@@ -68,6 +74,7 @@ type Admin struct {
 // Public IDs the double hands out by default.
 const (
 	DefaultNetworkID = "net_k7m2q9ab"
+	DefaultAccountID = "acc_3fh8w2xs"
 	OtherNetworkID   = "net_p5r6s7t8"
 	DefaultDeviceID  = "dev_t4x8c2dz"
 )
@@ -78,8 +85,9 @@ func New() *Admin { return NewWith(nil) }
 // NewWith is New with wrap around the API handler, for tests that watch every exchange.
 func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	a := &Admin{
-		NetworkID: DefaultNetworkID, DeviceID: DefaultDeviceID, NetworkName: "Home", AccountName: "Pat Lee",
+		NetworkID: DefaultNetworkID, DeviceID: DefaultDeviceID, NetworkName: "Home", AccountID: DefaultAccountID, AccountName: "Pat Lee",
 		live: map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
+		RouteMode: "full", Routes: []string{},
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
 	if priv, pub, err := psk.Generate(); err == nil {
@@ -201,7 +209,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.PSKCiphertext = "" // a new Device key voids the stored ciphertext
 		}
 		a.mu.Unlock()
-		a.json(w, 200, map[string]string{"id": DefaultDeviceID, "name": "laptop", "owner": "owner@example.com", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr})
+		a.json(w, 200, map[string]any{"id": DefaultDeviceID, "name": "laptop", "owner": "owner@example.com", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr, "route_mode": "full", "routes": []string{}})
 	}))
 	mux.HandleFunc("PUT /api/v1/client/lan-ip", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -261,14 +269,42 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			w.WriteHeader(204)
 		}
 	}))
+	mux.HandleFunc("PUT /api/v1/client/route-mode", gate(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		missing := a.NoRouteMode
+		a.mu.Unlock()
+		if missing {
+			http.NotFound(w, r)
+			return
+		}
+		var in struct {
+			RouteMode string   `json:"route_mode"`
+			Routes    []string `json:"routes"`
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil || (in.RouteMode != "full" && in.RouteMode != "subnet") || in.Routes == nil {
+			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "bad routing"})
+			return
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if in.RouteMode == "full" && len(in.Routes) > 0 {
+			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "Routes only apply in subnet mode."})
+			return
+		}
+		a.RouteMode, a.Routes = in.RouteMode, in.Routes
+		b, _ := json.Marshal(in)
+		a.RoutingPuts = append(a.RoutingPuts, string(b))
+		a.json(w, 200, in)
+	}))
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		p := map[string]any{
 			"network":      map[string]string{"id": a.NetworkID, "name": a.NetworkName},
+			"account_id":   a.AccountID,
 			"account_name": a.AccountName,
 			"endpoint":     a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
-			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25,
+			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25, "route_mode": a.RouteMode, "routes": a.Routes,
 			"device": map[string]string{"id": a.DeviceID},
 		}
 		if a.BridgeKEM != "" {
@@ -373,4 +409,11 @@ func (a *Admin) Enrolments() []url.Values {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]url.Values(nil), a.enrolled...)
+}
+
+// SetRouting changes the routing the Profile carries, as an admin would.
+func (a *Admin) SetRouting(mode string, routes ...string) {
+	a.mu.Lock()
+	a.RouteMode, a.Routes = mode, append([]string{}, routes...)
+	a.mu.Unlock()
 }
