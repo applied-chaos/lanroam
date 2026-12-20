@@ -8,7 +8,9 @@ info:
     requests (GET, HEAD); every other method needs a `write` token or a session.
     A token lacking the scope gets 403 `insufficient_scope`. An Account that staff
     suspended for abuse is read-only: every unsafe request except logout gets 403
-    `account_suspended`.
+    `account_suspended`. A session write whose Origin does not match gets 403
+    `bad_origin`. A Member whose Membership is Suspended gets 403
+    `membership_suspended` on that Account's routes.
 servers:
   - url: /api/v1
 tags:
@@ -121,7 +123,7 @@ paths:
       operationId: setLastAccount
       tags: [auth]
       security: [{ cookieAuth: [] }]
-      summary: Remember the Account the caller last used, so sign-in on any browser lands there (idempotent; 404 when the caller has no access to it)
+      summary: Remember the Account the caller last used, so sign-in on any browser lands there (idempotent; 404 when the caller has no access to it, 403 membership_suspended when their Membership is Suspended)
       requestBody:
         required: true
         content:
@@ -131,6 +133,7 @@ paths:
         "204": { description: Saved }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /profile:
     get:
@@ -2142,7 +2145,7 @@ components:
       name: accountId
       in: path
       required: true
-      description: 404 unless the caller is a member; a personal access token works only on its own Account (403 otherwise)
+      description: 404 unless the caller is a member; a personal access token works only on its own Account (403 otherwise); 403 membership_suspended when the caller's Membership is Suspended
       schema: { $ref: "#/components/schemas/AccountID" }
   securitySchemes:
     cookieAuth:
@@ -2409,8 +2412,9 @@ components:
         name: { type: string, maxLength: 255 }
     OverQuotaRow:
       type: object
-      required: [label, of, over, names, sub]
+      required: [key, label, of, over, names, sub]
       properties:
+        key: { type: string, enum: [networks, devices, remote_bridges, members] }
         label: { type: string, maxLength: 255 }
         of: { type: string, maxLength: 255, examples: ["28 of 25"] }
         over: { type: integer, maximum: 9007199254740991 }
