@@ -278,7 +278,6 @@ jobs:
 
   release:
     needs: [check, linux, darwin, desktop, freebsd]
-    # freebsd is optional: when its VM run fails, the release ships without the OPNsense plugin and says so
     if: >-
       !cancelled() && github.ref_type == 'tag' && needs.check.result == 'success' && needs.linux.result == 'success' &&
       needs.darwin.result == 'success' && needs.desktop.result == 'success'
