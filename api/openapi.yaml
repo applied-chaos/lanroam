@@ -212,6 +212,26 @@ paths:
                 items:
                   $ref: "#/components/schemas/Account"
         "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createAccount
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Create another Account the caller owns, on the Free plan, accepting the latest Terms for it (400 when terms_accepted is not true)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccountRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
   /bridge/enrol:
     post:
       operationId: enrolBridge
@@ -903,6 +923,113 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/members:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listMembers
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: The Account's Memberships, owner first (owners and admins)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 1000
+                items: { $ref: "#/components/schemas/Membership" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/invites:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listInvites
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Pending and expired Invites, newest first (owners and admins)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 1000
+                items: { $ref: "#/components/schemas/Invite" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createInvite
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Email an Invite to join the Account (owners and admins; the link works for 7 days)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateInvite" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invite" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/invites/{inviteId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    delete:
+      operationId: revokeInvite
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Revoke a pending or expired Invite; its link stops working (owners and admins)
+      parameters:
+        - name: inviteId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/InviteID" }
+      responses:
+        "204": { description: Revoked }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/invites/{inviteId}/resend:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: resendInvite
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Email the Invite again and restart its 7 days (owners and admins; once a minute)
+      parameters:
+        - name: inviteId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/InviteID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invite" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -2219,6 +2346,40 @@ components:
         id: { $ref: "#/components/schemas/AccountID" }
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
+    InviteID:
+      description: "An Invite's public ID. Read case-insensitively, with i and l as 1 and o as 0."
+      type: string
+      maxLength: 12
+      pattern: "^inv_[0-9a-hjkmnp-tv-z]{8}$"
+      x-go-type: publicid.Invite
+    Membership:
+      type: object
+      required: [user_id, name, email, role, devices, joined_at]
+      properties:
+        user_id: { $ref: "#/components/schemas/UserID" }
+        name: { type: string, maxLength: 255, description: Empty until the User sets one }
+        email: { type: string, maxLength: 320 }
+        role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "owner, admin or member" }
+        devices: { type: integer, minimum: 0, maximum: 1000000, description: Devices this User owns in the Account }
+        joined_at: { type: string, maxLength: 64, format: date-time }
+    Invite:
+      type: object
+      required: [id, email, role, expired, invited_by, created_at, sent_at, expires_at]
+      properties:
+        id: { $ref: "#/components/schemas/InviteID" }
+        email: { type: string, maxLength: 320 }
+        role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "admin or member" }
+        expired: { type: boolean, description: "Past expires_at; the Invite can still be resent" }
+        invited_by: { type: string, maxLength: 255, description: "The inviter's name, or their email when they have none" }
+        created_at: { type: string, maxLength: 64, format: date-time }
+        sent_at: { type: string, maxLength: 64, format: date-time, description: When the email last went out }
+        expires_at: { type: string, maxLength: 64, format: date-time }
+    CreateInvite:
+      type: object
+      required: [email, role]
+      properties:
+        email: { type: string, maxLength: 320 }
+        role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "Admin only for now; owners are never invited" }
     UpdateAccountRequest:
       type: object
       required: [name]
@@ -2272,6 +2433,12 @@ components:
             suspends: { type: string, maxLength: 2000, description: What will be suspended and when; absent when nothing would be, examples: ["On 23 Dec 2026 (9 days) your 3 newest devices will be suspended."] }
         abuse_suspended: { type: boolean, description: Staff suspended the Account for abuse; Admin is read-only and its Networks are suspended }
         past_due: { type: boolean, description: The latest subscription payment failed and Stripe is retrying }
+    CreateAccountRequest:
+      type: object
+      required: [name, terms_accepted]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        terms_accepted: { type: boolean, enum: [true], description: The caller accepts the latest Terms for the new Account }
     AcceptTermsRequest:
       type: object
       required: [version]
