@@ -158,8 +158,8 @@ func TestSetModeIsKeptAndAppliedToAConnectedNetwork(t *testing.T) {
 	}
 	var dev state.Device
 	dev, _, _ = e.store().Get(testadmin.DefaultNetworkID)
-	if dev.Profile.RouteMode != plan.Full || dev.LocalMode != "" {
-		t.Fatalf("stored %q / local %q", dev.Profile.RouteMode, dev.LocalMode)
+	if dev.Profile.RouteMode != plan.Full || dev.PendingRouting != nil {
+		t.Fatalf("stored %q / pending %v", dev.Profile.RouteMode, dev.PendingRouting)
 	}
 	if e.admin.RouteMode != "full" {
 		t.Fatalf("Admin holds %q", e.admin.RouteMode)
@@ -315,8 +315,8 @@ func TestSetModeRefusesOfflineAndChangesNothing(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
-	if dev.Profile.RouteMode != plan.Full || dev.LocalMode != "" {
-		t.Fatalf("stored %q / %q", dev.Profile.RouteMode, dev.LocalMode)
+	if dev.Profile.RouteMode != plan.Full || dev.PendingRouting != nil {
+		t.Fatalf("stored %q / %v", dev.Profile.RouteMode, dev.PendingRouting)
 	}
 }
 
@@ -330,11 +330,11 @@ func TestModeComesFromTheProfile(t *testing.T) {
 	}
 }
 
-func TestLocalModeIsUploadedOnceOnTheNextSync(t *testing.T) {
+func TestPendingRoutingIsUploadedOnceOnTheNextSync(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
-	dev.LocalMode, dev.LocalRoutes = plan.Subnet, []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
+	dev.PendingRouting = &state.Routing{Mode: plan.Subnet, Routes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}}
 	if err := e.store().Save(dev); err != nil {
 		t.Fatal(err)
 	}
@@ -347,16 +347,16 @@ func TestLocalModeIsUploadedOnceOnTheNextSync(t *testing.T) {
 		t.Fatalf("puts %v mode %q", e.admin.RoutingPuts, e.admin.RouteMode)
 	}
 	dev, _, _ = e.store().Get(testadmin.DefaultNetworkID)
-	if dev.LocalMode != "" || dev.Profile.RouteMode != plan.Subnet || len(dev.Profile.Routes) != 1 {
+	if dev.PendingRouting != nil || dev.Profile.RouteMode != plan.Subnet || len(dev.Profile.Routes) != 1 {
 		t.Fatalf("%+v", dev)
 	}
 }
 
-func TestLocalModeWaitsWhileAdminIsUnreachableAndAppliesMeanwhile(t *testing.T) {
+func TestPendingRoutingWaitsWhileAdminIsUnreachableAndAppliesMeanwhile(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
-	dev.LocalMode = plan.Subnet
+	dev.PendingRouting = &state.Routing{Mode: plan.Subnet}
 	if err := e.store().Save(dev); err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +364,7 @@ func TestLocalModeWaitsWhileAdminIsUnreachableAndAppliesMeanwhile(t *testing.T) 
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil || e.os.specs[0].Mode != plan.Subnet {
 		t.Fatalf("%v %+v", err, e.os.specs)
 	}
-	if dev, _, _ = e.store().Get(testadmin.DefaultNetworkID); dev.LocalMode != plan.Subnet {
+	if dev, _, _ = e.store().Get(testadmin.DefaultNetworkID); dev.PendingRouting == nil {
 		t.Fatalf("dropped the local mode: %+v", dev)
 	}
 }

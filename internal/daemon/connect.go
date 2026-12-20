@@ -58,31 +58,23 @@ func backoff(base time.Duration, failures int) time.Duration {
 	return d + time.Duration((rand.Float64()*0.4-0.2)*float64(d))
 }
 
-// routingOf is the Device's Route mode and routes: Admin's, unless a local setting still waits for its upload.
-func routingOf(r state.Device) (plan.Mode, []netip.Prefix) {
-	m, rs := r.Profile.RouteMode, r.Profile.Routes
-	if r.LocalMode != "" {
-		m, rs = r.LocalMode, r.LocalRoutes
+func routingOf(r state.Device) state.Routing {
+	if r.PendingRouting != nil {
+		return *r.PendingRouting
 	}
-	if m == "" {
-		m = plan.Full
-	}
-	return m, rs
+	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes}
 }
 
 func sameRouting(a, b state.Device) bool {
-	am, ar := routingOf(a)
-	bm, br := routingOf(b)
-	return am == bm && slices.Equal(ar, br)
+	x, y := routingOf(a), routingOf(b)
+	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes)
 }
 
-// uploadLocalRouting sends a routing set before Admin held it, once. A refusal drops it in favour of Admin's;
-// an unreachable Admin keeps it for the next sync. The caller saves r.
-func (d *Daemon) uploadLocalRouting(ctx context.Context, at string, r *state.Device) {
-	if r.LocalMode == "" {
-		return
+func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.Device) state.Device {
+	if r.PendingRouting == nil {
+		return r
 	}
-	got, err := d.adm().SetRouteMode(ctx, at, admin.Routing{RouteMode: r.LocalMode, Routes: r.LocalRoutes})
+	got, err := d.adm().SetRouteMode(ctx, at, admin.Routing{RouteMode: r.PendingRouting.Mode, Routes: r.PendingRouting.Routes})
 	var ae *admin.Error
 	switch {
 	case err == nil:
@@ -90,9 +82,10 @@ func (d *Daemon) uploadLocalRouting(ctx context.Context, at string, r *state.Dev
 	case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests:
 		log.Printf("%s: Admin refused the local route mode (%v); using Admin's", r.NetworkName, err)
 	default:
-		return
+		return r
 	}
-	r.LocalMode, r.LocalRoutes = "", nil
+	r.PendingRouting = nil
+	return r
 }
 
 // pick finds the Device to connect: the named one, or the only one.
@@ -191,7 +184,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		return r, err
 	}
 	r.Profile = toProfile(prof)
-	d.uploadLocalRouting(pctx, at, &r)
+	r = d.uploadPendingRouting(pctx, at, r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
 	return r, d.store.Save(r)
@@ -224,9 +217,9 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	progress := func(step string) { d.phase.Store(&connectPhase{r.NetworkID, step}) }
 	progress("starting")
 	defer d.phase.Store(nil)
-	mode, routes := routingOf(r)
+	rt := routingOf(r)
 	connect := func(conn state.Connection) (Session, error) {
-		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: mode, Routes: routes, Journal: d.journal, Progress: progress})
+		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, Journal: d.journal, Progress: progress})
 	}
 	sess, err := connect(conn)
 	if errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
@@ -375,7 +368,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		return ipc.NetworkInfo{}, d.routingErr(r, err)
 	}
 	r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
-	r.LocalMode, r.LocalRoutes = "", nil
+	r.PendingRouting = nil
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -387,7 +380,6 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	return d.info(r), nil
 }
 
-// routingErr turns a failed Admin call into the refusal the user sees. The mode is never changed locally.
 func (d *Daemon) routingErr(r state.Device, err error) error {
 	var ae *admin.Error
 	switch {
