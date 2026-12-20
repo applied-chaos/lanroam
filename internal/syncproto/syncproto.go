@@ -117,6 +117,8 @@ type PeerStatus struct {
 	TxBytes       uint64     `json:"tx_bytes"`
 	Endpoint      string     `json:"endpoint,omitempty"` // IP only; absent when unknown
 	Probe         *Probe     `json:"probe,omitempty"`    // absent when the peer was not probed
+	// LoopDetected is the Bridge's: this Remote bridge's tunnel brought the Bridge's own beacon back to its LAN.
+	LoopDetected bool `json:"loop_detected,omitempty"`
 }
 
 // Probe mirrors the PeerProbe schema: one status interval of Latency probes, RTTs in ms.

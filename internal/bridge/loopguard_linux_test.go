@@ -24,11 +24,14 @@ func ipIn(t *testing.T, args ...string) {
 	}
 }
 
-func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
+const home, remote, host = "lrt-lg-home", "lrt-lg-remote", "lrt-lg-host"
+
+// loopRig links a home bridge and a Remote bridge by VXLAN; without remoteGuard the Remote bridge cannot pause.
+func loopRig(t *testing.T, remoteGuard bool) (map[string]netns.NsHandle, map[string]*bridge.LoopGuard) {
+	t.Helper()
 	if os.Getenv("LANROAM_NETLINK_TESTS") == "" {
 		t.Skip("set LANROAM_NETLINK_TESTS=1 (root needed)")
 	}
-	home, remote, host := "lrt-lg-home", "lrt-lg-remote", "lrt-lg-host"
 	nss := map[string]netns.NsHandle{}
 	for _, n := range []string{home, remote, host} {
 		nss[n] = namedNetns(t, n)
@@ -60,7 +63,11 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	t.Cleanup(func() { cancel(); wg.Wait() })
-	for n, role := range map[string]bridge.Role{home: bridge.RoleBridge, remote: bridge.RoleRemoteBridge} {
+	roles := map[string]bridge.Role{home: bridge.RoleBridge, remote: bridge.RoleRemoteBridge}
+	if !remoteGuard {
+		delete(roles, remote)
+	}
+	for n, role := range roles {
 		k, err := wgtypes.GeneratePrivateKey()
 		must(t, err)
 		g := bridge.NewLoopGuard("br0", k.PublicKey(), log.With("node", n))
@@ -76,6 +83,30 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 			})
 		}()
 	}
+	return nss, guards
+}
+
+func waitFor(t *testing.T, what string, limit time.Duration, f func() bool) time.Duration {
+	t.Helper()
+	start := time.Now()
+	for time.Since(start) < limit {
+		if f() {
+			return time.Since(start)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("no %s within %s", what, limit)
+	return 0
+}
+
+func addSecondCable(t *testing.T) {
+	ipIn(t, "link", "add", "lh", "netns", home, "type", "veth", "peer", "name", "lr", "netns", remote)
+	ipIn(t, "-n", home, "link", "set", "lh", "master", "br0", "up")
+	ipIn(t, "-n", remote, "link", "set", "lr", "master", "br0", "up")
+}
+
+func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
+	nss, guards := loopRig(t, true)
 	portState := func() string {
 		out, err := exec.Command("ip", "-n", remote, "-d", "link", "show", bridge.PortName(11)).CombinedOutput()
 		must(t, err)
@@ -95,27 +126,13 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 		must(t, err)
 		return l.Attrs().Statistics.RxPackets
 	}
-	waitFor := func(what string, limit time.Duration, f func() bool) time.Duration {
-		t.Helper()
-		start := time.Now()
-		for time.Since(start) < limit {
-			if f() {
-				return time.Since(start)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		t.Fatalf("no %s within %s", what, limit)
-		return 0
-	}
 
 	time.Sleep(2 * bridge.BeaconInterval)
 	if guards[remote].Detected() || portState() != "forwarding" {
 		t.Fatalf("loop reported without a loop: port %s", portState())
 	}
-	ipIn(t, "link", "add", "lh", "netns", home, "type", "veth", "peer", "name", "lr", "netns", remote)
-	ipIn(t, "-n", home, "link", "set", "lh", "master", "br0", "up")
-	ipIn(t, "-n", remote, "link", "set", "lr", "master", "br0", "up")
-	took := waitFor("Loop detected", 3*time.Second, guards[remote].Detected)
+	addSecondCable(t)
+	took := waitFor(t, "Loop detected", 3*time.Second, guards[remote].Detected)
 	t.Logf("loop detected %s after the second cable", took)
 	if s := portState(); s != "disabled" {
 		t.Fatalf("tunnel port is %s while looped", s)
@@ -133,9 +150,25 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	}
 
 	ipIn(t, "-n", home, "link", "del", "lh")
-	took = waitFor("loop clear", 10*time.Second, func() bool { return !guards[remote].Detected() })
+	took = waitFor(t, "loop clear", 10*time.Second, func() bool { return !guards[remote].Detected() })
 	t.Logf("loop cleared %s after the cable came out", took)
 	if s := portState(); s != "forwarding" {
 		t.Fatalf("tunnel port is %s after the loop cleared", s)
 	}
+}
+
+func TestNetlinkBridgeReportsTheTunnelALoopCameBackThrough(t *testing.T) {
+	_, guards := loopRig(t, false)
+	looped := func() bool { return guards[home].LoopedTunnels()[11] }
+	time.Sleep(2 * bridge.BeaconInterval)
+	if len(guards[home].LoopedTunnels()) != 0 {
+		t.Fatalf("loop reported without a loop: %v", guards[home].LoopedTunnels())
+	}
+	addSecondCable(t)
+	t.Logf("the Bridge reported the loop %s after the second cable", waitFor(t, "Bridge loop report", 3*time.Second, looped))
+	if guards[home].Detected() {
+		t.Fatal("the Bridge paused")
+	}
+	ipIn(t, "-n", home, "link", "del", "lh")
+	t.Logf("the Bridge cleared it %s after the cable came out", waitFor(t, "Bridge loop clear", 10*time.Second, func() bool { return !looped() }))
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/version"
@@ -253,6 +254,15 @@ func (s *Syncer) status() syncproto.Status {
 	}
 	st.LANPrefixes = LANPrefixes(cur.LAN)
 	probes := s.probes.drain()
+	remoteVNIs, looped := map[wgtypes.Key]int{}, map[int]bool{}
+	if s.cfg.Loop != nil && s.last != nil {
+		looped = s.cfg.Loop.LoopedTunnels()
+		for _, p := range s.last.Peers {
+			if l, ok := p.Link.(RemoteBridgeLink); ok {
+				remoteVNIs[p.Key] = l.VNI
+			}
+		}
+	}
 	for k, p := range cur.Peers {
 		ps := syncproto.PeerStatus{PublicKey: k.String(), RxBytes: p.Rx, TxBytes: p.Tx}
 		if !p.LastHandshake.IsZero() {
@@ -263,6 +273,9 @@ func (s *Syncer) status() syncproto.Status {
 			ps.Endpoint = p.Endpoint.String()
 		}
 		ps.Probe = probes[k]
+		if vni, ok := remoteVNIs[k]; ok {
+			ps.LoopDetected = looped[vni]
+		}
 		st.Peers = append(st.Peers, ps)
 	}
 	return st

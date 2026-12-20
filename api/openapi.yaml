@@ -715,7 +715,7 @@ paths:
       operationId: startCheckout
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Start Stripe Checkout for a paid Plan from Free; returns the URL to open (409 live_subscription, 400 invalid, 503 billing_disabled)
+      summary: Start Stripe Checkout for a paid Plan from Free, or after an ownership transfer for the Plan and interval the Account is on; returns the URL to open (409 live_subscription or billing_needed, 400 invalid, 503 billing_disabled)
       requestBody:
         required: true
         content:
@@ -947,6 +947,33 @@ paths:
   /accounts/{accountId}/members/{userId}:
     parameters:
       - $ref: "#/components/parameters/accountId"
+    patch:
+      operationId: updateMember
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Change a Membership's role between admin and member (owners and admins; the owner's role cannot change)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/UserID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateMember" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Membership" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
     delete:
       operationId: removeMember
       tags: [account]
@@ -2242,6 +2269,13 @@ components:
         status: { type: string, maxLength: 64, description: "paid, failed, due, void or uncollectible" }
         view_url: { type: string, maxLength: 2048 }
         pdf_url: { type: string, maxLength: 2048 }
+    BillingNeeded:
+      description: "Set after an ownership transfer until the new owner adds billing through Checkout, for the Plan the Account is on and this interval"
+      type: object
+      required: [by, interval]
+      properties:
+        by: { type: string, maxLength: 64, format: date-time, description: When the Account moves to Free without billing }
+        interval: { type: string, enum: [monthly, annual] }
     Billing:
       type: object
       required: [billing_enabled, exports_enabled, plans, invoices, portal]
@@ -2256,6 +2290,7 @@ components:
         invoices: { type: array, items: { $ref: "#/components/schemas/BillingInvoice" } }
         over_quota: { $ref: "#/components/schemas/OverQuota" }
         synced_at: { type: [string, "null"], maxLength: 64, format: date-time }
+        billing_needed: { $ref: "#/components/schemas/BillingNeeded" }
     EmailStatus:
       type: object
       required: [key, label, class, marker, icon]
@@ -2475,6 +2510,11 @@ components:
         role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "owner, admin or member" }
         devices: { type: integer, minimum: 0, maximum: 1000000, description: Devices this User owns in the Account }
         joined_at: { type: string, maxLength: 64, format: date-time }
+    UpdateMember:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "admin or member" }
     MemberRemoval:
       type: object
       required: [devices, api_keys, enrolment_tokens]
@@ -2529,7 +2569,7 @@ components:
       required: [email, role]
       properties:
         email: { type: string, maxLength: 320 }
-        role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "Admin only for now; owners are never invited" }
+        role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "admin or member; owners are never invited" }
     UpdateAccountRequest:
       type: object
       required: [name]
@@ -2548,8 +2588,9 @@ components:
           description: Must be in the future; absent clears the expiry
     AccountUsage:
       type: object
-      required: [plan, quota, usage]
+      required: [plan, quota, usage, exports_enabled]
       properties:
+        exports_enabled: { type: boolean, description: Data exports are available }
         plan:
           type: object
           required: [key, name]
@@ -2583,6 +2624,7 @@ components:
             suspends: { type: string, maxLength: 2000, description: What will be suspended and when; absent when nothing would be, examples: ["On 23 Dec 2026 (9 days) your 3 newest devices will be suspended."] }
         abuse_suspended: { type: boolean, description: Staff suspended the Account for abuse; Admin is read-only and its Networks are suspended }
         past_due: { type: boolean, description: The latest subscription payment failed and Stripe is retrying }
+        billing_needed: { $ref: "#/components/schemas/BillingNeeded" }
     CreateAccountRequest:
       type: object
       required: [name, terms_accepted]
@@ -3036,6 +3078,7 @@ components:
         tx_bytes: { type: integer, format: int64, minimum: 0, maximum: 9007199254740991 }
         endpoint: { type: string, maxLength: 300, examples: [198.51.100.7], description: Public IP the peer's traffic arrives from (no port); absent when unknown }
         probe: { $ref: "#/components/schemas/PeerProbe" }
+        loop_detected: { type: boolean, description: "Bridge only: this Remote bridge's tunnel brought the Bridge's own loop guard beacon back to its LAN. Absent means false" }
     PeerProbe:
       type: object
       description: Latency probe results for one status interval; absent when the peer was not probed (not Connected)

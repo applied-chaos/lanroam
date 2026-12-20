@@ -18,8 +18,8 @@ const (
 )
 
 type tunnelPort struct {
-	name  string
-	index int
+	name       string
+	index, vni int
 }
 
 type loopView struct {
@@ -57,7 +57,8 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
 		return err
 	}
-	frame, st, buf := beaconFrame(g.senderKey), newLoopState(), make([]byte, 256)
+	st, buf := newLoopState(), make([]byte, 256)
+	tunnelLoops := map[int]*loopState{}
 	var view loopView
 	var next time.Time
 	fwd := forwardedSincePause{}
@@ -71,7 +72,9 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 				g.log.Info("loop cleared: resuming forwarding on the tunnel")
 			}
 			g.enforce(view, st.paused, fwd)
+			g.tickTunnelLoops(tunnelLoops, now)
 			for _, p := range view.tunnels {
+				frame := beaconFrame(g.senderKey, p.vni)
 				to := &unix.SockaddrLinklayer{Ifindex: p.index, Protocol: htons(beaconEtherType), Halen: 6}
 				copy(to.Addr[:], beaconDst)
 				if err := unix.Sendto(fd, frame, 0, to); err != nil && !errors.Is(err, unix.ENETDOWN) {
@@ -86,16 +89,49 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 			return fmt.Errorf("loop guard: %w", err)
 		}
 		ll, ok := from.(*unix.SockaddrLinklayer)
-		if !ok || ll.Pkttype == unix.PACKET_OUTGOING || !view.remote || !view.lan[ll.Ifindex] {
+		if !ok || ll.Pkttype == unix.PACKET_OUTGOING || !view.lan[ll.Ifindex] {
 			continue
 		}
-		id, ok := parseBeacon(buf[:n])
-		if ok && st.heard(time.Now()) {
-			g.log.Warn("loop detected: pausing forwarding on the tunnel until it clears", "beacon_from", id.String(), "lan_ifindex", ll.Ifindex)
-			g.enforce(view, true, fwd)
+		b, ok := parseBeacon(buf[:n])
+		switch {
+		case !ok:
+		case view.remote:
+			if st.heard(time.Now()) {
+				g.log.Warn("loop detected: pausing forwarding on the tunnel until it clears", "beacon_from", b.sender.String(), "lan_ifindex", ll.Ifindex)
+				g.enforce(view, true, fwd)
+			}
+		case b.sender == g.senderKey:
+			s := tunnelLoops[b.vni]
+			if s == nil {
+				ns := newLoopState()
+				s = &ns
+				tunnelLoops[b.vni] = s
+			}
+			if s.heard(time.Now()) {
+				g.log.Warn("loop detected through a Remote bridge's tunnel", "port", PortName(b.vni), "lan_ifindex", ll.Ifindex)
+				g.publishTunnelLoops(tunnelLoops)
+			}
 		}
 	}
 	return nil
+}
+
+func (g *LoopGuard) tickTunnelLoops(loops map[int]*loopState, now time.Time) {
+	for vni, s := range loops {
+		if s.tick(now) {
+			delete(loops, vni)
+			g.log.Info("loop cleared through a Remote bridge's tunnel", "port", PortName(vni))
+		}
+	}
+	g.publishTunnelLoops(loops)
+}
+
+func (g *LoopGuard) publishTunnelLoops(loops map[int]*loopState) {
+	vnis := map[int]bool{}
+	for vni := range loops {
+		vnis[vni] = true
+	}
+	g.setLooped(vnis)
 }
 
 func (g *LoopGuard) view() (loopView, error) {
@@ -113,7 +149,7 @@ func (g *LoopGuard) view() (loopView, error) {
 		switch {
 		case a.MasterIndex != hb.Attrs().Index:
 		case l.Type() == "vxlan" && strings.HasPrefix(a.Name, ownedPortPrefix):
-			v.tunnels = append(v.tunnels, tunnelPort{a.Name, a.Index})
+			v.tunnels = append(v.tunnels, tunnelPort{a.Name, a.Index, l.(*netlink.Vxlan).VxlanId})
 		default:
 			v.lan[a.Index] = true
 		}

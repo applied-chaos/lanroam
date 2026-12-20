@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 
@@ -12,12 +13,12 @@ func TestBeaconCarriesItsSendersID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := beaconFrame(k.PublicKey())
+	f := beaconFrame(k.PublicKey(), 1001)
 	if len(f) != 60 || f[0]&0x03 != 0x03 {
 		t.Fatalf("not a minimum-size frame to a locally administered group address: % x", f[:6])
 	}
-	if id, ok := parseBeacon(f); !ok || id != k.PublicKey() {
-		t.Fatalf("parse = %v %v", id, ok)
+	if b, ok := parseBeacon(f); !ok || b.sender != k.PublicKey() || b.vni != 1001 {
+		t.Fatalf("parse = %+v %v", b, ok)
 	}
 	for name, mutate := range map[string]func([]byte){
 		"other destination": func(b []byte) { b[0] = 0x01 },
@@ -30,7 +31,7 @@ func TestBeaconCarriesItsSendersID(t *testing.T) {
 			t.Errorf("%s parsed as a beacon", name)
 		}
 	}
-	if _, ok := parseBeacon(f[:40]); ok {
+	if _, ok := parseBeacon(f[:50]); ok {
 		t.Error("a truncated frame parsed as a beacon")
 	}
 }
@@ -102,5 +103,24 @@ func TestSyncerTellsTheGuardItsRole(t *testing.T) {
 	s.reconcile(Desired{}, "test")
 	if g.remote.Load() {
 		t.Fatal("guard still a Remote bridge after becoming the Bridge")
+	}
+}
+
+func TestBridgeStatusNamesTheRemoteBridgeALoopCameBackThrough(t *testing.T) {
+	g := NewLoopGuard("br0", wgtypes.Key{}, nil)
+	remoteKey, deviceKey := wgtypes.Key{1}, wgtypes.Key{2}
+	k := NewFake()
+	s := NewSyncer(SyncConfig{Kernel: k, DataDir: t.TempDir(), Loop: g})
+	s.reconcile(Desired{Subnet: netip.MustParsePrefix("10.200.0.0/24"), MTU: 1420, Keepalive: 25, Peers: []Peer{
+		{Key: remoteKey, Address: netip.MustParseAddr("10.200.0.9"), Link: RemoteBridgeLink{VNI: 1001}},
+		{Key: deviceKey, Address: netip.MustParseAddr("10.200.0.2")},
+	}}, "test")
+	g.setLooped(map[int]bool{1001: true})
+	got := map[string]bool{}
+	for _, p := range s.status().Peers {
+		got[p.PublicKey] = p.LoopDetected
+	}
+	if !got[remoteKey.String()] || got[deviceKey.String()] {
+		t.Fatalf("peer loops %v", got)
 	}
 }

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,7 +15,7 @@ import (
 )
 
 const (
-	BeaconInterval  = time.Second
+	BeaconInterval  = 250 * time.Millisecond
 	beaconEtherType = 0x88b5
 	beaconLen       = 60
 	// Paused sites hear nothing from each other; up to loopHold of jitter makes one resume first and keep the other paused.
@@ -28,24 +30,33 @@ var (
 )
 
 // A port's own address coming back through a loop makes the kernel log "own address as source address" per frame.
-func beaconFrame(senderKey wgtypes.Key) []byte {
+func beaconFrame(senderKey wgtypes.Key, vni int) []byte {
 	f := make([]byte, beaconLen)
 	copy(f, beaconDst)
 	f[6] = 0x02
 	copy(f[7:12], senderKey[:5])
 	binary.BigEndian.PutUint16(f[12:], beaconEtherType)
 	copy(f[14:], beaconMagic)
-	copy(f[14+len(beaconMagic):], senderKey[:])
+	body := 14 + len(beaconMagic)
+	copy(f[body:], senderKey[:])
+	binary.BigEndian.PutUint32(f[body+len(senderKey):], uint32(vni))
 	return f
 }
 
-func parseBeacon(f []byte) (wgtypes.Key, bool) {
+// beacon is who sent a beacon and the tunnel it was sent into.
+type beacon struct {
+	sender wgtypes.Key
+	vni    int
+}
+
+func parseBeacon(f []byte) (beacon, bool) {
 	body := 14 + len(beaconMagic)
-	if len(f) < body+len(wgtypes.Key{}) || !bytes.Equal(f[:6], beaconDst) ||
+	keyEnd := body + len(wgtypes.Key{})
+	if len(f) < keyEnd+4 || !bytes.Equal(f[:6], beaconDst) ||
 		binary.BigEndian.Uint16(f[12:]) != beaconEtherType || !bytes.Equal(f[14:body], beaconMagic) {
-		return wgtypes.Key{}, false
+		return beacon{}, false
 	}
-	return wgtypes.Key(f[body : body+len(wgtypes.Key{})]), true
+	return beacon{wgtypes.Key(f[body:keyEnd]), int(binary.BigEndian.Uint32(f[keyEnd:]))}, true
 }
 
 type loopState struct {
@@ -82,6 +93,8 @@ type LoopGuard struct {
 	log              *slog.Logger
 	remote, detected atomic.Bool
 	changed          chan struct{}
+	mu               sync.Mutex
+	looped           map[int]bool // the Bridge's tunnels by VNI that brought its own beacon back to its LAN
 }
 
 func NewLoopGuard(hostBridge string, senderKey wgtypes.Key, log *slog.Logger) *LoopGuard {
@@ -95,11 +108,32 @@ func (g *LoopGuard) Detected() bool { return g.detected.Load() }
 // Changed fires after Detected flips, so a status frame can go out at once.
 func (g *LoopGuard) Changed() <-chan struct{} { return g.changed }
 
+// LoopedTunnels is the Bridge's report: Remote bridge ports, by VNI, its own beacons came back through.
+func (g *LoopGuard) LoopedTunnels() map[int]bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return maps.Clone(g.looped)
+}
+
 func (g *LoopGuard) set(v bool) {
 	if g.detected.Swap(v) != v {
-		select {
-		case g.changed <- struct{}{}:
-		default:
-		}
+		g.signal()
+	}
+}
+
+func (g *LoopGuard) setLooped(vnis map[int]bool) {
+	g.mu.Lock()
+	same := maps.Equal(g.looped, vnis)
+	g.looped = maps.Clone(vnis)
+	g.mu.Unlock()
+	if !same {
+		g.signal()
+	}
+}
+
+func (g *LoopGuard) signal() {
+	select {
+	case g.changed <- struct{}{}:
+	default:
 	}
 }
