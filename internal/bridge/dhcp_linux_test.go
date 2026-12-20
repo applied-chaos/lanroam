@@ -107,8 +107,7 @@ func udpArrives(t *testing.T, from, to netns.NsHandle, network string, srcPort i
 	return udpArrivesWith(t, from, to, network, srcPort, dst, listen, payload, nil)
 }
 
-// udpArrivesWith lets prep set options on the sending socket's descriptor before it sends.
-func udpArrivesWith(t *testing.T, from, to netns.NsHandle, network string, srcPort int, dst string, listen int, payload []byte, prep func(fd int) error) bool {
+func udpArrivesWith(t *testing.T, from, to netns.NsHandle, network string, srcPort int, dst string, listen int, payload []byte, beforeSend func(fd int) error) bool {
 	t.Helper()
 	var rx, tx *net.UDPConn
 	within(t, to, func() {
@@ -123,11 +122,11 @@ func udpArrivesWith(t *testing.T, from, to netns.NsHandle, network string, srcPo
 		must(t, err)
 	})
 	defer func() { _ = tx.Close() }()
-	if prep != nil {
+	if beforeSend != nil {
 		rc, err := tx.SyscallConn()
 		must(t, err)
 		var perr error
-		must(t, rc.Control(func(fd uintptr) { perr = prep(int(fd)) }))
+		must(t, rc.Control(func(fd uintptr) { perr = beforeSend(int(fd)) }))
 		must(t, perr)
 	}
 	addr, err := net.ResolveUDPAddr(network, dst)

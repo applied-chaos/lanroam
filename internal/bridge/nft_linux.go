@@ -25,10 +25,10 @@ const (
 var vlanStacks = [][]uint16{{tpidDot1ad, tpidDot1Q}, {tpidDot1Q, tpidDot1Q}, {tpidDot1ad, tpidDot1ad}, {tpidDot1Q, tpidDot1ad}}
 
 var dhcpServerPorts = []struct {
-	etherType           [2]byte
-	port                uint16
-	nextHeader, srcPort uint32 // offsets in the IP header; IPv6 has a fixed header
-	fixedHeader         bool
+	etherType                 [2]byte
+	port                      uint16
+	nextHeaderOff, srcPortOff uint32
+	fixedHeader               bool
 }{
 	{[2]byte{0x08, 0x00}, 67, 9, 20, false},
 	{[2]byte{0x86, 0xdd}, 547, 6, 40, true},
@@ -43,58 +43,51 @@ func payloadEq(offset uint32, data ...byte) []expr.Any {
 	}
 }
 
-// dhcpMatch matches a UDP datagram from a DHCP server port: untagged by the parsed headers (stack nil), or behind
-// the given inline VLAN tags by fixed offsets, which needs a plain header: see evasionMatches.
-func dhcpMatch(server int, stack []uint16) []expr.Any {
+func dhcpMatchParsed(server int) []expr.Any {
 	p := dhcpServerPorts[server]
-	if stack == nil {
-		return []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyPROTOCOL, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: p.etherType[:]},
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: be16(p.port)},
-		}
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyPROTOCOL, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: p.etherType[:]},
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 2},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: be16(p.port)},
 	}
-	var e []expr.Any
+}
+
+func tagPrefix(server int, stack []uint16) (match []expr.Any, ipOffset uint32) {
 	off := uint32(12)
 	for _, tpid := range stack {
-		e = append(e, payloadEq(off, be16(tpid)...)...)
+		match = append(match, payloadEq(off, be16(tpid)...)...)
 		off += 4
 	}
-	e = append(e, payloadEq(off, p.etherType[:]...)...)
-	ip := off + 2
+	return append(match, payloadEq(off, dhcpServerPorts[server].etherType[:]...)...), off + 2
+}
+
+func dhcpMatchTagged(server int, stack []uint16) []expr.Any {
+	p := dhcpServerPorts[server]
+	e, ip := tagPrefix(server, stack)
 	if !p.fixedHeader {
 		e = append(e, payloadEq(ip, 0x45)...)
 	}
-	e = append(e, payloadEq(ip+p.nextHeader, unix.IPPROTO_UDP)...)
-	return append(e, payloadEq(ip+p.srcPort, be16(p.port)...)...)
+	e = append(e, payloadEq(ip+p.nextHeaderOff, unix.IPPROTO_UDP)...)
+	return append(e, payloadEq(ip+p.srcPortOff, be16(p.port)...)...)
 }
 
 // ipv6ExtensionHeaders: hop-by-hop, routing, fragment, AH, destination options, mobility, HIP, Shim6.
 var ipv6ExtensionHeaders = []byte{0, 43, 44, 51, 60, 135, 139, 140}
 
-// evasionMatches are the tagged frames dhcpMatch's fixed offsets cannot read, which a rogue server could use to slip
-// past it: IPv4 UDP with options, and IPv6 with an extension header. They are dropped whatever the port.
+// evasionMatches are tagged frames dhcpMatchTagged's fixed offsets cannot read, a way past it: IPv4 UDP with
+// options, and IPv6 with an extension header. They are dropped whatever the port.
 func evasionMatches(stack []uint16) [][]expr.Any {
-	prefix := func(server int) ([]expr.Any, uint32) {
-		var e []expr.Any
-		off := uint32(12)
-		for _, tpid := range stack {
-			e = append(e, payloadEq(off, be16(tpid)...)...)
-			off += 4
-		}
-		return append(e, payloadEq(off, dhcpServerPorts[server].etherType[:]...)...), off + 2
-	}
-	e, ip := prefix(0)
+	e, ip := tagPrefix(0, stack)
 	out := [][]expr.Any{append(append(e,
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseLLHeader, Offset: ip, Len: 1},
 		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{0x45}}),
-		payloadEq(ip+dhcpServerPorts[0].nextHeader, unix.IPPROTO_UDP)...)}
+		payloadEq(ip+dhcpServerPorts[0].nextHeaderOff, unix.IPPROTO_UDP)...)}
 	for _, h := range ipv6ExtensionHeaders {
-		e, ip := prefix(1)
-		out = append(out, append(e, payloadEq(ip+dhcpServerPorts[1].nextHeader, h)...))
+		e, ip := tagPrefix(1, stack)
+		out = append(out, append(e, payloadEq(ip+dhcpServerPorts[1].nextHeaderOff, h)...))
 	}
 	return out
 }
@@ -155,8 +148,9 @@ func (n *Netlink) setBridgeRules(r BridgeRules) error {
 		}
 		for _, b := range r.DHCP {
 			for server := range dhcpServerPorts {
-				for _, stack := range append([][]uint16{nil}, vlanStacks...) {
-					n.nft.AddRule(dhcpRule(table, chain, b, dhcpMatch(server, stack)))
+				n.nft.AddRule(dhcpRule(table, chain, b, dhcpMatchParsed(server)))
+				for _, stack := range vlanStacks {
+					n.nft.AddRule(dhcpRule(table, chain, b, dhcpMatchTagged(server, stack)))
 				}
 			}
 			for _, stack := range vlanStacks {
