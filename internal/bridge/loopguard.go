@@ -363,6 +363,9 @@ func (g *LoopGuard) run(ctx context.Context, io loopIO) error {
 			continue
 		}
 		switch {
+		case view.remote && b.sender != g.senderKey:
+			// The Bridge's beacons flood out of a Remote bridge's LAN, so a LAN host can replay one; only its own count.
+			g.log.Debug("ignoring another node's beacon on the LAN", "beacon_from", b.sender.String(), "lan_ifindex", ifindex)
 		case view.remote:
 			if st.heard(time.Now()) {
 				g.log.Warn("loop detected: pausing forwarding on the tunnel until it clears", "beacon_from", b.sender.String(), "lan_ifindex", ifindex)
