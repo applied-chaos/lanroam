@@ -67,11 +67,21 @@ func loopRig(t *testing.T, remoteGuard bool) (map[string]netns.NsHandle, map[str
 	if !remoteGuard {
 		delete(roles, remote)
 	}
-	for n, role := range roles {
+	keys := map[string]wgtypes.Key{}
+	for _, n := range []string{home, remote} {
 		k, err := wgtypes.GeneratePrivateKey()
 		must(t, err)
-		g := bridge.NewLoopGuard("br0", k.PublicKey(), log.With("node", n))
+		keys[n] = k
+	}
+	peerOf := map[string]string{home: remote, remote: home}
+	for n, role := range roles {
+		g := bridge.NewLoopGuard("br0", keys[n], log.With("node", n))
 		g.SetRole(role)
+		peer := bridge.Peer{Key: keys[peerOf[n]].PublicKey(), Link: bridge.RemoteBridgeLink{VNI: 11}}
+		if role == bridge.RoleRemoteBridge {
+			peer.Link = bridge.BridgeLink{VNI: 11}
+		}
+		g.SetPeers(bridge.Desired{Peers: []bridge.Peer{peer}})
 		guards[n] = g
 		wg.Add(1)
 		go func() {
