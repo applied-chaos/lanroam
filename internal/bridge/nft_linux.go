@@ -17,35 +17,79 @@ const (
 	nftChain = "forward"
 )
 
+const (
+	tpidDot1Q  = 0x8100
+	tpidDot1ad = 0x88a8
+)
+
+// vlanStacks are the inline tag layouts a double-tagged frame reaches the hook in: the kernel moves one outer tag
+// into metadata, except an 802.1ad tag in front of an 802.1Q one.
+var vlanStacks = [][]uint16{{tpidDot1ad, tpidDot1Q}, {tpidDot1Q, tpidDot1Q}}
+
 var dhcpServerPorts = []struct {
-	etherType [2]byte
-	port      uint16
+	etherType           [2]byte
+	port                uint16
+	nextHeader, srcPort uint32 // offsets in the IP header; IPv6 has a fixed header
+	fixedHeader         bool
 }{
-	{[2]byte{0x08, 0x00}, 67},
-	{[2]byte{0x86, 0xdd}, 547},
+	{[2]byte{0x08, 0x00}, 67, 9, 20, false},
+	{[2]byte{0x86, 0xdd}, 547, 6, 40, true},
 }
 
-func dhcpRule(table *nftables.Table, chain *nftables.Chain, b DHCPBlock, etherType [2]byte, port uint16) *nftables.Rule {
+func be16(v uint16) []byte { return []byte{byte(v >> 8), byte(v)} }
+
+func payloadEq(offset uint32, data ...byte) []expr.Any {
+	return []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseLLHeader, Offset: offset, Len: uint32(len(data))},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: data},
+	}
+}
+
+// dhcpMatch matches a UDP datagram from a DHCP server port: untagged by the parsed headers (stack nil), or behind
+// the given inline VLAN tags by fixed offsets. A tagged IPv4 header with options is not matched; servers send none.
+func dhcpMatch(server int, stack []uint16) []expr.Any {
+	p := dhcpServerPorts[server]
+	if stack == nil {
+		return []expr.Any{
+			&expr.Meta{Key: expr.MetaKeyPROTOCOL, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: p.etherType[:]},
+			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 2},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: be16(p.port)},
+		}
+	}
+	var e []expr.Any
+	off := uint32(12)
+	for _, tpid := range stack {
+		e = append(e, payloadEq(off, be16(tpid)...)...)
+		off += 4
+	}
+	e = append(e, payloadEq(off, p.etherType[:]...)...)
+	ip := off + 2
+	if !p.fixedHeader {
+		e = append(e, payloadEq(ip, 0x45)...)
+	}
+	e = append(e, payloadEq(ip+p.nextHeader, unix.IPPROTO_UDP)...)
+	return append(e, payloadEq(ip+p.srcPort, be16(p.port)...)...)
+}
+
+func dhcpRule(table *nftables.Table, chain *nftables.Chain, b DHCPBlock, server int, stack []uint16) *nftables.Rule {
 	key := expr.MetaKeyIIFNAME
 	if b.Dir == DHCPToPort {
 		key = expr.MetaKeyOIFNAME
 	}
 	ifname := make([]byte, unix.IFNAMSIZ)
 	copy(ifname, PortName(b.VNI))
+	exprs := []expr.Any{
+		&expr.Meta{Key: key, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname},
+	}
+	exprs = append(exprs, dhcpMatch(server, stack)...)
 	return &nftables.Rule{
 		Table: table, Chain: chain,
 		UserData: userdata.AppendString(nil, userdata.TypeComment, fmt.Sprintf("lanroam %s %d", b.Dir, b.VNI)),
-		Exprs: []expr.Any{
-			&expr.Meta{Key: key, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname},
-			&expr.Meta{Key: expr.MetaKeyPROTOCOL, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: etherType[:]},
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{byte(port >> 8), byte(port)}},
-			&expr.Verdict{Kind: expr.VerdictDrop},
-		},
+		Exprs:    append(exprs, &expr.Verdict{Kind: expr.VerdictDrop}),
 	}
 }
 
@@ -85,8 +129,10 @@ func (n *Netlink) setBridgeRules(r BridgeRules) error {
 			n.nft.AddRule(lanBeaconRule(table, chain))
 		}
 		for _, b := range r.DHCP {
-			for _, p := range dhcpServerPorts {
-				n.nft.AddRule(dhcpRule(table, chain, b, p.etherType, p.port))
+			for server := range dhcpServerPorts {
+				for _, stack := range append([][]uint16{nil}, vlanStacks...) {
+					n.nft.AddRule(dhcpRule(table, chain, b, server, stack))
+				}
 			}
 		}
 	}

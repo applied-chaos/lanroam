@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"strconv"
 	"testing"
 	"time"
 
@@ -192,5 +193,43 @@ func TestNetlinkDHCPBlockingCoversVLANTaggedOffers(t *testing.T) {
 	}
 	if udpArrives(t, r.rlan, r.home, "udp4", 67, "192.168.78.255:68", 68, bootp(2, 2)) {
 		t.Fatal("an 802.1Q-tagged DHCP offer reached the home LAN")
+	}
+}
+
+func TestNetlinkDHCPBlockingCoversStackedVLANTags(t *testing.T) {
+	r := newDHCPRig(t, true, false, false)
+	for i, tc := range []struct {
+		name   string
+		protos []string
+	}{
+		{"802.1ad alone", []string{"802.1ad"}},
+		{"802.1ad over 802.1Q", []string{"802.1ad", "802.1q"}},
+		{"802.1Q over 802.1Q", []string{"802.1q", "802.1q"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			net4, net6 := "192.168."+strconv.Itoa(80+i)+".", "fd"+strconv.Itoa(80+i)+"::"
+			for n, host := range []string{"lrt-home", "lrt-rlan"} {
+				ip := func(args ...string) { must(t, exec.Command("ip", append([]string{"-n", host}, args...)...).Run()) }
+				parent := "eth0"
+				for j, proto := range tc.protos {
+					name := "v" + strconv.Itoa(i) + strconv.Itoa(j)
+					ip("link", "add", "link", parent, "name", name, "type", "vlan", "proto", proto, "id", strconv.Itoa(100+10*i+j))
+					ip("link", "set", name, "up")
+					parent = name
+				}
+				ip("addr", "add", net4+strconv.Itoa(10+10*n)+"/24", "dev", parent)
+				ip("addr", "add", net6+strconv.Itoa(10+10*n)+"/64", "dev", parent, "nodad")
+			}
+			ping(t, "lrt-rlan", net4+"10")
+			if !udpArrives(t, r.rlan, r.home, "udp4", 9999, net4+"255:68", 68, []byte("x")) {
+				t.Fatal("other tagged UDP from the remote LAN must pass")
+			}
+			if udpArrives(t, r.rlan, r.home, "udp4", 67, net4+"255:68", 68, bootp(2, 2)) {
+				t.Fatal("a tagged DHCP offer reached the home LAN")
+			}
+			if udpArrives(t, r.rlan, r.home, "udp6", 547, "["+net6+"10]:546", 546, []byte{2, 0, 0, 1}) {
+				t.Fatal("a tagged DHCPv6 advertise reached the home LAN")
+			}
+		})
 	}
 }
