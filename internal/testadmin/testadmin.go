@@ -202,7 +202,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.PSKCiphertext = "" // a new Device key voids the stored ciphertext
 		}
 		a.mu.Unlock()
-		a.json(w, 200, map[string]string{"id": DefaultDeviceID, "name": "laptop", "owner": "owner@example.com", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr})
+		a.json(w, 200, map[string]any{"id": DefaultDeviceID, "name": "laptop", "owner": "owner@example.com", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr, "route_mode": "full", "routes": []string{}})
 	}))
 	mux.HandleFunc("PUT /api/v1/client/lan-ip", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -270,7 +270,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"account_id":   a.AccountID,
 			"account_name": a.AccountName,
 			"endpoint":     a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
-			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25,
+			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25, "route_mode": "full", "routes": []string{},
 			"device": map[string]string{"id": a.DeviceID},
 		}
 		if a.BridgeKEM != "" {
