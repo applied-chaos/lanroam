@@ -4,7 +4,7 @@ package bridge
 
 import "errors"
 
-// errNeedsLinux is a variable so callers' error checks are not flagged as always true on other OSes.
-var errNeedsLinux = errors.New("the Bridge needs Linux kernel WireGuard")
+// errUnsupportedOS is a variable so callers' error checks are not flagged as always true on other OSes.
+var errUnsupportedOS = errors.New("the Bridge needs Linux or FreeBSD")
 
-func OpenKernel(string) (OSKernel, error) { return nil, errNeedsLinux }
+func OpenKernel(string) (OSKernel, error) { return nil, errUnsupportedOS }

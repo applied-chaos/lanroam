@@ -116,7 +116,9 @@ func parseIfconfig(out []byte) (map[string]*ifInfo, error) {
 				cur.up = slices.Contains(strings.Split(flags, ","), "UP")
 			}
 			if _, m, ok := strings.Cut(rest, " mtu "); ok {
-				cur.mtu, _ = strconv.Atoi(strings.Fields(m)[0])
+				if mf := strings.Fields(m); len(mf) > 0 {
+					cur.mtu, _ = strconv.Atoi(mf[0])
+				}
 			}
 			continue
 		}
@@ -124,6 +126,9 @@ func parseIfconfig(out []byte) (map[string]*ifInfo, error) {
 			continue
 		}
 		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
 		switch f[0] {
 		case "inet":
 			if p, ok := parseInet(f); ok {
@@ -392,13 +397,16 @@ func parseWGDump(out []byte, c *Current) error {
 	return nil
 }
 
-// pfctl fails on an anchor that was never loaded; that is an empty anchor.
+// pfctl fails on an anchor that was never loaded, so that one is read as empty without asking.
 func (f *FreeBSD) pfShow(what string) ([]byte, error) {
-	out, err := f.run(nil, pfctlCmd, "-a", pfAnchor, what)
-	if err != nil && (strings.Contains(err.Error(), "Invalid argument") || strings.Contains(err.Error(), "does not exist")) {
+	anchors, err := f.run(nil, pfctlCmd, "-sA")
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(strings.Fields(string(anchors)), pfAnchor) {
 		return nil, nil
 	}
-	return out, err
+	return f.run(nil, pfctlCmd, "-a", pfAnchor, what)
 }
 
 const pfPortsLabel = "lanroam ports"
@@ -500,26 +508,31 @@ func (f *FreeBSD) createVXLAN(name string, vni int, local, remote netip.AddrPort
 	if err != nil {
 		return err
 	}
-	clone := strings.TrimSpace(string(out))
-	if err := f.ifconfig(clone, "name", name); err != nil {
-		_ = f.ifconfig(clone, "destroy")
-		return err
+	built := strings.TrimSpace(string(out))
+	for _, step := range [][]string{
+		{built, "name", name},
+		{name, "mtu", strconv.Itoa(mtu), "group", passRuleGroup},
+		{master, "addm", name},
+		{name, "up"},
+	} {
+		if err := f.ifconfig(step...); err != nil {
+			// an unowned or half-built port would never be planned away
+			_ = f.ifconfig(built, "destroy")
+			return err
+		}
+		if step[1] == "name" {
+			built = name
+		}
 	}
-	if err := f.ifconfig(name, "mtu", strconv.Itoa(mtu), "group", passRuleGroup); err != nil {
-		return err
-	}
-	if err := f.ifconfig(master, "addm", name); err != nil {
-		return err
-	}
-	return f.ifconfig(name, "up")
+	return nil
 }
 
 func (f *FreeBSD) destroy(name string) error {
-	err := f.ifconfig(name, "destroy")
-	if err != nil && strings.Contains(err.Error(), "does not exist") {
-		return nil
+	ifs, err := f.ifconfigAll()
+	if err != nil || ifs[name] == nil {
+		return err
 	}
-	return err
+	return f.ifconfig(name, "destroy")
 }
 
 func (f *FreeBSD) applyShared(a Action) (bool, error) {

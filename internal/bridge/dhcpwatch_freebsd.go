@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"log/slog"
 	"time"
 )
 
@@ -27,11 +28,18 @@ func (w *DHCPWatcher) Close() { w.tap.close() }
 func (w *DHCPWatcher) Run(ctx context.Context) {
 	defer w.Close()
 	var at time.Time
+	failures := rateLimit{every: time.Minute}
 	for ctx.Err() == nil {
 		if now := time.Now(); now.Sub(at) >= lanLookupInterval {
 			at = now
-			if m, err := hostBridgeMembers(w.k, w.hostBridge); err == nil {
-				_ = w.tap.watch(m.lan)
+			m, err := hostBridgeMembers(w.k, w.hostBridge)
+			if err == nil {
+				err = w.tap.watch(m.lan)
+			}
+			if err != nil {
+				if ok, skipped := failures.allow(now); ok {
+					slog.Warn("DHCP watcher: cannot watch the LAN ports", "err", err, "also_failed", skipped)
+				}
 			}
 		}
 		if f, ok := w.tap.next(lanLookupInterval); ok {
