@@ -636,7 +636,7 @@ paths:
       operationId: updateNetwork
       tags: [networks]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Change the subnet (409 subnet_locked once Devices exist), MTU or keepalive
+      summary: Change the subnet (409 subnet_locked once Devices exist), MTU, keepalive or the default Route mode and routes (403 forbidden unless an owner or admin)
       parameters:
         - name: networkId
           in: path
@@ -1422,6 +1422,29 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "426": { $ref: "#/components/responses/ClientUpdateRequired" }
+  /client/route-mode:
+    put:
+      operationId: setClientRouteMode
+      tags: [client]
+      security: [{ clientAuth: [] }]
+      summary: Set this Device's Route mode and routes, replacing both (idempotent); 400 for routes in full mode or a catch-all IPv6 route
+      parameters:
+        - $ref: "#/components/parameters/clientVersion"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientRouting" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientRouting" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/ClientUpdateRequired" }
   /client/profile:
     get:
       operationId: getClientProfile
@@ -1513,7 +1536,7 @@ paths:
       operationId: updateDevice
       tags: [devices]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Rename, disable or enable a Device (enabling is 403 quota_exceeded when the Account is at its Quota)
+      summary: Rename, disable or enable a Device, or set its Route mode and routes (enabling is 403 quota_exceeded when the Account is at its Quota; Route mode is 403 forbidden unless the Device's owner or an owner or admin)
       requestBody:
         required: true
         content:
@@ -2150,7 +2173,7 @@ paths:
       operationId: updateNetworkInAccount
       tags: [account-paths]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Change the subnet (409 subnet_locked once Devices exist), MTU or keepalive
+      summary: Change the subnet (409 subnet_locked once Devices exist), MTU, keepalive or the default Route mode and routes (403 forbidden unless an owner or admin)
       parameters:
         - name: networkId
           in: path
@@ -2817,7 +2840,7 @@ paths:
       operationId: updateDeviceInAccount
       tags: [account-paths]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Rename, disable or enable a Device (enabling is 403 quota_exceeded when the Account is at its Quota)
+      summary: Rename, disable or enable a Device, or set its Route mode and routes (enabling is 403 quota_exceeded when the Account is at its Quota; Route mode is 403 forbidden unless the Device's owner or an owner or admin)
       requestBody:
         required: true
         content:
@@ -3557,7 +3580,7 @@ components:
         hidden: { type: boolean, x-go-type: "*bool" } # a pointer so an explicit null is detectable and refused
     Network:
       type: object
-      required: [id, name, subnet, mtu, keepalive]
+      required: [id, name, subnet, mtu, keepalive, default_route_mode, default_routes]
       properties:
         id: { $ref: "#/components/schemas/NetworkID" }
         name: { type: string, maxLength: 255 }
@@ -3565,6 +3588,8 @@ components:
         mtu: { type: integer, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, maximum: 3600, examples: [25] }
         suspended: { type: boolean, description: "True while the Network is Suspended: read-only, its Devices cannot connect" }
+        default_route_mode: { $ref: "#/components/schemas/RouteMode" }
+        default_routes: { $ref: "#/components/schemas/Routes" }
     Version:
       type: object
       required: [version, instance_id]
@@ -4044,7 +4069,7 @@ components:
     # --- devices (manual) ---
     Device:
       type: object
-      required: [id, name, owner, address, public_key, status, created_at]
+      required: [id, name, owner, address, public_key, status, created_at, route_mode, routes]
       properties:
         id: { $ref: "#/components/schemas/DeviceID" }
         name: { type: string, maxLength: 255 }
@@ -4068,6 +4093,8 @@ components:
         asn: { type: integer, maximum: 4294967295, format: int64, examples: [64500], description: Autonomous system number of the Endpoint (IPLocate); absent when unknown }
         as_org: { type: string, maxLength: 255, examples: [Example Net], description: Organisation of the ASN; absent when unknown }
         latency_ms: { type: number, format: double, examples: [12.4], description: "Mean round-trip time from the Bridge's latest probes; only in the Device list and detail; absent without recent probes" }
+        route_mode: { $ref: "#/components/schemas/RouteMode" }
+        routes: { $ref: "#/components/schemas/Routes" }
     DeviceEndpoint:
       type: object
       required: [ip, first_seen, last_seen]
@@ -4107,12 +4134,17 @@ components:
         subnet: { type: string, maxLength: 64, pattern: "^[ \\t\\n\\v\\f\\r]*([0-9.]+/[0-9]{1,2})?[ \\t\\n\\v\\f\\r]*$", examples: [172.16.208.0/24] }
         mtu: { type: integer, minimum: 1280, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, minimum: 0, maximum: 3600, examples: [25] }
+        default_route_mode: { $ref: "#/components/schemas/RouteMode" }
+        default_routes: { $ref: "#/components/schemas/Routes" }
     UpdateDeviceRequest:
       type: object
       minProperties: 1
+      description: "Changing route_mode or routes needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise); switching to full clears routes unless the request sets them"
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
         disabled: { type: boolean }
+        route_mode: { $ref: "#/components/schemas/RouteMode" }
+        routes: { $ref: "#/components/schemas/Routes" }
     DeviceAuthorizationRequest:
       type: object
       required: [name, os, app_version]
@@ -4227,9 +4259,24 @@ components:
         network_ipv4: { type: string, maxLength: 15, description: "The Device's IPv4 address on the Network's LAN while connected (its DHCP lease); omitted when not connected", examples: [192.168.1.57] }
         network_ipv6: { type: string, maxLength: 45, description: "The Device's IPv6 address on the Network's LAN while connected; omitted when not connected or none", examples: ["2001:db8:1::57"] }
         mac: { type: string, maxLength: 17, pattern: "^([0-9a-f]{2}:){5}[0-9a-f]{2}$", description: "The MAC address of the Device's bridged interface, lower-case and colon-separated; omitted when not connected or unknown", examples: ["02:4c:52:a1:b2:c3"] }
+    RouteMode:
+      type: string
+      enum: [full, subnet]
+      description: "full sends all IPv4 traffic through the Network; subnet sends only the Network's LAN and the listed routes"
+    Routes:
+      type: array
+      maxItems: 100
+      description: "CIDRs routed through the Network in subnet mode, IPv4 or IPv6, host bits cleared. Empty in full mode. ::/0 is refused: it would take all IPv6 traffic, so use full mode"
+      items: { type: string, maxLength: 43, examples: ["10.20.0.0/16"] }
+    ClientRouting:
+      type: object
+      required: [route_mode, routes]
+      properties:
+        route_mode: { $ref: "#/components/schemas/RouteMode" }
+        routes: { $ref: "#/components/schemas/Routes" }
     Profile:
       type: object
-      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_id, account_name]
+      required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_id, account_name, route_mode, routes]
       properties:
         account_id: { $ref: "#/components/schemas/AccountID" }
         account_name: { type: string, maxLength: 255, description: Name of the Account that owns the Network }
@@ -4253,6 +4300,8 @@ components:
         bridge_address: { type: string, maxLength: 45, examples: [172.16.208.1], description: The Bridge's WireGuard and VTEP address }
         mtu: { type: integer, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, maximum: 3600, examples: [25] }
+        route_mode: { $ref: "#/components/schemas/RouteMode" }
+        routes: { $ref: "#/components/schemas/Routes" }
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
         recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
     ClientUpdateRequired:
