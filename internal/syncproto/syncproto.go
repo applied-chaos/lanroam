@@ -41,9 +41,9 @@ type Envelope struct {
 type InstallMode string
 
 const (
-	InstallModeUnknown InstallMode = ""
-	InstallModeNative  InstallMode = "native"
-	InstallModeDocker  InstallMode = "docker"
+	InstallModeUnknown  InstallMode = ""
+	InstallModeNative   InstallMode = "native"
+	InstallModeDocker   InstallMode = "docker"
 	InstallModeOpenWRT  InstallMode = "openwrt"
 	InstallModeOPNsense InstallMode = "opnsense"
 )
