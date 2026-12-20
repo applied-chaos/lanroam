@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -102,4 +104,31 @@ func (g *LoopGuard) set(v bool) {
 		default:
 		}
 	}
+}
+
+// Supervise runs the loop guard. If it cannot run, a plain Bridge carries on without it; a Remote bridge, whose only
+// protection against a loop it is, stops with the error, now or once it takes the role.
+func (g *LoopGuard) Supervise(ctx context.Context) error {
+	return g.supervise(ctx, g.Run, BeaconInterval)
+}
+
+func (g *LoopGuard) supervise(ctx context.Context, run func(context.Context) error, every time.Duration) error {
+	err := run(ctx)
+	if err == nil || ctx.Err() != nil {
+		return nil
+	}
+	err = fmt.Errorf("a Remote bridge needs the loop guard: %w", err)
+	if !g.remote.Load() {
+		g.log.Warn("loop guard not running; carrying on as a Bridge", "err", err)
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for !g.remote.Load() {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+	return err
 }

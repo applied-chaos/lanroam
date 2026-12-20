@@ -142,7 +142,7 @@ func run() error {
 
 	done := make(chan error, 1)
 	guard := bridge.NewLoopGuard(hostBridge, key.PublicKey(), slog.Default())
-	go func() { done <- guard.Run(context.Background()) }()
+	go func() { done <- guard.Supervise(context.Background()) }()
 	if adminURL != "" {
 		cred, err := bridge.EnsureCredential(context.Background(), adminHTTP, adminURL, dataDir,
 			os.Getenv("LANROAM_JOIN_TOKEN"), key.PublicKey(), port)
