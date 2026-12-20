@@ -219,6 +219,8 @@ func TestNetlinkDHCPBlockingCoversStackedVLANTags(t *testing.T) {
 		{"802.1ad alone", []string{"802.1ad"}},
 		{"802.1ad over 802.1Q", []string{"802.1ad", "802.1q"}},
 		{"802.1Q over 802.1Q", []string{"802.1q", "802.1q"}},
+		{"802.1ad over 802.1ad", []string{"802.1ad", "802.1ad"}},
+		{"802.1Q over 802.1ad", []string{"802.1q", "802.1ad"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			net4, net6 := "192.168."+strconv.Itoa(80+i)+".", "fd"+strconv.Itoa(80+i)+"::"

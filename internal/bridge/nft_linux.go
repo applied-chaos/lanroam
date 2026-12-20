@@ -22,7 +22,7 @@ const (
 
 // vlanStacks are every two-tag layout; the hook sees both tags inline. A lone tag is moved into metadata, so the
 // untagged rule covers it.
-var vlanStacks = [][]uint16{{tpidDot1ad, tpidDot1Q}, {tpidDot1Q, tpidDot1Q}}
+var vlanStacks = [][]uint16{{tpidDot1ad, tpidDot1Q}, {tpidDot1Q, tpidDot1Q}, {tpidDot1ad, tpidDot1ad}, {tpidDot1Q, tpidDot1ad}}
 
 var dhcpServerPorts = []struct {
 	etherType           [2]byte
