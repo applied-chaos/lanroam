@@ -82,12 +82,16 @@ func health() (bridge.Role, error) {
 	if err != nil {
 		return "", err
 	}
-	pskStore, _, err := openPSKs(s.dataDir, key)
-	if err != nil {
-		return "", err
-	}
-	if d, err = resolvePSKs(s.dataDir, key.PublicKey(), pskStore, d); err != nil {
-		return "", err
+	if d.Remote != nil {
+		if d, err = bridge.LookupRemotePSK(s.dataDir, d); err != nil {
+			return "", err
+		}
+	} else {
+		pskStore, _, err := openPSKs(s.dataDir, key)
+		if err != nil {
+			return "", err
+		}
+		d = pskStore.Peek(d)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

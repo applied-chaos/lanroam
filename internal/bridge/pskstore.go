@@ -87,6 +87,23 @@ func OpenPSKStore(dir, kem string, bridge wgtypes.Key) (*PSKStore, error) {
 func (s *PSKStore) Resolve(d Desired) (Desired, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	d, next, changed := s.resolveLocked(d)
+	s.peers = next
+	if changed {
+		return d, s.saveLocked()
+	}
+	return d, nil
+}
+
+// Peek is Resolve without saving or rotating any key.
+func (s *PSKStore) Peek(d Desired) Desired {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, _, _ = s.resolveLocked(d)
+	return d
+}
+
+func (s *PSKStore) resolveLocked(d Desired) (Desired, map[wgtypes.Key]pskEntry, bool) {
 	changed := false
 	next := map[wgtypes.Key]pskEntry{}
 	peers := make([]Peer, 0, len(d.Peers))
@@ -113,15 +130,8 @@ func (s *PSKStore) Resolve(d Desired) (Desired, error) {
 		p.PSK = wgtypes.Key(k)
 		peers = append(peers, p)
 	}
-	if len(next) != len(s.peers) {
-		changed = true
-	}
 	d.Peers = peers
-	s.peers = next
-	if changed {
-		return d, s.saveLocked()
-	}
-	return d, nil
+	return d, next, changed || len(next) != len(s.peers)
 }
 
 // Tick settles each rotation from the last handshake of every peer. Once a handshake follows the new key, the old key

@@ -172,9 +172,12 @@ func (s *Syncer) reconcileLocked(d Desired, source string) {
 type pskOffer struct{ ciphertext, bridgeKEM string }
 
 func (s *Syncer) resolveRemotePSK(d Desired) (Desired, error) {
-	d, ct, _, err := ResolveRemotePSK(s.cfg.DataDir, s.cfg.Config.PrivateKey.PublicKey(), d)
+	d, ct, fresh, err := ResolveRemotePSK(s.cfg.DataDir, s.cfg.Config.PrivateKey.PublicKey(), d)
 	if err != nil {
 		return d, err
+	}
+	if fresh {
+		s.log.Info("new preshared key with the Bridge; offering it to Admin")
 	}
 	s.remotePSKOffer = pskOffer{ct, d.Peers[0].Link.(BridgeLink).KEMPublicKey}
 	return d, nil
