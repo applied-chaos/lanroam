@@ -70,8 +70,15 @@ func sameRouting(a, b state.Device) bool {
 	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes)
 }
 
+// uploadPendingRouting sends the Route mode an older Client stored locally, once. Admin keeps a mode someone already
+// set there; only its default (full, no routes) is replaced.
 func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.Device) state.Device {
 	if r.PendingRouting == nil {
+		return r
+	}
+	if r.Profile.RouteMode != plan.Full || len(r.Profile.Routes) > 0 {
+		log.Printf("%s: Admin already has a route mode; using it instead of the local one", r.NetworkName)
+		r.PendingRouting = nil
 		return r
 	}
 	got, err := d.adm().SetRouteMode(ctx, at, admin.Routing{RouteMode: r.PendingRouting.Mode, Routes: r.PendingRouting.Routes})
@@ -79,6 +86,8 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 	switch {
 	case err == nil:
 		r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
+	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
+		return r
 	case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests:
 		log.Printf("%s: Admin refused the local route mode (%v); using Admin's", r.NetworkName, err)
 	default:

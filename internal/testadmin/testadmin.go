@@ -65,6 +65,7 @@ type Admin struct {
 	RouteMode   string
 	Routes      []string
 	RoutingPuts []string // JSON body of each accepted PUT /client/route-mode
+	NoRouteMode bool     // answer PUT /client/route-mode 404, as an Admin that predates it
 
 	MinClient, RecClient string
 	Versions             []string // X-Client-Version of each Client call, in order
@@ -269,6 +270,13 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		}
 	}))
 	mux.HandleFunc("PUT /api/v1/client/route-mode", gate(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		missing := a.NoRouteMode
+		a.mu.Unlock()
+		if missing {
+			http.NotFound(w, r)
+			return
+		}
 		var in struct {
 			RouteMode string   `json:"route_mode"`
 			Routes    []string `json:"routes"`

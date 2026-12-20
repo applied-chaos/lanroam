@@ -352,6 +352,45 @@ func TestPendingRoutingIsUploadedOnceOnTheNextSync(t *testing.T) {
 	}
 }
 
+func TestPendingRoutingWaitsForAnAdminThatPredatesRouteMode(t *testing.T) {
+	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
+	t.Cleanup(e.admin.Close)
+	e.start(nil)
+	e.login()
+	e.admin.SetRouting("")
+	e.admin.NoRouteMode = true
+	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
+	dev.PendingRouting = &state.Routing{Mode: plan.Subnet, Routes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}}
+	if err := e.store().Save(dev); err != nil {
+		t.Fatal(err)
+	}
+	n, err := e.client.Refresh(context.Background(), "Home")
+	if err != nil || n.Mode != plan.Subnet || len(n.Routes) != 1 {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if dev, _, _ = e.store().Get(testadmin.DefaultNetworkID); dev.PendingRouting == nil {
+		t.Fatalf("dropped the local mode: %+v", dev)
+	}
+}
+
+func TestPendingRoutingKeepsAModeAlreadySetInAdmin(t *testing.T) {
+	e := newEnv(t, nil)
+	e.login()
+	e.admin.SetRouting("subnet", "10.30.0.0/16")
+	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
+	dev.PendingRouting = &state.Routing{Mode: plan.Subnet, Routes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}}
+	if err := e.store().Save(dev); err != nil {
+		t.Fatal(err)
+	}
+	n, err := e.client.Refresh(context.Background(), "Home")
+	if err != nil || len(e.admin.RoutingPuts) != 0 || len(n.Routes) != 1 || n.Routes[0].String() != "10.30.0.0/16" {
+		t.Fatalf("%+v %v puts %v", n, err, e.admin.RoutingPuts)
+	}
+	if dev, _, _ = e.store().Get(testadmin.DefaultNetworkID); dev.PendingRouting != nil {
+		t.Fatalf("kept the local mode: %+v", dev)
+	}
+}
+
 func TestPendingRoutingWaitsWhileAdminIsUnreachableAndAppliesMeanwhile(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
