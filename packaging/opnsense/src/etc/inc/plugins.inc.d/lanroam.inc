@@ -28,7 +28,6 @@ function lanroam_services()
     ]];
 }
 
-/* lanroam-bridge loads both anchors: Device VXLAN redirects, then DHCP blocks and passes for its own ports. */
 function lanroam_firewall($fw)
 {
     if (!lanroam_enabled()) {

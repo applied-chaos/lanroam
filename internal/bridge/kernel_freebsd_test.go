@@ -9,7 +9,6 @@ import (
 	"github.com/applied-chaos/lanroam/internal/bridge"
 )
 
-// realBSD gives a test the host's own kernel with a fresh host bridge br0, and removes everything afterwards.
 func realBSD(t *testing.T) func() bridge.Kernel {
 	t.Helper()
 	if os.Getenv("LANROAM_FREEBSD_TESTS") == "" {
@@ -34,7 +33,6 @@ func TestReconcileRealFreeBSD(t *testing.T) {
 	reconcileSuite(t, k(), "br0")
 }
 
-// The Remote bridge role reuses the same host: its reconcile turns the Bridge's state into a Remote bridge's.
 func TestRemoteBridgeRealFreeBSD(t *testing.T) {
 	k := realBSD(t)
 	remoteSuite(t, k(), k)

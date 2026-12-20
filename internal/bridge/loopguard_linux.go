@@ -90,7 +90,7 @@ func (p *packetLoopIO) view() (loopView, error) {
 		switch {
 		case a.MasterIndex != hb.Attrs().Index:
 		case l.Type() == "vxlan" && strings.HasPrefix(a.Name, ownedPortPrefix):
-			v.tunnels = append(v.tunnels, tunnelPort{a.Name, a.Index, l.(*netlink.Vxlan).VxlanId})
+			v.tunnels = append(v.tunnels, tunnelPort{name: a.Name, index: a.Index, vni: l.(*netlink.Vxlan).VxlanId})
 		default:
 			v.lan[a.Index] = true
 		}

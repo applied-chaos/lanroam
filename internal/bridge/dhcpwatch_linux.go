@@ -91,7 +91,7 @@ func (w *DHCPWatcher) Run(ctx context.Context) {
 }
 
 func (w *DHCPWatcher) onLAN(ifindex int, now time.Time) bool {
-	if now.Sub(w.lanAt) >= lanRefresh {
+	if now.Sub(w.lanAt) >= lanLookupInterval {
 		w.lan, w.lanAt = w.lanPorts(), now
 	}
 	return w.lan[ifindex]

@@ -28,13 +28,13 @@ func (w *DHCPWatcher) Run(ctx context.Context) {
 	defer w.Close()
 	var at time.Time
 	for ctx.Err() == nil {
-		if now := time.Now(); now.Sub(at) >= lanRefresh {
+		if now := time.Now(); now.Sub(at) >= lanLookupInterval {
 			at = now
-			if _, lan, err := hostBridgeMembers(w.k, w.hostBridge); err == nil {
+			if _, lan, _, err := hostBridgeMembers(w.k, w.hostBridge); err == nil {
 				_ = w.tap.watch(lan)
 			}
 		}
-		if f, ok := w.tap.next(lanRefresh); ok {
+		if f, ok := w.tap.next(lanLookupInterval); ok {
 			if s, ok := ParseDHCPServer(f.b, time.Now()); ok {
 				w.ledger.Observe(s)
 			}

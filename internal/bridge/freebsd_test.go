@@ -14,7 +14,6 @@ import (
 	"github.com/applied-chaos/lanroam/internal/bridge"
 )
 
-// bsdHost simulates the ifconfig, wg and pfctl a FreeBSD backend drives, printing as sbin/ifconfig, wg(8) and pfctl do.
 type bsdHost struct {
 	t      *testing.T
 	ifs    map[string]*bsdIf
@@ -306,7 +305,6 @@ func TestRemoteBridgeFreeBSD(t *testing.T) {
 	remoteSuite(t, h.kernel("br0"), func() bridge.Kernel { return newBSDHost(t, "br0").kernel("br0") })
 }
 
-// A restarted Bridge has lost the shared device's settings it keeps in memory, and must read them back from the ports.
 func TestFreeBSDBridgeConvergesAfterARestart(t *testing.T) {
 	h := newBSDHost(t, "br0")
 	priv, _ := wgtypes.GeneratePrivateKey()
@@ -324,7 +322,7 @@ func TestFreeBSDBridgeConvergesAfterARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []bridge.DHCPBlock{{VNI: 1001, Dir: bridge.DHCPFromPort}}; !slices.Equal(c.Rules.DHCP, want) || !c.Rules.DropLANBeacons {
+	if want := []bridge.DHCPBlock{{VNI: 1001, Dir: bridge.DHCPFromPort}}; !slices.Equal(c.Rules.DHCP, want) || c.Rules.DropLANBeacons || !c.NoBeaconDrop {
 		t.Fatalf("rules %+v", c.Rules)
 	}
 	if len(c.LAN) != 2 || c.LAN[0] != netip.MustParsePrefix("192.168.1.1/24") || c.LAN[1] != netip.MustParsePrefix("fe80::1/64") {

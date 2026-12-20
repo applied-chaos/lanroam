@@ -28,7 +28,6 @@ check-fast: $(NEEDS_BORINGTUN) $(FAST_CHECKS)
 tidy-check:
 	go mod tidy -diff
 
-# The Bridge also runs on FreeBSD (OPNsense); cross-vetting keeps the backend building there.
 vet: $(NEEDS_BORINGTUN)
 	go vet ./...
 	GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go vet ./cmd/lanroam-bridge ./internal/...

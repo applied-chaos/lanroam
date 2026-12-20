@@ -34,5 +34,4 @@ func dhcpServerFilter() []bpf.Instruction {
 
 const ipProtoUDP = 17
 
-// lanRefresh bounds host bridge lookups to one per interval however many frames arrive.
-const lanRefresh = time.Second
+const lanLookupInterval = time.Second

@@ -172,9 +172,8 @@ jobs:
           name: dist-darwin
           path: dist/lanroam*
 
-  # The OPNsense plugin: FreeBSD binaries cross-compiled here; a FreeBSD VM packages them with pkg(8), runs the
-  # Bridge's FreeBSD backend against the real kernel and checks the amd64 package installs and removes.
   freebsd:
+    name: OPNsense plugin, checked on a FreeBSD VM
     needs: check
     runs-on: ubuntu-latest
     steps:

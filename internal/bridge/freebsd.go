@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -39,9 +38,9 @@ const (
 	wgCmd       = "/usr/local/bin/wg"
 
 	// pfAnchor holds both the rdr and the filter rules; OPNsense's ruleset reaches it through the plugin.
-	pfAnchor = "lanroam"
-	// portGroup is the interface group of every owned VXLAN port, so one pass rule covers bridged traffic on them.
-	portGroup = "lanroam"
+	pfAnchor        = "lanroam"
+	passRuleGroup   = "lanroam"
+	loopPausedGroup = "lanroam_paused"
 	// FreeBSD's vxlan has no head-end replication and one VNI per socket, so each Device gets its own port on a
 	// local UDP port of its own, and pf redirects the Device's VXLAN traffic to it.
 	devicePortPrefix = "lrd"
@@ -49,16 +48,29 @@ const (
 	maxDevicePorts   = 4096
 )
 
-// pausedPorts are tunnel ports the loop guard took down on purpose. The FreeBSD Kernel reports them up, so the
-// reconciler does not undo a pause; process-wide because the guard and the Kernel are built apart.
-var pausedPorts sync.Map
-
 // FreeBSD drives if_wg, if_vxlan, if_bridge and pf through their command-line tools.
 type FreeBSD struct {
 	run        Runner
 	hostBridge string
-	// shared holds the shared VXLAN device's settings: on FreeBSD it is the set of Device ports, which may be empty.
-	shared VXLANState
+	devices    devicePortSettings
+}
+
+// devicePortSettings stand in for the shared VXLAN device, which on FreeBSD is only the Device ports.
+type devicePortSettings struct {
+	exists, up bool
+	local      netip.Addr
+	mtu        int
+	master     string
+}
+
+func settingsOf(p devicePort) devicePortSettings {
+	return devicePortSettings{exists: true, up: p.info.up, local: p.info.vxlan.local.Addr(), mtu: p.info.mtu, master: p.master}
+}
+
+func (s devicePortSettings) matches(p devicePort, rdr map[netip.Addr]uint16) bool {
+	x := p.info.vxlan
+	return x.vni == VNI && x.remote.Port() == VXLANPort && x.local.Addr() == s.local && p.info.mtu == s.mtu &&
+		p.master == s.master && p.info.up && rdr[x.remote.Addr()] == p.localPort
 }
 
 func NewFreeBSD(hostBridge string, run Runner) *FreeBSD {
@@ -243,7 +255,8 @@ func (f *FreeBSD) Current() (Current, error) {
 	if err != nil {
 		return Current{}, err
 	}
-	var c Current
+	// FreeBSD's bridge drops non-IP frames only with pf ether rules, which OPNsense's ruleset cannot anchor.
+	c := Current{NoBeaconDrop: true}
 	if hb := ifs[f.hostBridge]; hb != nil {
 		c.HostBridge = hb.inGroup("bridge")
 		c.LAN = hb.addrs
@@ -285,7 +298,7 @@ func remotePorts(ifs map[string]*ifInfo) map[int]Port {
 		if !strings.HasPrefix(name, ownedPortPrefix) || i.vxlan == nil {
 			continue
 		}
-		_, paused := pausedPorts.Load(name)
+		paused := i.inGroup(loopPausedGroup)
 		ports[i.vxlan.vni] = Port{
 			VNI: i.vxlan.vni, DstPort: int(i.vxlan.remote.Port()), Local: i.vxlan.local.Addr(), Remote: i.vxlan.remote.Addr(),
 			Master: masters[name], MTU: i.mtu, Up: i.up || paused,
@@ -296,22 +309,19 @@ func remotePorts(ifs map[string]*ifInfo) map[int]Port {
 	return ports
 }
 
-// sharedState reports the Device ports as the shared VXLAN device; a port only counts as an FDB entry once all of
-// it, pf redirect included, matches.
 func (f *FreeBSD) sharedState(ports []devicePort, rdr map[netip.Addr]uint16) VXLANState {
-	v := f.shared
-	if !v.Exists && len(ports) > 0 {
-		p := ports[0]
-		v = VXLANState{Exists: true, VNI: VNI, Port: VXLANPort, Local: p.info.vxlan.local.Addr(), MTU: p.info.mtu,
-			Master: p.master, Up: p.info.up}
+	s := f.devices
+	if !s.exists && len(ports) > 0 {
+		s = settingsOf(ports[0])
 	}
-	v.Hairpin = v.Exists
-	v.FDB = map[netip.Addr]bool{}
+	v := VXLANState{FDB: map[netip.Addr]bool{}}
+	if s.exists {
+		v = VXLANState{Exists: true, Up: s.up, MTU: s.mtu, VNI: VNI, Port: VXLANPort, Local: s.local, Master: s.master,
+			Hairpin: true, FDB: v.FDB}
+	}
 	for _, p := range ports {
-		x := p.info.vxlan
-		if x.vni == VNI && x.remote.Port() == VXLANPort && x.local.Addr() == v.Local && p.info.mtu == v.MTU &&
-			p.master == v.Master && p.info.up && rdr[x.remote.Addr()] == p.localPort {
-			v.FDB[x.remote.Addr()] = true
+		if s.matches(p, rdr) {
+			v.FDB[p.info.vxlan.remote.Addr()] = true
 		}
 	}
 	return v
@@ -374,12 +384,7 @@ func (f *FreeBSD) pfShow(what string) ([]byte, error) {
 	return out, err
 }
 
-const (
-	pfPortsLabel = "lanroam ports"
-	// FreeBSD's bridge can only drop non-IP frames with pf ether rules, which OPNsense's ruleset has no anchor
-	// for. The request is recorded on the ports rule so the reconciler converges; the loop guard still pauses.
-	pfPortsBeaconLabel = "lanroam beacon"
-)
+const pfPortsLabel = "lanroam ports"
 
 func (f *FreeBSD) readRules() (BridgeRules, error) {
 	out, err := f.pfShow("-sr")
@@ -393,9 +398,7 @@ func (f *FreeBSD) readRules() (BridgeRules, error) {
 			continue
 		}
 		label, _, _ = strings.Cut(label, `"`)
-		if label == pfPortsBeaconLabel {
-			r.DropLANBeacons = true
-		} else if b, ok := parseDHCPBlock(label); ok {
+		if b, ok := parseDHCPBlock(label); ok {
 			r.DHCP = append(r.DHCP, b)
 		}
 	}
@@ -446,11 +449,7 @@ func pfRules(r BridgeRules, devs []devicePort) string {
 				dir, PortName(d.VNI), fam.af, fam.port, d.Dir, d.VNI)
 		}
 	}
-	label := pfPortsLabel
-	if r.DropLANBeacons {
-		label = pfPortsBeaconLabel
-	}
-	fmt.Fprintf(&b, "pass quick on %s all no state label \"%s\"\n", portGroup, label)
+	fmt.Fprintf(&b, "pass quick on %s all no state label \"%s\"\n", passRuleGroup, pfPortsLabel)
 	fmt.Fprintf(&b, "pass in quick on %s inet proto udp to port %d label \"lanroam vxlan\"\n", Interface, VXLANPort)
 	return b.String()
 }
@@ -477,7 +476,6 @@ func (f *FreeBSD) ifconfig(args ...string) error {
 	return err
 }
 
-// createVXLAN clones a vxlan device and renames it, destroying the clone if the rename fails so none is left unowned.
 func (f *FreeBSD) createVXLAN(name string, vni int, local, remote netip.AddrPort, mtu int, master string) error {
 	out, err := f.run(nil, ifconfigCmd, "vxlan", "create", "vxlanid", strconv.Itoa(vni),
 		"vxlanlocal", local.Addr().String(), "vxlanremote", remote.Addr().String(),
@@ -490,7 +488,7 @@ func (f *FreeBSD) createVXLAN(name string, vni int, local, remote netip.AddrPort
 		_ = f.ifconfig(clone, "destroy")
 		return err
 	}
-	if err := f.ifconfig(name, "mtu", strconv.Itoa(mtu), "group", portGroup); err != nil {
+	if err := f.ifconfig(name, "mtu", strconv.Itoa(mtu), "group", passRuleGroup); err != nil {
 		return err
 	}
 	if err := f.ifconfig(master, "addm", name); err != nil {
@@ -500,7 +498,6 @@ func (f *FreeBSD) createVXLAN(name string, vni int, local, remote netip.AddrPort
 }
 
 func (f *FreeBSD) destroy(name string) error {
-	pausedPorts.Delete(name)
 	err := f.ifconfig(name, "destroy")
 	if err != nil && strings.Contains(err.Error(), "does not exist") {
 		return nil
@@ -511,7 +508,7 @@ func (f *FreeBSD) destroy(name string) error {
 func (f *FreeBSD) applyShared(a Action) (bool, error) {
 	switch a := a.(type) {
 	case CreateVXLAN:
-		f.shared = VXLANState{Exists: true, VNI: VNI, Port: VXLANPort, Local: a.Local, MTU: a.MTU}
+		f.devices = devicePortSettings{exists: true, local: a.Local, mtu: a.MTU}
 		return true, nil
 	case VXLANHairpin:
 		// The host bridge forwards between Device ports like any others.
@@ -525,8 +522,8 @@ func (f *FreeBSD) applyShared(a Action) (bool, error) {
 		return true, err
 	}
 	ports := devicePorts(ifs)
-	if !f.shared.Exists && len(ports) > 0 {
-		f.shared = f.sharedState(ports, nil)
+	if !f.devices.exists && len(ports) > 0 {
+		f.devices = settingsOf(ports[0])
 	}
 	each := func(args ...string) error {
 		for _, p := range ports {
@@ -543,13 +540,13 @@ func (f *FreeBSD) applyShared(a Action) (bool, error) {
 				return true, err
 			}
 		}
-		f.shared = VXLANState{}
+		f.devices = devicePortSettings{}
 		return true, f.reloadRules()
 	case SetVXLANMTU:
-		f.shared.MTU = a.MTU
+		f.devices.mtu = a.MTU
 		return true, each("mtu", strconv.Itoa(a.MTU))
 	case EnslaveVXLAN:
-		f.shared.Master = a.Master
+		f.devices.master = a.Master
 		for _, p := range ports {
 			if p.master != a.Master {
 				if err := f.ifconfig(a.Master, "addm", p.name); err != nil {
@@ -559,12 +556,12 @@ func (f *FreeBSD) applyShared(a Action) (bool, error) {
 		}
 		return true, nil
 	case VXLANUp:
-		f.shared.Up = true
+		f.devices.up = true
 		return true, each("up")
 	case DelFDB:
 		return true, f.delDevice(ports, a.Dst)
 	case AddFDB:
-		return true, f.addDevice(ports, a.Dst)
+		return true, f.replaceDevicePort(ports, a.Dst)
 	}
 	return true, nil
 }
@@ -580,8 +577,7 @@ func (f *FreeBSD) delDevice(ports []devicePort, dst netip.Addr) error {
 	return f.reloadRules()
 }
 
-// addDevice replaces any port the Device already has, since AddFDB only comes when it does not match.
-func (f *FreeBSD) addDevice(ports []devicePort, dst netip.Addr) error {
+func (f *FreeBSD) replaceDevicePort(ports []devicePort, dst netip.Addr) error {
 	used := map[uint16]bool{}
 	for _, p := range ports {
 		if p.info.vxlan.remote.Addr() == dst {
@@ -598,9 +594,9 @@ func (f *FreeBSD) addDevice(ports []devicePort, dst netip.Addr) error {
 	if n == maxDevicePorts {
 		return fmt.Errorf("no free Device port: %d in use", maxDevicePorts)
 	}
-	s := f.shared
-	err := f.createVXLAN(fmt.Sprintf("%s%d", devicePortPrefix, n), VNI, netip.AddrPortFrom(s.Local, uint16(devicePortBase+n)),
-		netip.AddrPortFrom(dst, VXLANPort), s.MTU, s.Master)
+	s := f.devices
+	err := f.createVXLAN(fmt.Sprintf("%s%d", devicePortPrefix, n), VNI, netip.AddrPortFrom(s.local, uint16(devicePortBase+n)),
+		netip.AddrPortFrom(dst, VXLANPort), s.mtu, s.master)
 	if err != nil {
 		return err
 	}

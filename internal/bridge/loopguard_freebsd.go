@@ -14,6 +14,7 @@ type bpfLoopIO struct {
 	k          *FreeBSD
 	tap        *bpfTap
 	out        map[string]int
+	paused     map[string]bool
 }
 
 // Run sends beacons and guards the tunnel until ctx ends.
@@ -41,10 +42,11 @@ func (b *bpfLoopIO) close() {
 }
 
 func (b *bpfLoopIO) view() (loopView, error) {
-	tunnels, lan, err := hostBridgeMembers(b.k, b.hostBridge)
+	tunnels, lan, paused, err := hostBridgeMembers(b.k, b.hostBridge)
 	if err != nil {
 		return loopView{}, err
 	}
+	b.paused = paused
 	v := loopView{tunnels: tunnels, lan: map[int]bool{}}
 	for _, i := range lan {
 		v.lan[i] = true
@@ -71,7 +73,7 @@ func (b *bpfLoopIO) send(t tunnelPort, frame []byte) error {
 	fd, ok := b.out[t.name]
 	if !ok {
 		var err error
-		if fd, _, err = openBPF(t.name, nil); err != nil {
+		if fd, err = openBPFWriter(t.name); err != nil {
 			return err
 		}
 		b.out[t.name] = fd
@@ -90,16 +92,13 @@ func (b *bpfLoopIO) recv(buf []byte) (int, int, error) {
 	return copy(buf, f.b), f.ifindex, nil
 }
 
-// setPortState takes the port down to pause it: if_bridge has no port state outside STP. The pause is recorded
-// before the port goes down and cleared after it comes up, so the Kernel never sees an unexplained down port.
+// setPortState takes the port down to pause it: if_bridge has no port state outside STP.
 func (b *bpfLoopIO) setPortState(t tunnelPort, forwarding bool) error {
-	if forwarding {
-		if err := b.k.ifconfig(t.name, "up"); err != nil {
-			return err
-		}
-		pausedPorts.Delete(t.name)
-		return nil
+	switch {
+	case !forwarding:
+		return b.k.ifconfig(t.name, "group", loopPausedGroup, "down")
+	case b.paused[t.name]:
+		return b.k.ifconfig(t.name, "up", "-group", loopPausedGroup)
 	}
-	pausedPorts.Store(t.name, true)
-	return b.k.ifconfig(t.name, "down")
+	return b.k.ifconfig(t.name, "up")
 }

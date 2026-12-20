@@ -25,29 +25,35 @@ func ioctl(fd int, req uint, arg unsafe.Pointer) error {
 	return nil
 }
 
-// openBPF binds a BPF device to one interface; with a filter it reads arriving frames, without one it only writes.
-func openBPF(ifname string, filter []unix.BpfInsn) (fd, bufLen int, err error) {
-	fd, err = unix.Open("/dev/bpf", unix.O_RDWR|unix.O_CLOEXEC, 0)
+func openBPFWriter(ifname string) (int, error) {
+	fd, err := unix.Open("/dev/bpf", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return -1, 0, fmt.Errorf("open /dev/bpf: %w", err)
+		return -1, fmt.Errorf("open /dev/bpf: %w", err)
+	}
+	var ifr [32]byte
+	copy(ifr[:unix.IFNAMSIZ-1], ifname)
+	if err := ioctl(fd, unix.BIOCSETIF, unsafe.Pointer(&ifr)); err != nil {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("bpf on %s: BIOCSETIF: %w", ifname, err)
+	}
+	one := uint32(1)
+	// the frame's own source address goes out as written, not the interface's
+	if err := ioctl(fd, unix.BIOCSHDRCMPLT, unsafe.Pointer(&one)); err != nil {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("bpf on %s: BIOCSHDRCMPLT: %w", ifname, err)
+	}
+	return fd, nil
+}
+
+func openBPFReader(ifname string, filter []unix.BpfInsn) (fd, bufLen int, err error) {
+	if fd, err = openBPFWriter(ifname); err != nil {
+		return -1, 0, err
 	}
 	fail := func(what string, err error) (int, int, error) {
 		_ = unix.Close(fd)
 		return -1, 0, fmt.Errorf("bpf on %s: %s: %w", ifname, what, err)
 	}
-	var ifr [32]byte
-	copy(ifr[:unix.IFNAMSIZ-1], ifname)
-	if err := ioctl(fd, unix.BIOCSETIF, unsafe.Pointer(&ifr)); err != nil {
-		return fail("BIOCSETIF", err)
-	}
 	one := uint32(1)
-	// the frame's own source address goes out as written, not the interface's
-	if err := ioctl(fd, unix.BIOCSHDRCMPLT, unsafe.Pointer(&one)); err != nil {
-		return fail("BIOCSHDRCMPLT", err)
-	}
-	if filter == nil {
-		return fd, 0, nil
-	}
 	if err := ioctl(fd, unix.BIOCIMMEDIATE, unsafe.Pointer(&one)); err != nil {
 		return fail("BIOCIMMEDIATE", err)
 	}
@@ -87,7 +93,6 @@ type tapFrame struct {
 	b       []byte
 }
 
-// bpfTap reads the frames arriving on a changing set of interfaces, through one BPF device each.
 type bpfTap struct {
 	prog   []unix.BpfInsn
 	frames chan tapFrame
@@ -103,7 +108,6 @@ func newBPFTap(filter []bpf.Instruction) (*bpfTap, error) {
 	return &bpfTap{prog: prog, frames: make(chan tapFrame, 64), open: map[string]*atomic.Bool{}}, nil
 }
 
-// watch reads exactly the given interfaces, by name to index.
 func (t *bpfTap) watch(ifs map[string]int) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -118,7 +122,7 @@ func (t *bpfTap) watch(ifs map[string]int) error {
 		if t.open[name] != nil {
 			continue
 		}
-		fd, n, err := openBPF(name, t.prog)
+		fd, n, err := openBPFReader(name, t.prog)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -174,18 +178,17 @@ func (t *bpfTap) close() {
 	_ = t.watch(nil)
 }
 
-// hostBridgeMembers splits the host bridge's members into Remote bridge tunnel ports and LAN-side ports.
-func hostBridgeMembers(k *FreeBSD, hostBridge string) ([]tunnelPort, map[string]int, error) {
+func hostBridgeMembers(k *FreeBSD, hostBridge string) ([]tunnelPort, map[string]int, map[string]bool, error) {
 	ifs, err := k.ifconfigAll()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	hb := ifs[hostBridge]
 	if hb == nil {
-		return nil, nil, fmt.Errorf("host bridge %q does not exist", hostBridge)
+		return nil, nil, nil, fmt.Errorf("host bridge %q does not exist", hostBridge)
 	}
 	var tunnels []tunnelPort
-	lan := map[string]int{}
+	lan, paused := map[string]int{}, map[string]bool{}
 	for _, m := range hb.members {
 		i, err := net.InterfaceByName(m)
 		if err != nil {
@@ -193,9 +196,10 @@ func hostBridgeMembers(k *FreeBSD, hostBridge string) ([]tunnelPort, map[string]
 		}
 		if info := ifs[m]; strings.HasPrefix(m, ownedPortPrefix) && info.vxlan != nil {
 			tunnels = append(tunnels, tunnelPort{m, i.Index, info.vxlan.vni})
+			paused[m] = info.inGroup(loopPausedGroup)
 		} else {
 			lan[m] = i.Index
 		}
 	}
-	return tunnels, lan, nil
+	return tunnels, lan, paused, nil
 }

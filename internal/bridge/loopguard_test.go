@@ -220,7 +220,7 @@ func TestLoopGuardRunPausesARemoteBridgeThatHearsABeaconOnItsLAN(t *testing.T) {
 		t.Fatal(err)
 	}
 	io := &fakeLoopIO{
-		v:       loopView{tunnels: []tunnelPort{{PortName(11), 5, 11}}, lan: map[int]bool{2: true}},
+		v:       loopView{tunnels: []tunnelPort{{name: PortName(11), index: 5, vni: 11}}, lan: map[int]bool{2: true}},
 		frames:  []loopFrame{{9, beaconFrame(other.PublicKey(), 11)}, {2, beaconFrame(other.PublicKey(), 11)}},
 		forward: map[int]bool{},
 	}

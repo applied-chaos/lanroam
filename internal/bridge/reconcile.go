@@ -134,6 +134,8 @@ type Current struct {
 	VXLAN      VXLANState
 	Ports      map[int]Port // owned Remote bridge ports by VNI
 	Rules      BridgeRules
+	// NoBeaconDrop is a kernel that cannot drop beacons heard on LAN ports.
+	NoBeaconDrop bool
 }
 
 // BridgeRules are the host bridge's nftables drop rules.
@@ -220,7 +222,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules}
+		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules, NoBeaconDrop: cur.NoBeaconDrop}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -268,21 +270,21 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	} else {
 		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
 	}
-	acts = append(acts, planRules(cfg, d, cur.Rules)...)
+	acts = append(acts, planRules(cfg, d, cur.Rules, !cur.NoBeaconDrop)...)
 	return append(acts, planPorts(cfg, d, cur.Ports)...)
 }
 
-func planRules(cfg Config, d Desired, cur BridgeRules) []Action {
+func planRules(cfg Config, d Desired, cur BridgeRules, dropBeacons bool) []Action {
 	var want BridgeRules
 	for _, p := range d.Peers {
 		switch l := p.Link.(type) {
 		case RemoteBridgeLink:
-			want.DropLANBeacons = true
+			want.DropLANBeacons = dropBeacons
 			if l.BlockDHCP {
 				want.DHCP = append(want.DHCP, DHCPBlock{l.VNI, DHCPFromPort})
 			}
 		case BridgeLink:
-			want.DropLANBeacons = true
+			want.DropLANBeacons = dropBeacons
 			if l.BlockDHCP || cfg.BlockDHCP {
 				want.DHCP = append(want.DHCP, DHCPBlock{l.VNI, DHCPToPort})
 			}
