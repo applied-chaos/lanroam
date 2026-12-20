@@ -164,6 +164,7 @@ func (s *Syncer) reconcileLocked(d Desired, source string) {
 	}
 	if s.cfg.Loop != nil {
 		s.cfg.Loop.SetRole(d.Role())
+		s.cfg.Loop.SetPeers(d)
 	}
 	acts, err := Reconcile(s.cfg.Kernel, s.cfg.Config, d)
 	if err != nil {

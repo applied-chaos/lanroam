@@ -1064,7 +1064,7 @@ paths:
       operationId: createInvite
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Email an Invite to join the Account (owners and admins; the link works for 7 days)
+      summary: "Email an Invite to join the Account (owners and admins; the link works for 7 days). 403 quota_exceeded when members and pending Invites fill the Plan's Members limit"
       requestBody:
         required: true
         content:
@@ -1108,7 +1108,7 @@ paths:
       operationId: resendInvite
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Email the Invite again and restart its 7 days (owners and admins; once a minute)
+      summary: "Email the Invite again and restart its 7 days (owners and admins; once a minute). 403 quota_exceeded while the Account is over its Members limit, or when an expired Invite would no longer fit"
       parameters:
         - name: inviteId
           in: path
@@ -2252,7 +2252,7 @@ components:
         size_bytes: { type: [integer, "null"], maximum: 9007199254740991, format: int64 }
     BillingPlan:
       type: object
-      required: [key, name, description, support, networks, devices, remote_bridges, current]
+      required: [key, name, description, support, networks, devices, remote_bridges, members, current]
       properties:
         key: { type: string, maxLength: 255 }
         name: { type: string, maxLength: 255 }
@@ -2261,6 +2261,7 @@ components:
         networks: { type: integer, maximum: 9007199254740991 }
         devices: { type: integer, maximum: 9007199254740991 }
         remote_bridges: { type: integer, maximum: 9007199254740991 }
+        members: { type: integer, maximum: 9007199254740991 }
         monthly_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         annual_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         current: { type: boolean }
@@ -2523,6 +2524,7 @@ components:
         id: { $ref: "#/components/schemas/AccountID" }
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
+        suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
     InviteID:
       description: "An Invite's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -2531,9 +2533,11 @@ components:
       x-go-type: publicid.Invite
     Membership:
       type: object
-      required: [user_id, name, email, role, devices, joined_at]
+      required: [user_id, name, email, role, devices, joined_at, suspended]
       properties:
         user_id: { $ref: "#/components/schemas/UserID" }
+        suspended: { type: boolean, description: "Admin turned this Membership off because the Account is over its Members quota; the member cannot open the Account" }
+        suspends_at: { type: [string, "null"], maxLength: 64, format: date-time, description: "When the grace ends and Admin would Suspend this Membership; set while the Account is over its Members quota" }
         name: { type: string, maxLength: 255, description: Empty until the User sets one }
         email: { type: string, maxLength: 320 }
         role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "owner, admin or member" }
@@ -2629,20 +2633,22 @@ components:
         quota:
           type: object
           description: Effective limits, including any staff override
-          required: [networks, devices, devices_per_network, remote_bridges]
+          required: [networks, devices, devices_per_network, remote_bridges, members]
           properties:
             networks: { type: integer, maximum: 9007199254740991 }
             devices: { type: integer, maximum: 9007199254740991 }
             devices_per_network: { type: integer, maximum: 9007199254740991 }
             remote_bridges: { type: integer, maximum: 9007199254740991 }
+            members: { type: integer, maximum: 9007199254740991, description: Memberships and pending Invites allowed }
         usage:
           type: object
-          required: [networks, devices, busiest_network_devices, remote_bridges]
+          required: [networks, devices, busiest_network_devices, remote_bridges, members]
           properties:
             networks: { type: integer, maximum: 9007199254740991, format: int64 }
             devices: { type: integer, maximum: 9007199254740991, format: int64 }
             busiest_network_devices: { type: integer, maximum: 9007199254740991, format: int64 }
             remote_bridges: { type: integer, maximum: 9007199254740991, format: int64 }
+            members: { type: integer, maximum: 9007199254740991, format: int64, description: Memberships not Suspended plus pending Invites }
         over_quota_since: { type: [string, "null"], maxLength: 64, format: date-time }
         grace:
           description: Set while the Account is over its Quota in the grace period
