@@ -35,6 +35,7 @@ func ExecRunner(stdin []byte, name string, args ...string) ([]byte, error) {
 const (
 	ifconfigCmd = "/sbin/ifconfig"
 	pfctlCmd    = "/sbin/pfctl"
+	sysctlCmd   = "/sbin/sysctl"
 	wgCmd       = "/usr/local/bin/wg"
 
 	// pfAnchor holds both the rdr and the filter rules; OPNsense's ruleset reaches it through the plugin.
@@ -250,7 +251,23 @@ func (f *FreeBSD) ifconfigAll() (map[string]*ifInfo, error) {
 	return parseIfconfig(out)
 }
 
+// checkBridgeFilter needs pf to see bridged IP on member ports, for the DHCP blocks, and to pass every other
+// EtherType, which pfil_onlyip=1 would drop: beacons and inline-tagged frames among them.
+func (f *FreeBSD) checkBridgeFilter() error {
+	out, err := f.run(nil, sysctlCmd, "-n", "net.link.bridge.pfil_member", "net.link.bridge.pfil_onlyip")
+	if err != nil {
+		return err
+	}
+	if got := strings.Fields(string(out)); !slices.Equal(got, []string{"1", "0"}) {
+		return fmt.Errorf("set net.link.bridge.pfil_member=1 and net.link.bridge.pfil_onlyip=0 (now %v)", got)
+	}
+	return nil
+}
+
 func (f *FreeBSD) Current() (Current, error) {
+	if err := f.checkBridgeFilter(); err != nil {
+		return Current{}, err
+	}
 	ifs, err := f.ifconfigAll()
 	if err != nil {
 		return Current{}, err

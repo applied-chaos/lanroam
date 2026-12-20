@@ -41,6 +41,8 @@ lanroam_prestart()
 	# the template holds the join token
 	chmod 600 /etc/rc.conf.d/lanroam 2>/dev/null
 	kldload -n if_wg if_vxlan if_bridge
+	/usr/local/opnsense/scripts/OPNsense/LANRoam/set_tunables.php
+	sysctl net.link.bridge.pfil_member=1 net.link.bridge.pfil_onlyip=0 >/dev/null
 }
 
 # The token is single use; once the credential is saved, it is cleared so it is not left in config backups.
