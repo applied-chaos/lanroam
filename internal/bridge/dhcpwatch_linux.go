@@ -21,7 +21,12 @@ type DHCPWatcher struct {
 	hostBridge string
 	ledger     *DHCPLedger
 	closeOnce  sync.Once
+	lan        map[int]bool
+	lanAt      time.Time
 }
+
+// lanRefresh bounds netlink lookups to one per interval however many frames arrive.
+const lanRefresh = time.Second
 
 // NewDHCPWatcher opens its sockets in the calling thread's network namespace.
 func NewDHCPWatcher(hostBridge string, ledger *DHCPLedger) (*DHCPWatcher, error) {
@@ -103,7 +108,7 @@ func (w *DHCPWatcher) Run(ctx context.Context) {
 			return
 		}
 		ll, ok := from.(*unix.SockaddrLinklayer)
-		if !ok || ll.Pkttype == unix.PACKET_OUTGOING || !w.onLAN(ll.Ifindex) {
+		if !ok || ll.Pkttype == unix.PACKET_OUTGOING || !w.onLAN(ll.Ifindex, time.Now()) {
 			continue
 		}
 		if s, ok := ParseDHCPServer(buf[:n], time.Now()); ok {
@@ -112,11 +117,27 @@ func (w *DHCPWatcher) Run(ctx context.Context) {
 	}
 }
 
-func (w *DHCPWatcher) onLAN(ifindex int) bool {
-	l, err := w.nl.LinkByIndex(ifindex)
-	if err != nil || strings.HasPrefix(l.Attrs().Name, ownedPortPrefix) {
-		return false
+func (w *DHCPWatcher) onLAN(ifindex int, now time.Time) bool {
+	if now.Sub(w.lanAt) >= lanRefresh {
+		w.lan, w.lanAt = w.lanPorts(), now
 	}
+	return w.lan[ifindex]
+}
+
+func (w *DHCPWatcher) lanPorts() map[int]bool {
+	lan := map[int]bool{}
 	hb, err := w.nl.LinkByName(w.hostBridge)
-	return err == nil && l.Attrs().MasterIndex == hb.Attrs().Index
+	if err != nil {
+		return lan
+	}
+	links, err := w.nl.LinkList()
+	if err != nil {
+		return lan
+	}
+	for _, l := range links {
+		if a := l.Attrs(); a.MasterIndex == hb.Attrs().Index && !strings.HasPrefix(a.Name, ownedPortPrefix) {
+			lan[a.Index] = true
+		}
+	}
+	return lan
 }
