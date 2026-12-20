@@ -33,6 +33,8 @@ pub enum NetState {
 pub struct NetworkView {
     pub id: String,
     pub name: String,
+    pub account_id: String,
+    pub account: String,
     pub state: NetState,
     pub mode: String,
     pub routes: Vec<String>,
@@ -87,6 +89,8 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
     NetworkView {
         id: n.network_id.clone(),
         name: n.network.clone(),
+        account_id: n.account_id.clone(),
+        account: n.account.clone(),
         state: if n.revoked {
             NetState::Disabled
         } else if !n.connect_phase.is_empty() || n.reconnecting {
@@ -143,7 +147,8 @@ impl ViewState {
         };
         match st {
             Ok(s) => {
-                let networks: Vec<_> = s.networks.iter().map(net_view).collect();
+                let mut networks: Vec<_> = s.networks.iter().map(net_view).collect();
+                networks.sort_by(|a, b| (&a.account, &a.account_id).cmp(&(&b.account, &b.account_id)));
                 ViewState {
                     version: s.version,
                     min_version: s.min_version,
@@ -261,8 +266,14 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         m.push(Head("LANRoam: Disconnected".into()));
     }
     m.push(Separator);
-    m.push(Head("Networks".into()));
-    for n in &s.networks {
+    let by_account = s.networks.windows(2).any(|w| w[0].account_id != w[1].account_id);
+    if !by_account {
+        m.push(Head("Networks".into()));
+    }
+    for (i, n) in s.networks.iter().enumerate() {
+        if by_account && (i == 0 || s.networks[i - 1].account_id != n.account_id) {
+            m.push(Head(n.account.clone()));
+        }
         m.push(Action {
             id: format!("{MENU_NETWORK_PREFIX}{}", n.id),
             text: n.name.clone(),
@@ -298,6 +309,11 @@ mod tests {
             ..Default::default()
         }
     }
+    fn in_account(mut n: NetworkInfo, id: &str, name: &str) -> NetworkInfo {
+        n.account_id = id.into();
+        n.account = name.into();
+        n
+    }
     fn texts(m: &[MenuItem]) -> Vec<String> {
         m.iter()
             .map(|i| match i {
@@ -309,6 +325,59 @@ mod tests {
     }
     fn view(s: Result<Status, DaemonError>) -> ViewState {
         ViewState::from_status(s, SignInView::Idle, false)
+    }
+
+    #[test]
+    fn networks_group_by_account_id_in_name_order_and_the_tray_heads_each_group() {
+        let v = view(st(
+            vec![
+                in_account(net("r", "Render farm", false), "acc_b", "Studio Collective"),
+                in_account(net("h", "Home LAN", true), "acc_a", "Smith household"),
+                in_account(net("o", "Office", false), "acc_b", "Studio Collective"),
+                in_account(net("s", "Studio", false), "acc_a", "Smith household"),
+            ],
+            false,
+        ));
+        let names: Vec<_> = v.networks.iter().map(|n| (n.account.as_str(), n.name.as_str())).collect();
+        assert_eq!(
+            names,
+            [
+                ("Smith household", "Home LAN"),
+                ("Smith household", "Studio"),
+                ("Studio Collective", "Render farm"),
+                ("Studio Collective", "Office")
+            ]
+        );
+        assert_eq!(v.networks[0].account_id, "acc_a");
+        assert_eq!(
+            texts(&tray_menu(&v))[4..10],
+            [
+                "Smith household",
+                "✓ Home LAN",
+                "Studio",
+                "Studio Collective",
+                "Render farm",
+                "Office"
+            ]
+        );
+    }
+
+    #[test]
+    fn accounts_sharing_a_name_stay_separate_groups() {
+        let v = view(st(
+            vec![
+                in_account(net("a", "Den", false), "acc_1", "Pat"),
+                in_account(net("b", "Lab", false), "acc_2", "Pat"),
+            ],
+            false,
+        ));
+        assert_eq!(texts(&tray_menu(&v)).iter().filter(|t| *t == "Pat").count(), 2);
+    }
+
+    #[test]
+    fn one_account_keeps_the_flat_networks_list() {
+        let v = view(st(vec![in_account(net("a", "Home LAN", false), "acc_a", "Smith household")], false));
+        assert!(texts(&tray_menu(&v)).contains(&"Networks".to_string()));
     }
 
     #[test]

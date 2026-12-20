@@ -40,6 +40,10 @@ pub struct NetworkInfo {
     pub network_id: String,
     pub network: String,
     #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
     pub address: String,
     #[serde(default)]
     pub connected: bool,
