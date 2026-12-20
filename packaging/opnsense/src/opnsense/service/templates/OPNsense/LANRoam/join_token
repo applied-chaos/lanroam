@@ -1,0 +1,1 @@
+{{ OPNsense.lanroam.general.join_token|default('') }}

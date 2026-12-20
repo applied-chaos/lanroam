@@ -1,9 +1,8 @@
 {% if helpers.exists('OPNsense.lanroam.general.enabled') and OPNsense.lanroam.general.enabled == '1' %}
 lanroam_enable="YES"
-lanroam_admin_url="{{ OPNsense.lanroam.general.admin_url }}"
-lanroam_join_token="{{ OPNsense.lanroam.general.join_token|default('') }}"
-lanroam_host_bridge="{{ helpers.physical_interface(OPNsense.lanroam.general.host_bridge) }}"
-lanroam_listen_port="{{ OPNsense.lanroam.general.listen_port }}"
+lanroam_admin_url='{{ OPNsense.lanroam.general.admin_url|replace("'", "'\\''") }}'
+lanroam_host_bridge='{{ helpers.physical_interface(OPNsense.lanroam.general.host_bridge)|replace("'", "'\\''") }}'
+lanroam_listen_port='{{ OPNsense.lanroam.general.listen_port }}'
 lanroam_block_dhcp="{% if OPNsense.lanroam.general.block_dhcp == '1' %}true{% else %}false{% endif %}"
 {% else %}
 lanroam_enable="NO"
