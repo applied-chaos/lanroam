@@ -235,3 +235,13 @@ func TestRemoteBridgeDialsItsBridgeByNameOnceResolved(t *testing.T) {
 		t.Fatal("resolving changed the cached desired state")
 	}
 }
+
+func TestPlanAsksNoBeaconDropOfAKernelThatCannot(t *testing.T) {
+	priv, _ := wgtypes.GeneratePrivateKey()
+	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51820, HostBridge: "br0"}
+	for _, a := range bridge.Plan(cfg, bridgeWithRemote(t), bridge.Current{NoBeaconDrop: true}) {
+		if r, ok := a.(bridge.SetBridgeRules); ok && r.Rules.DropLANBeacons {
+			t.Fatalf("asked for a beacon drop: %+v", r)
+		}
+	}
+}

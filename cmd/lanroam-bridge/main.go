@@ -96,7 +96,7 @@ func health() (bridge.Role, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	d, _ = d.ResolveEndpoint(ctx)
-	k, err := bridge.NewNetlink(s.hostBridge)
+	k, err := bridge.OpenKernel(s.hostBridge)
 	if err != nil {
 		return "", err
 	}
@@ -127,7 +127,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	k, err := bridge.NewNetlink(hostBridge)
+	k, err := bridge.OpenKernel(hostBridge)
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func run() error {
 	slog.Info("bridge started", "public_key", key.PublicKey().String(), "listen_port", port)
 
 	done := make(chan error, 1)
-	guard := bridge.NewLoopGuard(hostBridge, key.PublicKey(), slog.Default())
+	guard := bridge.NewLoopGuard(hostBridge, key, slog.Default())
 	go func() { done <- guard.Supervise(context.Background()) }()
 	if adminURL != "" {
 		cred, err := bridge.EnsureCredential(context.Background(), adminHTTP, adminURL, dataDir,
@@ -196,6 +196,7 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, gu
 		return err
 	}
 	guard.SetRole(d.Role())
+	guard.SetPeers(d)
 	if d.Remote == nil {
 		if _, err := psks.TickKernel(k); err != nil {
 			return err

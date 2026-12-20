@@ -3,8 +3,6 @@ package bridge
 import (
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
@@ -17,35 +15,99 @@ const (
 	nftChain = "forward"
 )
 
+const (
+	tpidDot1Q  = 0x8100
+	tpidDot1ad = 0x88a8
+)
+
+// vlanStacks are every two-tag layout; the hook sees both tags inline. A lone tag is moved into metadata, so the
+// untagged rule covers it.
+var vlanStacks = [][]uint16{{tpidDot1ad, tpidDot1Q}, {tpidDot1Q, tpidDot1Q}, {tpidDot1ad, tpidDot1ad}, {tpidDot1Q, tpidDot1ad}}
+
 var dhcpServerPorts = []struct {
-	etherType [2]byte
-	port      uint16
+	etherType                 [2]byte
+	port                      uint16
+	nextHeaderOff, srcPortOff uint32
+	fixedHeader               bool
 }{
-	{[2]byte{0x08, 0x00}, 67},
-	{[2]byte{0x86, 0xdd}, 547},
+	{[2]byte{0x08, 0x00}, 67, 9, 20, false},
+	{[2]byte{0x86, 0xdd}, 547, 6, 40, true},
 }
 
-func dhcpRule(table *nftables.Table, chain *nftables.Chain, b DHCPBlock, etherType [2]byte, port uint16) *nftables.Rule {
+func be16(v uint16) []byte { return []byte{byte(v >> 8), byte(v)} }
+
+func payloadEq(offset uint32, data ...byte) []expr.Any {
+	return []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseLLHeader, Offset: offset, Len: uint32(len(data))},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: data},
+	}
+}
+
+func dhcpMatchParsed(server int) []expr.Any {
+	p := dhcpServerPorts[server]
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyPROTOCOL, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: p.etherType[:]},
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 2},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: be16(p.port)},
+	}
+}
+
+func tagPrefix(server int, stack []uint16) (match []expr.Any, ipOffset uint32) {
+	off := uint32(12)
+	for _, tpid := range stack {
+		match = append(match, payloadEq(off, be16(tpid)...)...)
+		off += 4
+	}
+	return append(match, payloadEq(off, dhcpServerPorts[server].etherType[:]...)...), off + 2
+}
+
+func dhcpMatchTagged(server int, stack []uint16) []expr.Any {
+	p := dhcpServerPorts[server]
+	e, ip := tagPrefix(server, stack)
+	if !p.fixedHeader {
+		e = append(e, payloadEq(ip, 0x45)...)
+	}
+	e = append(e, payloadEq(ip+p.nextHeaderOff, unix.IPPROTO_UDP)...)
+	return append(e, payloadEq(ip+p.srcPortOff, be16(p.port)...)...)
+}
+
+// ipv6ExtensionHeaders: hop-by-hop, routing, fragment, AH, destination options, mobility, HIP, Shim6.
+var ipv6ExtensionHeaders = []byte{0, 43, 44, 51, 60, 135, 139, 140}
+
+// evasionMatches are tagged frames dhcpMatchTagged's fixed offsets cannot read, a way past it: IPv4 UDP with
+// options, and IPv6 with an extension header. They are dropped whatever the port.
+func evasionMatches(stack []uint16) [][]expr.Any {
+	e, ip := tagPrefix(0, stack)
+	out := [][]expr.Any{append(append(e,
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseLLHeader, Offset: ip, Len: 1},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{0x45}}),
+		payloadEq(ip+dhcpServerPorts[0].nextHeaderOff, unix.IPPROTO_UDP)...)}
+	for _, h := range ipv6ExtensionHeaders {
+		e, ip := tagPrefix(1, stack)
+		out = append(out, append(e, payloadEq(ip+dhcpServerPorts[1].nextHeaderOff, h)...))
+	}
+	return out
+}
+
+func dhcpRule(table *nftables.Table, chain *nftables.Chain, b DHCPBlock, match []expr.Any) *nftables.Rule {
 	key := expr.MetaKeyIIFNAME
 	if b.Dir == DHCPToPort {
 		key = expr.MetaKeyOIFNAME
 	}
 	ifname := make([]byte, unix.IFNAMSIZ)
 	copy(ifname, PortName(b.VNI))
+	exprs := []expr.Any{
+		&expr.Meta{Key: key, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname},
+	}
+	exprs = append(exprs, match...)
 	return &nftables.Rule{
 		Table: table, Chain: chain,
 		UserData: userdata.AppendString(nil, userdata.TypeComment, fmt.Sprintf("lanroam %s %d", b.Dir, b.VNI)),
-		Exprs: []expr.Any{
-			&expr.Meta{Key: key, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname},
-			&expr.Meta{Key: expr.MetaKeyPROTOCOL, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: etherType[:]},
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{byte(port >> 8), byte(port)}},
-			&expr.Verdict{Kind: expr.VerdictDrop},
-		},
+		Exprs:    append(exprs, &expr.Verdict{Kind: expr.VerdictDrop}),
 	}
 }
 
@@ -85,8 +147,16 @@ func (n *Netlink) setBridgeRules(r BridgeRules) error {
 			n.nft.AddRule(lanBeaconRule(table, chain))
 		}
 		for _, b := range r.DHCP {
-			for _, p := range dhcpServerPorts {
-				n.nft.AddRule(dhcpRule(table, chain, b, p.etherType, p.port))
+			for server := range dhcpServerPorts {
+				n.nft.AddRule(dhcpRule(table, chain, b, dhcpMatchParsed(server)))
+				for _, stack := range vlanStacks {
+					n.nft.AddRule(dhcpRule(table, chain, b, dhcpMatchTagged(server, stack)))
+				}
+			}
+			for _, stack := range vlanStacks {
+				for _, m := range evasionMatches(stack) {
+					n.nft.AddRule(dhcpRule(table, chain, b, m))
+				}
 			}
 		}
 	}
@@ -118,17 +188,4 @@ func (n *Netlink) bridgeRules() (BridgeRules, error) {
 	}
 	out.DHCP = normaliseDHCPBlocks(out.DHCP)
 	return out, nil
-}
-
-func parseDHCPBlock(comment string) (DHCPBlock, bool) {
-	f := strings.Fields(comment)
-	if len(f) != 3 || f[0] != "lanroam" {
-		return DHCPBlock{}, false
-	}
-	vni, err := strconv.Atoi(f[2])
-	dir := DHCPDirection(f[1])
-	if err != nil || (dir != DHCPFromPort && dir != DHCPToPort) {
-		return DHCPBlock{}, false
-	}
-	return DHCPBlock{VNI: vni, Dir: dir}, true
 }

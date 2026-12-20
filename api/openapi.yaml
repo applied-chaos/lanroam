@@ -8,7 +8,9 @@ info:
     requests (GET, HEAD); every other method needs a `write` token or a session.
     A token lacking the scope gets 403 `insufficient_scope`. An Account that staff
     suspended for abuse is read-only: every unsafe request except logout gets 403
-    `account_suspended`.
+    `account_suspended`. A session write whose Origin does not match gets 403
+    `bad_origin`. A Member whose Membership is Suspended gets 403
+    `membership_suspended` on that Account's routes.
 servers:
   - url: /api/v1
 tags:
@@ -91,7 +93,7 @@ paths:
       operationId: getMe
       tags: [auth]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: The signed-in User and their Account
+      summary: The signed-in User
       responses:
         "200":
           description: OK
@@ -116,6 +118,23 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+  /me/last-account:
+    put:
+      operationId: setLastAccount
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: Remember the Account the caller last used, so sign-in on any browser lands there (idempotent; 404 when the caller has no access to it, 403 membership_suspended when their Membership is Suspended)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LastAccount" }
+      responses:
+        "204": { description: Saved }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /profile:
     get:
       operationId: getProfile
@@ -148,6 +167,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/UserProfile"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /profile/audit-events:
+    get:
+      operationId: listUserAuditEvents
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: The signed-in User's own audit log (sign-ins, sign-outs, profile and sign-in method changes, Accounts created), newest first
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: before
+          in: query
+          description: Cursor; return events with an id below this (use next_before)
+          schema: { type: integer, maximum: 9007199254740991, format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditPage"
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -216,7 +259,7 @@ paths:
       operationId: createAccount
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Create another Account the caller owns, on the Free plan, accepting the latest Terms for it (400 when terms_accepted is not true)
+      summary: Create another Account the caller owns, on the Free plan, accepting the latest Terms for it (400 when terms_accepted is not true, 409 account_limit when the caller already owns the most Accounts they may)
       requestBody:
         required: true
         content:
@@ -232,6 +275,8 @@ paths:
                 $ref: "#/components/schemas/Account"
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /bridge/enrol:
     post:
       operationId: enrolBridge
@@ -715,7 +760,7 @@ paths:
       operationId: startCheckout
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Start Stripe Checkout for a paid Plan from Free, or after an ownership transfer for the Plan and interval the Account is on; returns the URL to open (409 live_subscription or billing_needed, 400 invalid, 503 billing_disabled)
+      summary: Start Stripe Checkout for a paid Plan from Free, or after an ownership transfer for the Plan and interval the Account is on; returns the URL to open (409 live_subscription, billing_needed, or billing_not_yet in the half hour before a former owner's period ends, 400 invalid, 503 billing_disabled)
       requestBody:
         required: true
         content:
@@ -1038,7 +1083,7 @@ paths:
       operationId: createInvite
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Email an Invite to join the Account (owners and admins; the link works for 7 days)
+      summary: "Email an Invite to join the Account (owners and admins; the link works for 7 days). 403 quota_exceeded when members and pending Invites fill the Plan's Members limit"
       requestBody:
         required: true
         content:
@@ -1082,7 +1127,7 @@ paths:
       operationId: resendInvite
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Email the Invite again and restart its 7 days (owners and admins; once a minute)
+      summary: "Email the Invite again and restart its 7 days (owners and admins; once a minute). 403 quota_exceeded while the Account is over its Members limit, or when an expired Invite would no longer fit"
       parameters:
         - name: inviteId
           in: path
@@ -1115,6 +1160,7 @@ paths:
               schema: { $ref: "#/components/schemas/Ownership" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/ownership-offer:
     parameters:
@@ -1123,7 +1169,7 @@ paths:
       operationId: offerOwnership
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Offer ownership to an admin, who must accept it; the owner stays owner until then (owner only)
+      summary: Offer ownership to an admin, who must accept it; the owner stays owner until then (owner only; 409 account_limit when the admin already owns the most Accounts they may)
       requestBody:
         required: true
         content:
@@ -1159,7 +1205,7 @@ paths:
       operationId: acceptOwnership
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Accept the ownership offer; the caller becomes owner and the old owner an admin (the offered admin only)
+      summary: Accept the ownership offer; the caller becomes owner and the old owner an admin (the offered admin only; 409 account_limit when that would put them over the Accounts they may own)
       responses:
         "200":
           description: OK
@@ -1170,6 +1216,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -2098,7 +2145,7 @@ components:
       name: accountId
       in: path
       required: true
-      description: 404 unless the caller is a member; a personal access token works only on its own Account (403 otherwise)
+      description: 404 unless the caller is a member; a personal access token works only on its own Account (403 otherwise); 403 membership_suspended when the caller's Membership is Suspended
       schema: { $ref: "#/components/schemas/AccountID" }
   securitySchemes:
     cookieAuth:
@@ -2224,7 +2271,7 @@ components:
         size_bytes: { type: [integer, "null"], maximum: 9007199254740991, format: int64 }
     BillingPlan:
       type: object
-      required: [key, name, description, support, networks, devices, remote_bridges, current]
+      required: [key, name, description, support, networks, devices, remote_bridges, members, current]
       properties:
         key: { type: string, maxLength: 255 }
         name: { type: string, maxLength: 255 }
@@ -2233,6 +2280,7 @@ components:
         networks: { type: integer, maximum: 9007199254740991 }
         devices: { type: integer, maximum: 9007199254740991 }
         remote_bridges: { type: integer, maximum: 9007199254740991 }
+        members: { type: integer, maximum: 9007199254740991 }
         monthly_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         annual_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         current: { type: boolean }
@@ -2364,8 +2412,9 @@ components:
         name: { type: string, maxLength: 255 }
     OverQuotaRow:
       type: object
-      required: [label, of, over, names, sub]
+      required: [key, label, of, over, names, sub]
       properties:
+        key: { type: string, enum: [networks, devices, remote_bridges, members] }
         label: { type: string, maxLength: 255 }
         of: { type: string, maxLength: 255, examples: ["28 of 25"] }
         over: { type: integer, maximum: 9007199254740991 }
@@ -2400,6 +2449,7 @@ components:
       properties:
         code: { type: string, maxLength: 255, examples: [forbidden] }
         message: { type: string, maxLength: 2000 }
+        until: { type: string, maxLength: 64, format: date-time, description: "billing_not_yet: when the former owner's billing period ends and Checkout opens" }
     ChangeEvent:
       description: The `data` of an event-stream message. Names what changed, never its data.
       type: object
@@ -2494,6 +2544,7 @@ components:
         id: { $ref: "#/components/schemas/AccountID" }
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
+        suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
     InviteID:
       description: "An Invite's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -2502,9 +2553,11 @@ components:
       x-go-type: publicid.Invite
     Membership:
       type: object
-      required: [user_id, name, email, role, devices, joined_at]
+      required: [user_id, name, email, role, devices, joined_at, suspended]
       properties:
         user_id: { $ref: "#/components/schemas/UserID" }
+        suspended: { type: boolean, description: "Admin turned this Membership off because the Account is over its Members quota; the member cannot open the Account" }
+        suspends_at: { type: [string, "null"], maxLength: 64, format: date-time, description: "When the grace ends and Admin would Suspend this Membership; set while the Account is over its Members quota" }
         name: { type: string, maxLength: 255, description: Empty until the User sets one }
         email: { type: string, maxLength: 320 }
         role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "owner, admin or member" }
@@ -2600,20 +2653,22 @@ components:
         quota:
           type: object
           description: Effective limits, including any staff override
-          required: [networks, devices, devices_per_network, remote_bridges]
+          required: [networks, devices, devices_per_network, remote_bridges, members]
           properties:
             networks: { type: integer, maximum: 9007199254740991 }
             devices: { type: integer, maximum: 9007199254740991 }
             devices_per_network: { type: integer, maximum: 9007199254740991 }
             remote_bridges: { type: integer, maximum: 9007199254740991 }
+            members: { type: integer, maximum: 9007199254740991, description: Memberships and pending Invites allowed }
         usage:
           type: object
-          required: [networks, devices, busiest_network_devices, remote_bridges]
+          required: [networks, devices, busiest_network_devices, remote_bridges, members]
           properties:
             networks: { type: integer, maximum: 9007199254740991, format: int64 }
             devices: { type: integer, maximum: 9007199254740991, format: int64 }
             busiest_network_devices: { type: integer, maximum: 9007199254740991, format: int64 }
             remote_bridges: { type: integer, maximum: 9007199254740991, format: int64 }
+            members: { type: integer, maximum: 9007199254740991, format: int64, description: Memberships not Suspended plus pending Invites }
         over_quota_since: { type: [string, "null"], maxLength: 64, format: date-time }
         grace:
           description: Set while the Account is over its Quota in the grace period
@@ -2665,20 +2720,25 @@ components:
         total: { type: integer, maximum: 9007199254740991, format: int64, description: "Events matching the filters, across all pages" }
     Me:
       type: object
-      required: [user, account]
+      required: [user]
       properties:
         user: { $ref: "#/components/schemas/User" }
-        account: { $ref: "#/components/schemas/Account" }
+        account:
+          $ref: "#/components/schemas/Account"
+          description: "The API key's own Account; absent for a browser session, which has no current Account (list them with GET /accounts)"
         setup_hidden: { type: boolean, description: The User hid the getting-started card }
+        last_account_id:
+          $ref: "#/components/schemas/AccountID"
+          description: "The Account the User last used; absent when they have not used one or can no longer reach it"
         address_suppressed: { type: boolean, description: "Email to the User bounced or was reported, so only security email is sent" }
         site_url: { type: string, maxLength: 2048, description: "The public site, for links such as Contact" }
     UserProfile:
       type: object
-      required: [name, email, account_name, mail_enabled, methods, email_options]
+      required: [name, email, mail_enabled, methods, email_options]
       properties:
         name: { type: string, maxLength: 255, description: Display name; empty until set }
         email: { type: string, maxLength: 320 }
-        account_name: { type: string, maxLength: 255 }
+        account_name: { type: string, maxLength: 255, deprecated: true, description: "Never set: a User has no single Account; list them with GET /accounts" }
         mail_enabled: { type: boolean, description: "LANRoam can send email, so the test email works" }
         methods:
           type: array
@@ -2735,6 +2795,11 @@ components:
       required: [subnet]
       properties:
         subnet: { type: string, maxLength: 64, examples: [172.16.209.0/24] }
+    LastAccount:
+      type: object
+      required: [account_id]
+      properties:
+        account_id: { $ref: "#/components/schemas/AccountID" }
     SetupVisibility:
       type: object
       required: [hidden]
@@ -2845,7 +2910,7 @@ components:
         host_name: { type: string, maxLength: 253, description: "Host name the Bridge last reported; absent until reported", examples: [pi-hole] }
         install_mode:
           type: string
-          enum: [native, docker, openwrt, unknown]
+          enum: [native, docker, openwrt, opnsense, unknown]
           description: How the Bridge was installed, as it reported; unknown until reported
         update_status:
           type: string
@@ -2968,11 +3033,14 @@ components:
         last_seen: { type: string, maxLength: 64, format: date-time }
         last_handshake: { type: string, maxLength: 64, format: date-time, description: Latest handshake with the Bridge it reported }
         latency_ms: { type: number, format: double, minimum: 0, description: "Latest round trip the Bridge measured to it; absent when none" }
+        loss_percent: { type: number, format: double, minimum: 0, maximum: 100, examples: [0.2], description: "Probe packet loss over the last 24 hours; absent without probes" }
+        rx_bytes_24h: { type: integer, format: int64, minimum: 0, maximum: 9007199254740991, description: "Bytes the Bridge received from it in the last 24 hours; absent without samples" }
+        tx_bytes_24h: { type: integer, format: int64, minimum: 0, maximum: 9007199254740991, description: "Bytes the Bridge sent to it in the last 24 hours; absent without samples" }
         version: { type: string, maxLength: 64, examples: [1.5.0] }
         host_name: { type: string, maxLength: 253 }
         install_mode:
           type: string
-          enum: [native, docker, openwrt, unknown]
+          enum: [native, docker, openwrt, opnsense, unknown]
         lan_prefixes:
           type: array
           maxItems: 16
@@ -3040,7 +3108,7 @@ components:
         listen_port: { type: integer, minimum: 1, maximum: 65535 }
         sent_at: { type: string, maxLength: 64, format: date-time, description: "When the Bridge built the frame. Admin records status-frame lag as receipt time minus this, and none when absent" }
         bridge_version: { type: string, maxLength: 64, description: "Bare version of the Bridge, e.g. 1.4.2. Optional; absent keeps the last reported one", examples: [1.4.2] }
-        install_mode: { type: string, enum: [native, docker, openwrt], description: "How the Bridge was installed. Optional; absent keeps the last reported one" }
+        install_mode: { type: string, enum: [native, docker, openwrt, opnsense], description: "How the Bridge was installed. Optional; absent keeps the last reported one" }
         host_name: { type: string, maxLength: 253, description: "Host name of the machine running the Bridge. Optional; absent or invalid keeps the last reported one", examples: [pi-hole] }
         psk_ciphertext: { type: string, maxLength: 1600, description: "A Remote bridge's base64 ML-KEM ciphertext, encapsulated to psk_bridge_kem_public_key. Optional; Admin relays it to the Bridge as the peer's psk" }
         psk_bridge_kem_public_key: { type: string, maxLength: 1600, description: "The Bridge key psk_ciphertext was made for; Admin ignores the ciphertext once the Bridge's key changes" }
