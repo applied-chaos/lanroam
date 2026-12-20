@@ -188,10 +188,16 @@ func (CreatePort) action()      {}
 func (DeletePort) action()      {}
 func (SetBridgeRules) action()  {}
 
-// Kernel is the netlink port: the real implementation and an in-memory fake.
+// Kernel is the reconciler's port to the OS: one implementation per kernel and an in-memory fake.
 type Kernel interface {
 	Current() (Current, error)
 	Apply(Action) error
+}
+
+// OSKernel is the running OS's Kernel, opened by OpenKernel.
+type OSKernel interface {
+	Kernel
+	Close() error
 }
 
 // Plan returns the actions that move cur to the desired state.

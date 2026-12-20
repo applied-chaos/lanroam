@@ -96,7 +96,7 @@ func health() (bridge.Role, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	d, _ = d.ResolveEndpoint(ctx)
-	k, err := bridge.NewNetlink(s.hostBridge)
+	k, err := bridge.OpenKernel(s.hostBridge)
 	if err != nil {
 		return "", err
 	}
@@ -127,7 +127,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	k, err := bridge.NewNetlink(hostBridge)
+	k, err := bridge.OpenKernel(hostBridge)
 	if err != nil {
 		return err
 	}

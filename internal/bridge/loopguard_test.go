@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,5 +161,88 @@ func TestLoopGuardFailureStopsOnlyARemoteBridge(t *testing.T) {
 	cancel()
 	if err := NewLoopGuard("br0", wgtypes.Key{}, slog.New(slog.DiscardHandler)).supervise(ctx, broken, time.Millisecond); err != nil {
 		t.Fatalf("shutdown reported %v", err)
+	}
+}
+
+type fakeLoopIO struct {
+	mu      sync.Mutex
+	v       loopView
+	frames  []loopFrame
+	sent    []int
+	forward map[int]bool
+}
+
+type loopFrame struct {
+	ifindex int
+	b       []byte
+}
+
+func (f *fakeLoopIO) view() (loopView, error) { return f.v, nil }
+
+func (f *fakeLoopIO) send(p tunnelPort, _ []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, p.index)
+	return nil
+}
+
+func (f *fakeLoopIO) recv(buf []byte) (int, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.frames) == 0 {
+		f.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		f.mu.Lock()
+		return 0, 0, errLoopRecvTimeout
+	}
+	fr := f.frames[0]
+	f.frames = f.frames[1:]
+	return copy(buf, fr.b), fr.ifindex, nil
+}
+
+func (f *fakeLoopIO) setPortState(t tunnelPort, forwarding bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forward[t.index] = forwarding
+	return nil
+}
+
+func (f *fakeLoopIO) state(index int) (bool, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.forward[index]
+	return v, ok
+}
+
+func TestLoopGuardRunPausesARemoteBridgeThatHearsABeaconOnItsLAN(t *testing.T) {
+	other, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	io := &fakeLoopIO{
+		v:       loopView{tunnels: []tunnelPort{{PortName(11), 5, 11}}, lan: map[int]bool{2: true}},
+		frames:  []loopFrame{{9, beaconFrame(other.PublicKey(), 11)}, {2, beaconFrame(other.PublicKey(), 11)}},
+		forward: map[int]bool{},
+	}
+	g := NewLoopGuard("br0", wgtypes.Key{1}, slog.New(slog.DiscardHandler))
+	g.SetRole(RoleRemoteBridge)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- g.run(ctx, io) }()
+	for ctx.Err() == nil && !g.Detected() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fwd, ok := io.state(5); !g.Detected() || !ok || fwd {
+		t.Fatalf("detected %v, port forwarding %v (set %v)", g.Detected(), fwd, ok)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	io.mu.Lock()
+	defer io.mu.Unlock()
+	if len(io.sent) == 0 || io.sent[0] != 5 {
+		t.Fatalf("beacons sent on %v", io.sent)
 	}
 }
