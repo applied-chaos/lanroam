@@ -1072,6 +1072,77 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/ownership:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getOwnership
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Who owns the Account, and the open ownership offer when the caller is its owner or the offered admin
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ownership" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/ownership-offer:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: offerOwnership
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Offer ownership to an admin, who must accept it; the owner stays owner until then (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OfferOwnership" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OwnershipOffer" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: cancelOwnershipOffer
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Cancel the open ownership offer; cancelling when there is none succeeds (owner only)
+      responses:
+        "204": { description: Cancelled }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/ownership-offer/accept:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: acceptOwnership
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: Accept the ownership offer; the caller becomes owner and the old owner an admin (the offered admin only)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ownership" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -2428,6 +2499,31 @@ components:
         created_at: { type: string, maxLength: 64, format: date-time }
         sent_at: { type: string, maxLength: 64, format: date-time, description: When the email last went out }
         expires_at: { type: string, maxLength: 64, format: date-time }
+    OwnershipPerson:
+      type: object
+      required: [user_id, name, email]
+      properties:
+        user_id: { $ref: "#/components/schemas/UserID" }
+        name: { type: string, maxLength: 255, description: Empty until the User sets one }
+        email: { type: string, maxLength: 320 }
+    OwnershipOffer:
+      type: object
+      required: [from, to, offered_at]
+      properties:
+        from: { $ref: "#/components/schemas/OwnershipPerson" }
+        to: { $ref: "#/components/schemas/OwnershipPerson" }
+        offered_at: { type: string, maxLength: 64, format: date-time }
+    Ownership:
+      type: object
+      required: [owner]
+      properties:
+        owner: { $ref: "#/components/schemas/OwnershipPerson" }
+        offer: { $ref: "#/components/schemas/OwnershipOffer" }
+    OfferOwnership:
+      type: object
+      required: [user_id]
+      properties:
+        user_id: { $ref: "#/components/schemas/UserID" }
     CreateInvite:
       type: object
       required: [email, role]
