@@ -27,7 +27,7 @@ func (f *Fake) Current() (Current, error) {
 	c.Peers = maps.Clone(c.Peers)
 	c.VXLAN.FDB = maps.Clone(c.VXLAN.FDB)
 	c.Ports = maps.Clone(c.Ports)
-	c.DHCPBlocks = slices.Clone(c.DHCPBlocks)
+	c.Rules.DHCP = slices.Clone(c.Rules.DHCP)
 	c.HostBridge = !f.NoHostBridge
 	c.LAN = f.LAN
 	return c, nil
@@ -99,8 +99,8 @@ func (f *Fake) Apply(a Action) error {
 		f.cur.Ports[a.Port.VNI] = a.Port
 	case DeletePort:
 		delete(f.cur.Ports, a.Port.VNI)
-	case SetDHCPBlocks:
-		f.cur.DHCPBlocks = slices.Clone(a.Blocks)
+	case SetBridgeRules:
+		f.cur.Rules = BridgeRules{DHCP: slices.Clone(a.Rules.DHCP), DropLANBeacons: a.Rules.DropLANBeacons}
 	}
 	return nil
 }

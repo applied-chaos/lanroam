@@ -98,7 +98,7 @@ func (n *Netlink) Current() (Current, error) {
 	if c.Ports, err = n.ports(); err != nil {
 		return Current{}, err
 	}
-	if c.DHCPBlocks, err = n.dhcpBlocks(); err != nil {
+	if c.Rules, err = n.bridgeRules(); err != nil {
 		return Current{}, err
 	}
 	if l == nil {
@@ -352,8 +352,8 @@ func (n *Netlink) Apply(a Action) error {
 		return n.createPort(a.Port)
 	case DeletePort:
 		return n.deletePort(a.Port)
-	case SetDHCPBlocks:
-		return n.setDHCPBlocks(a.Blocks)
+	case SetBridgeRules:
+		return n.setBridgeRules(a.Rules)
 	}
 	if _, ok := a.(CreateLink); ok {
 		return n.nl.LinkAdd(&netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Name: Interface}, LinkType: "wireguard"})

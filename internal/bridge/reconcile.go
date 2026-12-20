@@ -118,7 +118,18 @@ type Current struct {
 	LAN        []netip.Prefix // addresses on the host bridge, as configured
 	VXLAN      VXLANState
 	Ports      map[int]Port // owned Remote bridge ports by VNI
-	DHCPBlocks []DHCPBlock
+	Rules      BridgeRules
+}
+
+// BridgeRules are the host bridge's nftables drop rules.
+type BridgeRules struct {
+	DHCP []DHCPBlock
+	// DropLANBeacons stops a loop guard beacon heard on a LAN port going round the loop again, which would flood it.
+	DropLANBeacons bool
+}
+
+func (r BridgeRules) Equal(o BridgeRules) bool {
+	return r.DropLANBeacons == o.DropLANBeacons && slices.Equal(r.DHCP, o.DHCP)
 }
 
 type Action interface{ action() }
@@ -154,8 +165,8 @@ type (
 	CreatePort struct{ Port Port }
 	DeletePort struct{ Port Port }
 
-	// SetDHCPBlocks replaces every DHCP drop rule at once.
-	SetDHCPBlocks struct{ Blocks []DHCPBlock }
+	// SetBridgeRules replaces every drop rule at once.
+	SetBridgeRules struct{ Rules BridgeRules }
 )
 
 func (CreateLink) action()      {}
@@ -175,7 +186,7 @@ func (AddFDB) action()          {}
 func (DelFDB) action()          {}
 func (CreatePort) action()      {}
 func (DeletePort) action()      {}
-func (SetDHCPBlocks) action()   {}
+func (SetBridgeRules) action()  {}
 
 // Kernel is the netlink port: the real implementation and an in-memory fake.
 type Kernel interface {
@@ -188,7 +199,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, DHCPBlocks: cur.DHCPBlocks}
+		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -236,29 +247,31 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	} else {
 		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
 	}
-	acts = append(acts, planDHCP(cfg, d, cur.DHCPBlocks)...)
+	acts = append(acts, planRules(cfg, d, cur.Rules)...)
 	return append(acts, planPorts(cfg, d, cur.Ports)...)
 }
 
-func planDHCP(cfg Config, d Desired, cur []DHCPBlock) []Action {
-	var want []DHCPBlock
+func planRules(cfg Config, d Desired, cur BridgeRules) []Action {
+	var want BridgeRules
 	for _, p := range d.Peers {
 		switch l := p.Link.(type) {
 		case RemoteBridgeLink:
+			want.DropLANBeacons = true
 			if l.BlockDHCP {
-				want = append(want, DHCPBlock{l.VNI, DHCPFromPort})
+				want.DHCP = append(want.DHCP, DHCPBlock{l.VNI, DHCPFromPort})
 			}
 		case BridgeLink:
+			want.DropLANBeacons = true
 			if l.BlockDHCP || cfg.BlockDHCP {
-				want = append(want, DHCPBlock{l.VNI, DHCPToPort})
+				want.DHCP = append(want.DHCP, DHCPBlock{l.VNI, DHCPToPort})
 			}
 		}
 	}
-	want = normaliseDHCPBlocks(want)
-	if slices.Equal(want, cur) {
+	want.DHCP = normaliseDHCPBlocks(want.DHCP)
+	if want.Equal(cur) {
 		return nil
 	}
-	return []Action{SetDHCPBlocks{want}}
+	return []Action{SetBridgeRules{want}}
 }
 
 func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {

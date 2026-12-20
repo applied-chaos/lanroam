@@ -46,6 +46,14 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	ipIn(t, "link", "add", "h0", "netns", host, "type", "veth", "peer", "name", "rl", "netns", remote)
 	ipIn(t, "-n", remote, "link", "set", "rl", "master", "br0", "up")
 	ipIn(t, "-n", host, "link", "set", "h0", "up")
+	for _, n := range []string{home, remote} {
+		within(t, nss[n], func() {
+			k, err := bridge.NewNetlink("br0")
+			must(t, err)
+			defer func() { _ = k.Close() }()
+			must(t, k.Apply(bridge.SetBridgeRules{Rules: bridge.BridgeRules{DropLANBeacons: true}}))
+		})
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	guards := map[string]*bridge.LoopGuard{}
@@ -79,11 +87,11 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 		}
 		return ""
 	}
-	hostRx := func() uint64 {
-		h, err := netlink.NewHandleAt(nss[host])
+	rx := func(ns, link string) uint64 {
+		h, err := netlink.NewHandleAt(nss[ns])
 		must(t, err)
 		defer h.Close()
-		l, err := h.LinkByName("h0")
+		l, err := h.LinkByName(link)
 		must(t, err)
 		return l.Attrs().Statistics.RxPackets
 	}
@@ -115,10 +123,13 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	if guards[home].Detected() {
 		t.Fatal("the home bridge paused")
 	}
-	before := hostRx()
+	hostBefore, homeBefore := rx(host, "h0"), rx(home, "lh")
 	time.Sleep(time.Second)
-	if n := hostRx() - before; n > 20 {
+	if n := rx(host, "h0") - hostBefore; n > 20 {
 		t.Fatalf("the remote LAN host got %d frames in a second with the loop paused", n)
+	}
+	if n := rx(home, "lh") - homeBefore; n > 20 {
+		t.Fatalf("the home bridge got %d frames in a second on the second cable with the loop paused", n)
 	}
 
 	ipIn(t, "-n", home, "link", "del", "lh")

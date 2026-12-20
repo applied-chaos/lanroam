@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	nftTable = "lanroam_dhcp"
+	nftTable = "lanroam"
 	nftChain = "forward"
 )
 
@@ -49,8 +49,24 @@ func dhcpRule(table *nftables.Table, chain *nftables.Chain, b DHCPBlock, etherTy
 	}
 }
 
-// setDHCPBlocks replaces the whole table in one transaction, so a crash leaves the old rules or the new ones.
-func (n *Netlink) setDHCPBlocks(blocks []DHCPBlock) error {
+const lanBeaconComment = "lanroam beacon"
+
+func lanBeaconRule(table *nftables.Table, chain *nftables.Chain) *nftables.Rule {
+	return &nftables.Rule{
+		Table: table, Chain: chain,
+		UserData: userdata.AppendString(nil, userdata.TypeComment, lanBeaconComment),
+		Exprs: []expr.Any{
+			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte(ownedPortPrefix)},
+			&expr.Meta{Key: expr.MetaKeyPROTOCOL, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{beaconEtherType >> 8, beaconEtherType & 0xff}},
+			&expr.Verdict{Kind: expr.VerdictDrop},
+		},
+	}
+}
+
+// setBridgeRules replaces the whole table in one transaction, so a crash leaves the old rules or the new ones.
+func (n *Netlink) setBridgeRules(r BridgeRules) error {
 	tables, err := n.nft.ListTablesOfFamily(nftables.TableFamilyBridge)
 	if err != nil {
 		return fmt.Errorf("list nftables bridge tables: %w", err)
@@ -60,42 +76,48 @@ func (n *Netlink) setDHCPBlocks(blocks []DHCPBlock) error {
 			n.nft.DelTable(t)
 		}
 	}
-	if len(blocks) > 0 {
+	if len(r.DHCP) > 0 || r.DropLANBeacons {
 		table := n.nft.AddTable(&nftables.Table{Family: nftables.TableFamilyBridge, Name: nftTable})
 		accept := nftables.ChainPolicyAccept
 		chain := n.nft.AddChain(&nftables.Chain{Name: nftChain, Table: table, Type: nftables.ChainTypeFilter,
 			Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter, Policy: &accept})
-		for _, b := range blocks {
+		if r.DropLANBeacons {
+			n.nft.AddRule(lanBeaconRule(table, chain))
+		}
+		for _, b := range r.DHCP {
 			for _, p := range dhcpServerPorts {
 				n.nft.AddRule(dhcpRule(table, chain, b, p.etherType, p.port))
 			}
 		}
 	}
 	if err := n.nft.Flush(); err != nil {
-		return fmt.Errorf("apply nftables DHCP rules: %w", err)
+		return fmt.Errorf("apply nftables bridge rules: %w", err)
 	}
 	return nil
 }
 
-func (n *Netlink) dhcpBlocks() ([]DHCPBlock, error) {
+func (n *Netlink) bridgeRules() (BridgeRules, error) {
 	rules, err := n.nft.GetRules(&nftables.Table{Family: nftables.TableFamilyBridge, Name: nftTable}, &nftables.Chain{Name: nftChain})
 	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EPROTONOSUPPORT) {
-		return nil, nil
+		return BridgeRules{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read nftables DHCP rules: %w", err)
+		return BridgeRules{}, fmt.Errorf("read nftables bridge rules: %w", err)
 	}
-	var out []DHCPBlock
+	var out BridgeRules
 	for _, r := range rules {
 		c, ok := userdata.GetString(r.UserData, userdata.TypeComment)
 		if !ok {
 			continue
 		}
-		if b, ok := parseDHCPBlock(c); ok {
-			out = append(out, b)
+		if c == lanBeaconComment {
+			out.DropLANBeacons = true
+		} else if b, ok := parseDHCPBlock(c); ok {
+			out.DHCP = append(out.DHCP, b)
 		}
 	}
-	return normaliseDHCPBlocks(out), nil
+	out.DHCP = normaliseDHCPBlocks(out.DHCP)
+	return out, nil
 }
 
 func parseDHCPBlock(comment string) (DHCPBlock, bool) {

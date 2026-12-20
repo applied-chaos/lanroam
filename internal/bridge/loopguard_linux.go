@@ -123,7 +123,6 @@ func (g *LoopGuard) view() (loopView, error) {
 
 func (g *LoopGuard) enforce(v loopView, paused bool, fwd forwardedSincePause) {
 	paused = paused && v.remote
-	g.set(paused)
 	if paused {
 		clear(fwd)
 	}
@@ -136,6 +135,7 @@ func (g *LoopGuard) enforce(v loopView, paused bool, fwd forwardedSincePause) {
 			g.setPortState(t, brStateForwarding)
 		}
 	}
+	g.set(paused)
 }
 
 func (g *LoopGuard) setPortState(t tunnelPort, state byte) {

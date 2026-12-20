@@ -56,8 +56,8 @@ func TestParseDesiredBlockDHCP(t *testing.T) {
 func dhcpPlan(t *testing.T, cfg bridge.Config, d bridge.Desired, cur bridge.Current) []bridge.DHCPBlock {
 	t.Helper()
 	for _, a := range bridge.Plan(cfg, d, cur) {
-		if s, ok := a.(bridge.SetDHCPBlocks); ok {
-			return s.Blocks
+		if s, ok := a.(bridge.SetBridgeRules); ok {
+			return s.Rules.DHCP
 		}
 	}
 	return nil
@@ -75,9 +75,9 @@ func TestBridgeBlocksDHCPFromEachRemoteBridgeThatAsksForIt(t *testing.T) {
 	if got := dhcpPlan(t, cfg, d, bridge.Current{}); got != nil {
 		t.Fatalf("off still blocks: %v", got)
 	}
-	cur := bridge.Current{DHCPBlocks: []bridge.DHCPBlock{{VNI: 1001, Dir: bridge.DHCPFromPort}}}
+	cur := bridge.Current{Rules: bridge.BridgeRules{DHCP: []bridge.DHCPBlock{{VNI: 1001, Dir: bridge.DHCPFromPort}}, DropLANBeacons: true}}
 	acts := bridge.Plan(cfg, d, cur)
-	if i := slices.IndexFunc(acts, func(a bridge.Action) bool { _, ok := a.(bridge.SetDHCPBlocks); return ok }); i < 0 || len(acts[i].(bridge.SetDHCPBlocks).Blocks) != 0 {
+	if i := slices.IndexFunc(acts, func(a bridge.Action) bool { _, ok := a.(bridge.SetBridgeRules); return ok }); i < 0 || len(acts[i].(bridge.SetBridgeRules).Rules.DHCP) != 0 {
 		t.Fatalf("stale rules not removed: %#v", acts)
 	}
 	cfg.BlockDHCP = true
@@ -126,5 +126,33 @@ func TestDHCPBlocksAreIdempotentOnFake(t *testing.T) {
 	}
 	if err := bridge.Health(k, cfg, d); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEveryNodeWithARemoteBridgeLinkDropsBeaconsFromItsLAN(t *testing.T) {
+	priv, _ := wgtypes.GeneratePrivateKey()
+	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51820, HostBridge: "br0"}
+	rules := func(d bridge.Desired) bridge.BridgeRules {
+		for _, a := range bridge.Plan(cfg, d, bridge.Current{}) {
+			if s, ok := a.(bridge.SetBridgeRules); ok {
+				return s.Rules
+			}
+		}
+		return bridge.BridgeRules{}
+	}
+	if !rules(bridgeWithRemote(t)).DropLANBeacons {
+		t.Error("the Bridge with a Remote bridge lets beacons from its LAN go round")
+	}
+	remote, err := bridge.ParseDesired([]byte(remoteJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rules(remote).DropLANBeacons {
+		t.Error("a Remote bridge lets beacons from its LAN go round")
+	}
+	devicesOnly := bridgeWithRemote(t)
+	devicesOnly.Peers = devicesOnly.Peers[:1]
+	if rules(devicesOnly).DropLANBeacons {
+		t.Error("a Bridge with only Devices needs no nftables table")
 	}
 }
