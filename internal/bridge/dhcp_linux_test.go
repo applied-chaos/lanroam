@@ -11,6 +11,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
@@ -103,6 +104,12 @@ func serverReachesV6(t *testing.T, from, to netns.NsHandle, dst string) bool {
 
 func udpArrives(t *testing.T, from, to netns.NsHandle, network string, srcPort int, dst string, listen int, payload []byte) bool {
 	t.Helper()
+	return udpArrivesWith(t, from, to, network, srcPort, dst, listen, payload, nil)
+}
+
+// udpArrivesWith lets prep set options on the sending socket's descriptor before it sends.
+func udpArrivesWith(t *testing.T, from, to netns.NsHandle, network string, srcPort int, dst string, listen int, payload []byte, prep func(fd int) error) bool {
+	t.Helper()
 	var rx, tx *net.UDPConn
 	within(t, to, func() {
 		var err error
@@ -116,6 +123,13 @@ func udpArrives(t *testing.T, from, to netns.NsHandle, network string, srcPort i
 		must(t, err)
 	})
 	defer func() { _ = tx.Close() }()
+	if prep != nil {
+		rc, err := tx.SyscallConn()
+		must(t, err)
+		var perr error
+		must(t, rc.Control(func(fd uintptr) { perr = prep(int(fd)) }))
+		must(t, perr)
+	}
 	addr, err := net.ResolveUDPAddr(network, dst)
 	must(t, err)
 	_, err = tx.WriteTo(payload, addr)
@@ -230,6 +244,31 @@ func TestNetlinkDHCPBlockingCoversStackedVLANTags(t *testing.T) {
 			if udpArrives(t, r.rlan, r.home, "udp6", 547, "["+net6+"10]:546", 546, []byte{2, 0, 0, 1}) {
 				t.Fatal("a tagged DHCPv6 advertise reached the home LAN")
 			}
+			if udpArrivesWith(t, r.rlan, r.home, "udp4", 67, net4+"255:68", 68, bootp(2, 2), ipv4Options) {
+				t.Fatal("a tagged DHCP offer with IP options reached the home LAN")
+			}
+			if udpArrivesWith(t, r.rlan, r.home, "udp6", 547, "["+net6+"10]:546", 546, []byte{2, 0, 0, 1}, ipv6DestOpts) {
+				t.Fatal("a tagged DHCPv6 advertise with an extension header reached the home LAN")
+			}
 		})
+	}
+}
+
+func ipv4Options(fd int) error {
+	return unix.SetsockoptString(fd, unix.IPPROTO_IP, unix.IP_OPTIONS, "\x01\x01\x01\x00")
+}
+
+// ipv6DestOpts is a destination options header of PadN padding; the kernel fills in the next header.
+func ipv6DestOpts(fd int) error {
+	return unix.SetsockoptString(fd, unix.IPPROTO_IPV6, unix.IPV6_DSTOPTS, "\x00\x00\x01\x04\x00\x00\x00\x00")
+}
+
+func TestNetlinkDHCPBlockingCoversIPOptionsWithoutTags(t *testing.T) {
+	r := newDHCPRig(t, true, false, false)
+	if udpArrivesWith(t, r.rlan, r.home, "udp4", 67, "192.168.77.255:68", 68, bootp(2, 2), ipv4Options) {
+		t.Fatal("an untagged DHCP offer with IP options reached the home LAN")
+	}
+	if udpArrivesWith(t, r.rlan, r.home, "udp6", 547, "[fd77::10]:546", 546, []byte{2, 0, 0, 1}, ipv6DestOpts) {
+		t.Fatal("an untagged DHCPv6 advertise with an extension header reached the home LAN")
 	}
 }
