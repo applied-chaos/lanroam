@@ -189,7 +189,7 @@ func TestPlaneEncapsulatesFrames(t *testing.T) {
 			r = bt.decrypt(nil, plain)
 		}
 		if r.op == opTunnelV4 {
-			if got, ok := vxlan.InnerFrame(plain[:r.size], local); ok && bytes.Equal(got, frame) {
+			if got, ok := vxlan.InnerFrame(plain[:r.size], local, nil); ok && bytes.Equal(got, frame) {
 				return
 			}
 		}

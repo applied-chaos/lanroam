@@ -2,19 +2,21 @@
 package macos
 
 import (
+	"net"
 	"net/netip"
 	"time"
 )
 
 // PlaneConfig describes one VXLAN-over-WireGuard session to the Bridge.
 type PlaneConfig struct {
-	FrameInterface string         // feth peer the plane reads and writes Ethernet frames on
-	Endpoint       netip.AddrPort // Bridge WireGuard endpoint
-	Local, Remote  netip.Addr     // VTEP addresses: this Device and the Bridge
-	PrivateKey     string         // base64
-	PeerPublicKey  string         // base64
-	PresharedKey   string         // base64
-	Keepalive      uint16         // seconds
+	FrameInterface string           // feth peer the plane reads and writes Ethernet frames on
+	Endpoint       netip.AddrPort   // Bridge WireGuard endpoint
+	Local, Remote  netip.Addr       // VTEP addresses: this Device and the Bridge
+	PrivateKey     string           // base64
+	PeerPublicKey  string           // base64
+	PresharedKey   string           // base64
+	Keepalive      uint16           // seconds
+	MAC            net.HardwareAddr // the feth host side's, so the plane drops its own frames coming back
 }
 
 // Plane moves frames between a feth peer and the Bridge. The real one needs root, cgo and boringtun.

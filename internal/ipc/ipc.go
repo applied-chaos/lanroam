@@ -58,6 +58,7 @@ type SignInPreview struct {
 	NetworkID string `json:"network_id"`
 	Network   string `json:"network"`
 	Account   string `json:"account"`
+	AccountID string `json:"account_id"`
 }
 
 // SignInDecision confirms or declines a SignInPreview.
@@ -84,6 +85,9 @@ type ActiveRoute struct {
 type NetworkInfo struct {
 	NetworkID string `json:"network_id"`
 	Network   string `json:"network"`
+	// AccountID and Account (its name) identify the Account that owns the Network; empty until Admin has sent them.
+	AccountID string `json:"account_id,omitempty"`
+	Account   string `json:"account,omitempty"`
 	DeviceID  string `json:"device_id"`
 	Address   string `json:"address"`
 	Connected bool   `json:"connected"`

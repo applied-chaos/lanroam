@@ -140,3 +140,13 @@ func TestNetlinkICMPPingerMeasuresRTTToAnsweringPeer(t *testing.T) {
 		t.Fatalf("rtt %s", rtt)
 	}
 }
+
+func TestRemoteBridgeNetlink(t *testing.T) {
+	k, ns := newNetns(t, "br0")
+	addHostBridge(t, ns, "br0")
+	remoteSuite(t, k, func() bridge.Kernel {
+		r, rns := newNetns(t, "br0")
+		addHostBridge(t, rns, "br0")
+		return r
+	})
+}

@@ -45,10 +45,17 @@ jobs:
 
   linux:
     needs: check
-    runs-on: ubuntu-latest
+    # Native runners, so each arch's OpenWRT packages are checked on that CPU.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            openwrt: x86-64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            openwrt: armsr-armv8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,6 +86,11 @@ jobs:
             lanroam version
             rpm -e lanroam
             ! test -e /usr/bin/lanroamd'
+      - name: Check the OpenWRT packages install, enrol and remove
+        run: |
+          set -euxo pipefail
+          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.ipk" "openwrt/rootfs:${{ matrix.openwrt }}-openwrt-24.10"
+          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.apk" "openwrt/rootfs:${{ matrix.openwrt }}-openwrt-25.12"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-linux-${{ matrix.arch }}
@@ -160,6 +172,55 @@ jobs:
           name: dist-darwin
           path: dist/lanroam*
 
+  freebsd:
+    name: OPNsense plugin on FreeBSD ${{ matrix.arch }}
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, vm: amd64 }
+          - { arch: arm64, vm: aarch64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the Bridge and the backend's kernel tests
+        run: |
+          set -euxo pipefail
+          scripts/release-build.sh freebsd "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+          GOOS=freebsd GOARCH=${{ matrix.arch }} CGO_ENABLED=0 go test -c -o dist/bridge.test ./internal/bridge
+      - name: Package, test on the FreeBSD kernel, install and remove
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: "14.3"
+          arch: ${{ matrix.vm }}
+          prepare: pkg install -y wireguard-tools
+          run: |
+            set -eux
+            scripts/opnsense-package.sh "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+            (cd internal/bridge && LANROAM_FREEBSD_TESTS=1 ../../dist/bridge.test -test.run RealFreeBSD -test.v)
+            rm dist/bridge.test
+            pkg add "dist/os-lanroam_freebsd_${{ matrix.arch }}.pkg"
+            /usr/local/bin/lanroam-bridge version
+            test -f /usr/local/opnsense/mvc/app/models/OPNsense/LANRoam/General.xml
+            test "$(stat -f %Lp /usr/local/etc/lanroam)" = 700
+            sh -n /usr/local/etc/rc.d/lanroam
+            if service lanroam onestatus > /tmp/status 2>&1; then echo "running before enrolment" >&2; exit 1; fi
+            grep -q "lanroam is not running" /tmp/status
+            pkg delete -y os-lanroam
+            test ! -e /usr/local/bin/lanroam-bridge
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-freebsd-${{ matrix.arch }}
+          path: |
+            dist/lanroam-bridge_freebsd_*
+            dist/os-lanroam_freebsd_*.pkg
+
   # The Linux Tauri desktop app; the macOS one is built in the darwin job. Unsigned unless the signing secrets exist, see docs/desktop-release.md.
   desktop:
     needs: check
@@ -216,8 +277,10 @@ jobs:
           path: dist/lanroam*
 
   release:
-    needs: [check, linux, darwin, desktop]
-    if: github.ref_type == 'tag'
+    needs: [check, linux, darwin, desktop, freebsd]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.check.result == 'success' && needs.linux.result == 'success' &&
+      needs.darwin.result == 'success' && needs.desktop.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -232,15 +295,17 @@ jobs:
           merge-multiple: true
       - name: Updater manifest
         run: scripts/updater-manifest.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+      - name: OPNsense plugin missing
+        if: needs.freebsd.result != 'success'
+        run: echo "::warning::the FreeBSD job did not succeed; this release has no OPNsense plugin"
       - name: Checksums
         working-directory: dist
-        run: sha256sum -- lanroam* > SHA256SUMS
+        run: |
+          shopt -s nullglob
+          sha256sum -- lanroam* os-lanroam* > SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/lanroam*
-            dist/SHA256SUMS
-            dist/latest.json
+          subject-path: dist/*
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -250,4 +315,5 @@ jobs:
           flags=(--latest)
           [ "$PRERELEASE" = true ] && flags=(--prerelease --latest=false)
           [ -f dist/latest.json ] && flags+=(dist/latest.json)
-          gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+          shopt -s nullglob
+          gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/os-lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"

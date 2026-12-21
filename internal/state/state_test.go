@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -15,7 +16,7 @@ func TestSaveLoadAndRootOnlyModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", MACSeed: "d1", PrivateKey: "priv", RefreshToken: "rt", Mode: "subnet", Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", MACSeed: "d1", PrivateKey: "priv", RefreshToken: "rt", Profile: Profile{RouteMode: "full"}, PendingRouting: &Routing{Mode: "subnet", Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}}
 	if err := s.Save(d); err != nil {
 		t.Fatal(err)
 	}
@@ -141,5 +142,18 @@ func TestSaveSeedsANewDeviceFromItsID(t *testing.T) {
 	}
 	if got, _, _ := s.Get("n1"); got.MACSeed != "dev_a" {
 		t.Fatalf("seed %q", got.MACSeed)
+	}
+}
+
+func TestOlderDeviceFilesBecomePendingRouting(t *testing.T) {
+	var d Device
+	if err := json.Unmarshal([]byte(`{"network_id":"n1","mode":"subnet","routes":["10.0.0.0/8"],"profile":{}}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.PendingRouting == nil || d.PendingRouting.Mode != "subnet" || len(d.PendingRouting.Routes) != 1 || d.Profile.RouteMode != "full" {
+		t.Fatalf("%+v", d)
+	}
+	if err := json.Unmarshal([]byte(`{"network_id":"n1","profile":{}}`), &d); err != nil || d.Profile.RouteMode != "full" {
+		t.Fatalf("%+v %v", d, err)
 	}
 }

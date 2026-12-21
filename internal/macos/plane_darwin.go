@@ -289,7 +289,7 @@ func (p *plane) packetLoop() {
 				continue
 			}
 			packet := plain[:r.size]
-			if frame, ok := vxlan.InnerFrame(packet, p.cfg.Remote); ok {
+			if frame, ok := vxlan.InnerFrame(packet, p.cfg.Remote, p.cfg.MAC); ok {
 				if w, _ := unix.Write(p.bpf, frame); w > 0 {
 					p.rx.Add(uint64(len(frame)))
 				}

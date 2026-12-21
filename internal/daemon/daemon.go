@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/clock"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/version"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
@@ -491,17 +493,18 @@ func (d *Daemon) Handler() http.Handler {
 }
 
 func toProfile(p admin.Profile) state.Profile {
-	return state.Profile{Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
-		MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
+	return state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
+		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	live := d.isLive(r.NetworkID)
 	restoring := d.isRestoring(r.NetworkID)
+	rt := routingOf(r)
 	n := ipc.NetworkInfo{
-		NetworkID: r.NetworkID, Network: r.NetworkName, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
+		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
 		Connected: live && !restoring && !d.connecting(r.NetworkID), Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
-		Mode: modeOf(r), Routes: r.Routes, Revoked: r.Revoked,
+		Mode: rt.Mode, Routes: rt.Routes, Revoked: r.Revoked,
 	}
 	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
 		n.ConnectPhase = p.step
@@ -572,7 +575,11 @@ func (d *Daemon) resolve(ref string) (state.Device, error) {
 	case 1:
 		return hits[0], nil
 	}
-	return state.Device{}, fail(409, "network name %q is ambiguous; use its ID", ref)
+	accts := make([]string, len(hits))
+	for i, r := range hits {
+		accts[i] = fmt.Sprintf("%s in %s", r.NetworkID, cmp.Or(r.Profile.AccountName, "an unknown Account"))
+	}
+	return state.Device{}, fail(409, "network name %q is ambiguous (%s); use its ID", ref, strings.Join(accts, ", "))
 }
 
 const rotateTimeout = 30 * time.Second
@@ -639,6 +646,7 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 		return ipc.NetworkInfo{}, err
 	}
 	r.Profile = toProfile(prof)
+	r = d.uploadPendingRouting(ctx, at, r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err

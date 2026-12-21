@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -227,10 +229,36 @@ func networks(ctx context.Context, c *ipc.Client, args []string, out io.Writer) 
 	return table(out, ns)
 }
 
+// accountKey tells Accounts apart, since two can share a name.
+func accountKey(n ipc.NetworkInfo) string { return cmp.Or(n.AccountID, n.Account) }
+
 func table(out io.Writer, ns []ipc.NetworkInfo) error {
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE")
+	byAccount := false
 	for _, n := range ns {
+		byAccount = byAccount || accountKey(n) != accountKey(ns[0])
+	}
+	if byAccount {
+		ns = slices.Clone(ns)
+		slices.SortStableFunc(ns, func(a, b ipc.NetworkInfo) int {
+			return cmp.Or(strings.Compare(a.Account, b.Account), strings.Compare(accountKey(a), accountKey(b)), strings.Compare(a.Network, b.Network))
+		})
+	}
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	if byAccount {
+		fmt.Fprint(tw, "ACCOUNT\t")
+	}
+	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE")
+	for i, n := range ns {
+		if byAccount {
+			acct := n.Account
+			switch {
+			case acct == "":
+				acct = "-"
+			case i > 0 && accountKey(ns[i-1]) == accountKey(n):
+				acct = ""
+			}
+			fmt.Fprintf(tw, "%s\t", acct)
+		}
 		s := "disconnected"
 		switch {
 		case n.Revoked:

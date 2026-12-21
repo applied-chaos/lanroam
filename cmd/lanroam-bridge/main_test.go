@@ -3,6 +3,9 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/syncproto"
 )
 
 func TestRunNamesLanroamEnvVars(t *testing.T) {
@@ -27,7 +30,7 @@ func TestVersionLine(t *testing.T) {
 }
 
 func TestInstallMode(t *testing.T) {
-	for in, want := range map[string]string{"": "", "native": "native", "docker": "docker", "snap": ""} {
+	for in, want := range map[string]syncproto.InstallMode{"": "", "native": syncproto.InstallModeNative, "docker": syncproto.InstallModeDocker, "openwrt": syncproto.InstallModeOpenWRT, "snap": ""} {
 		t.Setenv("LANROAM_INSTALL_MODE", in)
 		if got := installMode(); got != want {
 			t.Errorf("LANROAM_INSTALL_MODE=%q: got %q, want %q", in, got, want)
@@ -41,5 +44,14 @@ func TestValidHostName(t *testing.T) {
 		if got := validHostName(in); got != want {
 			t.Errorf("validHostName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRoleNamesTheDesiredStatesRole(t *testing.T) {
+	if got := (bridge.Desired{}).Role(); got != "bridge" {
+		t.Errorf("Bridge: %q", got)
+	}
+	if got := (bridge.Desired{Remote: &bridge.RemoteBridge{}}).Role(); got != "remote_bridge" {
+		t.Errorf("Remote bridge: %q", got)
 	}
 }

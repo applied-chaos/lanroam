@@ -197,3 +197,27 @@ func TestCorruptSavedKeyIsRederivedNotZero(t *testing.T) {
 		t.Fatalf("resolved %+v, %v; want key %v", d.Peers, err, want)
 	}
 }
+
+func TestPeekDerivesTheKeyWithoutSaving(t *testing.T) {
+	r := newPSKRig(t)
+	ct, want := r.encapsulate()
+	s := r.open()
+	if d := s.Peek(r.desired(ct)); len(d.Peers) != 1 || d.Peers[0].PSK != want {
+		t.Fatalf("peeked %+v; want key %v", d.Peers, want)
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, "psk-state.json")); !os.IsNotExist(err) {
+		t.Fatalf("peek saved the keys: %v", err)
+	}
+	ct2, _ := r.encapsulate()
+	if _, err := s.Resolve(r.desired(ct)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(r.dir, "psk-state.json"))
+	s.Peek(r.desired(ct2))
+	if d, _ := s.Resolve(r.desired(ct)); d.Peers[0].PSK != want {
+		t.Fatal("peek rotated the key")
+	}
+	if after, _ := os.ReadFile(filepath.Join(r.dir, "psk-state.json")); string(after) != string(before) {
+		t.Fatal("peek changed the saved keys")
+	}
+}

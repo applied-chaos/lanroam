@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/version"
@@ -32,15 +33,17 @@ type SyncConfig struct {
 	Credential  string
 	DataDir     string
 	Version     string
-	InstallMode string // native or docker; empty when unknown
+	InstallMode syncproto.InstallMode
 	HostName    string // valid DNS name; empty when unknown
 
 	Kernel Kernel
 	Config Config
 
-	PSKs         *PSKStore     // derives each peer's preshared key; nil leaves peers without one
-	KEMPublicKey string        // base64 ML-KEM public key reported to Admin
-	PSKInterval  time.Duration // how often rotations are settled (5s)
+	DHCP            *DHCPLedger   // DHCP servers seen on the LAN, reported by a Remote bridge; nil reports none
+	PSKs            *PSKStore     // derives each peer's preshared key; nil leaves peers without one
+	KEMPublicKey    string        // base64 ML-KEM public key reported to Admin
+	PSKInterval     time.Duration // how often rotations are settled (5s)
+	ResolveInterval time.Duration // DefaultResolveInterval
 
 	HTTP *http.Client // polling and enrolment; needs a Timeout
 
@@ -48,6 +51,7 @@ type SyncConfig struct {
 	StatusInterval  time.Duration // status frame and ping cadence over the WebSocket (10s)
 	ProbeInterval   time.Duration // Latency probe cadence (2s)
 	Pinger          Pinger        // nil disables Latency probes
+	Loop            *LoopGuard    // nil reports no loop
 	Retry, RetryMax time.Duration // reconnect backoff bounds (1s, 30s)
 	ProtocolVersion int
 
@@ -57,11 +61,13 @@ type SyncConfig struct {
 // Syncer keeps the kernel at Admin's desired state, polling only while the
 // WebSocket is down; the cached last state survives restarts.
 type Syncer struct {
-	cfg  SyncConfig
-	log  *slog.Logger
-	wsUp atomic.Bool
-	mu   sync.Mutex // serialises kernel access
-	last *Desired   // the latest desired state, before preshared keys are resolved
+	cfg            SyncConfig
+	log            *slog.Logger
+	wsUp           atomic.Bool
+	mu             sync.Mutex // serialises kernel access
+	last           *Desired   // the latest desired state, before preshared keys are resolved
+	resolved       Desired    // last with the Bridge endpoint looked up, as last applied
+	remotePSKOffer pskOffer
 
 	probes probeWindow
 }
@@ -76,6 +82,7 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 	def(&cfg.StatusInterval, 10*time.Second)
 	def(&cfg.ProbeInterval, DefaultProbeInterval)
 	def(&cfg.PSKInterval, 5*time.Second)
+	def(&cfg.ResolveInterval, DefaultResolveInterval)
 	def(&cfg.Retry, time.Second)
 	def(&cfg.RetryMax, 30*time.Second)
 	if cfg.ProtocolVersion == 0 {
@@ -99,18 +106,15 @@ func (s *Syncer) Run(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	if s.cfg.Pinger != nil {
-		var wg sync.WaitGroup
-		defer wg.Wait()
-		wg.Add(1)
-		go func() { defer wg.Done(); s.probeLoop(ctx) }()
+		wg.Go(func() { s.probeLoop(ctx) })
 	}
 	if s.cfg.PSKs != nil {
-		var wg sync.WaitGroup
-		defer wg.Wait()
-		wg.Add(1)
-		go func() { defer wg.Done(); s.pskLoop(ctx) }()
+		wg.Go(func() { s.pskLoop(ctx) })
 	}
+	wg.Go(func() { s.resolveLoop(ctx) })
 	errs := make(chan error, 2)
 	go func() { errs <- s.wsLoop(ctx) }()
 	go func() { errs <- s.pollLoop(ctx) }()
@@ -123,19 +127,44 @@ func (s *Syncer) Run(ctx context.Context) error {
 	return err
 }
 
+// reconcile looks up the Bridge endpoint before taking the lock, so a slow resolver holds up neither status nor the kernel.
 func (s *Syncer) reconcile(d Desired, source string) {
+	r := s.resolveEndpoint(d)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reconcileLocked(d, source)
+	s.last = &d
+	s.reconcileLocked(r, source)
 }
 
+func (s *Syncer) resolveEndpoint(d Desired) Desired {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := d.ResolveEndpoint(ctx)
+	if err != nil {
+		s.log.Warn("keeping the last Bridge endpoint", "err", err)
+	}
+	return r
+}
+
+// reconcileLocked applies d, the last desired state with its Bridge endpoint looked up.
 func (s *Syncer) reconcileLocked(d Desired, source string) {
-	s.last = &d
-	if s.cfg.PSKs != nil {
-		var err error
-		if d, err = s.cfg.PSKs.Resolve(d); err != nil {
-			s.log.Error("saving preshared keys failed", "source", source, "err", err)
-		}
+	s.resolved = d
+	var err error
+	if d.Remote == nil {
+		s.remotePSKOffer = pskOffer{}
+	}
+	switch {
+	case d.Remote != nil:
+		d, err = s.resolveRemotePSK(d)
+	case s.cfg.PSKs != nil:
+		d, err = s.cfg.PSKs.Resolve(d)
+	}
+	if err != nil {
+		s.log.Error("saving preshared keys failed", "source", source, "err", err)
+	}
+	if s.cfg.Loop != nil {
+		s.cfg.Loop.SetRole(d.Role())
+		s.cfg.Loop.SetPeers(d)
 	}
 	acts, err := Reconcile(s.cfg.Kernel, s.cfg.Config, d)
 	if err != nil {
@@ -147,6 +176,21 @@ func (s *Syncer) reconcileLocked(d Desired, source string) {
 	}
 }
 
+type pskOffer struct{ ciphertext, bridgeKEM string }
+
+func (s *Syncer) resolveRemotePSK(d Desired) (Desired, error) {
+	d, ct, fresh, err := ResolveRemotePSK(s.cfg.DataDir, s.cfg.Config.PrivateKey.PublicKey(), d)
+	if err != nil {
+		return d, err
+	}
+	if fresh {
+		s.log.Info("new preshared key with the Bridge; offering it to Admin")
+	}
+	_, link, _ := remoteBridgePeer(d)
+	s.remotePSKOffer = pskOffer{ct, link.KEMPublicKey}
+	return d, nil
+}
+
 // applyState validates, caches and reconciles one full desired state.
 func (s *Syncer) applyState(raw []byte) {
 	d, err := LoadDesired(s.cfg.DataDir, func() ([]byte, error) { return raw, nil })
@@ -155,6 +199,31 @@ func (s *Syncer) applyState(raw []byte) {
 		return
 	}
 	s.reconcile(d, "admin")
+}
+
+// resolveLoop re-applies a Remote bridge's state so a Bridge endpoint name that now points elsewhere is followed.
+func (s *Syncer) resolveLoop(ctx context.Context) {
+	t := time.NewTicker(s.cfg.ResolveInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		s.mu.Lock()
+		last := s.last
+		s.mu.Unlock()
+		if last == nil || last.Remote == nil {
+			continue
+		}
+		r := s.resolveEndpoint(*last)
+		s.mu.Lock()
+		if s.last == last {
+			s.reconcileLocked(r, "endpoint")
+		}
+		s.mu.Unlock()
+	}
 }
 
 // pskLoop settles key rotations and applies the previous key where a new one was never used.
@@ -173,7 +242,7 @@ func (s *Syncer) pskLoop(ctx context.Context) {
 			s.log.Warn("settling preshared keys failed", "err", err)
 		}
 		if swapped && s.last != nil {
-			s.reconcileLocked(*s.last, "psk fallback")
+			s.reconcileLocked(s.resolved, "psk fallback")
 		}
 		s.mu.Unlock()
 	}
@@ -187,7 +256,14 @@ func (s *Syncer) status() syncproto.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := syncproto.Status{ListenPort: s.cfg.Config.ListenPort, PublicKey: s.cfg.Config.PrivateKey.PublicKey().String(), KEMPublicKey: s.cfg.KEMPublicKey, SentAt: time.Now().UTC(), Peers: []syncproto.PeerStatus{},
-		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName}
+		BridgeVersion: statusVersion(s.cfg.Version), InstallMode: s.cfg.InstallMode, HostName: s.cfg.HostName,
+		PSKCiphertext: s.remotePSKOffer.ciphertext, PSKBridgeKEMPublicKey: s.remotePSKOffer.bridgeKEM, LoopDetected: s.cfg.Loop != nil && s.cfg.Loop.Detected()}
+	if s.last != nil && s.last.Remote != nil {
+		st.LocalBlockDHCP = s.cfg.Config.BlockDHCP
+		if s.cfg.DHCP != nil {
+			st.DHCPServers = s.cfg.DHCP.Servers(time.Now())
+		}
+	}
 	cur, err := s.cfg.Kernel.Current()
 	if err != nil {
 		s.log.Warn("status: reading kernel state failed", "err", err)
@@ -195,6 +271,15 @@ func (s *Syncer) status() syncproto.Status {
 	}
 	st.LANPrefixes = LANPrefixes(cur.LAN)
 	probes := s.probes.drain()
+	remoteVNIs, looped := map[wgtypes.Key]int{}, map[int]bool{}
+	if s.cfg.Loop != nil && s.last != nil {
+		looped = s.cfg.Loop.LoopedTunnels()
+		for _, p := range s.last.Peers {
+			if l, ok := p.Link.(RemoteBridgeLink); ok {
+				remoteVNIs[p.Key] = l.VNI
+			}
+		}
+	}
 	for k, p := range cur.Peers {
 		ps := syncproto.PeerStatus{PublicKey: k.String(), RxBytes: p.Rx, TxBytes: p.Tx}
 		if !p.LastHandshake.IsZero() {
@@ -205,6 +290,9 @@ func (s *Syncer) status() syncproto.Status {
 			ps.Endpoint = p.Endpoint.String()
 		}
 		ps.Probe = probes[k]
+		if vni, ok := remoteVNIs[k]; ok {
+			ps.LoopDetected = looped[vni]
+		}
 		st.Peers = append(st.Peers, ps)
 	}
 	return st
@@ -266,6 +354,10 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 
 	tick := time.NewTicker(s.cfg.StatusInterval)
 	defer tick.Stop()
+	var loopChanged <-chan struct{}
+	if s.cfg.Loop != nil {
+		loopChanged = s.cfg.Loop.Changed()
+	}
 	for {
 		select {
 		case err := <-readErr:
@@ -273,6 +365,7 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-kick:
+		case <-loopChanged:
 		case <-tick.C:
 			pctx, cancelPing := context.WithTimeout(ctx, 10*time.Second)
 			err := conn.Ping(pctx)

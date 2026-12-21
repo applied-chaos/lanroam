@@ -14,7 +14,8 @@ const MaxLANPrefixes = 16
 
 // Version is bumped for incompatible protocol changes; Admin rejects others.
 // 2: ML-KEM keys and PSK ciphertexts; Admin refuses version 1 Bridges at hello.
-const Version = 2
+// 3: peer kinds, Remote bridges and their desired state; Admin refuses version 2 nodes at hello.
+const Version = 3
 
 // WireGuard MTU bounds, shared by Admin's validation and the Bridge's.
 const (
@@ -37,11 +38,37 @@ type Envelope struct {
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
+type InstallMode string
+
+const (
+	InstallModeUnknown  InstallMode = ""
+	InstallModeNative   InstallMode = "native"
+	InstallModeDocker   InstallMode = "docker"
+	InstallModeOpenWRT  InstallMode = "openwrt"
+	InstallModeOPNsense InstallMode = "opnsense"
+)
+
+func ParseInstallMode(s string) InstallMode {
+	switch m := InstallMode(s); m {
+	case InstallModeNative, InstallModeDocker, InstallModeOpenWRT, InstallModeOPNsense:
+		return m
+	}
+	return InstallModeUnknown
+}
+
+func (m *InstallMode) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	*m = ParseInstallMode(s)
+	return nil
+}
+
 type Hello struct {
-	BridgeVersion   string `json:"bridge_version"`
-	ProtocolVersion int    `json:"protocol_version"`
-	// InstallMode is native or docker; empty when the Bridge doesn't know.
-	InstallMode string `json:"install_mode,omitempty"`
+	BridgeVersion   string      `json:"bridge_version"`
+	ProtocolVersion int         `json:"protocol_version"`
+	InstallMode     InstallMode `json:"install_mode,omitempty"`
 	// HostName is the Bridge machine's host name; empty when unknown.
 	HostName string `json:"host_name,omitempty"`
 }
@@ -60,10 +87,28 @@ type Status struct {
 	Peers        []PeerStatus `json:"peers"`
 	// LANPrefixes are the networks on the host bridge, e.g. 192.168.1.0/24.
 	LANPrefixes []string `json:"lan_prefixes,omitempty"`
-	// BridgeVersion is bare semver; InstallMode is native or docker. Both are omitted when unknown.
-	BridgeVersion string `json:"bridge_version,omitempty"`
-	InstallMode   string `json:"install_mode,omitempty"`
-	HostName      string `json:"host_name,omitempty"`
+	// BridgeVersion is bare semver; omitted when unknown.
+	BridgeVersion string      `json:"bridge_version,omitempty"`
+	InstallMode   InstallMode `json:"install_mode,omitempty"`
+	HostName      string      `json:"host_name,omitempty"`
+	// PSKCiphertext is a Remote bridge's ML-KEM ciphertext for the Bridge key PSKBridgeKEMPublicKey; Admin relays it to the Bridge.
+	PSKCiphertext         string `json:"psk_ciphertext,omitempty"`
+	PSKBridgeKEMPublicKey string `json:"psk_bridge_kem_public_key,omitempty"`
+	// LoopDetected is a Remote bridge's: it hears loop guard beacons on its LAN and has paused its tunnel port.
+	LoopDetected bool `json:"loop_detected,omitempty"`
+	// DHCPServers are the DHCP servers a Remote bridge saw on its LAN recently; LocalBlockDHCP is its own config turning blocking on.
+	DHCPServers    []DHCPServer `json:"dhcp_servers,omitempty"`
+	LocalBlockDHCP bool         `json:"local_block_dhcp,omitempty"`
+}
+
+// MaxDHCPServers caps the DHCP servers a Remote bridge reports and Admin keeps.
+const MaxDHCPServers = 16
+
+// DHCPServer mirrors the DhcpServer schema.
+type DHCPServer struct {
+	IP        string    `json:"ip"`
+	MAC       string    `json:"mac"`
+	LastOffer time.Time `json:"last_offer"`
 }
 
 type PeerStatus struct {
@@ -73,6 +118,8 @@ type PeerStatus struct {
 	TxBytes       uint64     `json:"tx_bytes"`
 	Endpoint      string     `json:"endpoint,omitempty"` // IP only; absent when unknown
 	Probe         *Probe     `json:"probe,omitempty"`    // absent when the peer was not probed
+	// LoopDetected is the Bridge's: this Remote bridge's tunnel brought the Bridge's own beacon back to its LAN.
+	LoopDetected bool `json:"loop_detected,omitempty"`
 }
 
 // Probe mirrors the PeerProbe schema: one status interval of Latency probes, RTTs in ms.

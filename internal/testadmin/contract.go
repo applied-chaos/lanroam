@@ -3,6 +3,7 @@ package testadmin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,8 +36,7 @@ func specPath() (string, error) {
 	}
 }
 
-// Contract returns a wrapper for NewWith that fails t when a request or answer breaks the pinned API contract.
-func Contract(t testing.TB) func(http.Handler) http.Handler {
+func loadSpec(t testing.TB) *openapi3.T {
 	t.Helper()
 	p, err := specPath()
 	if err != nil {
@@ -49,6 +49,29 @@ func Contract(t testing.TB) func(http.Handler) http.Handler {
 	if err := doc.Validate(context.Background()); err != nil {
 		t.Fatalf("pinned spec is invalid: %v", err)
 	}
+	return doc
+}
+
+// Schema returns a check that a JSON document matches the named schema of the pinned API contract.
+func Schema(t testing.TB, name string) func(raw []byte) error {
+	t.Helper()
+	ref, ok := loadSpec(t).Components.Schemas[name]
+	if !ok {
+		t.Fatalf("pinned contract has no schema %s", name)
+	}
+	return func(raw []byte) error {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return err
+		}
+		return ref.Value.VisitJSON(v)
+	}
+}
+
+// Contract returns a wrapper for NewWith that fails t when a request or answer breaks the pinned API contract.
+func Contract(t testing.TB) func(http.Handler) http.Handler {
+	t.Helper()
+	doc := loadSpec(t)
 	router, err := gorillamux.NewRouter(doc)
 	if err != nil {
 		t.Fatal(err)

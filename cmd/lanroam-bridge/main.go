@@ -6,13 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/psk"
+	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/version"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -24,10 +25,12 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "health" {
-		if err := health(); err != nil {
+		r, err := health()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "unhealthy:", err)
 			os.Exit(1)
 		}
+		fmt.Println(r)
 		return
 	}
 	if err := run(); err != nil {
@@ -39,6 +42,7 @@ func main() {
 type settings struct {
 	dataDir, hostBridge, desiredFile, adminURL string
 	port                                       int
+	blockDHCP                                  bool
 }
 
 func loadSettings() (settings, error) {
@@ -52,40 +56,52 @@ func loadSettings() (settings, error) {
 	if s.port, err = strconv.Atoi(env("LANROAM_WG_LISTEN_PORT", "51820")); err != nil {
 		return s, fmt.Errorf("LANROAM_WG_LISTEN_PORT: %w", err)
 	}
+	if v := os.Getenv("LANROAM_BLOCK_DHCP"); v != "" {
+		if s.blockDHCP, err = strconv.ParseBool(v); err != nil {
+			return s, fmt.Errorf("LANROAM_BLOCK_DHCP: %w", err)
+		}
+	}
 	return s, nil
 }
 
 func (s settings) config(key wgtypes.Key) bridge.Config {
-	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge}
+	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge, BlockDHCP: s.blockDHCP}
 }
 
 // health compares the kernel with the cached desired state; it never changes anything.
-func health() error {
+func health() (bridge.Role, error) {
 	s, err := loadSettings()
 	if err != nil {
-		return err
+		return "", err
 	}
 	d, err := bridge.LoadCachedDesired(s.dataDir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	key, err := bridge.LoadOrCreateKey(s.dataDir)
 	if err != nil {
-		return err
+		return "", err
 	}
-	pskStore, _, err := openPSKs(s.dataDir, key)
+	if d.Remote != nil {
+		if d, err = bridge.LookupRemotePSK(s.dataDir, d); err != nil {
+			return "", err
+		}
+	} else {
+		pskStore, _, err := openPSKs(s.dataDir, key)
+		if err != nil {
+			return "", err
+		}
+		d = pskStore.Peek(d)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d, _ = d.ResolveEndpoint(ctx)
+	k, err := bridge.OpenKernel(s.hostBridge)
 	if err != nil {
-		return err
-	}
-	if d, err = pskStore.Resolve(d); err != nil {
-		return err
-	}
-	k, err := bridge.NewNetlink(s.hostBridge)
-	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = k.Close() }()
-	return bridge.Health(k, s.config(key), d)
+	return d.Role(), bridge.Health(k, s.config(key), d)
 }
 
 func run() error {
@@ -111,7 +127,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	k, err := bridge.NewNetlink(hostBridge)
+	k, err := bridge.OpenKernel(hostBridge)
 	if err != nil {
 		return err
 	}
@@ -125,6 +141,8 @@ func run() error {
 	slog.Info("bridge started", "public_key", key.PublicKey().String(), "listen_port", port)
 
 	done := make(chan error, 1)
+	guard := bridge.NewLoopGuard(hostBridge, key, slog.Default())
+	go func() { done <- guard.Supervise(context.Background()) }()
 	if adminURL != "" {
 		cred, err := bridge.EnsureCredential(context.Background(), adminHTTP, adminURL, dataDir,
 			os.Getenv("LANROAM_JOIN_TOKEN"), key.PublicKey(), port)
@@ -132,9 +150,15 @@ func run() error {
 			return fmt.Errorf("enrol: %w", err)
 		}
 		slog.Info("enrolled with Admin", "admin", adminURL)
+		dhcp := &bridge.DHCPLedger{}
+		if w, err := bridge.NewDHCPWatcher(hostBridge, dhcp); err != nil {
+			slog.Warn("not watching for DHCP servers", "err", err)
+		} else {
+			go w.Run(context.Background())
+		}
 		sc := bridge.NewSyncer(bridge.SyncConfig{
 			AdminURL: adminURL, Credential: cred, DataDir: dataDir, Version: version.String(), InstallMode: installMode(), HostName: hostName(),
-			Kernel: k, Config: cfg, PSKs: pskStore, KEMPublicKey: kemPub, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Log: slog.Default(),
+			Kernel: k, Config: cfg, DHCP: dhcp, PSKs: pskStore, KEMPublicKey: kemPub, HTTP: adminHTTP, Pinger: &bridge.ICMPPinger{}, Loop: guard, Log: slog.Default(),
 		})
 		go func() { done <- sc.Run(context.Background()) }()
 	}
@@ -142,7 +166,7 @@ func run() error {
 		// TODO: poll the file; swap for fsnotify or the sync client when it lands
 		go func() {
 			for {
-				if err := reconcileFile(k, cfg, pskStore, dataDir, desiredFile); err != nil {
+				if err := reconcileFile(k, cfg, pskStore, guard, dataDir, desiredFile); err != nil {
 					slog.Error("reconcile failed", "err", err)
 				}
 				time.Sleep(2 * time.Second)
@@ -166,16 +190,25 @@ func openPSKs(dataDir string, key wgtypes.Key) (*bridge.PSKStore, string, error)
 	return store, pub, err
 }
 
-func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, dataDir, path string) error {
+func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, guard *bridge.LoopGuard, dataDir, path string) error {
 	d, err := bridge.LoadDesired(dataDir, func() ([]byte, error) { return os.ReadFile(path) })
 	if err != nil {
 		return err
 	}
-	if _, err := psks.TickKernel(k); err != nil {
+	guard.SetRole(d.Role())
+	guard.SetPeers(d)
+	if d.Remote == nil {
+		if _, err := psks.TickKernel(k); err != nil {
+			return err
+		}
+	}
+	if d, err = resolvePSKs(dataDir, cfg.PrivateKey.PublicKey(), psks, d); err != nil {
 		return err
 	}
-	if d, err = psks.Resolve(d); err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if d, err = d.ResolveEndpoint(ctx); err != nil {
+		slog.Warn("keeping the last Bridge endpoint", "err", err)
 	}
 	acts, err := bridge.Reconcile(k, cfg, d)
 	if len(acts) > 0 {
@@ -184,21 +217,26 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, da
 	return err
 }
 
-// installMode is set by the installer or image; anything else is reported as unknown.
-func installMode() string {
-	switch m := os.Getenv("LANROAM_INSTALL_MODE"); m {
-	case "native", "docker":
-		return m
+func resolvePSKs(dataDir string, self wgtypes.Key, psks *bridge.PSKStore, d bridge.Desired) (bridge.Desired, error) {
+	if d.Remote == nil {
+		return psks.Resolve(d)
 	}
-	return ""
+	d, ct, fresh, err := bridge.ResolveRemotePSK(dataDir, self, d)
+	if fresh {
+		slog.Info("new preshared key with the Bridge: set this Remote bridge's psk to the ciphertext in the Bridge's desired state",
+			"public_key", self.String(), "psk", ct)
+	}
+	return d, err
 }
 
-var dnsName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+func installMode() syncproto.InstallMode {
+	return syncproto.ParseInstallMode(os.Getenv("LANROAM_INSTALL_MODE"))
+}
 
 // validHostName returns the trimmed name, or empty when it isn't a valid DNS name.
 func validHostName(h string) string {
 	h = strings.TrimSpace(h)
-	if len(h) > 253 || !dnsName.MatchString(h) {
+	if !endpoint.ValidDNSName(h) {
 		return ""
 	}
 	return h

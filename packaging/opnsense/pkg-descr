@@ -1,0 +1,5 @@
+LANRoam joins this firewall's LAN to a LANRoam Network at layer 2.
+
+As the Bridge it serves the Network's Devices and Remote bridges; as a Remote
+bridge it joins this LAN to another site's Bridge. The join token decides the
+role. Configure it under Services: LANRoam.

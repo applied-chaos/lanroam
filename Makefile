@@ -19,7 +19,7 @@ FAST_CHECKS = tidy-check vet lint comment-lint
 NEEDS_BORINGTUN = $(if $(filter Darwin,$(shell uname -s)),$(BORINGTUN))
 
 .NOTPARALLEL:
-.PHONY: check check-fast tidy-check vet lint comment-lint test-scripts test private-refs desktop-check desktop-check-if-changed hooks $(CHECKS)
+.PHONY: check check-fast tidy-check vet vet-freebsd lint comment-lint test-scripts test private-refs desktop-check desktop-check-if-changed hooks $(CHECKS)
 
 check: $(NEEDS_BORINGTUN) $(CHECKS)
 
@@ -28,8 +28,12 @@ check-fast: $(NEEDS_BORINGTUN) $(FAST_CHECKS)
 tidy-check:
 	go mod tidy -diff
 
-vet: $(NEEDS_BORINGTUN)
+vet: $(NEEDS_BORINGTUN) vet-freebsd
 	go vet ./...
+
+vet-freebsd:
+	GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go vet ./cmd/lanroam-bridge ./internal/...
+	GOOS=freebsd GOARCH=arm64 CGO_ENABLED=0 go vet ./cmd/lanroam-bridge ./internal/...
 
 comment-lint:
 	scripts/comment-lint.sh
@@ -37,6 +41,7 @@ comment-lint:
 test-scripts:
 	sh scripts/comment-lint.test.sh
 	sh scripts/diagnose-test.sh
+	sh scripts/opnsense-plugin.test.sh
 
 # Linux, matching the CI lint job.
 $(GOLANGCI_LINT_BIN):
@@ -45,6 +50,7 @@ $(GOLANGCI_LINT_BIN):
 
 lint: $(NEEDS_BORINGTUN) $(GOLANGCI_LINT_BIN)
 	GOOS=linux $(GOLANGCI_LINT_BIN) run
+	GOOS=freebsd $(GOLANGCI_LINT_BIN) run ./cmd/lanroam-bridge/... ./internal/bridge/...
 
 test: $(NEEDS_BORINGTUN)
 	go test -race ./...

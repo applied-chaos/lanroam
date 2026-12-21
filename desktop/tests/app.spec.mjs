@@ -137,6 +137,26 @@ for (const scheme of ["light", "dark"]) {
       expect(await calls(page)).toEqual([["connect", { network: "c" }], ["disconnect", { network: "a" }], ["sign_in", {}]]);
     });
 
+    test("networks from several accounts group under the account name", async ({ page }) => {
+      const mine = { ...home, account_id: "acc_a", account: "Smith household" };
+      const theirs = { ...home, id: "c", name: "Render farm", state: "offline", latency_ms: null, account_id: "acc_b", account: "Studio Collective" };
+      const same = { ...theirs, id: "d", name: "Office", account_id: "acc_c" };
+      await open(page, { ...base, networks: [mine, theirs, same] }, scheme);
+      await expect(page.getByRole("heading", { level: 2, name: /household|Collective/ })).toHaveCount(3);
+      await expect(page.getByRole("list", { name: "Smith household networks" }).getByRole("listitem")).toHaveCount(1);
+      await expect(page.getByRole("list", { name: "Studio Collective networks" }).first()).toContainText("Render farm");
+      await expect(page.getByRole("list", { name: "Networks", exact: true })).toHaveCount(0);
+      await page.getByRole("list", { name: "Studio Collective networks" }).first().getByRole("button", { name: "Connect" }).click();
+      expect(await calls(page)).toEqual([["connect", { network: "c" }]]);
+    });
+
+    test("one account keeps the flat networks list", async ({ page }) => {
+      const mine = { ...home, account_id: "acc_a", account: "Smith household" };
+      await open(page, { ...base, networks: [mine, { ...studio, account_id: "acc_a", account: "Smith household" }] }, scheme);
+      await expect(page.getByRole("list", { name: "Networks", exact: true })).toBeVisible();
+      await expect(page.getByText("Smith household")).toHaveCount(0);
+    });
+
     test("a connected network shows its addresses and routes", async ({ page }) => {
       await open(page, { ...base, networks: [home, studio] }, scheme);
       const card = page.getByRole("region", { name: "Home LAN connection" });
