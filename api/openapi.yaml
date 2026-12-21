@@ -760,7 +760,7 @@ paths:
       operationId: startCheckout
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Start Stripe Checkout for a paid Plan from Free, or after an ownership transfer for the Plan and interval the Account is on; returns the URL to open (409 live_subscription, billing_needed, or billing_not_yet in the half hour before a former owner's period ends, 400 invalid, 503 billing_disabled)
+      summary: Start Stripe Checkout for a paid Plan from Free, or in setup mode (a card saved, nothing charged) after an ownership transfer for the Plan and interval the Account is on; returns the URL to open (409 live_subscription or billing_needed, 400 invalid, 503 billing_disabled)
       requestBody:
         required: true
         content:
@@ -1127,7 +1127,7 @@ paths:
       operationId: resendInvite
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Email the Invite again and restart its 7 days (owners and admins; once a minute). 403 quota_exceeded while the Account is over its Members limit, or when an expired Invite would no longer fit"
+      summary: "Email the Invite again and restart its 7 days (owners and admins; once a minute). 403 quota_exceeded while the Account is over its Members quota, or when an expired Invite would no longer fit"
       parameters:
         - name: inviteId
           in: path
@@ -2410,11 +2410,14 @@ components:
         id: { $ref: "#/components/schemas/DeviceID" }
         network_id: { $ref: "#/components/schemas/NetworkID" }
         name: { type: string, maxLength: 255 }
+    OverQuotaKey:
+      type: string
+      enum: [networks, devices, remote_bridges, members]
     OverQuotaRow:
       type: object
       required: [key, label, of, over, names, sub]
       properties:
-        key: { type: string, enum: [networks, devices, remote_bridges, members] }
+        key: { $ref: "#/components/schemas/OverQuotaKey" }
         label: { type: string, maxLength: 255 }
         of: { type: string, maxLength: 255, examples: ["28 of 25"] }
         over: { type: integer, maximum: 9007199254740991 }
@@ -2449,7 +2452,7 @@ components:
       properties:
         code: { type: string, maxLength: 255, examples: [forbidden] }
         message: { type: string, maxLength: 2000 }
-        until: { type: string, maxLength: 64, format: date-time, description: "billing_not_yet: when the former owner's billing period ends and Checkout opens" }
+        until: { type: string, maxLength: 64, format: date-time, deprecated: true, description: "Unused; kept so released clients keep a compatible contract." }
     ChangeEvent:
       description: The `data` of an event-stream message. Names what changed, never its data.
       type: object
@@ -2545,6 +2548,14 @@ components:
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
         suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
+        suspended_members: { type: integer, minimum: 1, maximum: 9007199254740991, description: "How many Memberships are Suspended for the Members quota; getAccount only, absent when none" }
+        members_grace:
+          description: Set while the Account is over its Members quota in the grace period and Admin would Suspend Memberships; getAccount only
+          type: object
+          required: [suspending, suspends_at]
+          properties:
+            suspending: { type: integer, minimum: 1, maximum: 9007199254740991, description: How many of the newest Memberships Admin Suspends when the grace ends }
+            suspends_at: { type: string, maxLength: 64, format: date-time }
     InviteID:
       description: "An Invite's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -2553,16 +2564,18 @@ components:
       x-go-type: publicid.Invite
     Membership:
       type: object
-      required: [user_id, name, email, role, devices, joined_at, suspended]
+      required: [user_id, name, email, role, devices, joined_at, suspended, can_own_another]
       properties:
         user_id: { $ref: "#/components/schemas/UserID" }
         suspended: { type: boolean, description: "Admin turned this Membership off because the Account is over its Members quota; the member cannot open the Account" }
+        suspended_at: { type: [string, "null"], maxLength: 64, format: date-time, description: When Admin Suspended this Membership; null while it is not }
         suspends_at: { type: [string, "null"], maxLength: 64, format: date-time, description: "When the grace ends and Admin would Suspend this Membership; set while the Account is over its Members quota" }
         name: { type: string, maxLength: 255, description: Empty until the User sets one }
         email: { type: string, maxLength: 320 }
         role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "owner, admin or member" }
         devices: { type: integer, minimum: 0, maximum: 1000000, description: Devices this User owns in the Account }
         joined_at: { type: string, maxLength: 64, format: date-time }
+        can_own_another: { type: boolean, description: "Ownership can be offered to them: an admin who owns fewer Accounts than they may, in the owner's list; otherwise false" }
     UpdateMember:
       type: object
       required: [role]
@@ -2673,10 +2686,11 @@ components:
         grace:
           description: Set while the Account is over its Quota in the grace period
           type: object
-          required: [over]
+          required: [over, key]
           properties:
             over: { type: string, maxLength: 2000, examples: ["28 of 25 devices on Pro"] }
-            suspends: { type: string, maxLength: 2000, description: What will be suspended and when; absent when nothing would be, examples: ["On 23 Dec 2026 (9 days) your 3 newest devices will be suspended."] }
+            key: { $ref: "#/components/schemas/OverQuotaKey", description: Which limit over names }
+            suspends: { type: string, maxLength: 2000, description: What will be suspended and when; absent when nothing would be, examples: ["Your 3 newest devices will be suspended on 23 Dec 2026."] }
         abuse_suspended: { type: boolean, description: Staff suspended the Account for abuse; Admin is read-only and its Networks are suspended }
         past_due: { type: boolean, description: The latest subscription payment failed and Stripe is retrying }
         billing_needed: { $ref: "#/components/schemas/BillingNeeded" }
@@ -2718,9 +2732,16 @@ components:
           type: array
           items: { $ref: "#/components/schemas/SignInEvent" }
         total: { type: integer, maximum: 9007199254740991, format: int64, description: "Events matching the filters, across all pages" }
+    OwnedAccounts:
+      type: object
+      description: "Accounts a User owns against the most they may, so a client can disable creating or accepting one at the limit"
+      required: [count, limit]
+      properties:
+        count: { type: integer, minimum: 0, maximum: 1000000 }
+        limit: { type: integer, minimum: 0, maximum: 1000000 }
     Me:
       type: object
-      required: [user]
+      required: [user, owned_accounts]
       properties:
         user: { $ref: "#/components/schemas/User" }
         account:
@@ -2732,6 +2753,7 @@ components:
           description: "The Account the User last used; absent when they have not used one or can no longer reach it"
         address_suppressed: { type: boolean, description: "Email to the User bounced or was reported, so only security email is sent" }
         site_url: { type: string, maxLength: 2048, description: "The public site, for links such as Contact" }
+        owned_accounts: { $ref: "#/components/schemas/OwnedAccounts" }
     UserProfile:
       type: object
       required: [name, email, mail_enabled, methods, email_options]
@@ -2805,6 +2827,16 @@ components:
       required: [hidden]
       properties:
         hidden: { type: boolean, x-go-type: "*bool" } # a pointer so an explicit null is detectable and refused
+    AddDeviceRefused:
+      type: object
+      required: [kind, scope, used, max, plan, over]
+      properties:
+        kind: { $ref: "#/components/schemas/OverQuotaKey", description: Which limit refuses }
+        scope: { type: string, enum: [total, per_network], description: "per_network for the Devices per Network limit; total for every other" }
+        used: { type: integer, maximum: 9007199254740991 }
+        max: { type: integer, maximum: 9007199254740991 }
+        plan: { type: string, maxLength: 255, examples: [Pro] }
+        over: { type: boolean, description: "The Account is already over this limit, not just at it" }
     Network:
       type: object
       required: [id, name, subnet, mtu, keepalive, default_route_mode, default_routes]
@@ -2815,6 +2847,7 @@ components:
         mtu: { type: integer, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, maximum: 3600, examples: [25] }
         suspended: { type: boolean, description: "True while the Network is Suspended: read-only, its Devices cannot connect" }
+        add_device_refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "Set by GET one Network, for every role: why adding or enabling a Device here would be refused now (a Quota limit, or the Account being over Quota); absent when there is room" }
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
     Version:
@@ -2946,7 +2979,7 @@ components:
         port: { type: integer, minimum: 1, maximum: 65535, description: "WireGuard listen port; default 51820" }
     BridgeJoinToken:
       type: object
-      required: [token, expires_at, install_command, native_command, docker_command, docker_run_command, openwrt_command, openwrt_uci_command]
+      required: [token, expires_at, install_command, native_command, docker_command, docker_run_command, openwrt_command, openwrt_uci_command, opnsense_command]
       properties:
         token: { type: string, maxLength: 512 }
         expires_at: { type: string, maxLength: 64, format: date-time }
@@ -2956,6 +2989,7 @@ components:
         docker_run_command: { type: string, maxLength: 8192, description: docker run line for hosts that already have Docker }
         openwrt_command: { type: string, maxLength: 8192, description: uclient-fetch | sh line that installs the OpenWRT package and configures it }
         openwrt_uci_command: { type: string, maxLength: 8192, description: uci lines that set the join token on a router that already has the package }
+        opnsense_command: { type: string, maxLength: 8192, description: "sh -c command for the OPNsense shell that installs the checksum-verified plugin; the join token is entered in the plugin" }
     BridgeEnrolRequest:
       type: object
       required: [join_token, public_key, listen_port]
@@ -3049,6 +3083,7 @@ components:
         disabled_at: { type: string, maxLength: 64, format: date-time }
         disabled_by: { type: string, maxLength: 200, description: Name of the member who disabled it }
         join_token_expires_at: { type: string, maxLength: 64, format: date-time, description: Present while not_set_up and the token is still valid }
+        rerun_command: { type: string, maxLength: 8192, description: "The install command without a token, to re-run on its host" }
         log_command: { type: string, maxLength: 8192, description: Shell command that prints its recent log on its host }
         status_command: { type: string, maxLength: 8192, description: Shell command that prints its service status on its host }
     BridgeSelf:
