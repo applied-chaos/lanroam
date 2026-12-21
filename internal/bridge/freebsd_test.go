@@ -58,7 +58,9 @@ func newBSDHost(t *testing.T, hostBridge string) *bsdHost {
 	return h
 }
 
-func (h *bsdHost) kernel(hostBridge string) *bridge.FreeBSD { return bridge.NewFreeBSD(hostBridge, h.run) }
+func (h *bsdHost) kernel(hostBridge string) *bridge.FreeBSD {
+	return bridge.NewFreeBSD(hostBridge, h.run)
+}
 
 func (h *bsdHost) run(stdin []byte, name string, args ...string) ([]byte, error) {
 	h.calls = append(h.calls, append([]string{name}, args...))
@@ -147,6 +149,10 @@ func (h *bsdHost) ifconfig(a []string) ([]byte, error) {
 			delete(h.ifs, a[0])
 		case "mtu":
 			k++
+			// as ifhwioctl: a bridge member's MTU is the bridge's
+			if h.bridgeOf(a[0]) != nil {
+				return nil, errors.New("ifconfig: ioctl SIOCSIFMTU (set mtu): Operation not supported")
+			}
 			i.mtu, _ = strconv.Atoi(a[k])
 		case "group":
 			k++
@@ -155,6 +161,12 @@ func (h *bsdHost) ifconfig(a []string) ([]byte, error) {
 			k++
 			if h.ifs[a[k]] == nil || slices.Contains(i.members, a[k]) {
 				return nil, fmt.Errorf("ifconfig: BRDGADD %s: File exists", a[k])
+			}
+			// as bridge_ioctl_add: the first member sets the bridge's MTU, later ones take it
+			if len(i.members) == 0 {
+				i.mtu = h.ifs[a[k]].mtu
+			} else {
+				h.ifs[a[k]].mtu = i.mtu
 			}
 			i.members = append(i.members, a[k])
 		case "inet":
@@ -171,6 +183,15 @@ func (h *bsdHost) ifconfig(a []string) ([]byte, error) {
 		}
 	}
 	return nil, nil
+}
+
+func (h *bsdHost) bridgeOf(member string) *bsdIf {
+	for _, i := range h.ifs {
+		if slices.Contains(i.members, member) {
+			return i
+		}
+	}
+	return nil
 }
 
 func (h *bsdHost) render() string {
@@ -390,7 +411,7 @@ func TestFreeBSDNeedsPfOnBridgeMembersAndNonIPFramesPassed(t *testing.T) {
 }
 
 func TestFreeBSDLeavesNoHalfBuiltPort(t *testing.T) {
-	for _, step := range []string{"name", "mtu", "addm", "up"} {
+	for _, step := range []string{"name", "group", "addm", "up"} {
 		h := newBSDHost(t, "br0")
 		h.failOn = step
 		err := h.kernel("br0").Apply(bridge.CreatePort{Port: wantPort(1001, netip.MustParseAddr("100.96.0.1"), netip.MustParseAddr("100.96.0.3"), "br0")})
