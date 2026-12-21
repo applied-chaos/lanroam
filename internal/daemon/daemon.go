@@ -309,8 +309,11 @@ func (l *gateListener) deny(c net.Conn) {
 		defer func() { <-l.denying }()
 		defer func() { _ = c.Close() }()
 		_ = c.SetDeadline(time.Now().Add(denyTimeout))
+		// Answering before the request arrives makes Go clients drop it as an unsolicited response.
+		if _, err := c.Read(make([]byte, 4096)); err != nil {
+			return
+		}
 		_, _ = fmt.Fprintf(c, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(denyBody), denyBody)
-		_, _ = c.Read(make([]byte, 1)) // let the peer's request arrive so it reads the answer instead of a reset
 	}()
 }
 
