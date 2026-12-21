@@ -26,6 +26,16 @@ type Netlink struct {
 	hostBridge string
 }
 
+// processNetNS is the network namespace the process started in; empty if it could not be read.
+var processNetNS = func() string {
+	ns, err := netns.Get()
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = ns.Close() }()
+	return ns.UniqueId()
+}()
+
 // NewNetlink opens sockets in the calling thread's network namespace.
 func NewNetlink(hostBridge string) (*Netlink, error) {
 	nl, err := netlink.NewHandle()
@@ -43,7 +53,13 @@ func NewNetlink(hostBridge string) (*Netlink, error) {
 		_ = wg.Close()
 		return nil, err
 	}
-	nft, err := nftables.New(nftables.WithNetNSFd(int(ns)))
+	// nftables dials per call, on any thread. Naming the namespace makes it call setns, which needs CAP_SYS_ADMIN
+	// even for the current one, so do that only when the caller has left the process's own.
+	var opts []nftables.ConnOption
+	if ns.UniqueId() != processNetNS {
+		opts = append(opts, nftables.WithNetNSFd(int(ns)))
+	}
+	nft, err := nftables.New(opts...)
 	if err != nil {
 		nl.Close()
 		_ = wg.Close()
