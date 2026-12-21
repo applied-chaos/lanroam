@@ -60,17 +60,16 @@ type FreeBSD struct {
 type devicePortSettings struct {
 	exists, up bool
 	local      netip.Addr
-	mtu        int
 	master     string
 }
 
 func settingsOf(p devicePort) devicePortSettings {
-	return devicePortSettings{exists: true, up: p.info.up, local: p.info.vxlan.local.Addr(), mtu: p.info.mtu, master: p.master}
+	return devicePortSettings{exists: true, up: p.info.up, local: p.info.vxlan.local.Addr(), master: p.master}
 }
 
 func (s devicePortSettings) matches(p devicePort, rdr map[netip.Addr]uint16) bool {
 	x := p.info.vxlan
-	return x.vni == VNI && x.remote.Port() == VXLANPort && x.local.Addr() == s.local && p.info.mtu == s.mtu &&
+	return x.vni == VNI && x.remote.Port() == VXLANPort && x.local.Addr() == s.local &&
 		p.master == s.master && p.info.up && rdr[x.remote.Addr()] == p.localPort
 }
 
@@ -300,6 +299,11 @@ func (f *FreeBSD) Current() (Current, error) {
 		return Current{}, fmt.Errorf("%s exists but is not a WireGuard device, refusing to touch it", Interface)
 	}
 	c.Exists, c.Up, c.MTU = true, wg.up, wg.mtu
+	if c.VXLAN.Exists {
+		// if_bridge gives every member the host bridge's MTU and refuses to change it. vxlan sends without Don't
+		// Fragment, so larger frames fragment inside WireGuard; the planned MTU is reported, derived as planned.
+		c.VXLAN.MTU = wg.mtu - vxlanOverhead
+	}
 	if a := wg.inet4(); len(a) == 1 {
 		c.Address = a[0]
 	}
@@ -323,8 +327,9 @@ func remotePorts(ifs map[string]*ifInfo) map[int]Port {
 		paused := i.inGroup(loopPausedGroup)
 		ports[i.vxlan.vni] = Port{
 			VNI: i.vxlan.vni, DstPort: int(i.vxlan.remote.Port()), Local: i.vxlan.local.Addr(), Remote: i.vxlan.remote.Addr(),
-			Master: masters[name], MTU: i.mtu, Up: i.up || paused,
-			// FreeBSD's vxlan sends without Don't Fragment, so there is no PMTU check for the route cap to get under.
+			Master: masters[name], MTU: RemoteMTU, Up: i.up || paused,
+			// The MTU is the host bridge's (see Current), and FreeBSD's vxlan sends without Don't Fragment, so
+			// there is no PMTU check for the route cap to get under.
 			RouteMTU: PMTUCheckBypassMTU,
 		}
 	}
@@ -338,7 +343,7 @@ func (f *FreeBSD) sharedState(ports []devicePort, rdr map[netip.Addr]uint16) VXL
 	}
 	v := VXLANState{FDB: map[netip.Addr]bool{}}
 	if s.exists {
-		v = VXLANState{Exists: true, Up: s.up, MTU: s.mtu, VNI: VNI, Port: VXLANPort, Local: s.local, Master: s.master,
+		v = VXLANState{Exists: true, Up: s.up, VNI: VNI, Port: VXLANPort, Local: s.local, Master: s.master,
 			Hairpin: true, FDB: v.FDB}
 	}
 	for _, p := range ports {
@@ -501,7 +506,7 @@ func (f *FreeBSD) ifconfig(args ...string) error {
 	return err
 }
 
-func (f *FreeBSD) createVXLAN(name string, vni int, local, remote netip.AddrPort, mtu int, master string) error {
+func (f *FreeBSD) createVXLAN(name string, vni int, local, remote netip.AddrPort, master string) error {
 	out, err := f.run(nil, ifconfigCmd, "vxlan", "create", "vxlanid", strconv.Itoa(vni),
 		"vxlanlocal", local.Addr().String(), "vxlanremote", remote.Addr().String(),
 		"vxlanlocalport", strconv.Itoa(int(local.Port())), "vxlanremoteport", strconv.Itoa(int(remote.Port())), "-vxlanlearn")
@@ -511,7 +516,7 @@ func (f *FreeBSD) createVXLAN(name string, vni int, local, remote netip.AddrPort
 	built := strings.TrimSpace(string(out))
 	for _, step := range [][]string{
 		{built, "name", name},
-		{name, "mtu", strconv.Itoa(mtu), "group", passRuleGroup},
+		{name, "group", passRuleGroup},
 		{master, "addm", name},
 		{name, "up"},
 	} {
@@ -538,12 +543,15 @@ func (f *FreeBSD) destroy(name string) error {
 func (f *FreeBSD) applyShared(a Action) (bool, error) {
 	switch a := a.(type) {
 	case CreateVXLAN:
-		f.devices = devicePortSettings{exists: true, local: a.Local, mtu: a.MTU}
+		f.devices = devicePortSettings{exists: true, local: a.Local}
 		return true, nil
 	case VXLANHairpin:
 		// The host bridge forwards between Device ports like any others.
 		return true, nil
-	case DeleteVXLAN, SetVXLANMTU, EnslaveVXLAN, VXLANUp, AddFDB, DelFDB:
+	case SetVXLANMTU:
+		// The host bridge sets its members' MTU (see Current).
+		return true, nil
+	case DeleteVXLAN, EnslaveVXLAN, VXLANUp, AddFDB, DelFDB:
 	default:
 		return false, nil
 	}
@@ -572,9 +580,6 @@ func (f *FreeBSD) applyShared(a Action) (bool, error) {
 		}
 		f.devices = devicePortSettings{}
 		return true, f.reloadRules()
-	case SetVXLANMTU:
-		f.devices.mtu = a.MTU
-		return true, each("mtu", strconv.Itoa(a.MTU))
 	case EnslaveVXLAN:
 		f.devices.master = a.Master
 		for _, p := range ports {
@@ -626,7 +631,7 @@ func (f *FreeBSD) replaceDevicePort(ports []devicePort, dst netip.Addr) error {
 	}
 	s := f.devices
 	err := f.createVXLAN(fmt.Sprintf("%s%d", devicePortPrefix, n), VNI, netip.AddrPortFrom(s.local, uint16(devicePortBase+n)),
-		netip.AddrPortFrom(dst, VXLANPort), s.mtu, s.master)
+		netip.AddrPortFrom(dst, VXLANPort), s.master)
 	if err != nil {
 		return err
 	}
@@ -640,7 +645,7 @@ func (f *FreeBSD) Apply(a Action) error {
 	switch a := a.(type) {
 	case CreatePort:
 		p := a.Port
-		return f.createVXLAN(PortName(p.VNI), p.VNI, netip.AddrPortFrom(p.Local, VXLANPort), netip.AddrPortFrom(p.Remote, uint16(p.DstPort)), p.MTU, p.Master)
+		return f.createVXLAN(PortName(p.VNI), p.VNI, netip.AddrPortFrom(p.Local, VXLANPort), netip.AddrPortFrom(p.Remote, uint16(p.DstPort)), p.Master)
 	case DeletePort:
 		return f.destroy(PortName(a.Port.VNI))
 	case SetBridgeRules:
