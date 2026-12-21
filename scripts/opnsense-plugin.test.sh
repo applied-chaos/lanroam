@@ -33,5 +33,22 @@ for tok in "x'; reboot; '" "short" "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO_-x
 done
 
 grep '^command_args=' "$src/etc/rc.d/lanroam" | grep -q TOKEN && fail "the join token is on daemon's command line"
+# Packaging with a stub pkg(8) that, like pkg create, needs every plist path to exist under -r.
+stubs=$(mktemp -d)
+cat > "$stubs/pkg" <<'STUB'
+#!/bin/sh
+while [ $# -gt 0 ]; do case $1 in -r) r=$2; shift ;; -p) p=$2; shift ;; -o) o=$2; shift ;; esac; shift; done
+while IFS= read -r l; do
+	case $l in "@dir"*) l=${l#* } ;; esac
+	[ -e "$r$l" ] || { echo "pkg: Unable to access file $r$l" >&2; exit 1; }
+done < "$p"
+: > "$o/os-lanroam-1.pkg"
+STUB
+chmod +x "$stubs/pkg"
+mkdir -p "$root/dist"
+: > "$root/dist/lanroam-bridge_freebsd_amd64"
+PATH=$stubs:$PATH sh "$root/scripts/opnsense-package.sh" amd64 v0.0.0 >"$stubs/out" 2>&1 || { fail "packaging failed: $(cat "$stubs/out")"; }
+rm -rf "$stubs" "$root/dist/lanroam-bridge_freebsd_amd64" "$root/dist/os-lanroam_freebsd_amd64.pkg"
+
 [ $bad = 0 ] && echo "ok   opnsense plugin"
 exit $bad
