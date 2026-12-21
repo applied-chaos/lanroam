@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"encoding/base64"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
@@ -260,6 +261,27 @@ func TestPeerOutsideTheGroupIsToldHowToJoin(t *testing.T) {
 	_, err := e.client.Status(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "join the lanroam group") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+func TestRefusalWaitsForThePeersRequest(t *testing.T) {
+	e := newEnv(t, func(c *daemon.Config) { c.Allowed = func(daemon.Cred) bool { return false } })
+	c, err := net.Dial("unix", e.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if n, _ := c.Read(make([]byte, 1)); n != 0 {
+		t.Fatal("refusal sent before the request")
+	}
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write([]byte("GET /v1/status HTTP/1.1\r\nHost: lanroamd\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := io.ReadAll(c)
+	if err != nil || !strings.HasPrefix(string(resp), "HTTP/1.1 403") {
+		t.Fatalf("%q %v", resp, err)
 	}
 }
 
