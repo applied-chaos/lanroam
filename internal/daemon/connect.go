@@ -131,7 +131,7 @@ func (d *Daemon) pick(ref string) (state.Device, error) {
 }
 
 // up connects a Network. Any other connected Network is disconnected first, so one command switches LANs.
-func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
+func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	r, err := d.pick(ref)
@@ -144,6 +144,13 @@ func (d *Daemon) up(ctx context.Context, ref string) (ipc.NetworkInfo, error) {
 	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
 		return d.info(r), nil
 	}
+	d.phase.Store(&connectPhase{r.NetworkID, "starting"})
+	defer func() {
+		d.phase.Store(nil)
+		if err != nil {
+			d.lastErr.Store(&connectError{network: r.NetworkID, msg: err.Error()})
+		}
+	}()
 	r, err = d.refreshProfile(ctx, r)
 	if err != nil {
 		return ipc.NetworkInfo{}, err
@@ -415,7 +422,6 @@ func (d *Daemon) routingErr(r state.Device, err error) error {
 	return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the route mode was not changed; try again when you are online")
 }
 
-// dropLocked stops the session and undoes its changes, leaving the Network active for a rebuild.
 func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
 	d.sess.Store(nil)
 	if a.sess != nil {
@@ -451,7 +457,7 @@ func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (
 	return nil
 }
 
-// movedTo records the current Underlay and reports whether it is a network the last one was not.
+// movedTo also counts going offline and back to the same network as a move.
 func (a *active) movedTo(u Underlay) bool {
 	moved := u != a.underlay && u != Underlay{}
 	a.underlay = u
@@ -483,8 +489,6 @@ func (d *Daemon) rebuildWatching(ctx context.Context, a *active, r state.Device,
 	return changed, moved, err
 }
 
-// supervise checks the session every HealthInterval and whenever the network changes, and rebuilds it when it is lost
-// or its Profile changed, until the Network goes down.
 func (d *Daemon) supervise(ctx context.Context, a *active) {
 	t := time.NewTicker(d.cfg.HealthInterval)
 	defer t.Stop()
@@ -512,7 +516,6 @@ func (d *Daemon) supervise(ctx context.Context, a *active) {
 	}
 }
 
-// superviseLocked does one check. It reports whether the network changed during it, so another is due now.
 func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan Underlay) (again bool) {
 	r, ok, _ := d.store.Get(a.network)
 	if !ok {

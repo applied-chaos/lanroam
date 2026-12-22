@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +21,6 @@ func (e *env) setHealth(h daemon.SessionState, connErr error) {
 	e.os.health, e.os.connErr = h, connErr
 }
 
-// waitStatus polls the only Network's status until ok accepts it.
 func (e *env) waitStatus(what string, ok func(ipc.NetworkInfo) bool) {
 	e.t.Helper()
 	var ns []ipc.NetworkInfo
@@ -32,7 +32,6 @@ func (e *env) waitStatus(what string, ok func(ipc.NetworkInfo) bool) {
 	e.t.Fatalf("never %s: %+v", what, ns)
 }
 
-// watchedEnv is newEnv with every token request passed to onToken before Admin sees it.
 func watchedEnv(t *testing.T, onToken func(*http.Request), mod func(*daemon.Config)) *env {
 	t.Helper()
 	e := &env{t: t, dir: t.TempDir(), os: &fakeOS{}, admin: testadmin.NewWith(func(next http.Handler) http.Handler {
@@ -125,4 +124,29 @@ func TestStatusSaysReconnectingUntilTheSessionRecovers(t *testing.T) {
 	e.waitStatus("reconnecting after a failed rebuild", func(n ipc.NetworkInfo) bool {
 		return n.Reconnecting && !n.Connected && n.LastError == "no route" && n.NextAttempt != ""
 	})
+}
+
+func TestUpReportsAPhaseWhileAdminHangsAndTheErrorAfterwards(t *testing.T) {
+	var hold atomic.Pointer[chan struct{}]
+	e := watchedEnv(t, func(*http.Request) {
+		if c := hold.Load(); c != nil {
+			<-*c
+		}
+	}, nil)
+	e.login()
+	release := make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	defer free()
+	hold.Store(&release)
+	e.admin.Lock()
+	e.admin.RejectAll = true
+	e.admin.Unlock()
+	failed := make(chan error, 1)
+	go func() { _, err := e.client.Up(context.Background(), "Home"); failed <- err }()
+	e.waitStatus("starting", func(n ipc.NetworkInfo) bool { return n.ConnectPhase == "starting" && !n.Connected })
+	free()
+	if err := <-failed; err == nil {
+		t.Fatal("connected a revoked Device")
+	}
+	e.waitStatus("showing the error", func(n ipc.NetworkInfo) bool { return n.ConnectPhase == "" && strings.Contains(n.LastError, "revoked") })
 }
