@@ -640,13 +640,12 @@ func (s *session) routeTable(ctx context.Context) []plan.SystemRoute {
 	return plan.ParseRoutes(out)
 }
 
-// repin follows the physical gateway and restores pins the kernel dropped, reporting whether it changed any route.
-func (s *session) repin(ctx context.Context, table []plan.SystemRoute) bool {
+func (s *session) repin(ctx context.Context, table []plan.SystemRoute) (changed bool) {
 	gw := plan.PhysicalGateway(table)
 	if !gw.IsValid() || !s.pinned.IsValid() {
 		return false
 	}
-	moved, changed := gw != s.pinned, false
+	moved := gw != s.pinned
 	if moved {
 		s.b.Logf("physical gateway %s -> %s, re-pinning", s.pinned, gw)
 	}

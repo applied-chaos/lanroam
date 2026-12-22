@@ -93,7 +93,8 @@ type NetworkInfo struct {
 	Connected bool   `json:"connected"`
 	// Degraded means changes from an earlier connection are still waiting to be undone.
 	Degraded bool `json:"degraded,omitempty"`
-	// Reconnecting means the daemon is bringing the Network back up after a restart or a lost session.
+	// Reconnecting means the Network should be connected but is not: the daemon is restoring it after a restart,
+	// rebuilding a lost session, or waiting for the Bridge to answer again.
 	Reconnecting bool           `json:"reconnecting,omitempty"`
 	Mode         plan.Mode      `json:"mode"`
 	Routes       []netip.Prefix `json:"routes,omitempty"`

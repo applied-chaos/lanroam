@@ -33,7 +33,7 @@ type fakeOS struct {
 	connErr  error
 	failOnce error // the next Connect fails with this, then it clears
 	health   daemon.SessionState
-	stayLost bool // a lost session is still lost after a rebuild
+	stayLost bool
 	closed   int
 	connects int
 	gate     chan struct{} // when set, Connect reports a phase and waits for it to close

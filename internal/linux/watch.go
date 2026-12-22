@@ -53,7 +53,6 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 	return daemon.Debounce(ctx, raw, currentUnderlay)
 }
 
-// currentUnderlay is the network of the best physical default route, IPv4 first, once it has an address.
 func currentUnderlay() daemon.Underlay {
 	for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
 		rs, err := netlink.RouteList(nil, family)

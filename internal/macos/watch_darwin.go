@@ -27,7 +27,6 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return currentUnderlay(ctx, execRunner{}, interfaceAddrs) })
 }
 
-// routeChanges signals each change to the system's routes, addresses and links. It closes when ctx ends.
 func routeChanges(ctx context.Context) (<-chan struct{}, error) {
 	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, unix.AF_UNSPEC)
 	if err != nil {
@@ -71,7 +70,6 @@ func isChange(msg []byte) bool {
 	return len(msg) > typeOffset && msg[typeOffset] != unix.RTM_GET && msg[typeOffset] != unix.RTM_MISS
 }
 
-// currentUnderlay is the network of the physical default route, IPv4 first, once it has an address.
 func currentUnderlay(ctx context.Context, r Runner, addrs func(iface string) []netip.Addr) daemon.Underlay {
 	for _, family := range []string{"inet", "inet6"} {
 		out, _ := r.Run(ctx, "", cmdNetstat, "-rn", "-f", family)

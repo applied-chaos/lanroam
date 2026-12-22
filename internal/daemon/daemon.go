@@ -92,7 +92,7 @@ type Daemon struct {
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
 	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
-	// reconnecting is the ID of a Network being reconnected, after a restart or a loss; it is live but not connected.
+	// reconnecting is the ID of the live Network while its session is not up, whether being rebuilt or out of contact.
 	reconnecting atomic.Pointer[string]
 
 	vmu              sync.Mutex
@@ -601,7 +601,7 @@ func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
 	defer cancel()
-	// Every exchange starts here, and the network may have changed since the last one.
+	// The network may have changed since the last call, leaving pooled connections with a dead source address.
 	d.adm().CloseIdle()
 	tok, err := d.adm().Refresh(rctx, rt)
 	if err != nil {

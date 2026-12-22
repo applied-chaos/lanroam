@@ -25,8 +25,7 @@ var (
 	offline  daemon.Underlay
 )
 
-// underlayEnv is a connected env that only checks the session when told the network changed. The returned
-// send is unbuffered, so once it returns the check for the previous one has finished.
+// underlayEnv's send is unbuffered: with no rebuild in flight, once it returns the previous change has been checked.
 func underlayEnv(t *testing.T) (*env, func(daemon.Underlay)) {
 	t.Helper()
 	changes := make(chan daemon.Underlay)
@@ -126,8 +125,8 @@ func TestDebounce(t *testing.T) {
 		u  string
 	}
 	for name, tc := range map[string]struct {
-		signals []time.Duration // gaps between raw signals
-		want    []got
+		gaps []time.Duration
+		want []got
 	}{
 		"a burst becomes one, a second after it ends": {[]time.Duration{5 * time.Second, 300 * time.Millisecond, 300 * time.Millisecond}, []got{{0, "0"}, {6600 * time.Millisecond, "3"}}},
 		"constant changes are reported after three":   {slices.Repeat([]time.Duration{700 * time.Millisecond}, 6), []got{{0, "0"}, {3700 * time.Millisecond, "5"}, {5200 * time.Millisecond, "6"}}},
@@ -141,7 +140,7 @@ func TestDebounce(t *testing.T) {
 				raw := make(chan struct{})
 				out := daemon.Debounce(ctx, raw, func() daemon.Underlay { return daemon.Underlay{Interface: fmt.Sprint(n.Load())} })
 				go func() {
-					for _, gap := range tc.signals {
+					for _, gap := range tc.gaps {
 						time.Sleep(gap)
 						n.Add(1)
 						raw <- struct{}{}

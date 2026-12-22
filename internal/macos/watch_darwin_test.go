@@ -13,9 +13,9 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 )
 
-type tables map[string]string // netstat family -> output
+type netstatByFamily map[string]string
 
-func (t tables) Run(_ context.Context, _, _ string, args ...string) (string, error) {
+func (t netstatByFamily) Run(_ context.Context, _, _ string, args ...string) (string, error) {
 	return t[args[len(args)-1]], nil
 }
 
@@ -29,14 +29,14 @@ func TestCurrentUnderlay(t *testing.T) {
 		"en5": {netip.MustParseAddr("fe80::5")},
 	}
 	for name, tc := range map[string]struct {
-		routes tables
+		routes netstatByFamily
 		want   daemon.Underlay
 	}{
-		"ipv4":                {tables{"inet": tunnel4 + "default 192.168.1.1 UGScg en0\n", "inet6": others6}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("192.168.1.1"), Source: netip.MustParseAddr("192.168.1.23")}},
-		"ipv6 only":           {tables{"inet": tunnel4, "inet6": others6 + "default fe80::1%en0 UGcg en0\n"}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("fe80::1%en0"), Source: netip.MustParseAddr("2001:db8::2")}},
-		"offline":             {tables{"inet": tunnel4, "inet6": others6}, daemon.Underlay{}},
-		"no address yet":      {tables{"inet": "default 10.0.0.1 UGScg en5\n"}, daemon.Underlay{}},
-		"netstat says no row": {tables{}, daemon.Underlay{}},
+		"ipv4":                {netstatByFamily{"inet": tunnel4 + "default 192.168.1.1 UGScg en0\n", "inet6": others6}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("192.168.1.1"), Source: netip.MustParseAddr("192.168.1.23")}},
+		"ipv6 only":           {netstatByFamily{"inet": tunnel4, "inet6": others6 + "default fe80::1%en0 UGcg en0\n"}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("fe80::1%en0"), Source: netip.MustParseAddr("2001:db8::2")}},
+		"offline":             {netstatByFamily{"inet": tunnel4, "inet6": others6}, daemon.Underlay{}},
+		"no address yet":      {netstatByFamily{"inet": "default 10.0.0.1 UGScg en5\n"}, daemon.Underlay{}},
+		"netstat says no row": {netstatByFamily{}, daemon.Underlay{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := currentUnderlay(t.Context(), tc.routes, func(iface string) []netip.Addr { return addrs[iface] }); got != tc.want {
