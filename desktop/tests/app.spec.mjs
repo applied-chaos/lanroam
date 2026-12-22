@@ -254,12 +254,13 @@ for (const scheme of ["light", "dark"]) {
     });
 
     test("a half-typed route survives the next refresh", async ({ page }) => {
+      await page.clock.install();
       await open(page, withNet({ mode: "subnet" }), scheme, { get_settings: prefs });
       await goTo(page, "Settings");
       const box = page.getByRole("textbox", { name: "Extra routes" });
       await box.fill("10.9.");
       await page.evaluate(() => (window.__state = { ...window.__state, networks: [{ ...window.__state.networks[0], latency_ms: 99 }] }));
-      await page.waitForTimeout(2000);
+      await page.clock.runFor(2000);
       await expect(box).toBeFocused();
       await expect(box).toHaveValue("10.9.");
     });
@@ -285,10 +286,12 @@ for (const scheme of ["light", "dark"]) {
 
     test("an outdated service shows progress, then why an update failed", async ({ page }) => {
       const s = { ...withNet(), version: "1.0.2", app_version: "1.1.0", service_outdated: true };
+      await page.clock.install();
       await open(page, { ...s, install: { phase: "installing" } }, scheme);
       await expect(page.getByRole("status").filter({ hasText: "Updating the service" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Update service" })).toHaveCount(0);
       await page.evaluate((st) => (window.__state = st), { ...s, install: { phase: "failed", message: "The administrator prompt was cancelled." } });
+      await page.clock.runFor(1500);
       await page.getByRole("button", { name: "Try again" }).click();
       await expect(page.getByText("The administrator prompt was cancelled.")).toBeVisible();
       expect(await calls(page)).toEqual([["install_service", {}]]);
@@ -349,10 +352,12 @@ for (const scheme of ["light", "dark"]) {
     });
 
     test("a log filter survives new lines", async ({ page }) => {
+      await page.clock.install();
       await open(page, state, scheme, { get_logs: logLines });
       await goTo(page, "Diagnostics");
       await page.getByRole("searchbox", { name: "Search logs" }).fill("reconnect");
       await page.evaluate(() => (window.__replies.get_logs = [...window.__replies.get_logs, { time: "09:41:00", level: "info", msg: "later line" }]));
+      await page.clock.runFor(1500);
       await expect(page.locator(".ae-log-viewer__line", { hasText: "later line" })).toHaveCount(1);
       await expect(page.getByText("later line")).toBeHidden();
       await expect(page.getByRole("searchbox", { name: "Search logs" })).toHaveValue("reconnect");
