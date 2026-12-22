@@ -56,6 +56,8 @@ type Config struct {
 	HealthInterval time.Duration
 	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
 	ProfileInterval time.Duration
+	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
+	Watch func(ctx context.Context) <-chan Underlay
 	// RetryBase is the first wait after a failed rebuild; it doubles up to five minutes (default 5s).
 	RetryBase time.Duration
 	// Logs, when set, is served at /v1/logs.
@@ -90,8 +92,8 @@ type Daemon struct {
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
 	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
-	// restoring is the ID of a Network being reconnected after a restart; it is live but not yet connected.
-	restoring atomic.Pointer[string]
+	// reconnecting is the ID of a Network being reconnected, after a restart or a loss; it is live but not connected.
+	reconnecting atomic.Pointer[string]
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
@@ -199,7 +201,9 @@ func (d *Daemon) setServer(url string) error {
 	return nil
 }
 
+// undoer finishes the undo even when ctx, and so the connect it cleans up after, was cancelled.
 func (d *Daemon) undoer(ctx context.Context) func(journal.Op) error {
+	ctx = context.WithoutCancel(ctx)
 	return func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }
 }
 
@@ -502,11 +506,11 @@ func toProfile(p admin.Profile) state.Profile {
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	live := d.isLive(r.NetworkID)
-	restoring := d.isRestoring(r.NetworkID)
+	reconnecting := d.isReconnecting(r.NetworkID)
 	rt := routingOf(r)
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: live && !restoring && !d.connecting(r.NetworkID), Reconnecting: restoring, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
+		Connected: live && !reconnecting && !d.connecting(r.NetworkID), Reconnecting: reconnecting, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
 		Mode: rt.Mode, Routes: rt.Routes, Revoked: r.Revoked,
 	}
 	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
@@ -544,8 +548,8 @@ func (d *Daemon) isLive(network string) bool {
 	return id != nil && *id == network
 }
 
-func (d *Daemon) isRestoring(network string) bool {
-	id := d.restoring.Load()
+func (d *Daemon) isReconnecting(network string) bool {
+	id := d.reconnecting.Load()
 	return id != nil && *id == network
 }
 
@@ -597,6 +601,8 @@ func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
 	defer cancel()
+	// Every exchange starts here, and the network may have changed since the last one.
+	d.adm().CloseIdle()
 	tok, err := d.adm().Refresh(rctx, rt)
 	if err != nil {
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {

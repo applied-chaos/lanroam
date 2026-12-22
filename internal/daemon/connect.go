@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
@@ -30,6 +31,7 @@ type active struct {
 	retryAt     time.Time // no rebuild before this
 	lastProfile time.Time
 	tearingDown bool // a teardown failed part-way; the next up or down retries it
+	underlay    Underlay
 }
 
 // sessionView is the last healthy Health of the connected Network, for status and Admin reports.
@@ -56,6 +58,11 @@ const (
 func backoff(base time.Duration, failures int) time.Duration {
 	d := min(retryCap, base<<min(failures, 10))
 	return d + time.Duration((rand.Float64()*0.4-0.2)*float64(d))
+}
+
+// retryTime is when to try again. It is wall-clock only: the monotonic clock stops while the machine sleeps.
+func retryTime(base time.Duration, failures int) time.Time {
+	return time.Now().Round(0).Add(backoff(base, failures))
 }
 
 func routingOf(r state.Device) state.Routing {
@@ -235,7 +242,7 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, Journal: d.journal, Progress: progress})
 	}
 	sess, err := connect(conn)
-	if errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
+	if ctx.Err() == nil && errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
 		// the Bridge may not have the new key: try the previous one once
 		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr == nil {
 			log.Printf("%s: no handshake with the new preshared key; trying the previous one", r.NetworkName)
@@ -315,8 +322,8 @@ func (d *Daemon) restore() {
 	a := &active{network: id, cancel: cancel}
 	d.active = a
 	d.live.Store(&id)
-	d.restoring.Store(&id)
-	d.superviseLocked(sctx, a)
+	d.reconnecting.Store(&id)
+	d.superviseLocked(sctx, a, nil)
 	d.mu.Unlock()
 	go d.supervise(sctx, a)
 }
@@ -327,7 +334,7 @@ func (d *Daemon) downLocked(ctx context.Context) error {
 	d.live.Store(nil)
 	d.sess.Store(nil)
 	d.lastErr.Store(nil)
-	d.restoring.Store(nil)
+	d.reconnecting.Store(nil)
 	if a := d.active; a != nil {
 		a.tearingDown = true
 		a.cancel()
@@ -408,65 +415,134 @@ func (d *Daemon) routingErr(r state.Device, err error) error {
 	return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the route mode was not changed; try again when you are online")
 }
 
-// rebuildLocked tears the session down and connects again from the stored Device.
-func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) error {
+// dropLocked stops the session and undoes its changes, leaving the Network active for a rebuild.
+func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
 	d.sess.Store(nil)
 	if a.sess != nil {
 		a.sess.Close()
 		a.sess = nil
 	}
-	if err := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); err != nil {
+	if err := d.journal.ReplayFor(a.network, d.undoer(ctx)); err != nil {
 		return fmt.Errorf("tear down: %w", err)
+	}
+	return nil
+}
+
+func (d *Daemon) setReconnecting(network string, on bool) {
+	if !on {
+		d.reconnecting.Store(nil)
+		return
+	}
+	d.reconnecting.Store(&network)
+}
+
+// rebuildLocked tears the session down and connects again from the stored Device.
+func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (err error) {
+	defer func() { d.setReconnecting(a.network, err != nil) }()
+	if err := d.dropLocked(ctx, a); err != nil {
+		return err
 	}
 	sess, conn, err := d.connectLocked(ctx, r)
 	if err != nil {
 		return err
 	}
 	a.sess, a.conn = sess, conn
-	d.observe(ctx, a)
+	d.observe(context.WithoutCancel(ctx), a)
 	return nil
 }
 
-// supervise checks the session and rebuilds it when it is lost or its Profile changed, until the Network goes down.
+// movedTo records the current Underlay and reports whether it is a network the last one was not.
+func (a *active) movedTo(u Underlay) bool {
+	moved := u != a.underlay && u != Underlay{}
+	a.underlay = u
+	return moved
+}
+
+// rebuildWatching is rebuildLocked, cancelled when the Client moves to another network. changed reports any change
+// signalled meanwhile, which the session has not been checked against.
+func (d *Daemon) rebuildWatching(ctx context.Context, a *active, r state.Device, changes <-chan Underlay) (changed, moved bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case u := <-changes:
+				changed = true
+				if a.movedTo(u) {
+					moved = true
+					cancel()
+				}
+			}
+		}
+	})
+	err = d.rebuildLocked(ctx, a, r)
+	cancel()
+	wg.Wait()
+	return changed, moved, err
+}
+
+// supervise checks the session every HealthInterval and whenever the network changes, and rebuilds it when it is lost
+// or its Profile changed, until the Network goes down.
 func (d *Daemon) supervise(ctx context.Context, a *active) {
 	t := time.NewTicker(d.cfg.HealthInterval)
 	defer t.Stop()
+	var changes <-chan Underlay
+	if d.cfg.Watch != nil {
+		changes = d.cfg.Watch(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case u := <-changes:
+			d.mu.Lock()
+			if a.movedTo(u) {
+				a.failures, a.retryAt = 0, time.Time{}
+			}
+			d.mu.Unlock()
 		}
-		d.mu.Lock()
-		if ctx.Err() == nil {
-			d.superviseLocked(ctx, a)
+		for again := true; again; {
+			d.mu.Lock()
+			again = ctx.Err() == nil && d.superviseLocked(ctx, a, changes)
+			d.mu.Unlock()
 		}
-		d.mu.Unlock()
 	}
 }
 
-func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
+// superviseLocked does one check. It reports whether the network changed during it, so another is due now.
+func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan Underlay) (again bool) {
 	r, ok, _ := d.store.Get(a.network)
 	if !ok {
-		return
+		return false
 	}
 	lost, reason := a.sess == nil, "no session"
 	if a.sess != nil {
 		h := d.observe(ctx, a)
 		lost, reason = h.State == SessionLost, h.Reason
+		d.setReconnecting(a.network, h.State != SessionConnected)
 	}
 	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval || d.reportChanged(a.network)
 	if !lost && !stale {
-		return
+		return false
 	}
 	if time.Now().Before(a.retryAt) {
-		return
+		return false
 	}
 	if lost && a.failures == 0 {
 		log.Printf("%s: session lost (%s); rebuilding", r.NetworkName, reason)
 	}
-	routingChanged := false
-	if lost || stale {
+	routingChanged, refresh := false, true
+	if lost && a.sess != nil {
+		// Admin may only be reachable through the dead tunnel, so drop it first and rebuild from the cached Profile.
+		// The zero lastProfile makes the next check ask Admin, and stops a second loss skipping that again.
+		refresh = a.lastProfile.IsZero()
+		a.lastProfile = time.Time{}
+		_ = d.dropLocked(ctx, a) // rebuildLocked retries it and reports the error
+	}
+	if refresh {
 		fresh, err := d.refreshProfile(ctx, r)
 		a.lastProfile = time.Now()
 		if err != nil {
@@ -480,19 +556,30 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active) {
 	if !lost {
 		conn, err := d.connectionOf(ctx, r)
 		if err != nil || (conn == a.conn && !routingChanged) {
-			return
+			return false
 		}
 		log.Printf("%s: Profile changed; reconnecting", r.NetworkName)
 	}
-	if err := d.rebuildLocked(ctx, a, r); err != nil {
-		a.retryAt = time.Now().Add(backoff(d.cfg.RetryBase, a.failures))
+	changed, moved, err := d.rebuildWatching(ctx, a, r, changes)
+	if err != nil && moved {
+		log.Printf("%s: the network changed while reconnecting; starting again", r.NetworkName)
+		a.failures, a.retryAt = 0, time.Time{}
+		d.lastErr.Store(nil)
+		return true
+	}
+	if err != nil {
+		a.retryAt = retryTime(d.cfg.RetryBase, a.failures)
 		a.failures++
 		d.lastErr.Store(&connectError{network: a.network, msg: err.Error(), next: a.retryAt})
 		log.Printf("%s: reconnect failed: %v; next attempt %s", r.NetworkName, err, a.retryAt.Format(time.TimeOnly))
-		return
+		return changed
 	}
-	a.failures = 0
-	d.restoring.Store(nil)
+	a.failures, a.retryAt = 0, time.Time{}
+	if !moved {
+		// The rebuild's own changes trigger a check, so a session lost again at once would otherwise loop.
+		a.retryAt = time.Now().Round(0).Add(d.cfg.HealthInterval)
+	}
+	return changed
 }
 
 func (d *Daemon) connectionOf(ctx context.Context, r state.Device) (state.Connection, error) {
