@@ -137,6 +137,17 @@ for (const scheme of ["light", "dark"]) {
       expect(await calls(page)).toEqual([["connect", { network: "c" }], ["disconnect", { network: "a" }], ["sign_in", {}]]);
     });
 
+    test("a clicked connect shows connecting before the daemon answers", async ({ page }) => {
+      const other = { ...home, id: "c", name: "Office", state: "offline", latency_ms: null, connect_phase: "" };
+      await open(page, { ...base, networks: [other] }, scheme);
+      await page.evaluate(() => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = (cmd, args) => (cmd === "connect" ? new Promise(() => {}) : invoke(cmd, args));
+      });
+      await page.getByRole("button", { name: "Connect" }).click();
+      await expect(page.getByRole("button", { name: "Connecting…" })).toBeDisabled({ timeout: 500 });
+    });
+
     test("networks from several accounts group under the account name", async ({ page }) => {
       const mine = { ...home, account_id: "acc_a", account: "Smith household" };
       const theirs = { ...home, id: "c", name: "Render farm", state: "offline", latency_ms: null, account_id: "acc_b", account: "Studio Collective" };
