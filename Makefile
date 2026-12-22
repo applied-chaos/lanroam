@@ -28,7 +28,10 @@ check-fast: $(NEEDS_BORINGTUN) $(FAST_CHECKS)
 tidy-check:
 	go mod tidy -diff
 
-vet: $(NEEDS_BORINGTUN) vet-freebsd
+# CI clears this on all but one test leg: the cross-vet does not depend on the host.
+VET_CROSS = vet-freebsd
+
+vet: $(NEEDS_BORINGTUN) $(VET_CROSS)
 	go vet ./...
 
 vet-freebsd:
