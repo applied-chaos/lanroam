@@ -18,6 +18,7 @@ func (e *env) lanIPs() []string {
 }
 
 func TestLoginReportsTheLANIP(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if got := e.lanIPs(); !slices.Equal(got, []string{"192.168.1.23"}) {
@@ -26,6 +27,7 @@ func TestLoginReportsTheLANIP(t *testing.T) {
 }
 
 func TestNoLANIPMeansNoReport(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.LANIP = func(netip.Addr) netip.Addr { return netip.Addr{} } })
 	e.login()
 	if got := e.lanIPs(); len(got) != 0 {
@@ -34,6 +36,7 @@ func TestNoLANIPMeansNoReport(t *testing.T) {
 }
 
 func TestNotRegisteredIsRetriedAfterRegistering(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.Lock()
 	e.admin.NotRegistered = 1
@@ -46,6 +49,7 @@ func TestNotRegisteredIsRetriedAfterRegistering(t *testing.T) {
 }
 
 func TestLANIPChangeIsReportedWhileConnected(t *testing.T) {
+	t.Parallel()
 	var ip atomic.Value
 	ip.Store(netip.MustParseAddr("192.168.1.23"))
 	e := newEnv(t, func(c *daemon.Config) {
@@ -69,6 +73,7 @@ func TestLANIPChangeIsReportedWhileConnected(t *testing.T) {
 
 // In Full mode the default route runs through the tunnel; the local address must come from the route to the Bridge.
 func TestLANIPWhileConnectedIsAskedViaTheBridge(t *testing.T) {
+	t.Parallel()
 	var asked atomic.Value
 	e := newEnv(t, func(c *daemon.Config) {
 		c.HealthInterval = 5 * time.Millisecond
@@ -94,6 +99,7 @@ func TestLANIPWhileConnectedIsAskedViaTheBridge(t *testing.T) {
 }
 
 func TestDefaultLANIPViaABridgeUsesThatRoute(t *testing.T) {
+	t.Parallel()
 	if got := daemon.DefaultLANIP(netip.MustParseAddr("127.0.0.1")); got != netip.MustParseAddr("127.0.0.1") {
 		t.Fatalf("got %v, want the loopback source for a loopback Bridge", got)
 	}
@@ -101,6 +107,7 @@ func TestDefaultLANIPViaABridgeUsesThatRoute(t *testing.T) {
 
 // A rate-limited report is not a delivered one: it must reach Admin once the window passes.
 func TestRateLimitedLANIPReportIsRetried(t *testing.T) {
+	t.Parallel()
 	var ip atomic.Value
 	ip.Store(netip.MustParseAddr("192.168.1.23"))
 	e := newEnv(t, func(c *daemon.Config) {

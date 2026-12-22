@@ -45,6 +45,7 @@ func (e *env) agePSK(by time.Duration) {
 }
 
 func TestLoginMakesAKeyTheBridgeDerivesToo(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	d := e.device()
@@ -63,6 +64,7 @@ func TestLoginMakesAKeyTheBridgeDerivesToo(t *testing.T) {
 }
 
 func TestKeyIsRotatedAfterThirtyDaysKeepingTheOldOneAsFallback(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	first := e.device().PSK
@@ -89,6 +91,7 @@ func TestKeyIsRotatedAfterThirtyDaysKeepingTheOldOneAsFallback(t *testing.T) {
 }
 
 func TestNewBridgeKeyMakesANewEncapsulationWithNoFallback(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	priv, pub, _ := psk.Generate()
@@ -104,6 +107,7 @@ func TestNewBridgeKeyMakesANewEncapsulationWithNoFallback(t *testing.T) {
 }
 
 func TestFailedSubmissionKeepsTheKeyInUse(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	before := e.device().PSK
@@ -120,6 +124,7 @@ func TestFailedSubmissionKeepsTheKeyInUse(t *testing.T) {
 }
 
 func TestNoHandshakeWithTheNewKeyFallsBackOnce(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	first := e.device().PSK
@@ -138,6 +143,7 @@ func TestNoHandshakeWithTheNewKeyFallsBackOnce(t *testing.T) {
 }
 
 func TestNoHandshakeWithoutAFallbackKeyJustFails(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.os.failOnce = fmt.Errorf("x: %w", daemon.ErrNoHandshake)

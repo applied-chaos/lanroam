@@ -17,6 +17,7 @@ import (
 )
 
 func TestUpConnectsWithTheDeviceAndDownTearsDown(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	ctx := context.Background()
@@ -41,6 +42,7 @@ func TestUpConnectsWithTheDeviceAndDownTearsDown(t *testing.T) {
 }
 
 func TestUpWithoutNetworkPicksTheOnlyDevice(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), ""); err != nil {
@@ -58,6 +60,7 @@ func secondDevice(e *env) {
 }
 
 func TestUpSwitchesNetworks(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	secondDevice(e)
@@ -82,6 +85,7 @@ func TestUpSwitchesNetworks(t *testing.T) {
 }
 
 func TestUpOnTheConnectedNetworkIsANoOp(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	secondDevice(e)
@@ -101,6 +105,7 @@ func TestUpOnTheConnectedNetworkIsANoOp(t *testing.T) {
 }
 
 func TestFailedUpRollsBackWhatItChanged(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.os.connErr = errors.New("no handshake")
@@ -117,6 +122,7 @@ func TestFailedUpRollsBackWhatItChanged(t *testing.T) {
 }
 
 func TestUpRefusesARevokedDevice(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	d, _, _ := e.store().Get(testadmin.DefaultNetworkID)
@@ -128,6 +134,7 @@ func TestUpRefusesARevokedDevice(t *testing.T) {
 }
 
 func TestUpUsesCachedProfileWhenAdminIsUnreachable(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.Close()
@@ -137,6 +144,7 @@ func TestUpUsesCachedProfileWhenAdminIsUnreachable(t *testing.T) {
 }
 
 func TestSetModeIsKeptAndAppliedToAConnectedNetwork(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	ctx := context.Background()
@@ -167,6 +175,7 @@ func TestSetModeIsKeptAndAppliedToAConnectedNetwork(t *testing.T) {
 }
 
 func TestLogoutDisconnectsFirst(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	_, _ = e.client.Up(context.Background(), "Home")
@@ -179,6 +188,7 @@ func TestLogoutDisconnectsFirst(t *testing.T) {
 }
 
 func TestLostSessionIsRebuilt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -205,6 +215,7 @@ func TestLostSessionIsRebuilt(t *testing.T) {
 }
 
 func TestSubnetRoutesAreNormalisedKeptAndPassedToTheBackend(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	ctx := context.Background()
@@ -236,6 +247,7 @@ func TestSubnetRoutesAreNormalisedKeptAndPassedToTheBackend(t *testing.T) {
 }
 
 func TestFailedRebuildsBackOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond; c.RetryBase = 100 * time.Millisecond })
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -271,6 +283,7 @@ func TestFailedRebuildsBackOff(t *testing.T) {
 }
 
 func TestUpAfterAFailedDownRetriesTheTeardownAndReconnects(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	ctx := context.Background()
@@ -293,6 +306,7 @@ func TestUpAfterAFailedDownRetriesTheTeardownAndReconnects(t *testing.T) {
 }
 
 func TestUpConnectsToAnIPv6Endpoint(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.Lock()
 	e.admin.Endpoint = "[2001:db8:113::1]:51820"
@@ -307,6 +321,7 @@ func TestUpConnectsToAnIPv6Endpoint(t *testing.T) {
 }
 
 func TestSetModeRefusesOfflineAndChangesNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.Close()
@@ -321,6 +336,7 @@ func TestSetModeRefusesOfflineAndChangesNothing(t *testing.T) {
 }
 
 func TestModeComesFromTheProfile(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.SetRouting("subnet", "10.20.0.0/16")
 	e.login()
@@ -331,6 +347,7 @@ func TestModeComesFromTheProfile(t *testing.T) {
 }
 
 func TestPendingRoutingIsUploadedOnceOnTheNextSync(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
@@ -353,6 +370,7 @@ func TestPendingRoutingIsUploadedOnceOnTheNextSync(t *testing.T) {
 }
 
 func TestPendingRoutingWaitsForAnAdminThatPredatesRouteMode(t *testing.T) {
+	t.Parallel()
 	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
 	t.Cleanup(e.admin.Close)
 	e.start(nil)
@@ -374,6 +392,7 @@ func TestPendingRoutingWaitsForAnAdminThatPredatesRouteMode(t *testing.T) {
 }
 
 func TestPendingRoutingKeepsAModeAlreadySetInAdmin(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.SetRouting("subnet", "10.30.0.0/16")
@@ -392,6 +411,7 @@ func TestPendingRoutingKeepsAModeAlreadySetInAdmin(t *testing.T) {
 }
 
 func TestPendingRoutingWaitsWhileAdminIsUnreachableAndAppliesMeanwhile(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
@@ -409,6 +429,7 @@ func TestPendingRoutingWaitsWhileAdminIsUnreachableAndAppliesMeanwhile(t *testin
 }
 
 func TestAdminChangingTheModeRebuildsTheSession(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval, c.ProfileInterval = 5*time.Millisecond, 5*time.Millisecond })
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {

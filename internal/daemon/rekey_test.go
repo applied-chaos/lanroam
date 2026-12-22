@@ -44,6 +44,7 @@ func (e *env) seeds() []string {
 }
 
 func TestUpRekeysToTheProfileIDsAndKeepsTheMACSeed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	ctx := context.Background()
@@ -83,6 +84,7 @@ func TestUpRekeysToTheProfileIDsAndKeepsTheMACSeed(t *testing.T) {
 }
 
 func TestRestoreAfterRestartRekeysAndReconnectsUnderTheNewID(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -110,6 +112,7 @@ func TestRestoreAfterRestartRekeysAndReconnectsUnderTheNewID(t *testing.T) {
 }
 
 func TestRekeyWhileConnectedRebuildsUnderTheNewID(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) {
 		c.HealthInterval = 5 * time.Millisecond
 		c.ProfileInterval = 20 * time.Millisecond
@@ -157,6 +160,7 @@ func (e *env) leaveHalfFinishedRekey(oldKept bool) {
 }
 
 func TestCrashMidRekeyConvergesOnRestart(t *testing.T) {
+	t.Parallel()
 	for name, oldKept := range map[string]bool{"old record still there": true, "old record gone": false} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, nil)
@@ -180,6 +184,7 @@ func TestCrashMidRekeyConvergesOnRestart(t *testing.T) {
 }
 
 func TestRekeyNeverOverwritesAnotherDevice(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	secondDevice(e)

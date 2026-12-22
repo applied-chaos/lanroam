@@ -196,6 +196,7 @@ func (e *env) store() *state.Store {
 }
 
 func TestLoginEnrolsDeviceWithGeneratedKeyAndStoresSecretsRootOnly(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	n := e.login()
 	if n.Network != "Home" || n.NetworkID != testadmin.DefaultNetworkID || n.Address != "100.96.0.2" || n.DeviceID != testadmin.DefaultDeviceID {
@@ -222,6 +223,7 @@ func TestLoginEnrolsDeviceWithGeneratedKeyAndStoresSecretsRootOnly(t *testing.T)
 }
 
 func TestLoginPollsUntilApprovedAndBacksOffOnSlowDown(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.SlowOnce = true
 	ctx := context.Background()
@@ -239,6 +241,7 @@ func TestLoginPollsUntilApprovedAndBacksOffOnSlowDown(t *testing.T) {
 }
 
 func TestLoginDeniedLeavesNoState(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.Denied = true
 	st, _ := e.client.LoginStart(context.Background(), ipc.LoginRequest{Name: "laptop", OS: "linux"})
@@ -251,6 +254,7 @@ func TestLoginDeniedLeavesNoState(t *testing.T) {
 }
 
 func TestSocketRejectsPeersOutsideRootOrGroup(t *testing.T) {
+	t.Parallel()
 	isMember := func(uid uint32, _ string) bool { return uid == 1001 }
 	for _, tc := range []struct {
 		uid  uint32
@@ -268,6 +272,7 @@ func TestSocketRejectsPeersOutsideRootOrGroup(t *testing.T) {
 }
 
 func TestPeerOutsideTheGroupIsToldHowToJoin(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.Allowed = func(daemon.Cred) bool { return false } })
 	_, err := e.client.Status(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "join the lanroam group") {
@@ -276,6 +281,7 @@ func TestPeerOutsideTheGroupIsToldHowToJoin(t *testing.T) {
 }
 
 func TestRefusalWaitsForThePeersRequest(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.Allowed = func(daemon.Cred) bool { return false } })
 	c, err := net.Dial("unix", e.sock)
 	if err != nil {
@@ -297,6 +303,7 @@ func TestRefusalWaitsForThePeersRequest(t *testing.T) {
 }
 
 func TestSocketRejectsWhenPeerCredentialsUnavailable(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) {
 		c.Cred = func(net.Conn) (daemon.Cred, error) { return daemon.Cred{}, os.ErrInvalid }
 	})
@@ -306,6 +313,7 @@ func TestSocketRejectsWhenPeerCredentialsUnavailable(t *testing.T) {
 }
 
 func TestRealPeerCredentialsAreReadFromTheSocket(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("running as root")
 	}
@@ -326,6 +334,7 @@ func TestRealPeerCredentialsAreReadFromTheSocket(t *testing.T) {
 }
 
 func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(dir, "state"), 0o700)
 	j, _ := journal.Open(filepath.Join(dir, "state", "journal"))
@@ -350,6 +359,7 @@ func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
 }
 
 func TestStatusAndNetworksListDevicesWithConnectedState(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -366,6 +376,7 @@ func TestStatusAndNetworksListDevicesWithConnectedState(t *testing.T) {
 }
 
 func TestNetworksCarryTheirAccountNameAndFollowARename(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.AddToken("lre_acct", 1)
 	n, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_acct", Name: "box", OS: "linux"})
@@ -384,6 +395,7 @@ func TestNetworksCarryTheirAccountNameAndFollowARename(t *testing.T) {
 }
 
 func TestAmbiguousNetworkNameNamesTheAccounts(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	for _, d := range []state.Device{
 		{NetworkID: "net_aaaaaaaa", NetworkName: "Home", DeviceID: "dev_1", Profile: state.Profile{AccountName: "Pat Lee", AccountID: "acc_aaaaaaaa"}},
@@ -405,6 +417,7 @@ func TestAmbiguousNetworkNameNamesTheAccounts(t *testing.T) {
 }
 
 func TestRefreshRotatesTokenBeforeUseAndUpdatesProfile(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Refresh(context.Background(), "Home"); err != nil {
@@ -421,6 +434,7 @@ func TestRefreshRotatesTokenBeforeUseAndUpdatesProfile(t *testing.T) {
 }
 
 func TestRefreshRejectedMarksDeviceRevoked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.RejectAll = true
@@ -434,6 +448,7 @@ func TestRefreshRejectedMarksDeviceRevoked(t *testing.T) {
 }
 
 func TestLogoutTearsDownRevokesAndForgets(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	_, _ = e.d.Journal().Record(journal.Op{Kind: "route", Network: testadmin.DefaultNetworkID})
@@ -455,6 +470,7 @@ func TestLogoutTearsDownRevokesAndForgets(t *testing.T) {
 }
 
 func TestLogoutStillForgetsWhenAdminAlreadyRevokedTheDevice(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.RejectAll = true
@@ -467,6 +483,7 @@ func TestLogoutStillForgetsWhenAdminAlreadyRevokedTheDevice(t *testing.T) {
 }
 
 func TestLogoutKeepsStateWhenAdminUnreachableSoItCanBeRetried(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.Close()
@@ -479,6 +496,7 @@ func TestLogoutKeepsStateWhenAdminUnreachableSoItCanBeRetried(t *testing.T) {
 }
 
 func TestLogoutUnknownNetwork(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	if err := e.client.Logout(context.Background(), "nope"); err == nil || !strings.Contains(err.Error(), "no such network") {
 		t.Fatal(err)
@@ -486,6 +504,7 @@ func TestLogoutUnknownNetwork(t *testing.T) {
 }
 
 func TestDiagBundleHasNoSecrets(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	b, err := e.client.Diag(context.Background())
@@ -507,6 +526,7 @@ func TestDiagBundleHasNoSecrets(t *testing.T) {
 }
 
 func TestServerURLDefaultsToHostedAdminAndIsOverridable(t *testing.T) {
+	t.Parallel()
 	if got := daemon.ServerURL(""); got != "https://admin.lanroam.com" {
 		t.Fatal(got)
 	}
@@ -516,6 +536,7 @@ func TestServerURLDefaultsToHostedAdminAndIsOverridable(t *testing.T) {
 }
 
 func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.AddToken("lre_single", 1)
 	n, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_single", Name: "box", OS: "linux"})
@@ -567,6 +588,7 @@ func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
 }
 
 func TestReusableTokenEnrolsSeveralMachines(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.AddToken("lre_fleet", 2)
 	for range 2 {
@@ -577,6 +599,7 @@ func TestReusableTokenEnrolsSeveralMachines(t *testing.T) {
 }
 
 func TestTokenLoginRejectsUsedUnknownAndBadInput(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.AddToken("lre_once", 1)
 	ctx := context.Background()
@@ -598,6 +621,7 @@ func TestTokenLoginRejectsUsedUnknownAndBadInput(t *testing.T) {
 }
 
 func TestLeftoverJournalOpsShowAsDegradedNotConnected(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.d.Journal().Record(journal.Op{Kind: "iface", Network: testadmin.DefaultNetworkID}); err != nil {
@@ -610,6 +634,7 @@ func TestLeftoverJournalOpsShowAsDegradedNotConnected(t *testing.T) {
 }
 
 func TestTokenEnrolmentResumesWithTheSameKeyAfterAFailure(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.AddToken("lre_single", 1)
 	e.admin.Lock()
@@ -637,6 +662,7 @@ func TestTokenEnrolmentResumesWithTheSameKeyAfterAFailure(t *testing.T) {
 }
 
 func TestQuotaRefusalIsOneClearLine(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.AddToken("lre_q", 1)
 	e.admin.Lock()
@@ -649,6 +675,7 @@ func TestQuotaRefusalIsOneClearLine(t *testing.T) {
 }
 
 func TestLoginToAConnectedNetworkIsRefused(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -662,6 +689,7 @@ func TestLoginToAConnectedNetworkIsRefused(t *testing.T) {
 }
 
 func TestDiagLeavesOutJournalArguments(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	_, err := e.d.Journal().Record(journal.Op{Kind: "route", Network: testadmin.DefaultNetworkID, Args: map[string]string{"dst": "203.0.113.9/32", "gw": "192.168.1.1", "dev": "eth0"}})
@@ -683,6 +711,7 @@ func TestDiagLeavesOutJournalArguments(t *testing.T) {
 }
 
 func TestReusingARotatedRefreshTokenRevokesTheSignIn(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
@@ -701,6 +730,7 @@ func TestReusingARotatedRefreshTokenRevokesTheSignIn(t *testing.T) {
 }
 
 func TestBrowserLoginAuthorizeURLCarriesMachineAndPKCE(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	out, err := e.client.LoginAuthorize(context.Background(), ipc.AuthorizeRequest{
 		Name: "box", OS: "darwin", RedirectURI: "http://127.0.0.1:5555/callback",
@@ -729,6 +759,7 @@ func TestBrowserLoginAuthorizeURLCarriesMachineAndPKCE(t *testing.T) {
 }
 
 func TestBrowserLoginAuthorizeRejectsNonLoopbackRedirect(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	for _, r := range []string{"https://evil.example/callback", "http://127.0.0.1:5555/other", "http://localhost:5555/callback", ""} {
 		_, err := e.client.LoginAuthorize(context.Background(), ipc.AuthorizeRequest{Name: "b", OS: "linux", RedirectURI: r, CodeChallenge: "c", State: "s", Nonce: "n"})
@@ -739,6 +770,7 @@ func TestBrowserLoginAuthorizeRejectsNonLoopbackRedirect(t *testing.T) {
 }
 
 func TestBrowserLoginCodeStoresNothingUntilConfirmed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.CodeNonce = "no"
 	pv, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
@@ -773,6 +805,7 @@ func TestBrowserLoginCodeStoresNothingUntilConfirmed(t *testing.T) {
 }
 
 func TestDecliningABrowserLoginStoresNothingAndRevokesTheDevice(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.CodeNonce = "no"
 	pv, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
@@ -794,6 +827,7 @@ func TestDecliningABrowserLoginStoresNothingAndRevokesTheDevice(t *testing.T) {
 }
 
 func TestConfirmingAnUnknownSignInStoresNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	if _, err := e.client.LoginConfirm(context.Background(), "forged"); err == nil {
 		t.Fatal("accepted")
@@ -804,6 +838,7 @@ func TestConfirmingAnUnknownSignInStoresNothing(t *testing.T) {
 }
 
 func TestBrowserLoginCodeRefusesWrongNonceAndStoresNothing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.CodeNonce = "other"
 	_, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
@@ -816,6 +851,7 @@ func TestBrowserLoginCodeRefusesWrongNonceAndStoresNothing(t *testing.T) {
 }
 
 func TestBrowserLoginCodeReportsExpiredCode(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.CodeError = "invalid_grant"
 	_, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
@@ -827,6 +863,7 @@ func TestBrowserLoginCodeReportsExpiredCode(t *testing.T) {
 const verifier = "0123456789012345678901234567890123456789012"
 
 func TestListenIsConnectableByEveryone(t *testing.T) {
+	t.Parallel()
 	sd, err := os.MkdirTemp("/tmp", "lr")
 	if err != nil {
 		t.Fatal(err)

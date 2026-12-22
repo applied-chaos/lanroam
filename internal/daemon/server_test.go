@@ -13,6 +13,7 @@ import (
 )
 
 func TestServerSettingPersistsAndIsUsedByLogin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t, func(c *daemon.Config) { c.AdminURL = "http://127.0.0.1:1" })
 	st, _ := e.client.Status(ctx)
@@ -35,6 +36,7 @@ func TestServerSettingPersistsAndIsUsedByLogin(t *testing.T) {
 }
 
 func TestServerSettingIsRefusedWhileSignedIn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t, nil)
 	e.admin.AddToken("lre_in", 1)
@@ -47,6 +49,7 @@ func TestServerSettingIsRefusedWhileSignedIn(t *testing.T) {
 }
 
 func TestServerSettingRejectsOddURLsAndEmptyResets(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t, nil)
 	for _, bad := range []string{"ftp://x", "https://x y", "https://x;rm", "admin.lanroam.dev", "https://"} {
@@ -66,6 +69,7 @@ func TestServerSettingRejectsOddURLsAndEmptyResets(t *testing.T) {
 }
 
 func TestServerSettingIsRefusedWhileLoginInFlight(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	polling, release := make(chan struct{}, 1), make(chan struct{})
 	e := newEnv(t, func(c *daemon.Config) {
@@ -108,6 +112,7 @@ func TestServerSettingIsRefusedWhileLoginInFlight(t *testing.T) {
 }
 
 func TestServerSettingIsRefusedWhilePendingEnrolmentExists(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t, nil)
 	if err := e.store().SavePending(state.Pending{Key: "token_x", PublicKey: "p", RefreshToken: "lrr_dummy", Created: time.Now()}); err != nil {

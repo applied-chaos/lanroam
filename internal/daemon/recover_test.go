@@ -48,6 +48,7 @@ func watchedEnv(t *testing.T, onToken func(*http.Request), mod func(*daemon.Conf
 }
 
 func TestLostSessionIsRebuiltWithoutWaitingForAdmin(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var hold chan struct{}
 	e := watchedEnv(t, func(*http.Request) {
@@ -72,6 +73,7 @@ func TestLostSessionIsRebuiltWithoutWaitingForAdmin(t *testing.T) {
 }
 
 func TestRevocationIsStillNoticedAfterALostSession(t *testing.T) {
+	t.Parallel()
 	for name, stayLost := range map[string]bool{"lost once": false, "lost at every check": true} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
@@ -92,6 +94,7 @@ func TestRevocationIsStillNoticedAfterALostSession(t *testing.T) {
 }
 
 func TestAdminIsAskedOnANewConnectionAfterConnecting(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var peers []string
 	e := watchedEnv(t, func(r *http.Request) {
@@ -111,6 +114,7 @@ func TestAdminIsAskedOnANewConnectionAfterConnecting(t *testing.T) {
 }
 
 func TestStatusSaysReconnectingUntilTheSessionRecovers(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval, c.RetryBase = 5*time.Millisecond, time.Hour })
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -127,6 +131,7 @@ func TestStatusSaysReconnectingUntilTheSessionRecovers(t *testing.T) {
 }
 
 func TestUpReportsAPhaseWhileAdminHangsAndTheErrorAfterwards(t *testing.T) {
+	t.Parallel()
 	var hold atomic.Pointer[chan struct{}]
 	e := watchedEnv(t, func(*http.Request) {
 		if c := hold.Load(); c != nil {

@@ -10,6 +10,7 @@ import (
 )
 
 func TestLogRingKeepsTheLastLinesWithLevels(t *testing.T) {
+	t.Parallel()
 	r := daemon.NewLogRing(3)
 	l := log.New(r, "", log.LstdFlags)
 	l.Print("connecting")
@@ -26,6 +27,7 @@ func TestLogRingKeepsTheLastLinesWithLevels(t *testing.T) {
 }
 
 func TestLogsEndpointReturnsTheRing(t *testing.T) {
+	t.Parallel()
 	ring := daemon.NewLogRing(10)
 	e := newEnv(t, func(c *daemon.Config) { c.Logs = ring })
 	_, _ = fmt.Fprint(ring, "2026/12/15 09:12:01 hello\n")

@@ -50,6 +50,7 @@ func underlayEnv(t *testing.T) (*env, func(daemon.Underlay)) {
 }
 
 func TestOnlyANewUnderlayEndsTheBackoff(t *testing.T) {
+	t.Parallel()
 	for name, back := range map[string]daemon.Underlay{"another network": hotspot, "the same network after a gap": homeWiFi} {
 		t.Run(name, func(t *testing.T) {
 			e, send := underlayEnv(t)
@@ -70,6 +71,7 @@ func TestOnlyANewUnderlayEndsTheBackoff(t *testing.T) {
 }
 
 func TestSessionLostAgainStraightAwayDoesNotLoop(t *testing.T) {
+	t.Parallel()
 	e, send := underlayEnv(t)
 	e.os.mu.Lock()
 	e.os.stayLost = true
@@ -88,6 +90,7 @@ func TestSessionLostAgainStraightAwayDoesNotLoop(t *testing.T) {
 }
 
 func TestNewUnderlayRestartsAnAttemptInFlight(t *testing.T) {
+	t.Parallel()
 	e, send := underlayEnv(t)
 	e.agePSK(31 * 24 * time.Hour)
 	if _, err := e.client.Refresh(context.Background(), "Home"); err != nil { // rotates the key, keeping a fallback
@@ -120,6 +123,7 @@ func TestNewUnderlayRestartsAnAttemptInFlight(t *testing.T) {
 }
 
 func TestDebounce(t *testing.T) {
+	t.Parallel()
 	type got struct {
 		at time.Duration
 		u  string
