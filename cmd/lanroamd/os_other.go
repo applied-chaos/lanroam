@@ -21,4 +21,6 @@ func (noDataPlane) Connect(context.Context, daemon.Spec) (daemon.Session, error)
 	return nil, errors.New("no data plane backend on this OS")
 }
 
+var watch func(context.Context) <-chan daemon.Underlay
+
 func newOS(string) daemon.OS { return noDataPlane{} }

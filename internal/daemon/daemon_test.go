@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -32,12 +33,13 @@ type fakeOS struct {
 	connErr  error
 	failOnce error // the next Connect fails with this, then it clears
 	health   daemon.SessionState
+	stayLost bool
 	closed   int
 	connects int
 	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
 }
 
-func (f *fakeOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
+func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session, error) {
 	f.mu.Lock()
 	f.connects++
 	f.specs = append(f.specs, spec)
@@ -45,12 +47,18 @@ func (f *fakeOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, e
 	f.mu.Unlock()
 	if gate != nil {
 		spec.Report("waiting for the WireGuard handshake")
-		<-gate
+		select {
+		case <-gate:
+		case <-ctx.Done():
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network}); err != nil {
 		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", daemon.ErrNoHandshake, err)
 	}
 	if f.failOnce != nil {
 		err := f.failOnce
@@ -72,7 +80,7 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 	if st == "" {
 		st = daemon.SessionConnected
 	}
-	if st == daemon.SessionLost {
+	if st == daemon.SessionLost && !s.f.stayLost {
 		s.f.health = daemon.SessionConnected
 	}
 	h := daemon.Health{State: st, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
@@ -87,7 +95,10 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 
 func (s *fakeSession) Close() { s.f.mu.Lock(); s.f.closed++; s.f.mu.Unlock() }
 
-func (f *fakeOS) Undo(_ context.Context, op journal.Op) error {
+func (f *fakeOS) Undo(ctx context.Context, op journal.Op) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail {

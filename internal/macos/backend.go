@@ -540,9 +540,10 @@ func (s *session) repin6(ctx context.Context) {
 func (s *session) Health(ctx context.Context) daemon.Health {
 	h := daemon.Health{State: daemon.SessionConnected, IPv6: s.v6.addr, Routes: s.installedRoutes()}
 	h.RxBytes, h.TxBytes = s.plane.Stats()
-	out, _ := s.tool(ctx, cmdNetstat, "-rn", "-f", "inet")
-	routes := plan.ParseRoutes(out)
-	s.repin(ctx, routes)
+	routes := s.routeTable(ctx)
+	if s.repin(ctx, routes) {
+		routes = s.routeTable(ctx)
+	}
 	s.repin6(ctx)
 	if s.plane.SourceAddressStale() {
 		s.b.Logf("local address changed, reconnecting WireGuard socket")
@@ -552,14 +553,14 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	age, ok := s.plane.HandshakeAge()
 	h.HandshakeAge = age
-	if !ok || age > handshakeStaleAfter {
-		h.State = daemon.SessionUnderlayDown
-		return h
-	}
 	// configd drops the ad-hoc DHCP on network changes, taking our address and every route through it.
 	lease, reason := s.lostReason(ctx, routes)
 	if reason != "" {
 		h.State, h.Reason = daemon.SessionLost, reason
+		return h
+	}
+	if !ok || age > handshakeStaleAfter {
+		h.State = daemon.SessionUnderlayDown
 		return h
 	}
 	h.Lease = lease.Address.String()
@@ -634,18 +635,35 @@ func (s *session) v6Intact(ctx context.Context) bool {
 	return true
 }
 
-func (s *session) repin(ctx context.Context, table []plan.SystemRoute) {
+func (s *session) routeTable(ctx context.Context) []plan.SystemRoute {
+	out, _ := s.tool(ctx, cmdNetstat, "-rn", "-f", "inet")
+	return plan.ParseRoutes(out)
+}
+
+func (s *session) repin(ctx context.Context, table []plan.SystemRoute) (changed bool) {
 	gw := plan.PhysicalGateway(table)
-	if !gw.IsValid() || !s.pinned.IsValid() || gw == s.pinned {
-		return
+	if !gw.IsValid() || !s.pinned.IsValid() {
+		return false
 	}
-	s.b.Logf("physical gateway %s -> %s, re-pinning", s.pinned, gw)
+	moved := gw != s.pinned
+	if moved {
+		s.b.Logf("physical gateway %s -> %s, re-pinning", s.pinned, gw)
+	}
 	for i, r := range s.pins {
-		_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", r.Dest.String(), s.pinned.String())
+		if !moved && slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == r.Dest }) {
+			continue
+		}
+		if moved {
+			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", r.Dest.String(), s.pinned.String())
+		} else {
+			s.b.Logf("the route to the Bridge endpoint %s is gone, re-pinning", r.Dest)
+		}
 		s.pins[i].Via.Gateway = gw
 		_ = s.addRoute(ctx, s.pins[i])
+		changed = true
 	}
 	s.pinned = gw
+	return changed
 }
 
 // Close stops the data plane. The daemon replays the journal to undo the system changes.

@@ -539,6 +539,30 @@ func TestHealth(t *testing.T) {
 		}
 		inOrder(t, r.sys.commands(), "/sbin/route -n delete -net 203.0.113.9/32 172.20.10.1", "/sbin/route -n add -net 203.0.113.9/32 ")
 	})
+	t.Run("lost lease behind a stale handshake", func(t *testing.T) {
+		r := newRig(t)
+		s := r.connect(plan.Full)
+		r.sys.lease, r.plane.age = "", 181*time.Second
+		if h := s.Health(ctx); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "no DHCP lease") {
+			t.Fatalf("%+v", h)
+		}
+	})
+	for name, gateway := range map[string]string{"same gateway": "172.20.10.1", "new gateway": "10.0.0.1"} {
+		t.Run("dropped pin, "+name, func(t *testing.T) {
+			r := newRig(t)
+			s := r.connect(plan.Full)
+			r.sys.table = slices.DeleteFunc(r.sys.table, func(x string) bool { return strings.HasPrefix(x, "203.0.113.9") })
+			r.sys.base = strings.Replace(defaultRoutes, "172.20.10.1", gateway, 1)
+			r.sys.cmds = nil
+			if h := s.Health(ctx); h.State != daemon.SessionConnected || !r.sys.saw("/sbin/route -n add -net 203.0.113.9/32 "+gateway) {
+				t.Fatalf("%+v\n%s", h, strings.Join(r.sys.commands(), "\n"))
+			}
+			r.sys.cmds = nil
+			if s.Health(ctx); r.sys.saw("/sbin/route -n add") {
+				t.Fatal("re-added a pin that is in place")
+			}
+		})
+	}
 }
 
 func TestIPv6FullMode(t *testing.T) {
