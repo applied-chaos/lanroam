@@ -39,6 +39,9 @@ func New(base string, h *http.Client) *Client {
 	return &Client{base: strings.TrimSuffix(base, "/") + "/api/v1", http: h}
 }
 
+// CloseIdle drops pooled connections, whose source address may no longer exist.
+func (c *Client) CloseIdle() { c.http.CloseIdleConnections() }
+
 // Error is a non-2xx API answer. Code is the OAuth `error` or API error code.
 type Error struct {
 	Status      int

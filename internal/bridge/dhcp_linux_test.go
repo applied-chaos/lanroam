@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -109,18 +110,29 @@ func udpArrives(t *testing.T, from, to netns.NsHandle, network string, srcPort i
 
 func udpArrivesWith(t *testing.T, from, to netns.NsHandle, network string, srcPort int, dst string, listen int, payload []byte, beforeSend func(fd int) error) bool {
 	t.Helper()
-	var rx, tx *net.UDPConn
-	within(t, to, func() {
-		var err error
-		rx, err = net.ListenUDP(network, &net.UDPAddr{Port: listen})
-		must(t, err)
-	})
+	rx := udpListen(t, to, network, listen)
 	defer func() { _ = rx.Close() }()
-	within(t, from, func() {
+	udpSend(t, from, network, srcPort, dst, payload, beforeSend)
+	must(t, rx.SetReadDeadline(time.Now().Add(arrivalWindow)))
+	_, _, err := rx.ReadFrom(make([]byte, 2048))
+	return err == nil
+}
+
+const arrivalWindow = 1500 * time.Millisecond
+
+func udpListen(t *testing.T, ns netns.NsHandle, network string, port int) (c *net.UDPConn) {
+	t.Helper()
+	within(t, ns, func() {
 		var err error
-		tx, err = net.ListenUDP(network, &net.UDPAddr{Port: srcPort})
+		c, err = net.ListenUDP(network, &net.UDPAddr{Port: port})
 		must(t, err)
 	})
+	return c
+}
+
+func udpSend(t *testing.T, from netns.NsHandle, network string, srcPort int, dst string, payload []byte, beforeSend func(fd int) error) {
+	t.Helper()
+	tx := udpListen(t, from, network, srcPort)
 	defer func() { _ = tx.Close() }()
 	if beforeSend != nil {
 		rc, err := tx.SyscallConn()
@@ -133,9 +145,78 @@ func udpArrivesWith(t *testing.T, from, to netns.NsHandle, network string, srcPo
 	must(t, err)
 	_, err = tx.WriteTo(payload, addr)
 	must(t, err)
-	must(t, rx.SetReadDeadline(time.Now().Add(1500*time.Millisecond)))
-	_, _, err = rx.ReadFrom(make([]byte, 2048))
-	return err == nil
+}
+
+// blockedProbes sends everything the blocking must drop before waiting, so one window covers them all.
+// Each payload ends in the probe's index, to name whichever got through.
+type blockedProbes struct {
+	t        *testing.T
+	from, to netns.NsHandle
+	sent     []string
+	udpRx    map[string]*net.UDPConn
+	rawRx    []int
+}
+
+func newBlockedProbes(t *testing.T, from, to netns.NsHandle) *blockedProbes {
+	return &blockedProbes{t: t, from: from, to: to, udpRx: map[string]*net.UDPConn{}}
+}
+
+func (b *blockedProbes) tag(what string, payload []byte) []byte {
+	b.sent = append(b.sent, what)
+	return append(slices.Clip(payload), byte(len(b.sent)-1))
+}
+
+func (b *blockedProbes) udp(what, network string, srcPort int, dst string, listen int, payload []byte, beforeSend func(fd int) error) {
+	b.t.Helper()
+	key := network + ":" + strconv.Itoa(listen)
+	if b.udpRx[key] == nil {
+		rx := udpListen(b.t, b.to, network, listen)
+		b.t.Cleanup(func() { _ = rx.Close() })
+		b.udpRx[key] = rx
+	}
+	udpSend(b.t, b.from, network, srcPort, dst, b.tag(what, payload), beforeSend)
+}
+
+func (b *blockedProbes) rawV6(what string, proto int, src, dst string) {
+	b.t.Helper()
+	rx := rawSocket(b.t, b.to, proto)
+	b.t.Cleanup(func() { _ = unix.Close(rx) })
+	b.rawRx = append(b.rawRx, rx)
+	payload := make([]byte, 15)
+	payload[0] = unix.IPPROTO_NONE // without it the kernel drops a mobility header before any raw socket
+	rawV6Send(b.t, b.from, proto, src, dst, b.tag(what, payload))
+}
+
+func (b *blockedProbes) assertNoneArrived() {
+	b.t.Helper()
+	time.Sleep(arrivalWindow)
+	arrived := func(fd int) {
+		buf := make([]byte, 2048)
+		for {
+			n, _, err := unix.Recvfrom(fd, buf, unix.MSG_DONTWAIT)
+			if err == unix.EAGAIN {
+				return
+			}
+			must(b.t, err)
+			if n > 0 && int(buf[n-1]) < len(b.sent) {
+				b.t.Errorf("%s got through the blocking", b.sent[buf[n-1]])
+			} else {
+				b.t.Errorf("unexpected packet got through the blocking: %x", buf[:n])
+			}
+		}
+	}
+	for _, rx := range b.udpRx {
+		rc, err := rx.SyscallConn()
+		must(b.t, err)
+		must(b.t, rc.Control(func(fd uintptr) { arrived(int(fd)) }))
+		must(b.t, rx.Close())
+	}
+	for _, fd := range b.rawRx {
+		arrived(fd)
+	}
+	if b.t.Failed() {
+		b.t.FailNow()
+	}
 }
 
 func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
@@ -165,11 +246,18 @@ func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
 			if !udpArrives(t, r.rlan, r.home, "udp4", 9999, "192.168.77.255:68", 68, []byte("x")) {
 				t.Fatal("other UDP from the remote LAN must pass")
 			}
-			if got := serverReachesV4(t, r.rlan, r.home); got != tc.arrives {
-				t.Fatalf("IPv4 offer reached the home LAN: %v, want %v", got, tc.arrives)
-			}
-			if got := serverReachesV6(t, r.rlan, r.home, "fd77::10"); got != tc.arrives {
-				t.Fatalf("IPv6 advertise reached the home LAN: %v, want %v", got, tc.arrives)
+			if tc.arrives {
+				if !serverReachesV4(t, r.rlan, r.home) {
+					t.Fatal("IPv4 offer did not reach the home LAN")
+				}
+				if !serverReachesV6(t, r.rlan, r.home, "fd77::10") {
+					t.Fatal("IPv6 advertise did not reach the home LAN")
+				}
+			} else {
+				b := newBlockedProbes(t, r.rlan, r.home)
+				b.udp("IPv4 offer", "udp4", 67, "192.168.77.255:68", 68, bootp(2, 2), nil)
+				b.udp("IPv6 advertise", "udp6", 547, "[fd77::10]:546", 546, []byte{2, 0, 0, 1}, nil)
+				b.assertNoneArrived()
 			}
 			var got []syncproto.DHCPServer
 			for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && len(got) < 2; time.Sleep(50 * time.Millisecond) {
@@ -239,29 +327,21 @@ func TestNetlinkDHCPBlockingCoversStackedVLANTags(t *testing.T) {
 			if !udpArrives(t, r.rlan, r.home, "udp4", 9999, net4+"255:68", 68, []byte("x")) {
 				t.Fatal("other tagged UDP from the remote LAN must pass")
 			}
-			if udpArrives(t, r.rlan, r.home, "udp4", 67, net4+"255:68", 68, bootp(2, 2)) {
-				t.Fatal("a tagged DHCP offer reached the home LAN")
-			}
-			if udpArrives(t, r.rlan, r.home, "udp6", 547, "["+net6+"10]:546", 546, []byte{2, 0, 0, 1}) {
-				t.Fatal("a tagged DHCPv6 advertise reached the home LAN")
-			}
-			if udpArrivesWith(t, r.rlan, r.home, "udp4", 67, net4+"255:68", 68, bootp(2, 2), ipv4Options) {
-				t.Fatal("a tagged DHCP offer with IP options reached the home LAN")
-			}
-			if udpArrivesWith(t, r.rlan, r.home, "udp6", 547, "["+net6+"10]:546", 546, []byte{2, 0, 0, 1}, ipv6DestOpts) {
-				t.Fatal("a tagged DHCPv6 advertise with an extension header reached the home LAN")
-			}
 			if !rawV6Arrives(t, r.rlan, r.home, 253, net6+"20", net6+"10") {
 				t.Fatal("an IPv6 frame with no extension header must pass")
 			}
+			b := newBlockedProbes(t, r.rlan, r.home)
+			b.udp("a tagged DHCP offer", "udp4", 67, net4+"255:68", 68, bootp(2, 2), nil)
+			b.udp("a tagged DHCPv6 advertise", "udp6", 547, "["+net6+"10]:546", 546, []byte{2, 0, 0, 1}, nil)
+			b.udp("a tagged DHCP offer with IP options", "udp4", 67, net4+"255:68", 68, bootp(2, 2), ipv4Options)
+			b.udp("a tagged DHCPv6 advertise with an extension header", "udp6", 547, "["+net6+"10]:546", 546, []byte{2, 0, 0, 1}, ipv6DestOpts)
 			for _, h := range []int{51, 135, 139, 140} {
 				if len(tc.protos) < 2 {
 					break // the kernel parses a lone tag's headers, so the untagged rule sees these as real
 				}
-				if rawV6Arrives(t, r.rlan, r.home, h, net6+"20", net6+"10") {
-					t.Fatalf("a tagged IPv6 frame with next header %d reached the home LAN", h)
-				}
+				b.rawV6("a tagged IPv6 frame with next header "+strconv.Itoa(h), h, net6+"20", net6+"10")
 			}
+			b.assertNoneArrived()
 		})
 	}
 }
@@ -277,31 +357,38 @@ func ipv6DestOpts(fd int) error {
 
 func TestNetlinkDHCPBlockingCoversIPOptionsWithoutTags(t *testing.T) {
 	r := newDHCPRig(t, true, false, false)
-	if udpArrivesWith(t, r.rlan, r.home, "udp4", 67, "192.168.77.255:68", 68, bootp(2, 2), ipv4Options) {
-		t.Fatal("an untagged DHCP offer with IP options reached the home LAN")
-	}
-	if udpArrivesWith(t, r.rlan, r.home, "udp6", 547, "[fd77::10]:546", 546, []byte{2, 0, 0, 1}, ipv6DestOpts) {
-		t.Fatal("an untagged DHCPv6 advertise with an extension header reached the home LAN")
-	}
+	b := newBlockedProbes(t, r.rlan, r.home)
+	b.udp("an untagged DHCP offer with IP options", "udp4", 67, "192.168.77.255:68", 68, bootp(2, 2), ipv4Options)
+	b.udp("an untagged DHCPv6 advertise with an extension header", "udp6", 547, "[fd77::10]:546", 546, []byte{2, 0, 0, 1}, ipv6DestOpts)
+	b.assertNoneArrived()
 }
 
 // rawV6Arrives sends a packet whose IPv6 next header is proto, which a rule on the UDP port cannot see.
 func rawV6Arrives(t *testing.T, from, to netns.NsHandle, proto int, src, dst string) bool {
 	t.Helper()
-	sock := func(ns netns.NsHandle) (fd int) {
-		within(t, ns, func() {
-			var err error
-			fd, err = unix.Socket(unix.AF_INET6, unix.SOCK_RAW|unix.SOCK_CLOEXEC, proto)
-			must(t, err)
-		})
-		return fd
-	}
-	rx, tx := sock(to), sock(from)
-	defer func() { _ = unix.Close(rx); _ = unix.Close(tx) }()
-	tv := unix.NsecToTimeval((1500 * time.Millisecond).Nanoseconds())
+	rx := rawSocket(t, to, proto)
+	defer func() { _ = unix.Close(rx) }()
+	tv := unix.NsecToTimeval(arrivalWindow.Nanoseconds())
 	must(t, unix.SetsockoptTimeval(rx, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv))
-	must(t, unix.Bind(tx, &unix.SockaddrInet6{Addr: netip.MustParseAddr(src).As16()}))
-	must(t, unix.Sendto(tx, make([]byte, 16), 0, &unix.SockaddrInet6{Addr: netip.MustParseAddr(dst).As16()}))
+	rawV6Send(t, from, proto, src, dst, make([]byte, 16))
 	_, _, err := unix.Recvfrom(rx, make([]byte, 2048), 0)
 	return err == nil
+}
+
+func rawSocket(t *testing.T, ns netns.NsHandle, proto int) (fd int) {
+	t.Helper()
+	within(t, ns, func() {
+		var err error
+		fd, err = unix.Socket(unix.AF_INET6, unix.SOCK_RAW|unix.SOCK_CLOEXEC, proto)
+		must(t, err)
+	})
+	return fd
+}
+
+func rawV6Send(t *testing.T, from netns.NsHandle, proto int, src, dst string, payload []byte) {
+	t.Helper()
+	tx := rawSocket(t, from, proto)
+	defer func() { _ = unix.Close(tx) }()
+	must(t, unix.Bind(tx, &unix.SockaddrInet6{Addr: netip.MustParseAddr(src).As16()}))
+	must(t, unix.Sendto(tx, payload, 0, &unix.SockaddrInet6{Addr: netip.MustParseAddr(dst).As16()}))
 }

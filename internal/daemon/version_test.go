@@ -11,6 +11,7 @@ import (
 )
 
 func TestEveryClientCallCarriesTheBareVersion(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -24,6 +25,7 @@ func TestEveryClientCallCarriesTheBareVersion(t *testing.T) {
 }
 
 func TestLoginBelowTheMinimumSaysUpdateRequired(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.Lock()
 	e.admin.MinClient = "2.0.0"
@@ -37,6 +39,7 @@ func TestLoginBelowTheMinimumSaysUpdateRequired(t *testing.T) {
 }
 
 func TestUpRefusesWhenAdminRaisesTheMinimum(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.Lock()
@@ -55,6 +58,7 @@ func TestUpRefusesWhenAdminRaisesTheMinimum(t *testing.T) {
 }
 
 func TestStatusShowsUpdateAvailableFromTheProfile(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.Lock()
 	e.admin.MinClient, e.admin.RecClient = "1.0.0", "1.5.0"
@@ -67,6 +71,7 @@ func TestStatusShowsUpdateAvailableFromTheProfile(t *testing.T) {
 }
 
 func TestDevBuildsSendNoVersionAndAreNeverGated(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.Version = "dev" })
 	e.admin.Lock()
 	e.admin.MinClient, e.admin.RecClient = "2.0.0", "3.0.0"
@@ -87,6 +92,7 @@ func TestDevBuildsSendNoVersionAndAreNeverGated(t *testing.T) {
 }
 
 func TestReleaseCandidateBelowTheReleaseIsOfferedIt(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.Version = "1.2.3-rc.1" })
 	e.admin.Lock()
 	e.admin.RecClient = "1.2.3"

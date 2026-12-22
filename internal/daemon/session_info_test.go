@@ -26,6 +26,7 @@ type logBuf struct {
 func (l *logBuf) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.b.Write(p) }
 func (l *logBuf) String() string              { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
+// captureLog takes over the global logger, so its callers must not run in parallel.
 func captureLog(t *testing.T) *logBuf {
 	t.Helper()
 	l := &logBuf{}
@@ -50,6 +51,7 @@ func (e *env) network() ipc.NetworkInfo {
 }
 
 func TestStatusShowsTheLiveSessionWhileConnected(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -72,6 +74,7 @@ func TestStatusShowsTheLiveSessionWhileConnected(t *testing.T) {
 }
 
 func TestNetworkAddressesAreReportedOnConnectAndClearedOnDown(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -91,6 +94,7 @@ func TestNetworkAddressesAreReportedOnConnectAndClearedOnDown(t *testing.T) {
 }
 
 func TestUnchangedNetworkAddressesAreNotReportedAgain(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -139,6 +143,7 @@ func TestFailedUpIsLogged(t *testing.T) {
 }
 
 func TestStatusShowsTheConnectPhaseWithoutWaitingForUp(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	gate := make(chan struct{})
@@ -171,6 +176,7 @@ func TestStatusShowsTheConnectPhaseWithoutWaitingForUp(t *testing.T) {
 }
 
 func TestStatusShowsTheLastUpError(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	e.os.mu.Lock()
@@ -194,6 +200,7 @@ func TestStatusShowsTheLastUpError(t *testing.T) {
 }
 
 func TestStatusShowsWhyAReconnectFailedAndWhenItRetries(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -217,6 +224,7 @@ func TestStatusShowsWhyAReconnectFailedAndWhenItRetries(t *testing.T) {
 }
 
 func TestTheBridgedMACIsReportedWhileConnectedAndClearedOnDown(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {

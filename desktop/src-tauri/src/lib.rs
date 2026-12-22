@@ -1,11 +1,12 @@
 use lanroam_core::daemon::{Daemon, DaemonError, LogLine, SocketDaemon};
 use lanroam_core::install::{self, InstallView, Installer, Os, Plan};
-use lanroam_core::model::{self, MenuItem, SignInView, TrayIcon, ViewState};
+use lanroam_core::model::{self, Frame, MenuItem, Pending, SignInView, TrayIcon, ViewState};
 use lanroam_core::settings::Settings;
 use lanroam_core::{notify, signin};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem as NativeItem, PredefinedMenuItem, Submenu};
@@ -48,6 +49,7 @@ struct Shared {
     app_update: Option<String>,
     /// Page the tray asked the window to show.
     want_page: Option<&'static str>,
+    pending: Pending,
 }
 
 struct AppState {
@@ -58,6 +60,8 @@ struct AppState {
     settings: Mutex<Settings>,
     settings_path: OnceLock<PathBuf>,
     app_version: OnceLock<String>,
+    /// Redraws the tray now instead of at its next poll.
+    wake: Sender<()>,
 }
 
 fn now() -> u64 {
@@ -66,9 +70,10 @@ fn now() -> u64 {
 
 impl AppState {
     fn view(&self) -> ViewState {
-        let (phase, session) = {
+        // Pending is read before the status, so a connect returning in between cannot flash "disconnected".
+        let (phase, session, pending) = {
             let s = self.shared.lock().unwrap();
-            (s.phase.clone(), s.session_signed_in)
+            (s.phase.clone(), s.session_signed_in, s.pending.clone())
         };
         let signin = match phase {
             Phase::Idle => SignInView::Idle,
@@ -83,6 +88,7 @@ impl AppState {
             install: self.installer.lock().unwrap().0.clone(),
             ..ViewState::from_status(self.daemon.status(), signin, session)
                 .with_app_version(self.app_version.get().map_or("", String::as_str))
+                .with_pending(&pending)
         };
         let cached = self.settings.lock().unwrap().admin_url.clone();
         if v.admin_url.is_empty() {
@@ -92,6 +98,35 @@ impl AppState {
             let _ = self.save_settings(|s| s.admin_url = Some(url));
         }
         v
+    }
+
+    fn wake(&self) {
+        let _ = self.wake.send(());
+    }
+
+    fn up(&self, network: &str) -> Result<(), DaemonError> {
+        struct Done<'a>(&'a AppState, &'a str);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.shared.lock().unwrap().pending.end(self.1);
+                self.0.wake();
+            }
+        }
+        self.shared.lock().unwrap().pending.begin(network);
+        self.wake();
+        let _done = Done(self, network);
+        self.daemon.up(network).map(|_| ())
+    }
+
+    fn down(&self) -> Result<(), DaemonError> {
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.user_disconnect = true;
+            s.pending.clear();
+        }
+        let r = self.daemon.down();
+        self.wake();
+        r
     }
 
     fn save_settings(&self, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
@@ -286,7 +321,7 @@ async fn connect(network: String, st: State<'_, Arc<AppState>>) -> Result<(), St
     blocking(move || {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let r = st.daemon.up(&network).map(|_| ()).map_err(daemon_err);
+            let r = st.up(&network).map_err(daemon_err);
             if let Err(e) = &r {
                 eprintln!("connect: {e}");
             }
@@ -300,11 +335,7 @@ async fn connect(network: String, st: State<'_, Arc<AppState>>) -> Result<(), St
 #[tauri::command]
 async fn disconnect(st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || {
-        st.shared.lock().unwrap().user_disconnect = true;
-        st.daemon.down().map_err(daemon_err)
-    })
-    .await
+    blocking(move || st.down().map_err(daemon_err)).await
 }
 
 fn current_network(st: &AppState) -> Result<String, String> {
@@ -542,6 +573,12 @@ fn tray_image(icon: TrayIcon) -> tauri::Result<tauri::image::Image<'static>> {
         (true, TrayIcon::Disconnected) => include_bytes!("../icons/tray-off.png"),
         (false, TrayIcon::Connected) => include_bytes!("../icons/tray-light.png"),
         (false, TrayIcon::Disconnected) => include_bytes!("../icons/tray-light-off.png"),
+        (true, TrayIcon::Connecting(Frame::Roof)) => include_bytes!("../icons/tray-connecting-1.png"),
+        (true, TrayIcon::Connecting(Frame::Walls)) => include_bytes!("../icons/tray-connecting-2.png"),
+        (true, TrayIcon::Connecting(Frame::Net)) => include_bytes!("../icons/tray-connecting-3.png"),
+        (false, TrayIcon::Connecting(Frame::Roof)) => include_bytes!("../icons/tray-light-connecting-1.png"),
+        (false, TrayIcon::Connecting(Frame::Walls)) => include_bytes!("../icons/tray-light-connecting-2.png"),
+        (false, TrayIcon::Connecting(Frame::Net)) => include_bytes!("../icons/tray-light-connecting-3.png"),
     };
     tauri::image::Image::from_bytes(bytes)
 }
@@ -633,8 +670,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         model::MENU_DISCONNECT => {
-            st.shared.lock().unwrap().user_disconnect = true;
-            let _ = st.daemon.down();
+            let _ = st.down();
         }
         model::MENU_UPDATE => {
             if let Err(e) = tauri::async_runtime::block_on(install(&app, &st)) {
@@ -644,7 +680,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         other => {
             if let Some(n) = other.strip_prefix(model::MENU_NETWORK_PREFIX) {
-                if let Err(e) = st.daemon.up(n) {
+                if let Err(e) = st.up(n) {
                     show_main(&app);
                     eprintln!("connect: {e}");
                 }
@@ -655,6 +691,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 
 pub fn run() {
     let daemon = SocketDaemon::system();
+    let (wake, woken): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
     let state = Arc::new(AppState {
         socket: daemon.socket.to_string_lossy().into_owned(),
         daemon: Arc::new(daemon),
@@ -664,11 +701,13 @@ pub fn run() {
             user_disconnect: false,
             app_update: None,
             want_page: None,
+            pending: Pending::default(),
         }),
         installer: Mutex::new(Installer(InstallView::Idle)),
         settings: Mutex::new(Settings::default()),
         settings_path: OnceLock::new(),
         app_version: OnceLock::new(),
+        wake,
     });
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -760,7 +799,8 @@ pub fn run() {
                 let mut prev = st.view();
                 let mut shown_icon = model::tray_icon(&prev);
                 loop {
-                    std::thread::sleep(Duration::from_secs(2));
+                    let _ = woken.recv_timeout(shown_icon.poll_interval());
+                    while woken.try_recv().is_ok() {}
                     let view = st.view();
                     let user = {
                         let mut sh = st.shared.lock().unwrap();
@@ -778,7 +818,7 @@ pub fn run() {
                         let _ = b.show();
                     }
                     prev = view;
-                    let icon = model::tray_icon(&prev);
+                    let icon = shown_icon.then(model::tray_icon(&prev));
                     if icon != shown_icon {
                         if let Ok(img) = tray_image(icon) {
                             let _ = if cfg!(target_os = "macos") {

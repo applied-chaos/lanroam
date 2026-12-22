@@ -338,6 +338,11 @@ async function act(name, id, fn) {
       checked = v ? "An update is available." : "";
     } else if (name === "export-diag") notice = `Saved to ${await call("export_diag")}`;
     const cmd = { "sign-in": "sign_in", cancel: "cancel_sign_in", "confirm-sign-in": "confirm_sign_in", "decline-sign-in": "decline_sign_in", reopen: "reopen_browser", connect: "connect", disconnect: "disconnect", "sign-out": "sign_out", "install-update": "install_update", "install-service": "install_service" }[name];
+    const target = name === "connect" && state.networks.find((n) => n.id === id);
+    if (target) {
+      target.state = "connecting";
+      render();
+    }
     if (cmd) await call(cmd, id ? { network: id } : {});
   } catch (e) {
     error = String(e);

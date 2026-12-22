@@ -57,7 +57,7 @@ jobs:
       - name: Build boringtun
         if: runner.os == 'macOS'
         run: make boringtun
-      - run: make vet test
+      - run: make vet test ${{ runner.os == 'macOS' && 'VET_CROSS=' || '' }}
       - name: macOS data plane (real feth and BPF, needs root)
         if: runner.os == 'macOS'
         run: |

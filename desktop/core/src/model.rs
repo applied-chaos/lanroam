@@ -2,6 +2,7 @@
 use crate::daemon::{ActiveRoute, DaemonError, NetworkInfo, Status};
 use crate::install::InstallView;
 use serde::Serialize;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -112,18 +113,71 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
     }
 }
 
-/// Which tray glyph to show: lit while a network is connected, dim otherwise (reconnecting counts as not connected).
+/// The part of the mark that is lit in one frame of the connecting animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    Roof,
+    Walls,
+    Net,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayIcon {
     Connected,
+    Connecting(Frame),
     Disconnected,
 }
 
+impl TrayIcon {
+    /// The icon to draw after `self`, given what the state now calls for.
+    pub fn then(self, target: TrayIcon) -> TrayIcon {
+        match (self, target) {
+            (TrayIcon::Connecting(f), TrayIcon::Connecting(_)) => TrayIcon::Connecting(match f {
+                Frame::Roof => Frame::Walls,
+                Frame::Walls => Frame::Net,
+                Frame::Net => Frame::Roof,
+            }),
+            _ => target,
+        }
+    }
+
+    /// Time to the next daemon poll, which is also the frame length while connecting.
+    pub fn poll_interval(self) -> Duration {
+        match self {
+            TrayIcon::Connecting(_) => Duration::from_millis(500),
+            TrayIcon::Connected | TrayIcon::Disconnected => Duration::from_secs(2),
+        }
+    }
+}
+
+/// Connecting wins over connected: switching Networks must show that something is happening.
 pub fn tray_icon(v: &ViewState) -> TrayIcon {
-    if v.connected().is_some() {
+    if v.connecting().is_some() {
+        TrayIcon::Connecting(Frame::Roof)
+    } else if v.connected().is_some() {
         TrayIcon::Connected
     } else {
         TrayIcon::Disconnected
+    }
+}
+
+/// Networks whose connect call has not returned yet, so they show as connecting before the daemon says so.
+#[derive(Debug, Clone, Default)]
+pub struct Pending(Vec<String>);
+
+impl Pending {
+    pub fn begin(&mut self, network: &str) {
+        self.0.push(network.into());
+    }
+
+    pub fn end(&mut self, network: &str) {
+        if let Some(i) = self.0.iter().rposition(|n| n == network) {
+            self.0.remove(i);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 }
 
@@ -175,6 +229,20 @@ impl ViewState {
     pub fn with_app_version(mut self, app: &str) -> ViewState {
         self.service_outdated = self.daemon == DaemonState::Ok && crate::version::older(&self.version, app);
         self.app_version = app.into();
+        self
+    }
+
+    /// Shows the latest pending connect.
+    pub fn with_pending(mut self, pending: &Pending) -> ViewState {
+        let latest = pending.0.last();
+        if let Some(n) = self.networks.iter_mut().find(|n| Some(&n.id) == latest) {
+            if matches!(n.state, NetState::Offline | NetState::Connecting) {
+                n.state = NetState::Connecting;
+                if n.connect_phase.is_empty() {
+                    n.connect_phase = "starting".into();
+                }
+            }
+        }
         self
     }
 
@@ -246,13 +314,6 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         m.push(Text("Update required to connect".into()));
         m.push(Head(format!("Installed {}, minimum {}", s.version, s.min_version)));
         m.push(action(MENU_UPDATE, "Update LANRoam…"));
-    } else if let Some(n) = s.connected() {
-        m.push(Head("LANRoam: Connected".into()));
-        m.push(Text(match n.latency_ms {
-            Some(ms) => format!("{} · {ms} ms", n.name),
-            None => n.name.clone(),
-        }));
-        m.push(action(MENU_DISCONNECT, "Disconnect"));
     } else if let Some(n) = s.connecting() {
         m.push(Head("LANRoam: Connecting".into()));
         let step = if n.connect_phase.is_empty() {
@@ -261,6 +322,13 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
             n.connect_phase.as_str()
         };
         m.push(Text(format!("{} · {step}", n.name)));
+        m.push(action(MENU_DISCONNECT, "Disconnect"));
+    } else if let Some(n) = s.connected() {
+        m.push(Head("LANRoam: Connected".into()));
+        m.push(Text(match n.latency_ms {
+            Some(ms) => format!("{} · {ms} ms", n.name),
+            None => n.name.clone(),
+        }));
         m.push(action(MENU_DISCONNECT, "Disconnect"));
     } else {
         m.push(Head("LANRoam: Disconnected".into()));
@@ -452,6 +520,78 @@ mod tests {
     }
 
     #[test]
+    fn connecting_wins_over_connected_in_the_icon_and_menu() {
+        let mut studio = net("b", "Studio", false);
+        studio.reconnecting = true;
+        let v = view(st(vec![net("a", "Home LAN", true), studio], false));
+        assert_eq!(tray_icon(&v), TrayIcon::Connecting(Frame::Roof));
+        assert_eq!(texts(&tray_menu(&v))[..2], ["LANRoam: Connecting", "Studio · reconnecting"]);
+    }
+
+    #[test]
+    fn a_pending_connect_is_connecting_before_the_daemon_says_so() {
+        let mut p = Pending::default();
+        p.begin("a");
+        let off = || view(st(vec![net("a", "Home LAN", false), net("b", "Studio", false)], false));
+        let v = off().with_pending(&p);
+        assert_eq!(tray_icon(&v), TrayIcon::Connecting(Frame::Roof));
+        assert_eq!(texts(&tray_menu(&v))[..2], ["LANRoam: Connecting", "Home LAN · starting"]);
+        p.end("a");
+        assert_eq!(off().with_pending(&p), off());
+    }
+
+    #[test]
+    fn a_pending_connect_lasts_until_every_up_call_for_it_returns() {
+        let mut p = Pending::default();
+        p.begin("a");
+        p.begin("a");
+        p.begin("b");
+        let v = || view(st(vec![net("a", "Home LAN", false), net("b", "Studio", false)], false));
+        assert_eq!(v().with_pending(&p).connecting().unwrap().id, "b");
+        p.end("b");
+        p.end("a");
+        assert_eq!(v().with_pending(&p).connecting().unwrap().id, "a");
+        p.end("a");
+        assert_eq!(v().with_pending(&p), v());
+        p.begin("a");
+        p.clear();
+        assert_eq!(v().with_pending(&p), v());
+        p.end("a");
+    }
+
+    #[test]
+    fn a_pending_connect_leaves_connected_and_disabled_networks_alone() {
+        let mut p = Pending::default();
+        p.begin("a");
+        let on = view(st(vec![net("a", "Home LAN", true)], false));
+        assert_eq!(on.clone().with_pending(&p), on);
+        let mut revoked = net("a", "Home LAN", false);
+        revoked.revoked = true;
+        let off = view(st(vec![revoked], false));
+        assert_eq!(off.clone().with_pending(&p), off);
+    }
+
+    #[test]
+    fn frames_advance_only_while_connecting() {
+        let start = TrayIcon::Connecting(Frame::Roof);
+        let second = TrayIcon::Disconnected.then(start);
+        assert_eq!(second, start);
+        let second = start.then(start);
+        assert_eq!(second, TrayIcon::Connecting(Frame::Walls));
+        let third = second.then(start);
+        assert_eq!(third, TrayIcon::Connecting(Frame::Net));
+        assert_eq!(third.then(start), start);
+        assert_eq!(third.then(TrayIcon::Connected), TrayIcon::Connected);
+    }
+
+    #[test]
+    fn the_daemon_is_polled_faster_only_while_connecting() {
+        assert_eq!(TrayIcon::Connecting(Frame::Net).poll_interval(), Duration::from_millis(500));
+        assert_eq!(TrayIcon::Connected.poll_interval(), Duration::from_secs(2));
+        assert_eq!(TrayIcon::Disconnected.poll_interval(), Duration::from_secs(2));
+    }
+
+    #[test]
     fn service_is_outdated_only_when_running_and_older_than_the_app() {
         let v = view(st(vec![], false)).with_app_version("1.0.3");
         assert_eq!(v.app_version, "1.0.3");
@@ -524,7 +664,7 @@ mod tests {
             (n.connect_phase.as_str(), n.last_error.as_str()),
             ("waiting for the WireGuard handshake", "no DHCP lease")
         );
-        assert_eq!(tray_icon(&v), TrayIcon::Disconnected);
+        assert_eq!(tray_icon(&v), TrayIcon::Connecting(Frame::Roof));
         let t = texts(&tray_menu(&v));
         assert_eq!(
             &t[..3],

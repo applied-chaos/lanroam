@@ -30,6 +30,7 @@ func drainedWithin(c net.Conn, d time.Duration) bool {
 }
 
 func TestUnauthorisedConnectionsAreClosedAndDoNotBlockOthers(t *testing.T) {
+	t.Parallel()
 	var allowed atomic.Bool
 	e := newEnv(t, func(c *daemon.Config) {
 		c.Allowed = func(daemon.Cred) bool { return allowed.Load() }
@@ -55,6 +56,7 @@ func TestUnauthorisedConnectionsAreClosedAndDoNotBlockOthers(t *testing.T) {
 }
 
 func TestIdleAuthorisedConnectionsTimeOut(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.IdleTimeout = 200 * time.Millisecond })
 	c, err := net.Dial("unix", e.sock)
 	if err != nil {
@@ -73,6 +75,7 @@ func TestIdleAuthorisedConnectionsTimeOut(t *testing.T) {
 }
 
 func TestConnectionsAreCapped(t *testing.T) {
+	t.Parallel()
 	for name, mod := range map[string]func(*daemon.Config){
 		"per uid": func(c *daemon.Config) { c.MaxConnsPerUID = 2 },
 		"global":  func(c *daemon.Config) { c.MaxConns = 2 },

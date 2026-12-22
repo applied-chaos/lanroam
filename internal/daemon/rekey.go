@@ -49,8 +49,8 @@ func (d *Daemon) followRekey(from, to string) {
 		}
 		a.network = to
 		d.live.Store(&to)
-		if d.isRestoring(from) {
-			d.restoring.Store(&to)
+		if d.isReconnecting(from) {
+			d.reconnecting.Store(&to)
 		}
 	}
 	if e := d.lastErr.Load(); e != nil && e.network == from {

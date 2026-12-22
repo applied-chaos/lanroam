@@ -27,6 +27,7 @@ func (e *env) connectCount() int {
 }
 
 func TestRestartReconnectsTheLastNetwork(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
@@ -40,6 +41,7 @@ func TestRestartReconnectsTheLastNetwork(t *testing.T) {
 }
 
 func TestExplicitDownAndLogoutAreNotRestored(t *testing.T) {
+	t.Parallel()
 	for name, stop := range map[string]func(*env){
 		"down":   func(e *env) { _ = e.client.Down(context.Background()) },
 		"logout": func(e *env) { _ = e.client.Logout(context.Background(), "Home") },
@@ -61,6 +63,7 @@ func TestExplicitDownAndLogoutAreNotRestored(t *testing.T) {
 }
 
 func TestRestoreShowsReconnectingUntilItSucceeds(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
