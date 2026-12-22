@@ -42,6 +42,7 @@ func main() {
 		StateDir: stateDir,
 		AdminURL: daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
 		OS:       newOS(stateDir),
+		Watch:    watch,
 		Version:  version.String(),
 		Logs:     logs,
 	})
