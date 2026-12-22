@@ -136,9 +136,17 @@ func (p *plane) Reconnect() error {
 	old := p.udp
 	p.udp = s
 	p.mu.Unlock()
-	if old >= 0 {
-		_ = unix.Shutdown(old, unix.SHUT_RDWR)
-		_ = unix.Close(old)
+	if old < 0 {
+		return nil
+	}
+	_ = unix.Shutdown(old, unix.SHUT_RDWR)
+	_ = unix.Close(old)
+	// The Bridge learns our new address from the next packet; a handshake also renews keys that expired in sleep.
+	buf := make([]byte, 2048)
+	if r := p.tun.forceHandshake(buf); r.op == opNetwork {
+		if _, err := unix.Write(s, buf[:r.size]); err != nil {
+			return fmt.Errorf("WireGuard handshake: %w", err)
+		}
 	}
 	return nil
 }

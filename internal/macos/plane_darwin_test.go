@@ -218,3 +218,31 @@ func TestDialUDPUsesTheEndpointsFamily(t *testing.T) {
 		_ = unix.Close(fd)
 	}
 }
+
+func TestReconnectForcesAHandshakeOnlyWhenReplacingASocket(t *testing.T) {
+	l, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	priv, _ := keypair(t)
+	_, pub := keypair(t)
+	tun, err := newWGTunnel(priv, pub, testPSK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.free()
+	p := &plane{cfg: PlaneConfig{Endpoint: l.LocalAddr().(*net.UDPAddr).AddrPort()}, tun: tun, udp: -1}
+	defer func() { _ = unix.Close(p.fd()) }()
+	buf := make([]byte, 2048)
+	for _, want := range []bool{false, true} {
+		if err := p.Reconnect(); err != nil {
+			t.Fatal(err)
+		}
+		_ = l.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		n, _, err := l.ReadFromUDP(buf)
+		if got := err == nil && n == 148 && buf[0] == 1; got != want {
+			t.Fatalf("handshake initiation sent = %v, want %v (%d bytes, %v)", got, want, n, err)
+		}
+	}
+}
