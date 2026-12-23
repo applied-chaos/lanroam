@@ -41,29 +41,82 @@ type adapterDevice struct {
 
 func (d *adapterDevice) close() { _ = d.set.Close() }
 
-// findAdapter opens our adapter by its device node: users can rename adapters, and others share its driver.
-func findAdapter() (*adapterDevice, error) {
-	set, err := sys.SetupDiGetClassDevsEx(&netClass, enumerator, 0, sys.DIGCF_PRESENT, 0, "")
-	if err != nil {
-		if errors.Is(err, sys.ERROR_INVALID_DATA) || isGone(err) {
-			return nil, ErrNoAdapter
-		}
-		return nil, fmt.Errorf("look for the network adapter: %w", err)
+// ourDevices lists our device nodes by their ID: users can rename adapters, and others share the driver. With all, it
+// includes devices that are not running, such as what an interrupted install left. The caller closes the set.
+func ourDevices(all bool) (sys.DevInfo, []*adapterDevice, error) {
+	flags := sys.DIGCF_PRESENT
+	if all {
+		flags = 0
 	}
+	set, err := sys.SetupDiGetClassDevsEx(&netClass, "ROOT", 0, flags, 0, "")
+	if err != nil {
+		return 0, nil, fmt.Errorf("look for the network adapter: %w", err)
+	}
+	var out []*adapterDevice
 	for i := 0; ; i++ {
 		info, err := set.EnumDeviceInfo(i)
 		if errors.Is(err, sys.ERROR_NO_MORE_ITEMS) {
-			_ = set.Close()
-			return nil, ErrNoAdapter
+			return set, out, nil
 		}
 		if err != nil {
 			continue
 		}
-		id, err := set.DeviceInstanceID(info)
-		if err == nil && strings.HasPrefix(strings.ToUpper(id), enumerator+`\`) {
-			return &adapterDevice{set, info}, nil
+		if id, err := set.DeviceInstanceID(info); err == nil && strings.HasPrefix(strings.ToUpper(id), enumerator+`\`) {
+			out = append(out, &adapterDevice{set, info})
 		}
 	}
+}
+
+// findAdapter opens our running adapter.
+func findAdapter() (*adapterDevice, error) {
+	set, ds, err := ourDevices(false)
+	if err != nil {
+		return nil, err
+	}
+	if len(ds) == 0 {
+		_ = set.Close()
+		return nil, ErrNoAdapter
+	}
+	return ds[0], nil
+}
+
+// complete reports whether the device is running with its driver. One a user disabled still counts.
+func (d *adapterDevice) complete() bool {
+	var status, problem uint32
+	if sys.CM_Get_DevNode_Status(&status, &problem, d.info.DevInst, 0) != nil {
+		return false
+	}
+	guid, err := d.guid()
+	return err == nil && guid != "" && d.driverVersion() != ""
+}
+
+// clearDevices removes our devices except, with keep, the first complete one. It then removes the driver packages they brought.
+func clearDevices(keep bool) error {
+	set, ds, err := ourDevices(true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = set.Close() }()
+	var packages []string
+	for _, d := range ds {
+		if keep && d.complete() {
+			keep = false
+			continue
+		}
+		staged := d.stagedPackage()
+		if err := d.remove(); err != nil {
+			return fmt.Errorf("remove the network adapter: %w", err)
+		}
+		if staged != "" {
+			packages = append(packages, staged)
+		}
+	}
+	for _, p := range packages {
+		if err := unstageDriver(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (d *adapterDevice) key(kind sys.DIREG, access uint32) (registry.Key, error) {
@@ -124,6 +177,9 @@ func setMAC(mac string) error {
 // InstallAdapter adds our adapter with the signed driver whose .inf file is infPath, or updates its driver when infPath's is
 // newer. Repeating it is harmless. reboot means Windows must restart before the adapter works.
 func InstallAdapter(infPath string) (reboot bool, err error) {
+	if err := clearDevices(true); err != nil {
+		return false, err
+	}
 	d, err := findAdapter()
 	if errors.Is(err, ErrNoAdapter) {
 		d, reboot, err = createAdapter(infPath)
@@ -164,18 +220,9 @@ func (d *adapterDevice) update(infPath string) (reboot bool, err error) {
 	if !ok {
 		return false, fmt.Errorf("%s names no driver version", infPath)
 	}
-	k, err := d.key(sys.DIREG_DRV, registry.QUERY_VALUE)
-	if err != nil {
-		return false, fmt.Errorf("the network adapter has no driver: %w", err)
-	}
-	text, _, err := k.GetStringValue("DriverVersion")
-	_ = k.Close()
-	if err != nil {
-		return false, err
-	}
-	installed, ok := parseVersion(text)
+	installed, ok := parseVersion(d.driverVersion())
 	if !ok {
-		return false, fmt.Errorf("the network adapter's driver version is %q", text)
+		return false, fmt.Errorf("the network adapter's driver version is %q", d.driverVersion())
 	}
 	shared, err := driverIsShared()
 	if err != nil || shared || slices.Compare(supplied[:], installed[:]) <= 0 {
@@ -202,6 +249,17 @@ func (d *adapterDevice) update(infPath string) (reboot bool, err error) {
 		return reboot, unstageDriver(old)
 	}
 	return reboot, nil
+}
+
+// driverVersion is "" when Windows records none.
+func (d *adapterDevice) driverVersion() string {
+	k, err := d.key(sys.DIREG_DRV, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = k.Close() }()
+	v, _, _ := k.GetStringValue("DriverVersion")
+	return v
 }
 
 // driverIsShared reports whether another adapter uses the TAP driver. Every version installs the same service and
@@ -323,35 +381,16 @@ func createAdapter(infPath string) (_ *adapterDevice, reboot bool, err error) {
 			_ = unstageDriver(staged)
 		}
 	}()
-	set, err := sys.SetupDiCreateDeviceInfoListEx(&netClass, 0, "")
+	d, err := registerDevice()
 	if err != nil {
 		return nil, false, err
 	}
-	d := &adapterDevice{set: set}
-	registered := false
 	defer func() {
 		if err != nil {
-			if registered {
-				_ = d.remove()
-			}
+			_ = d.remove()
 			d.close()
 		}
 	}()
-	if d.info, err = set.CreateDeviceInfo(deviceID, &netClass, adapterName, 0, sys.DICD_GENERATE_ID); err != nil {
-		return nil, false, fmt.Errorf("create the network adapter: %w", err)
-	}
-	ids, err := sys.UTF16FromString(hardwareID)
-	if err != nil {
-		return nil, false, err
-	}
-	ids = append(ids, 0)
-	if err = set.SetDeviceRegistryProperty(d.info, sys.SPDRP_HARDWAREID, unsafe.Slice((*byte)(unsafe.Pointer(&ids[0])), 2*len(ids))); err != nil {
-		return nil, false, err
-	}
-	if err = set.CallClassInstaller(sys.DIF_REGISTERDEVICE, d.info); err != nil {
-		return nil, false, fmt.Errorf("register the network adapter: %w", err)
-	}
-	registered = true
 	if staged != "" {
 		if err = d.recordPackage(staged); err != nil {
 			return nil, false, err
@@ -361,6 +400,35 @@ func createAdapter(infPath string) (_ *adapterDevice, reboot bool, err error) {
 		return nil, reboot, err
 	}
 	return d, reboot, nil
+}
+
+// registerDevice adds our device node, without a driver yet.
+func registerDevice() (_ *adapterDevice, err error) {
+	set, err := sys.SetupDiCreateDeviceInfoListEx(&netClass, 0, "")
+	if err != nil {
+		return nil, err
+	}
+	d := &adapterDevice{set: set}
+	defer func() {
+		if err != nil {
+			d.close()
+		}
+	}()
+	if d.info, err = set.CreateDeviceInfo(deviceID, &netClass, adapterName, 0, sys.DICD_GENERATE_ID); err != nil {
+		return nil, fmt.Errorf("create the network adapter: %w", err)
+	}
+	ids, err := sys.UTF16FromString(hardwareID)
+	if err != nil {
+		return nil, err
+	}
+	ids = append(ids, 0)
+	if err := set.SetDeviceRegistryProperty(d.info, sys.SPDRP_HARDWAREID, unsafe.Slice((*byte)(unsafe.Pointer(&ids[0])), 2*len(ids))); err != nil {
+		return nil, err
+	}
+	if err := set.CallClassInstaller(sys.DIF_REGISTERDEVICE, d.info); err != nil {
+		return nil, fmt.Errorf("register the network adapter: %w", err)
+	}
+	return d, nil
 }
 
 var setupCreateDevRegKey = setupapi.NewProc("SetupDiCreateDevRegKeyW")
@@ -381,24 +449,5 @@ func RemoveAdapter() error {
 	if err := (winSystem{}).UnrouteDNS(); err != nil {
 		return fmt.Errorf("remove the DNS rule: %w", err)
 	}
-	for {
-		d, err := findAdapter()
-		if errors.Is(err, ErrNoAdapter) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		staged := d.stagedPackage()
-		err = d.remove()
-		d.close()
-		if err != nil {
-			return fmt.Errorf("remove the network adapter: %w", err)
-		}
-		if staged != "" {
-			if err := unstageDriver(staged); err != nil {
-				return err
-			}
-		}
-	}
+	return clearDevices(false)
 }

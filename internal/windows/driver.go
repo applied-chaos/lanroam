@@ -12,6 +12,19 @@ import (
 // driverVersion is a Windows driver's four-part version.
 type driverVersion [4]int
 
+// testedDriver is the tap-windows6 version LANRoam ships and is tested with. Another product's adapter can hold us to a different one.
+const testedDriver = "9.27.0.0"
+
+func describeDriver(version string) string {
+	switch version {
+	case testedDriver:
+		return version
+	case "":
+		return "of unknown version"
+	}
+	return version + " (LANRoam is tested with " + testedDriver + ")"
+}
+
 func parseVersion(s string) (driverVersion, bool) {
 	var v driverVersion
 	parts := strings.Split(strings.TrimSpace(s), ".")

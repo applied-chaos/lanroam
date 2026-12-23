@@ -49,7 +49,7 @@ func (winSystem) Adapter() (Adapter, error) {
 	if err != nil {
 		return Adapter{}, err
 	}
-	a := Adapter{GUID: guid, Name: adapterName}
+	a := Adapter{GUID: guid, Name: adapterName, Driver: d.driverVersion()}
 	if l, err := luidOf(guid); err == nil {
 		if row, err := l.Interface(); err == nil {
 			a.Name = row.Alias()

@@ -17,8 +17,9 @@ var ErrAdapterBusy = errors.New("another program is using the LANRoam network ad
 
 // Adapter is our TAP adapter. GUID outlives a reboot and a rename, so it is what the journal holds.
 type Adapter struct {
-	GUID string
-	Name string
+	GUID   string
+	Name   string
+	Driver string // the driver's version
 }
 
 // AdapterConfig is how our adapter is set up before a session uses it.

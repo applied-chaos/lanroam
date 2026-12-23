@@ -51,10 +51,10 @@ func tapAdapters(t *testing.T) []string {
 	return out
 }
 
-// presentTAPs lists the TAP devices Plug and Play knows. A removed one stays among the interfaces for a moment longer.
-func presentTAPs(t *testing.T) []string {
+// tapDevices lists the TAP devices Plug and Play knows, absent ones too when flags is 0. A removed one stays among the interfaces for a moment longer.
+func tapDevices(t *testing.T, flags sys.DIGCF) []string {
 	t.Helper()
-	set, err := sys.SetupDiGetClassDevsEx(&netClass, "ROOT", 0, sys.DIGCF_PRESENT, 0, "")
+	set, err := sys.SetupDiGetClassDevsEx(&netClass, "ROOT", 0, flags, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestInstallAndRemoveAdapterLive(t *testing.T) {
 	if err := RemoveAdapter(); err != nil {
 		t.Fatal(err)
 	}
-	within(t, 5*time.Second, "removal of an earlier adapter", func() bool { return len(tapAdapters(t)) == len(presentTAPs(t)) })
+	within(t, 5*time.Second, "removal of an earlier adapter", func() bool { return len(tapAdapters(t)) == len(tapDevices(t, sys.DIGCF_PRESENT)) })
 	others := tapAdapters(t)
 	if _, err := (winSystem{}).Adapter(); !errors.Is(err, ErrNoAdapter) {
 		t.Fatalf("found an adapter that is not ours: %v", err)
@@ -591,5 +591,82 @@ func TestBlockIPv6Live(t *testing.T) {
 	release()
 	if err := dial(other); errors.Is(err, sys.WSAEACCES) {
 		t.Errorf("still blocked after release: %v", err)
+	}
+}
+
+// leftovers counts what an adapter can leave behind: devices, absent ones included, and connections.
+func leftovers(t *testing.T) (devices, connections []string) {
+	t.Helper()
+	keys := func(path string) []string {
+		k, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.ENUMERATE_SUB_KEYS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = k.Close() }()
+		names, err := k.ReadSubKeyNames(-1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(names)
+		return names
+	}
+	return tapDevices(t, 0), keys(`SYSTEM\CurrentControlSet\Control\Network\` + netClass.String())
+}
+
+func TestReinstallingLeavesNothingBehindLive(t *testing.T) {
+	inf := tapInf(t)
+	if err := RemoveAdapter(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := InstallAdapter(inf); err != nil {
+			t.Error(err)
+		}
+	})
+	devices, connections := leftovers(t)
+	for range 3 {
+		if _, err := InstallAdapter(inf); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := leftovers(t); len(got) != len(devices)+1 {
+			t.Errorf("devices with ours installed: %v", got)
+		}
+		if err := RemoveAdapter(); err != nil {
+			t.Fatal(err)
+		}
+		if d, c := leftovers(t); !slices.Equal(d, devices) || !slices.Equal(c, connections) {
+			t.Errorf("left behind: devices %v, connections %v", d, c)
+		}
+	}
+	for range 2 { // two interrupted installs
+		d, err := registerDevice()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.close()
+	}
+	if got, _ := leftovers(t); len(got) != len(devices)+2 {
+		t.Fatalf("the interrupted installs left %v, so this proves nothing", got)
+	}
+	if _, err := InstallAdapter(inf); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := leftovers(t); len(got) != len(devices)+1 {
+		t.Errorf("devices after repairing: %v", got)
+	}
+	if _, err := InstallAdapter(filepath.Join(t.TempDir(), "missing.inf")); err == nil {
+		t.Error("a missing driver file was accepted")
+	}
+	if err := RemoveAdapter(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallAdapter(filepath.Join(t.TempDir(), "missing.inf")); err == nil {
+		t.Log("the driver was already in the store, so a missing file does not matter")
+		if err := RemoveAdapter(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d, c := leftovers(t); !slices.Equal(d, devices) || !slices.Equal(c, connections) {
+		t.Errorf("a failed install left devices %v, connections %v", d, c)
 	}
 }
