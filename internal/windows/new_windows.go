@@ -3,6 +3,7 @@ package windows
 import (
 	"context"
 	"log"
+	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 
@@ -12,7 +13,7 @@ import (
 
 // New returns the production backend.
 func New() *Backend {
-	return &Backend{System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Logf: log.Printf}
+	return &Backend{System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Now: time.Now, Logf: log.Printf}
 }
 
 // NewPlane opens the TAP adapter; Start runs the loops.
