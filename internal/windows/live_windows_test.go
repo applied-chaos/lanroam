@@ -85,8 +85,8 @@ func TestInstallAndRemoveAdapterLive(t *testing.T) {
 	}
 	var first Adapter
 	for i := range 2 {
-		if err := InstallAdapter(inf); err != nil {
-			t.Fatal(err)
+		if reboot, err := InstallAdapter(inf); err != nil || reboot {
+			t.Fatalf("reboot %v: %v", reboot, err)
 		}
 		a, err := (winSystem{}).Adapter()
 		if err != nil {
@@ -118,7 +118,7 @@ func TestInstallAndRemoveAdapterLive(t *testing.T) {
 		}
 	}
 	within(t, 5*time.Second, "removal", func() bool { return slices.Equal(tapAdapters(t), others) })
-	if err := InstallAdapter(inf); err != nil {
+	if _, err := InstallAdapter(inf); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -403,7 +403,7 @@ func TestLostAdapterLive(t *testing.T) {
 			t.Errorf("state %s", h.State)
 		}
 	})
-	if err := InstallAdapter(inf); err != nil {
+	if _, err := InstallAdapter(inf); err != nil {
 		t.Fatal(err)
 	}
 	ours := func(r Route) bool { return r.Dest == netip.MustParsePrefix("fe80::/64") } // the new adapter's GUID differs
@@ -540,5 +540,56 @@ func TestShadowedRouteLive(t *testing.T) {
 	})
 	if after := table(t); !slices.Equal(after, before) {
 		t.Errorf("routes after %v\nbefore %v", after, before)
+	}
+}
+
+func TestBlockIPv6Live(t *testing.T) {
+	tapInf(t)
+	a, err := (winSystem{}).Adapter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := CurrentUnderlay(winSystem{})
+	l, err := luidOf(u.Interface)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := netip.MustParsePrefix("2001:db8:77::5/64")
+	if err := l.AddIPAddress(mine); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := l.DeleteIPAddress(mine); err != nil {
+			t.Error(err)
+		}
+	})
+	within(t, 5*time.Second, "test address", func() bool {
+		as, _ := (winSystem{}).Addresses(u.Interface)
+		return slices.ContainsFunc(as, func(a Address) bool { return a.Prefix.Addr() == mine.Addr() && a.Preferred })
+	})
+	dial := func(to string) error {
+		c, err := net.DialTimeout("tcp6", to, time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	const other, endpoint = "[2001:db8:77::1]:443", "[2001:db8:77::2]:443"
+	if err := dial(other); errors.Is(err, sys.WSAEACCES) {
+		t.Fatalf("blocked before the filter: %v", err)
+	}
+	release, err := (winSystem{}).BlockIPv6(a.GUID, netip.MustParseAddr("2001:db8:77::2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dial(other); !errors.Is(err, sys.WSAEACCES) {
+		t.Errorf("public IPv6 was not blocked: %v", err)
+	}
+	if err := dial(endpoint); errors.Is(err, sys.WSAEACCES) {
+		t.Errorf("the Bridge was blocked: %v", err)
+	}
+	release()
+	if err := dial(other); errors.Is(err, sys.WSAEACCES) {
+		t.Errorf("still blocked after release: %v", err)
 	}
 }

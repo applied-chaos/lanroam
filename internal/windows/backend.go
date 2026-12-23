@@ -18,11 +18,15 @@ import (
 // Sessions rekey every 120s while keepalives flow.
 const handshakeStaleAfter = 180 * time.Second
 
+// ipv6Wait is how long Full mode holds IPv6 back for the LAN's router to appear. Without one, IPv6 stays on the local network.
+const ipv6Wait = 5 * time.Second
+
 // Backend is the Windows daemon.OS. New fills it with the production parts.
 type Backend struct {
 	System   System
 	NewPlane func(PlaneConfig) (Plane, error)
 	Sleep    func(context.Context, time.Duration) error
+	Now      func() time.Time
 	Logf     func(string, ...any)
 }
 
@@ -53,6 +57,9 @@ type session struct {
 		addr   string
 		wanted []netip.Prefix
 		router netip.Addr // LAN router wanted goes through; invalid while they wait
+		// release ends the block on the physical network's IPv6, nil when there is none; it is due at until.
+		release func()
+		until   time.Time
 	}
 }
 
@@ -116,21 +123,59 @@ func (s *session) establish(ctx context.Context) error {
 	s.b.Logf("lease %s router %s", s.lease.Address, s.lease.Router)
 
 	s.spec.Report("setting up routes and DNS")
+	if err := s.holdIPv6(); err != nil {
+		return err
+	}
 	if err := s.applyLease(); err != nil {
 		return err
 	}
-	s.spec.Report("waiting for IPv6")
-	if err := s.waitFor(ctx, 5*time.Second, func() bool {
-		_, ok := s.plane.Router6()
-		s.v6.addr = s.address6()
-		return ok && s.v6.addr != ""
-	}); err != nil {
-		if ctx.Err() != nil {
-			return err
-		}
-		s.b.Logf("no IPv6 router on the LAN yet; IPv6 internet stays on the local network")
+	return s.followIPv6()
+}
+
+// holdIPv6 stops IPv6 leaving by the physical network in Full mode until the LAN's router advertises, which is after connect.
+func (s *session) holdIPv6() error {
+	if s.spec.Mode != plan.Full {
+		return nil
 	}
-	return s.route6()
+	table, err := s.b.System.Routes()
+	if err != nil {
+		return err
+	}
+	public := netip.MustParseAddr(plan.IPv6Default[0].Probe)
+	if !slices.ContainsFunc(table, func(r Route) bool { return r.Iface != s.adapter.GUID && r.Dest.Contains(public) }) {
+		return nil
+	}
+	if s.v6.release, err = s.b.System.BlockIPv6(s.adapter.GUID, s.endpoint); err != nil {
+		return fmt.Errorf("hold IPv6 back: %w", err)
+	}
+	s.v6.until = s.b.Now().Add(ipv6Wait)
+	return nil
+}
+
+func (s *session) releaseIPv6() {
+	if s.v6.release != nil {
+		s.v6.release()
+		s.v6.release = nil
+	}
+}
+
+// followIPv6 brings the IPv6 address and routes up to date with the LAN's router.
+func (s *session) followIPv6() error {
+	s.v6.addr = s.address6()
+	if err := s.route6(); err != nil {
+		return err
+	}
+	if s.v6.release == nil {
+		return nil
+	}
+	if !s.v6.router.IsValid() {
+		if s.b.Now().Before(s.v6.until) {
+			return nil
+		}
+		s.b.Logf("no IPv6 router on the LAN; IPv6 internet stays on the local network")
+	}
+	s.releaseIPv6()
+	return nil
 }
 
 const pollInterval = 250 * time.Millisecond
@@ -386,8 +431,7 @@ func (s *session) Health(context.Context) daemon.Health {
 		h.State = daemon.SessionLost
 		return h
 	}
-	s.v6.addr = s.address6()
-	if err := s.route6(); err != nil {
+	if err := s.followIPv6(); err != nil {
 		s.b.Logf("IPv6 routes: %v", err)
 	}
 	h.IPv6, h.Routes = s.v6.addr, s.installedRoutes()
@@ -475,4 +519,5 @@ func (s *session) Close() {
 		s.unblock()
 		s.unblock = nil
 	}
+	s.releaseIPv6()
 }

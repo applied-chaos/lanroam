@@ -40,8 +40,9 @@ type system struct {
 	table   []windows.Route
 	addrs   map[string][]windows.Address
 	lease   *plan.Lease
-	onlyDNS bool     // DNS is held to the adapter
-	routed  []string // "domain -> servers"
+	onlyDNS bool       // DNS is held to the adapter
+	routed  []string   // "domain -> servers"
+	held6   netip.Addr // the one IPv6 address still allowed while the rest is blocked
 	log     []string
 	t       *testing.T
 	onAdd   func(windows.Route) error
@@ -152,6 +153,11 @@ func (s *system) OnlyDNS(string) (func(), error) {
 	return func() { s.edit(func() { s.onlyDNS = false }) }, nil
 }
 
+func (s *system) BlockIPv6(_ string, endpoint netip.Addr) (func(), error) {
+	s.edit(func() { s.held6 = endpoint })
+	return func() { s.edit(func() { s.held6 = netip.Addr{} }) }, nil
+}
+
 func (s *system) RouteDNS(domains []string, servers []netip.Addr) error {
 	s.edit(func() { s.routed = []string{fmt.Sprint(domains, " -> ", servers)} })
 	return nil
@@ -219,6 +225,7 @@ type rig struct {
 	plane *fakePlane
 	b     *windows.Backend
 	j     *journal.Journal
+	now   time.Time
 }
 
 func newRig(t *testing.T) *rig {
@@ -235,6 +242,7 @@ func newRig(t *testing.T) *rig {
 		System:   r.sys,
 		NewPlane: func(c windows.PlaneConfig) (windows.Plane, error) { r.plane.cfg = c; return r.plane, nil },
 		Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+		Now:      func() time.Time { return r.now },
 		Logf:     t.Logf,
 	}
 	return r
@@ -544,6 +552,64 @@ func TestFullModeIPv6FollowsTheRouter(t *testing.T) {
 	s.Health(context.Background())
 	if r.has("::/1 {TAP} fe80::2") {
 		t.Error("the IPv6 default outlived its router")
+	}
+}
+
+func TestFullModeHoldsIPv6UntilTheRouterAppears(t *testing.T) {
+	physical6 := windows.Route{Dest: pfx("::/0"), Iface: ethGUID, Gateway: addr("fe80::99")}
+	for name, tc := range map[string]struct {
+		mode   plan.Mode
+		native bool
+		held   bool
+	}{
+		"full with IPv6 here":    {plan.Full, true, true},
+		"full without IPv6 here": {plan.Full, false, false},
+		"subnet":                 {plan.Subnet, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			if tc.native {
+				r.sys.table = append(r.sys.table, physical6)
+			}
+			var routedWhileOpen bool
+			r.sys.onAdd = func(ro windows.Route) error {
+				routedWhileOpen = routedWhileOpen || !r.sys.held6.IsValid()
+				return nil
+			}
+			s := r.connect(r.spec(tc.mode))
+			if r.sys.held6.IsValid() != tc.held || (tc.held && routedWhileOpen) {
+				t.Fatalf("held %v, routes added before it %v", r.sys.held6, routedWhileOpen)
+			}
+			if !tc.held {
+				return
+			}
+			s.Health(context.Background())
+			if !r.sys.held6.IsValid() {
+				t.Error("let go before the router had its time")
+			}
+			r.plane.router = addr("fe80::1")
+			r.sys.edit(func() {
+				r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("2001:db8::9/64"), Preferred: true})
+			})
+			s.Health(context.Background())
+			if r.sys.held6.IsValid() || !r.has("::/1 {TAP} fe80::1") {
+				t.Errorf("held %v, routes %v", r.sys.held6, r.sys.routes())
+			}
+		})
+	}
+	r := newRig(t)
+	r.sys.table = append(r.sys.table, physical6)
+	s := r.connect(r.spec(plan.Full))
+	r.now = r.now.Add(6 * time.Second)
+	s.Health(context.Background())
+	if r.sys.held6.IsValid() {
+		t.Error("a LAN without IPv6 kept it blocked")
+	}
+	r = newRig(t)
+	r.sys.table = append(r.sys.table, physical6)
+	r.connect(r.spec(plan.Full)).Close()
+	if r.sys.held6.IsValid() {
+		t.Error("closing left IPv6 blocked")
 	}
 }
 

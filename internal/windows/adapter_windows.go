@@ -3,7 +3,9 @@ package windows
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -119,31 +121,139 @@ func setMAC(mac string) error {
 	return d.restart()
 }
 
-// InstallAdapter adds our adapter, staging the signed driver package whose .inf file is infPath. Repeating it is harmless.
-func InstallAdapter(infPath string) error {
+// InstallAdapter adds our adapter with the signed driver whose .inf file is infPath, or updates its driver when infPath's is
+// newer. Repeating it is harmless. reboot means Windows must restart before the adapter works.
+func InstallAdapter(infPath string) (reboot bool, err error) {
 	d, err := findAdapter()
 	if errors.Is(err, ErrNoAdapter) {
-		d, err = createAdapter(infPath)
+		d, reboot, err = createAdapter(infPath)
+	} else if err == nil {
+		reboot, err = d.update(infPath)
 	}
 	if err != nil {
-		return err
+		if d != nil {
+			d.close()
+		}
+		return reboot, err
 	}
 	defer d.close()
 	// A program without administrator rights could otherwise put frames on the home LAN's adapter while we are not using it.
 	changed, err := d.setDriverValues(map[string]string{"AllowNonAdmin": "0", "MediaStatus": "0"})
 	if err != nil {
-		return err
+		return reboot, err
 	}
 	if changed {
 		if err := d.restart(); err != nil {
-			return fmt.Errorf("restart the network adapter: %w", err)
+			return reboot, fmt.Errorf("restart the network adapter: %w", err)
 		}
 	}
 	guid, err := d.guid()
 	if err != nil {
+		return reboot, err
+	}
+	return reboot, rename(guid)
+}
+
+// update installs infPath's driver when it is newer than the adapter's and nothing else uses the driver.
+func (d *adapterDevice) update(infPath string) (reboot bool, err error) {
+	inf, err := os.ReadFile(infPath)
+	if err != nil {
+		return false, err
+	}
+	supplied, ok := infVersion(inf)
+	if !ok {
+		return false, fmt.Errorf("%s names no driver version", infPath)
+	}
+	k, err := d.key(sys.DIREG_DRV, registry.QUERY_VALUE)
+	if err != nil {
+		return false, fmt.Errorf("the network adapter has no driver: %w", err)
+	}
+	text, _, err := k.GetStringValue("DriverVersion")
+	_ = k.Close()
+	if err != nil {
+		return false, err
+	}
+	installed, ok := parseVersion(text)
+	if !ok {
+		return false, fmt.Errorf("the network adapter's driver version is %q", text)
+	}
+	shared, err := driverIsShared()
+	if err != nil || shared || slices.Compare(supplied[:], installed[:]) <= 0 {
+		return false, err
+	}
+	staged, err := stageDriver(infPath)
+	if err != nil {
+		return false, err
+	}
+	old := d.stagedPackage()
+	if reboot, err = d.installDriver(); err != nil {
+		if staged != "" {
+			_ = unstageDriver(staged)
+		}
+		return reboot, err
+	}
+	if staged == "" {
+		return reboot, nil
+	}
+	if err := d.recordPackage(staged); err != nil {
+		return reboot, err
+	}
+	if old != "" && old != staged {
+		return reboot, unstageDriver(old)
+	}
+	return reboot, nil
+}
+
+// driverIsShared reports whether another adapter uses the TAP driver. Every version installs the same service and
+// tap0901.sys, so changing ours changes the driver under OpenVPN's adapters too.
+func driverIsShared() (bool, error) {
+	set, err := sys.SetupDiGetClassDevsEx(&netClass, "ROOT", 0, 0, 0, "") // absent devices count too
+	if err != nil {
+		return false, fmt.Errorf("look for other network adapters: %w", err)
+	}
+	defer func() { _ = set.Close() }()
+	for i := 0; ; i++ {
+		info, err := set.EnumDeviceInfo(i)
+		if errors.Is(err, sys.ERROR_NO_MORE_ITEMS) {
+			return false, nil
+		}
+		if err != nil {
+			continue
+		}
+		service, _ := set.DeviceRegistryProperty(info, sys.SPDRP_SERVICE)
+		id, err := set.DeviceInstanceID(info)
+		if s, ok := service.(string); ok && strings.EqualFold(s, "tap0901") && err == nil && !strings.HasPrefix(strings.ToUpper(id), enumerator+`\`) {
+			return true, nil
+		}
+	}
+}
+
+func (d *adapterDevice) stagedPackage() string {
+	k, err := d.key(sys.DIREG_DEV, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = k.Close() }()
+	name, _, _ := k.GetStringValue(stagedInf)
+	return name
+}
+
+func (d *adapterDevice) recordPackage(name string) error {
+	k, err := d.createKey()
+	if err != nil {
 		return err
 	}
-	return rename(guid)
+	defer func() { _ = k.Close() }()
+	return k.SetStringValue(stagedInf, name)
+}
+
+// installDriver gives this device alone the best driver in the store, unlike an update by hardware ID.
+func (d *adapterDevice) installDriver() (reboot bool, err error) {
+	var need int32
+	if r, _, err := diInstallDevice.Call(0, uintptr(d.set), uintptr(unsafe.Pointer(d.info)), 0, 0, uintptr(unsafe.Pointer(&need))); r == 0 {
+		return need != 0, fmt.Errorf("install the network driver: %w", err)
+	}
+	return need != 0, nil
 }
 
 func rename(guid string) error {
@@ -196,10 +306,17 @@ func unstageDriver(name string) error {
 	return nil
 }
 
-func createAdapter(infPath string) (_ *adapterDevice, err error) {
-	staged, err := stageDriver(infPath)
+func createAdapter(infPath string) (_ *adapterDevice, reboot bool, err error) {
+	shared, err := driverIsShared()
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	staged := ""
+	// With the driver already in use, ours joins the version that is there.
+	if !shared {
+		if staged, err = stageDriver(infPath); err != nil {
+			return nil, false, err
+		}
 	}
 	defer func() {
 		if err != nil && staged != "" {
@@ -208,7 +325,7 @@ func createAdapter(infPath string) (_ *adapterDevice, err error) {
 	}()
 	set, err := sys.SetupDiCreateDeviceInfoListEx(&netClass, 0, "")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	d := &adapterDevice{set: set}
 	registered := false
@@ -221,38 +338,29 @@ func createAdapter(infPath string) (_ *adapterDevice, err error) {
 		}
 	}()
 	if d.info, err = set.CreateDeviceInfo(deviceID, &netClass, adapterName, 0, sys.DICD_GENERATE_ID); err != nil {
-		return nil, fmt.Errorf("create the network adapter: %w", err)
+		return nil, false, fmt.Errorf("create the network adapter: %w", err)
 	}
 	ids, err := sys.UTF16FromString(hardwareID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ids = append(ids, 0)
 	if err = set.SetDeviceRegistryProperty(d.info, sys.SPDRP_HARDWAREID, unsafe.Slice((*byte)(unsafe.Pointer(&ids[0])), 2*len(ids))); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err = set.CallClassInstaller(sys.DIF_REGISTERDEVICE, d.info); err != nil {
-		return nil, fmt.Errorf("register the network adapter: %w", err)
+		return nil, false, fmt.Errorf("register the network adapter: %w", err)
 	}
 	registered = true
 	if staged != "" {
-		k, kerr := d.createKey()
-		if kerr != nil {
-			return nil, kerr
-		}
-		err = k.SetStringValue(stagedInf, staged)
-		_ = k.Close()
-		if err != nil {
-			return nil, err
+		if err = d.recordPackage(staged); err != nil {
+			return nil, false, err
 		}
 	}
-	// Installs the driver on this device alone, unlike a driver update by hardware ID, which would touch OpenVPN's adapters.
-	var reboot int32
-	if r, _, cerr := diInstallDevice.Call(0, uintptr(set), uintptr(unsafe.Pointer(d.info)), 0, 0, uintptr(unsafe.Pointer(&reboot))); r == 0 {
-		err = fmt.Errorf("install the network driver: %w", cerr)
-		return nil, err
+	if reboot, err = d.installDriver(); err != nil {
+		return nil, reboot, err
 	}
-	return d, nil
+	return d, reboot, nil
 }
 
 var setupCreateDevRegKey = setupapi.NewProc("SetupDiCreateDevRegKeyW")
@@ -281,11 +389,7 @@ func RemoveAdapter() error {
 		if err != nil {
 			return err
 		}
-		staged := ""
-		if k, err := d.key(sys.DIREG_DEV, registry.QUERY_VALUE); err == nil {
-			staged, _, _ = k.GetStringValue(stagedInf)
-			_ = k.Close()
-		}
+		staged := d.stagedPackage()
 		err = d.remove()
 		d.close()
 		if err != nil {
