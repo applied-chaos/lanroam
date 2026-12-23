@@ -20,9 +20,9 @@ import (
 const usage = `usage: lanroamd [command]
 
   (no command)               run in this console
-  install [--user NAME]      install or repair the Windows service and start it;
+  install [--user NAME]      install or repair the service and network adapter;
                              NAME, or a SID, joins the lanroam group
-  uninstall [--purge]        remove the service; --purge also deletes its state,
+  uninstall [--purge]        remove both; --purge also deletes the state,
                              logs and the lanroam group`
 
 func osMain(args []string) (handled bool, err error) {

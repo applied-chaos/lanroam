@@ -16,6 +16,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/private"
+	adapter "github.com/applied-chaos/lanroam/internal/windows"
 )
 
 const serviceName = "lanroamd"
@@ -32,7 +33,11 @@ func install(member string) error {
 	if exe, err = realPath(exe); err != nil {
 		return err
 	}
-	if err := safeToRunAsSystem(exe); err != nil {
+	if err := onlyAdminsCanReplace(exe); err != nil {
+		return err
+	}
+	inf, err := driverPackage(filepath.Join(filepath.Dir(exe), "driver"))
+	if err != nil {
 		return err
 	}
 	dir, err := dataDir()
@@ -61,6 +66,9 @@ func install(member string) error {
 	}
 	defer func() { _ = s.Close() }()
 	if err := stopService(s); err != nil {
+		return err
+	}
+	if err := adapter.InstallAdapter(inf); err != nil {
 		return err
 	}
 	if err := s.Start(); err != nil {
@@ -139,6 +147,10 @@ func uninstall(purge bool) error {
 		if err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
 			return fmt.Errorf("remove the service: %w", err)
 		}
+	}
+	// Only now: the stopping service undid its routes and addresses, which needs the adapter.
+	if err := adapter.RemoveAdapter(); err != nil {
+		return err
 	}
 	if purge {
 		dir, err := dataDir()
@@ -221,10 +233,23 @@ const (
 // trustedInstaller owns Program Files.
 const trustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 
-// safeToRunAsSystem refuses an exe an ordinary user could replace, since the service would run it as SYSTEM.
-func safeToRunAsSystem(exe string) error {
-	dir := filepath.Dir(exe)
-	err := errors.Join(onlyAdminsCan(writeRights, exe), onlyAdminsCan(writeRights, dir))
+// driverPackage returns the .inf file of the driver package in dir, whose parts must all be safe to install.
+func driverPackage(dir string) (inf string, err error) {
+	for _, name := range []string{"tap0901.cat", "tap0901.sys", "OemVista.inf"} {
+		if inf, err = realPath(filepath.Join(dir, name)); err != nil {
+			return "", fmt.Errorf("the network driver is missing: %w", err)
+		}
+		if err := onlyAdminsCanReplace(inf); err != nil {
+			return "", err
+		}
+	}
+	return inf, nil
+}
+
+// onlyAdminsCanReplace refuses a file an ordinary user could swap for their own, since SYSTEM or Windows will run it.
+func onlyAdminsCanReplace(path string) error {
+	dir := filepath.Dir(path)
+	err := errors.Join(onlyAdminsCan(writeRights, path), onlyAdminsCan(writeRights, dir))
 	for err == nil && filepath.Dir(dir) != dir {
 		dir = filepath.Dir(dir)
 		err = onlyAdminsCan(replaceRights, dir)

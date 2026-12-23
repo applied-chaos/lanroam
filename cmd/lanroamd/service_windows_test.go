@@ -129,13 +129,13 @@ func TestLogIsPrivateKeptAcrossRestartsAndRotated(t *testing.T) {
 	}
 }
 
-func TestOnlyAnExeOrdinaryUsersCannotReplaceMayRunAsSystem(t *testing.T) {
+func TestOnlyFilesOrdinaryUsersCannotReplaceAreTrusted(t *testing.T) {
 	sys, err := windows.GetSystemDirectory()
 	if err != nil {
 		t.Fatal(err)
 	}
 	good := filepath.Join(sys, "svchost.exe")
-	if err := safeToRunAsSystem(good); err != nil {
+	if err := onlyAdminsCanReplace(good); err != nil {
 		t.Fatalf("%s: %v", good, err)
 	}
 	dir := t.TempDir()
@@ -143,8 +143,19 @@ func TestOnlyAnExeOrdinaryUsersCannotReplaceMayRunAsSystem(t *testing.T) {
 	if err := os.WriteFile(bad, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := safeToRunAsSystem(bad); err == nil || !strings.Contains(err.Error(), "Program Files") {
+	if err := onlyAdminsCanReplace(bad); err == nil || !strings.Contains(err.Error(), "Program Files") {
 		t.Fatalf("err = %v", err)
+	}
+	if _, err := driverPackage(dir); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("no driver: %v", err)
+	}
+	for _, name := range []string{"tap0901.cat", "tap0901.sys", "OemVista.inf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := driverPackage(dir); err == nil || !strings.Contains(err.Error(), "Program Files") {
+		t.Fatalf("replaceable driver: %v", err)
 	}
 	link := filepath.Join(dir, "link")
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, sys).CombinedOutput(); err != nil {

@@ -1,24 +1,10 @@
 package main
 
 import (
-	"context"
-	"errors"
-
 	"github.com/applied-chaos/lanroam/internal/daemon"
-	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/windows"
 )
 
-// noDataPlane refuses everything until the Windows backend is joined, so no journalled change is silently dropped.
-type noDataPlane struct{}
+var watch = windows.Watch
 
-func (noDataPlane) Undo(_ context.Context, op journal.Op) error {
-	return errors.New("no data plane backend to undo " + op.Kind)
-}
-
-func (noDataPlane) Connect(context.Context, daemon.Spec) (daemon.Session, error) {
-	return nil, errors.New("no data plane backend on this OS")
-}
-
-var watch func(context.Context) <-chan daemon.Underlay
-
-func newOS(string) daemon.OS { return noDataPlane{} }
+func newOS(string) daemon.OS { return windows.New() }
