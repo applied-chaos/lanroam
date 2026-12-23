@@ -80,7 +80,8 @@ func install(member string, session bool) error {
 	if err := stopService(s); err != nil {
 		return err
 	}
-	if err := adapter.InstallAdapter(inf); err != nil {
+	restart, err := adapter.InstallAdapter(inf)
+	if err != nil {
 		return err
 	}
 	if err := s.Start(); err != nil {
@@ -95,6 +96,9 @@ func install(member string, session bool) error {
 		}
 	}
 	fmt.Println("The LANRoam service is installed and running.")
+	if restart {
+		return errRestart
+	}
 	return nil
 }
 
