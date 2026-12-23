@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +95,9 @@ func TestInstallAndRemoveAdapterLive(t *testing.T) {
 		}
 		if i == 0 {
 			first = a
+			if a.Name != adapterName {
+				t.Errorf("the adapter is called %q", a.Name)
+			}
 			t.Logf("installed %+v beside %v", a, others)
 		} else if a.GUID != first.GUID {
 			t.Errorf("a second install made another adapter: %+v", a)
@@ -623,8 +627,19 @@ func TestReinstallingLeavesNothingBehindLive(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	// Windows drops a removed adapter's connection a moment later.
+	within(t, 5*time.Second, "settling", func() bool {
+		_, a := leftovers(t)
+		time.Sleep(time.Second)
+		_, b := leftovers(t)
+		return slices.Equal(a, b)
+	})
 	devices, connections := leftovers(t)
-	for range 3 {
+	clean := func() bool {
+		d, c := leftovers(t)
+		return slices.Equal(d, devices) && slices.Equal(c, connections)
+	}
+	for range 5 {
 		if _, err := InstallAdapter(inf); err != nil {
 			t.Fatal(err)
 		}
@@ -634,9 +649,7 @@ func TestReinstallingLeavesNothingBehindLive(t *testing.T) {
 		if err := RemoveAdapter(); err != nil {
 			t.Fatal(err)
 		}
-		if d, c := leftovers(t); !slices.Equal(d, devices) || !slices.Equal(c, connections) {
-			t.Errorf("left behind: devices %v, connections %v", d, c)
-		}
+		within(t, 5*time.Second, "clean removal", clean)
 	}
 	for range 2 { // two interrupted installs
 		d, err := registerDevice()
@@ -666,7 +679,88 @@ func TestReinstallingLeavesNothingBehindLive(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if d, c := leftovers(t); !slices.Equal(d, devices) || !slices.Equal(c, connections) {
-		t.Errorf("a failed install left devices %v, connections %v", d, c)
+	within(t, 5*time.Second, "clean failure", clean)
+}
+
+// tapPackages lists the TAP driver packages in the driver store.
+func tapPackages(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(os.Getenv("SystemRoot"), "INF", "oem*.inf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(files, func(f string) bool {
+		b, err := os.ReadFile(f)
+		return err != nil || !strings.Contains(string(b), hardwareID)
+	})
+}
+
+// TestDriverUpdateLive checks which driver our adapter gets. What it expects depends on whether another adapter uses the driver.
+func TestDriverUpdateLive(t *testing.T) {
+	newer, older := tapInf(t), os.Getenv("LANROAM_TAP_INF_OLD")
+	if older == "" {
+		t.Skip("set LANROAM_TAP_INF_OLD to the .inf file of an older signed tap-windows6")
+	}
+	if err := RemoveAdapter(); err != nil {
+		t.Fatal(err)
+	}
+	version := func(inf string) string {
+		b, err := os.ReadFile(inf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, ok := infVersion(b)
+		if !ok {
+			t.Fatalf("no version in %s", inf)
+		}
+		return fmt.Sprintf("%d.%d.%d.%d", v[0], v[1], v[2], v[3])
+	}
+	install := func(inf, want string) {
+		t.Helper()
+		reboot, err := InstallAdapter(inf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := (winSystem{}).Adapter()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("given %s: adapter has %s, restart needed %v, packages %d", version(inf), a.Driver, reboot, len(tapPackages(t)))
+		if a.Driver != want {
+			t.Errorf("driver %s, want %s", a.Driver, want)
+		}
+	}
+	connect := func(t *testing.T) {
+		sp, lb := liveSpec(t, plan.Subnet)
+		checkSession(t, connectLive(t, sp), lb)
+	}
+	shared, err := driverIsShared()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := tapPackages(t)
+	if shared {
+		theirs := os.Getenv("LANROAM_TAP_SHARED_VERSION")
+		if theirs == "" {
+			t.Skip("another adapter uses the driver: set LANROAM_TAP_SHARED_VERSION to its version")
+		}
+		install(newer, theirs)
+		install(newer, theirs)
+		t.Run("connects", connect)
+	} else {
+		install(older, version(older))
+		t.Run("connects on the older driver", connect)
+		install(newer, version(newer))
+		t.Run("connects after the update", connect)
+		install(older, version(newer))
+		if got := tapPackages(t); len(got) != len(before)+1 {
+			t.Errorf("driver packages %v, want one more than %v", got, before)
+		}
+	}
+	if err := RemoveAdapter(); err != nil {
+		t.Fatal(err)
+	}
+	if got := tapPackages(t); !slices.Equal(got, before) {
+		t.Errorf("driver packages %v, want %v", got, before)
 	}
 }

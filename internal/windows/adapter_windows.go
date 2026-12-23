@@ -3,7 +3,9 @@ package windows
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,7 +32,6 @@ var (
 	setupapi          = sys.NewLazySystemDLL("setupapi.dll")
 	setupCopyOEMInf   = setupapi.NewProc("SetupCopyOEMInfW")
 	setupUninstallInf = setupapi.NewProc("SetupUninstallOEMInfW")
-	setConnectionName = sys.NewLazySystemDLL("nci.dll").NewProc("NciSetConnectionName")
 )
 
 // adapterDevice is our adapter's device node, open for setup calls.
@@ -207,7 +208,27 @@ func InstallAdapter(infPath string) (reboot bool, err error) {
 	if err != nil {
 		return reboot, err
 	}
-	return reboot, rename(guid)
+	// The name is only for people, and may be taken.
+	if err := rename(guid); err != nil {
+		log.Printf("name the network adapter: %v", err)
+	}
+	return reboot, nil
+}
+
+func rename(guid string) error {
+	l, err := luidOf(guid)
+	if err != nil {
+		return err
+	}
+	row, err := l.Interface()
+	if err != nil || row.Alias() == adapterName {
+		return err
+	}
+	dir, err := sys.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	return exec.Command(filepath.Join(dir, "netsh.exe"), "interface", "set", "interface", "name="+row.Alias(), "newname="+adapterName).Run()
 }
 
 // update installs infPath's driver when it is newer than the adapter's and nothing else uses the driver.
@@ -312,20 +333,6 @@ func (d *adapterDevice) installDriver() (reboot bool, err error) {
 		return need != 0, fmt.Errorf("install the network driver: %w", err)
 	}
 	return need != 0, nil
-}
-
-func rename(guid string) error {
-	g, err := sys.GUIDFromString(guid)
-	if err != nil {
-		return err
-	}
-	name, err := sys.UTF16PtrFromString(adapterName)
-	if err != nil {
-		return err
-	}
-	// The name is only for people, and may be taken.
-	_, _, _ = setConnectionName.Call(uintptr(unsafe.Pointer(&g)), uintptr(unsafe.Pointer(name)))
-	return nil
 }
 
 // stageDriver adds the package to the driver store and returns its name there, or "" if it was already in it.
