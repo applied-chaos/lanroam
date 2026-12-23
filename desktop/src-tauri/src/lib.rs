@@ -1,5 +1,7 @@
 use lanroam_core::daemon::{Daemon, DaemonError, LogLine, SocketDaemon};
-use lanroam_core::install::{self, InstallView, Installer, Os, Plan};
+use lanroam_core::install::{self, InstallView, Installer};
+#[cfg(not(windows))]
+use lanroam_core::install::{Os, Plan};
 use lanroam_core::model::{self, Frame, MenuItem, Pending, SignInView, TrayIcon, ViewState};
 use lanroam_core::settings::Settings;
 use lanroam_core::{notify, signin};
@@ -189,9 +191,23 @@ fn daemon_err(e: DaemonError) -> String {
     e.to_string()
 }
 
-const OS: Os = if cfg!(target_os = "macos") { Os::MacOs } else { Os::Linux };
+#[cfg(windows)]
+const DAEMON_EXE: &str = "lanroamd.exe";
+#[cfg(not(windows))]
+const DAEMON_EXE: &str = "lanroamd";
 
-fn run_install(st: &AppState, bundle: Option<PathBuf>) -> Result<(), String> {
+#[cfg(windows)]
+fn elevated_install(bundle: Option<PathBuf>) -> Result<(), String> {
+    let exe = bundle.ok_or("this build does not include the service")?.join(DAEMON_EXE);
+    let exe = exe.to_str().ok_or("the app path is not valid text")?;
+    let user = lanroam_core::winsys::current_user().map_err(|e| e.to_string())?;
+    let args = install::windows_args(&user).map_err(|e| e.to_string())?;
+    install::windows_outcome(lanroam_core::winsys::run_elevated(exe, &args))
+}
+
+#[cfg(not(windows))]
+fn elevated_install(bundle: Option<PathBuf>) -> Result<(), String> {
+    const OS: Os = if cfg!(target_os = "macos") { Os::MacOs } else { Os::Linux };
     let user = std::process::Command::new("id").arg("-un").output().map_err(|e| e.to_string())?;
     let user = String::from_utf8_lossy(&user.stdout).trim().to_string();
     let script = install::script(&Plan {
@@ -205,7 +221,11 @@ fn run_install(st: &AppState, bundle: Option<PathBuf>) -> Result<(), String> {
         .args(args)
         .output()
         .map_err(|e| format!("could not run {prog}: {e}"))?;
-    install::outcome(OS, out.status.code(), &String::from_utf8_lossy(&out.stderr))?;
+    install::outcome(OS, out.status.code(), &String::from_utf8_lossy(&out.stderr))
+}
+
+fn run_install(st: &AppState, bundle: Option<PathBuf>) -> Result<(), String> {
+    elevated_install(bundle)?;
     // Keep the progress view up until the new daemon answers, so the window does not flash "not running".
     let mut v = st.view();
     for _ in 0..30 {
@@ -239,7 +259,7 @@ fn start_install(app: &AppHandle, st: &Arc<AppState>) {
         .resource_dir()
         .ok()
         .map(|d| d.join("install"))
-        .filter(|d| d.join("lanroamd").is_file());
+        .filter(|d| d.join(DAEMON_EXE).is_file());
     std::thread::spawn(move || {
         let r = run_install(&st, bundle);
         st.installer.lock().unwrap().finish(r);
@@ -709,7 +729,11 @@ pub fn run() {
         app_version: OnceLock::new(),
         wake,
     });
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Windows starts a new process for each lanroam: link; this hands it to the running app. It must come first.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())

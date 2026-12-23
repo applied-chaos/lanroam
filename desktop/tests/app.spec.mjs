@@ -48,6 +48,12 @@ for (const scheme of ["light", "dark"]) {
       await page.getByRole("button", { name: "Check again" }).click();
     });
 
+    test("service not installed is worded for Windows", async ({ page }) => {
+      await open(page, { ...base, os: "windows", daemon: "not_installed", signed_in: false }, scheme);
+      await expect(page.getByText("approve the administrator prompt")).toBeVisible();
+      await expect(page.getByText("Only the service runs with administrator rights, not the app.")).toBeVisible();
+    });
+
     test("service not installed installs from the button", async ({ page }) => {
       await open(page, { ...base, daemon: "not_installed", signed_in: false }, scheme);
       await page.getByRole("button", { name: "Install service" }).click();

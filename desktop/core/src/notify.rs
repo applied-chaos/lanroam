@@ -64,6 +64,7 @@ mod tests {
     }
     fn view(connected: bool, update: Update) -> ViewState {
         ViewState {
+            os: "",
             daemon: DaemonState::Ok,
             daemon_message: String::new(),
             version: "1.0.2".into(),

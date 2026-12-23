@@ -33,14 +33,14 @@ const alert = (m) =>
 const installBtn = (label, ic) =>
   `<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="install-service">${icon(ic)}${label}</button>`;
 const checkBtn = `<button class="ae-btn ae-btn--ghost ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`;
-const ROOT_NOTE = "Only the service runs as root, not the app.";
+const rootNote = (s) => (s.os === "windows" ? "Only the service runs with administrator rights, not the app." : "Only the service runs as root, not the app.");
 
 function daemonMissing(s) {
   const card = (body) => `<section class="ae-card"><div class="ae-card__body ae-stack">${body}</div></section>`;
   if (s.install.phase === "installing") {
     return centre(
-      card(`<h1>Installing the service</h1><p class="ae-help" role="status"><span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span> Waiting for your administrator password, then starting the service.</p>`),
-      ROOT_NOTE,
+      card(`<h1>Installing the service</h1><p class="ae-help" role="status"><span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span> Waiting for ${s.os === "windows" ? "administrator approval" : "your administrator password"}, then starting the service.</p>`),
+      rootNote(s),
       true,
     );
   }
@@ -48,9 +48,9 @@ function daemonMissing(s) {
   if (s.daemon === "not_installed") {
     return centre(
       card(
-        `<h1>Service not installed</h1>${failed || `<p class="ae-help">LANRoam needs its background service. Install it here and enter your administrator password when asked.</p>`}${installBtn(failed ? "Try again" : "Install service", "download")}${checkBtn}`,
+        `<h1>Service not installed</h1>${failed || `<p class="ae-help">LANRoam needs its background service. Install it here and ${s.os === "windows" ? "approve the administrator prompt" : "enter your administrator password when asked"}.</p>`}${installBtn(failed ? "Try again" : "Install service", "download")}${checkBtn}`,
       ),
-      ROOT_NOTE,
+      rootNote(s),
       true,
     );
   }
@@ -169,7 +169,7 @@ const updateRequired = (s) => {
 const serviceOutdated = (s) => {
   if (!s.service_outdated) return "";
   if (s.install.phase === "installing") {
-    return `<div class="ae-alert ae-alert--info" role="status"><span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span><div class="ae-alert__body"><p><strong>Updating the service</strong></p><p>Waiting for your administrator password, then restarting the service.</p></div></div>`;
+    return `<div class="ae-alert ae-alert--info" role="status"><span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span><div class="ae-alert__body"><p><strong>Updating the service</strong></p><p>Waiting for ${s.os === "windows" ? "administrator approval" : "your administrator password"}, then restarting the service.</p></div></div>`;
   }
   const failed = s.install.phase === "failed";
   return `<div class="ae-alert ae-alert--warning" role="alert">${icon("alert-triangle").replace("ae-i ", "ae-i ae-alert__icon ")}<div class="ae-alert__body"><p><strong>Service update needed</strong></p><p>The service is ${esc(s.version)} and this app is ${esc(s.app_version)}.</p>${failed ? `<p>${esc(s.install.message)}</p>` : ""}</div><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="install-service">${failed ? "Try again" : "Update service"}</button></div>`;
