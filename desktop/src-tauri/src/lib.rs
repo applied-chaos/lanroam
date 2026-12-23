@@ -587,8 +587,16 @@ fn build_menu(app: &AppHandle, items: &[MenuItem]) -> tauri::Result<Menu<tauri::
     Ok(menu)
 }
 
-fn tray_image(icon: TrayIcon) -> tauri::Result<tauri::image::Image<'static>> {
-    let bytes: &[u8] = match (cfg!(target_os = "macos"), icon) {
+/// Whether the tray sits on a light background and needs a dark icon. macOS tints one dark image itself.
+fn dark_tray_icon() -> bool {
+    #[cfg(windows)]
+    return lanroam_core::winsys::taskbar_is_light();
+    #[cfg(not(windows))]
+    cfg!(target_os = "macos")
+}
+
+fn tray_image(icon: TrayIcon, dark: bool) -> tauri::Result<tauri::image::Image<'static>> {
+    let bytes: &[u8] = match (dark, icon) {
         (true, TrayIcon::Connected) => include_bytes!("../icons/tray.png"),
         (true, TrayIcon::Disconnected) => include_bytes!("../icons/tray-off.png"),
         (false, TrayIcon::Connected) => include_bytes!("../icons/tray-light.png"),
@@ -804,7 +812,13 @@ pub fn run() {
             let _ = handle.notification().request_permission();
             let first = model::tray_menu(&state.view());
             // macOS wants a template image so the menu bar tints it for light and dark.
-            let image = tray_image(model::tray_icon(&state.view()))?;
+            let mut dark = dark_tray_icon();
+            let image = tray_image(model::tray_icon(&state.view()), dark)?;
+            #[cfg(windows)]
+            {
+                let st = state.clone();
+                lanroam_core::winsys::watch_theme(move || st.wake());
+            }
             let builder = TrayIconBuilder::with_id("main");
             // macOS wants a template image so the menu bar tints it for light and dark.
             let builder = if cfg!(target_os = "macos") {
@@ -843,14 +857,16 @@ pub fn run() {
                     }
                     prev = view;
                     let icon = shown_icon.then(model::tray_icon(&prev));
-                    if icon != shown_icon {
-                        if let Ok(img) = tray_image(icon) {
+                    let now_dark = dark_tray_icon();
+                    if icon != shown_icon || now_dark != dark {
+                        if let Ok(img) = tray_image(icon, now_dark) {
                             let _ = if cfg!(target_os = "macos") {
                                 tray.set_icon_templated(Some(img))
                             } else {
                                 tray.set_icon(Some(img))
                             };
                             shown_icon = icon;
+                            dark = now_dark;
                         }
                     }
                     let next = model::tray_menu(&prev);

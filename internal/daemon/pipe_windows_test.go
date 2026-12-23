@@ -178,6 +178,10 @@ func TestOnlyAnUnelevatedDaemonAcceptsItsOwnUser(t *testing.T) {
 	if allowedBy(private.Self{SID: me.SID, Trusted: true}, true, nobody)(me) {
 		t.Error("elevated daemon accepted its user's unelevated process")
 	}
+	service := allowedBy(private.Self{SID: systemSID, Trusted: true}, true, nobody)
+	if service(me) || service(Cred{SID: systemSID}) {
+		t.Error("the installed service skipped the group check")
+	}
 	if allowedBy(private.Self{}, false, nobody)(Cred{}) {
 		t.Error("unknown identity accepted")
 	}

@@ -222,7 +222,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       d.cfg.IdleTimeout,
 	}
-	ln = &gateListener{Listener: ln, d: d, perUID: map[string]int{}, denying: make(chan struct{}, maxDenying)}
+	ln = newGate(ln, d)
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
 	err := srv.Serve(ln)
@@ -242,8 +242,31 @@ type gateListener struct {
 	mu     sync.Mutex
 	total  int
 	perUID map[string]int
+	// vetting counts connections waiting for the group lookup, by caller and in all.
+	vetting      map[string]int
+	vettingTotal int
 	// denying bounds the connections being answered with a refusal.
 	denying chan struct{}
+
+	admitted chan net.Conn
+	errs     chan error
+	closed   chan struct{}
+	once     sync.Once
+}
+
+// A lookup can hang for as long as a directory server is out of reach, so it must not hold up other callers.
+const (
+	maxVetting          = 64
+	maxVettingPerCaller = 8
+)
+
+func newGate(ln net.Listener, d *Daemon) *gateListener {
+	l := &gateListener{
+		Listener: ln, d: d, perUID: map[string]int{}, vetting: map[string]int{}, denying: make(chan struct{}, maxDenying),
+		admitted: make(chan net.Conn), errs: make(chan error), closed: make(chan struct{}),
+	}
+	go l.vetAll()
+	return l
 }
 
 type gatedConn struct {
@@ -258,25 +281,77 @@ func (c *gatedConn) Close() error {
 }
 
 func (l *gateListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.admitted:
+		return c, nil
+	case err := <-l.errs:
+		return nil, err
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *gateListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return l.Listener.Close()
+}
+
+func (l *gateListener) vetAll() {
 	for {
 		c, err := l.Listener.Accept()
 		if err != nil {
-			return nil, err
+			select {
+			case l.errs <- err: // the server decides whether to try again
+				continue
+			case <-l.closed:
+				return
+			}
 		}
 		cred, err := l.d.cfg.Cred(c)
-		if err != nil {
+		if err != nil || !l.beginVetting(cred.key()) {
 			_ = c.Close()
 			continue
 		}
-		if !l.d.cfg.Allowed(cred) {
-			l.deny(c)
-			continue
-		}
-		if !l.take(cred.key()) {
-			_ = c.Close()
-			continue
-		}
-		return &gatedConn{Conn: c, free: func() { l.release(cred.key()) }}, nil
+		go l.vet(c, cred)
+	}
+}
+
+func (l *gateListener) vet(c net.Conn, cred Cred) {
+	allowed := l.d.cfg.Allowed(cred)
+	l.endVetting(cred.key())
+	if !allowed {
+		l.deny(c)
+		return
+	}
+	if !l.take(cred.key()) {
+		_ = c.Close()
+		return
+	}
+	g := &gatedConn{Conn: c, free: func() { l.release(cred.key()) }}
+	select {
+	case l.admitted <- g:
+	case <-l.closed:
+		_ = g.Close()
+	}
+}
+
+func (l *gateListener) beginVetting(uid string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.vettingTotal >= maxVetting || l.vetting[uid] >= maxVettingPerCaller {
+		return false
+	}
+	l.vettingTotal++
+	l.vetting[uid]++
+	return true
+}
+
+func (l *gateListener) endVetting(uid string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.vettingTotal--
+	if l.vetting[uid]--; l.vetting[uid] == 0 {
+		delete(l.vetting, uid)
 	}
 }
 

@@ -6,6 +6,10 @@ use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_OBJECT_TYPE};
 use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET,
+    RRF_RT_REG_DWORD,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -101,8 +105,85 @@ pub fn run_elevated(exe: &str, args: &str) -> io::Result<u32> {
     }
 }
 
+const THEME_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+/// Whether the taskbar is light. Apps have a separate setting.
+pub fn taskbar_is_light() -> bool {
+    user_dword(THEME_KEY, "SystemUsesLightTheme").is_some_and(|v| v != 0)
+}
+
+fn user_dword(key: &str, name: &str) -> Option<u32> {
+    let (key, name) = (wide(key), wide(name));
+    let (mut value, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: the strings outlive the call, and `size` is the size of `value`.
+    let e = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    (e == 0).then_some(value)
+}
+
+/// Calls `changed` after each change to the theme settings, for as long as the app runs.
+pub fn watch_theme(changed: impl Fn() + Send + 'static) {
+    watch_user_key(THEME_KEY, changed);
+}
+
+fn watch_user_key(key: &str, changed: impl Fn() + Send + 'static) {
+    let name = wide(key);
+    std::thread::spawn(move || {
+        let mut key: HKEY = null_mut();
+        // SAFETY: `name` outlives the open, and the key is used only while open and closed once.
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_NOTIFY, &mut key) != 0 {
+                return;
+            }
+            while RegNotifyChangeKeyValue(key, 0, REG_NOTIFY_CHANGE_LAST_SET, null_mut(), 0) == 0 {
+                changed();
+            }
+            RegCloseKey(key);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    fn reg(args: &[&str]) {
+        assert!(Command::new("reg").args(args).output().unwrap().status.success(), "{args:?}");
+    }
+
+    #[test]
+    fn a_changed_setting_is_noticed_and_read() {
+        let key = format!("Software\\lanroam-test-{}", crate::pkce::random_token(8));
+        let full = format!("HKCU\\{key}");
+        let set = |v: &str| reg(&["add", &full, "/v", "Light", "/t", "REG_DWORD", "/d", v, "/f"]);
+        assert_eq!(super::user_dword(&key, "Light"), None);
+        set("0");
+        let (tx, rx) = channel();
+        super::watch_user_key(&key, move || {
+            let _ = tx.send(());
+        });
+        // The watcher needs a moment to start, so write until it notices.
+        let noticed = (0..50).any(|_| {
+            set("1");
+            rx.recv_timeout(Duration::from_millis(100)).is_ok()
+        });
+        let value = super::user_dword(&key, "Light");
+        reg(&["delete", &full, "/f"]);
+        assert!(noticed);
+        assert_eq!(value, Some(1));
+    }
+
     #[test]
     fn current_user_is_a_sid() {
         assert!(super::current_user().unwrap().starts_with("S-1-5-"));

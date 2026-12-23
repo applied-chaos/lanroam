@@ -107,3 +107,62 @@ func TestConnectionsAreCapped(t *testing.T) {
 		})
 	}
 }
+
+func TestASlowGroupLookupHoldsUpOnlyItsOwnCaller(t *testing.T) {
+	t.Parallel()
+	slow, quick := daemon.Cred{UID: 1001, SID: "slow"}, daemon.Cred{UID: 1002, SID: "quick"}
+	var caller atomic.Pointer[daemon.Cred]
+	caller.Store(&slow)
+	var looking, most atomic.Int32
+	answer := make(chan struct{})
+	e := newEnv(t, func(c *daemon.Config) {
+		c.Cred = func(net.Conn) (daemon.Cred, error) { return *caller.Load(), nil }
+		c.Allowed = func(c daemon.Cred) bool {
+			if c.SID == slow.SID {
+				n := looking.Add(1)
+				defer looking.Add(-1)
+				for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+				}
+				<-answer
+			}
+			return true
+		}
+	})
+	var conns []net.Conn
+	for range 30 {
+		c, err := ipc.DialConn(context.Background(), e.sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		conns = append(conns, c)
+	}
+	closed := 0
+	for _, c := range conns {
+		if closedWithin(c, 100*time.Millisecond) {
+			closed++
+		}
+	}
+	if n := most.Load(); n != 8 || closed != len(conns)-8 {
+		t.Fatalf("%d lookups at once and %d connections closed", n, closed)
+	}
+
+	caller.Store(&quick)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := e.client.Status(ctx); err != nil {
+		t.Fatalf("another caller was held up: %v", err)
+	}
+
+	close(answer)
+	caller.Store(&slow)
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		_, err := ipc.Dial(e.sock).Status(ctx)
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lookup slots not released: %v", err)
+		}
+	}
+}
