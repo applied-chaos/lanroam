@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/applied-chaos/lanroam/internal/private"
 )
@@ -223,5 +224,20 @@ func TestRestartNeededHasItsOwnExitCode(t *testing.T) {
 	}
 	if got := exitCode(os.ErrPermission); got != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestRestartsStartAtOnceThenSlowDownAndNeverStop(t *testing.T) {
+	as := restarts()
+	if as[0].Delay != 0 {
+		t.Errorf("first restart after %v", as[0].Delay)
+	}
+	for i, a := range as {
+		if a.Type != mgr.ServiceRestart || (i > 0 && a.Delay <= as[i-1].Delay) {
+			t.Errorf("action %d: %+v", i, a)
+		}
+	}
+	if last := as[len(as)-1].Delay; failuresForgottenAfter <= last {
+		t.Errorf("failures forgotten after %v, before the %v restart", failuresForgottenAfter, last)
 	}
 }

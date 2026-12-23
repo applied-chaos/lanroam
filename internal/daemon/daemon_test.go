@@ -911,3 +911,31 @@ func TestBrowserLoginCodeReportsExpiredCode(t *testing.T) {
 }
 
 const verifier = "0123456789012345678901234567890123456789012"
+
+type driverOS struct {
+	*fakeOS
+	err error
+}
+
+func (d driverOS) NetworkDriver() (string, bool, error) { return "9.27.0.0", d.err == nil, d.err }
+
+func TestDiagNamesTheNetworkDriverOnlyWhereThereIsOne(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		os   daemon.OS
+		want string
+	}{
+		"driver":    {driverOS{&fakeOS{}, nil}, `"network_driver":{"version":"9.27.0.0","tested":true}`},
+		"missing":   {driverOS{&fakeOS{}, os.ErrNotExist}, `"error":"file does not exist"`},
+		"no driver": {&fakeOS{}, ""},
+	} {
+		e := newEnv(t, func(c *daemon.Config) { c.OS = tc.os })
+		b, err := e.client.Diag(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(b), "network_driver"); got != (tc.want != "") || !strings.Contains(string(b), tc.want) {
+			t.Errorf("%s: %s", name, b)
+		}
+	}
+}

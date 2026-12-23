@@ -801,8 +801,12 @@ pub fn run() {
                     show_main(&link_handle);
                 }
             });
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            #[cfg(target_os = "linux")]
             let _ = handle.deep_link().register_all();
+            #[cfg(windows)]
+            if !lanroam_core::winsys::links_registered() {
+                let _ = handle.deep_link().register_all();
+            }
             let _ = handle.set_menu(app_menu(&handle)?);
             handle.on_menu_event(|app, e| {
                 if e.id().as_ref() == "about" || e.id().as_ref() == model::MENU_SETTINGS {

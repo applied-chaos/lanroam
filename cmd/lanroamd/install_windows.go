@@ -151,6 +151,18 @@ func serviceConfig(exe string) mgr.Config {
 // quoted always quotes: Windows would try C:\Program.exe first for an unquoted path under Program Files.
 func quoted(exe string) string { return `"` + exe + `"` }
 
+// failuresForgottenAfter must exceed the longest restart delay, or a daemon that crashes on start would never slow down.
+const failuresForgottenAfter = 10 * time.Minute
+
+// restarts begins at once, since a crash in Full mode leaves the PC without DNS. Windows repeats the last one for ever.
+func restarts() []mgr.RecoveryAction {
+	var as []mgr.RecoveryAction
+	for _, d := range []time.Duration{0, 5 * time.Second, 15 * time.Second, time.Minute} {
+		as = append(as, mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: d})
+	}
+	return as
+}
+
 func openOrCreate(m *mgr.Mgr, exe string) (*mgr.Service, error) {
 	c := serviceConfig(exe)
 	s, err := m.OpenService(serviceName)
@@ -163,12 +175,9 @@ func openOrCreate(m *mgr.Mgr, exe string) (*mgr.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	restart := func(d time.Duration) mgr.RecoveryAction {
-		return mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: d}
-	}
 	err = errors.Join(
 		s.UpdateConfig(c),
-		s.SetRecoveryActions([]mgr.RecoveryAction{restart(5 * time.Second), restart(15 * time.Second), restart(time.Minute)}, 24*60*60),
+		s.SetRecoveryActions(restarts(), uint32(failuresForgottenAfter.Seconds())),
 		s.SetRecoveryActionsOnNonCrashFailures(true),
 	)
 	if err != nil {

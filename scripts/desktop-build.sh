@@ -5,6 +5,8 @@
 # linux: lanroam-desktop_VER_ARCH.deb and lanroam-desktop-VER-1.RPMARCH.rpm.
 # darwin: one universal (arm64 + x86_64) app as lanroam-desktop_VER_darwin_universal.dmg to install from and .app.tar.gz for the updater,
 #   plus the tarball's .sig when TAURI_SIGNING_PRIVATE_KEY is set. Unsigned unless the APPLE_* variables are set, see docs/desktop-release.md.
+# windows: lanroam-desktop_VER_windows_amd64.exe, an NSIS installer with the TAP driver, plus the driver's source archive. Runs in Git Bash.
+#   Unsigned unless WINDOWS_CERTIFICATE is set.
 set -euo pipefail
 os=$1 arch=$2 tag=$3
 ver=${tag#v}
@@ -17,6 +19,11 @@ cd "$root"
 if [ "$os" = linux ]; then
   GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o "$bin/lanroam" ./cmd/lanroam
   GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o "$bin/lanroamd" ./cmd/lanroamd
+elif [ "$os" = windows ]; then
+  for b in lanroam lanroamd; do
+    GOOS=windows GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o "$bin/$b.exe" "./cmd/$b"
+  done
+  scripts/fetch-tap.sh "$bin/driver" "$bin/licences" "$root/dist/lanroam-tap-windows6_9.27.0_source.tar.gz"
 else
   # The daemon links boringtun through cgo, so each arch is built natively and the two are joined with lipo.
   # arm64 goes last: later go builds on this host link the library it leaves behind.
@@ -39,8 +46,25 @@ fi
 cd "$root/desktop"
 cfg=$(jq -nc --arg v "$ver" --arg bin "$bin" --arg os "$os" --argjson u "$([ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && echo true || echo false)" \
   '{version: $v, bundle: ({createUpdaterArtifacts: $u} + (if $os == "darwin" then {resources: ([("lanroam", "lanroamd", "com.lanroam.lanroamd.plist")] | map({key: ($bin + "/" + .), value: ("install/" + .)}) | from_entries)} else {} end))}')
+if [ "$os" = windows ]; then
+  w=$(cygpath -m "$root")
+  cfg=$(jq -nc --arg v "$ver" --arg root "$w" --argjson sign "$([ -n "${WINDOWS_CERTIFICATE:-}" ] && echo true || echo false)" '
+    ($root + "/dist/desktop-bin/") as $bin |
+    {version: $v, bundle: {
+      resources: ({
+        ($bin + "lanroamd.exe"): "install/lanroamd.exe",
+        ($bin + "lanroam.exe"): "cli/lanroam.exe",
+        ($root + "/LICENSE"): "licences/LANRoam.txt"
+      } + (["OemVista.inf", "tap0901.sys", "tap0901.cat"] | map({key: ($bin + "driver/" + .), value: ("install/driver/" + .)}) | from_entries)
+        + (["COPYING", "COPYRIGHT.GPL", "COPYRIGHT.MIT", "SOURCE.txt"] | map({key: ($bin + "licences/" + .), value: ("licences/tap-windows6/" + .)}) | from_entries)),
+      windows: (if $sign then {signCommand: {cmd: "powershell", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ($root + "/scripts/windows-sign.ps1"), "%1"]}} else {} end)
+    }}')
+fi
 npm ci
-if [ "$os" = linux ]; then
+if [ "$os" = windows ]; then
+  npx tauri build --ci --bundles nsis --config "$cfg"
+  cp "target/release/bundle/nsis/LANRoam_${ver}_x64-setup.exe" "$root/dist/lanroam-desktop_${ver}_windows_${arch}.exe"
+elif [ "$os" = linux ]; then
   npx tauri build --ci --bundles deb,rpm --config "$cfg"
   rpmarch=x86_64
   [ "$arch" = arm64 ] && rpmarch=aarch64
