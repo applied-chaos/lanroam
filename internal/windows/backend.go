@@ -104,7 +104,7 @@ func (s *session) establish(ctx context.Context) error {
 	if err := s.bind(); err != nil {
 		return err
 	}
-	s.b.Logf("adapter %q mtu %d, endpoint %s", s.adapter.Name, c.MTU-vxlan.Overhead, c.Endpoint)
+	s.b.Logf("adapter %q driver %s mtu %d, endpoint %s", s.adapter.Name, describeDriver(s.adapter.Driver), c.MTU-vxlan.Overhead, c.Endpoint)
 	s.spec.Report("waiting for the WireGuard handshake")
 	if err := s.waitFor(ctx, 10*time.Second, func() bool { _, ok := s.plane.HandshakeAge(); return ok }); err != nil {
 		return fmt.Errorf("%w within 10s: %w", daemon.ErrNoHandshake, err)

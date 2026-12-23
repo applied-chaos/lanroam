@@ -445,6 +445,21 @@ func TestConnectFailures(t *testing.T) {
 	}
 }
 
+func TestConnectLogsTheDriverVersion(t *testing.T) {
+	for version, want := range map[string]string{
+		"9.27.0.0": "driver 9.27.0.0 mtu", "9.24.7.601": "driver 9.24.7.601 (LANRoam is tested with 9.27.0.0) mtu", "": "driver of unknown version mtu",
+	} {
+		r := newRig(t)
+		r.sys.adapter.Driver = version
+		var lines []string
+		r.b.Logf = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+		r.connect(r.spec(plan.Subnet))
+		if log := strings.Join(lines, "\n"); !strings.Contains(log, want) {
+			t.Errorf("%q: log lacks %q:\n%s", version, want, log)
+		}
+	}
+}
+
 func TestCancelStopsConnect(t *testing.T) {
 	r := newRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
