@@ -101,6 +101,8 @@ jobs:
     # The only macOS job: both CLI tarballs and the universal desktop app. macOS runners are scarce.
     # amd64 is cross-compiled on arm64; the daemon links boringtun through cgo.
     runs-on: macos-latest
+    # The signing secrets live in this environment, which only admits v* tags; other builds are unsigned.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,6 +117,37 @@ jobs:
             wg
             desktop
           key: darwin-universal
+      # Each signing input reaches the build only when its secret is set, so a fork or a fresh repo builds unsigned.
+      - name: Signing inputs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          apple=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REPOSITORY" = applied-chaos/lanroam ]; then
+            for v in "${apple[@]}"; do [ -n "${!v}" ] || { echo "::error::$v is not set; releases must be signed"; exit 1; }; done
+          fi
+          keep() { if [ -n "${!1}" ]; then echo "::add-mask::${!1}"; printf '%s<<EOF\n%s\nEOF\n' "$1" "${!1}" >> "$GITHUB_ENV"; fi; }
+          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do keep "$v"; done
+          [ -n "$APPLE_CERTIFICATE" ] || exit 0
+          keep APPLE_SIGNING_IDENTITY
+          keychain=$RUNNER_TEMP/signing.keychain-db pw=$(uuidgen)
+          base64 -D <<< "$APPLE_CERTIFICATE" > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pw" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pw" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security find-identity -v -p codesigning "$keychain" | grep -F "$APPLE_SIGNING_IDENTITY"
       - name: Build and check both tarballs
         run: |
           set -euxo pipefail
@@ -134,24 +167,8 @@ jobs:
             nm "$d/lanroamd" > "$RUNNER_TEMP/syms"
             grep -q " _new_tunnel$" "$RUNNER_TEMP/syms"
             if [ "$arch" = arm64 ]; then "$d/lanroam" version; fi
+            if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then codesign --verify --strict -R='notarized' --check-notarization "$d/lanroam" "$d/lanroamd"; fi
           done
-      # Each signing input reaches the build only when its secret is set, so a fork or a fresh repo builds unsigned.
-      - name: Signing inputs
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          keep() { if [ -n "${!1}" ]; then echo "::add-mask::${!1}"; printf '%s<<EOF\n%s\nEOF\n' "$1" "${!1}" >> "$GITHUB_ENV"; fi; }
-          keep TAURI_SIGNING_PRIVATE_KEY
-          keep TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do keep "$v"; done
       - name: Build the desktop app
         run: scripts/desktop-build.sh darwin universal "${{ needs.check.outputs.version }}"
       - name: Check the app bundle
@@ -167,6 +184,24 @@ jobs:
             [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
           done
           test -f "$i/com.lanroam.lanroamd.plist"
+      - name: Check the disk image
+        run: |
+          set -euxo pipefail
+          dmg=$(echo dist/lanroam-desktop_*_darwin_universal.dmg)
+          mnt="$RUNNER_TEMP/mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          test -d "$mnt/LANRoam.app"
+          [ "$(readlink "$mnt/Applications")" = /Applications ]
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            xcrun stapler validate "$dmg"
+            spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+            for app in "$mnt/LANRoam.app" "$RUNNER_TEMP/app/LANRoam.app"; do
+              codesign --verify --deep --strict "$app"
+              xcrun stapler validate "$app"
+              spctl --assess --type execute --verbose "$app"
+            done
+          fi
+          hdiutil detach "$mnt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-darwin

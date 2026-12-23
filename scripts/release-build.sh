@@ -23,7 +23,11 @@ if [ "$os" = linux ]; then export CGO_ENABLED=0; else export CGO_ENABLED=1; fi
 go build -trimpath -ldflags "$ld" -o "$out/lanroam" ./cmd/lanroam
 go build -trimpath -ldflags "$ld" -o "$out/lanroamd" ./cmd/lanroamd
 cp LICENSE README.md "$out/"
-if [ "$os" = darwin ]; then cp packaging/macos/com.lanroam.lanroamd.plist "$out/"; fi
+if [ "$os" = darwin ]; then
+  cp packaging/macos/com.lanroam.lanroamd.plist "$out/"
+  scripts/macos-sign.sh sign "$out/lanroam" "$out/lanroamd"
+  scripts/macos-sign.sh notarise "$out"
+fi
 if [ "$os" = linux ]; then
   go build -trimpath -ldflags "$ld" -o "dist/lanroam-bridge_linux_$arch" ./cmd/lanroam-bridge
   mkdir -p dist/stage

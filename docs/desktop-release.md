@@ -3,7 +3,7 @@
 `.github/workflows/release.yml` builds the desktop app next to the daemon on every `v*` tag, with `scripts/desktop-build.sh`:
 
 - Linux: `lanroam-desktop_VER_ARCH.deb` and `lanroam-desktop-VER-1.ARCH.rpm`, each carrying `lanroam`, `lanroamd` and the systemd unit, with the `lanroam` package's postinst and prerm, so installing one starts the service. They conflict with and replace the `lanroam` package, so install one or the other.
-- macOS: `lanroam-desktop_VER_darwin_universal.app.tar.gz`, one universal arm64 + x86_64 bundle that also holds lanroam, lanroamd and the launchd plist in `Contents/Resources/install`; the updater manifest points both darwin platforms at it.
+- macOS: one universal arm64 + x86_64 app that also holds lanroam, lanroamd and the launchd plist in `Contents/Resources/install`, published twice. `lanroam-desktop_VER_darwin_universal.dmg` is the download: open it and drag LANRoam to Applications. `lanroam-desktop_VER_darwin_universal.app.tar.gz` is for the updater; the manifest points both darwin platforms at it.
 - `latest.json`, the updater manifest the app reads from the latest release, once the updater key is set.
 
 The files are in `SHA256SUMS` and attested like the daemon builds.
@@ -14,13 +14,17 @@ The app is unprivileged. Its Install button (shown when the service is missing, 
 
 ## Signing
 
-Nothing is signed until these repository secrets exist. Each step is skipped when its secret is empty, so the build works without them.
+The macOS app, the disk image and the `lanroam` and `lanroamd` binaries (in the app and in the darwin tarballs) are signed with a Developer ID certificate and the hardened runtime, then notarised by Apple. The app and the disk image carry the stapled ticket, so they open offline; a bare binary cannot, so macOS looks its ticket up online. `scripts/macos-sign.sh` signs the binaries and notarises the tarball contents and the disk image; Tauri signs and notarises the app.
+
+The secrets live in the `release` environment. It admits only `v*` tags and needs a reviewer's approval, so the `darwin` job waits for that on each tag. A tag build in this repository fails if an Apple secret is missing. Forks and manual runs build unsigned.
 
 | Secret | Used for |
 | --- | --- |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Signs the macOS update tarball. The matching public key is in `desktop/src-tauri/tauri.conf.json`. Without it no `latest.json` is published and the app cannot self-update. |
-| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | Developer ID signing of the `.app` (certificate as base64 `.p12`). |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | Developer ID signing of the app, disk image and binaries (certificate and private key as base64 `.p12`; the identity is `Developer ID Application: NAME (TEAMID)`). |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarisation (an app-specific password). |
+
+To sign a local build, set `APPLE_SIGNING_IDENTITY` to an identity in your keychain and run `scripts/desktop-build.sh darwin universal v0.0.0-dev`; add the three notarisation variables to notarise it too. The build needs the rustup toolchain ahead of any Homebrew `cargo` on `PATH`, for the second architecture.
 
 Create the updater key pair with `npx tauri signer generate -w updater.key` in `desktop/`. Put the `.pub` contents in `plugins.updater.pubkey`. Keep the private key out of the repository.
 
