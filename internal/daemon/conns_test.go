@@ -1,5 +1,3 @@
-//go:build unix
-
 package daemon_test
 
 import (
@@ -13,6 +11,7 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/ipc"
 )
 
 func closedWithin(c net.Conn, d time.Duration) bool {
@@ -37,7 +36,7 @@ func TestUnauthorisedConnectionsAreClosedAndDoNotBlockOthers(t *testing.T) {
 	})
 	var conns []net.Conn
 	for range 40 {
-		c, err := net.Dial("unix", e.sock)
+		c, err := ipc.DialConn(context.Background(), e.sock)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +57,7 @@ func TestUnauthorisedConnectionsAreClosedAndDoNotBlockOthers(t *testing.T) {
 func TestIdleAuthorisedConnectionsTimeOut(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.IdleTimeout = 200 * time.Millisecond })
-	c, err := net.Dial("unix", e.sock)
+	c, err := ipc.DialConn(context.Background(), e.sock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +82,7 @@ func TestConnectionsAreCapped(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, mod)
 			dial := func() net.Conn {
-				c, err := net.Dial("unix", e.sock)
+				c, err := ipc.DialConn(context.Background(), e.sock)
 				if err != nil {
 					t.Fatal(err)
 				}

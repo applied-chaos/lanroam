@@ -40,5 +40,8 @@ func main() {
 			Has: func(n string) bool { _, err := exec.LookPath(n); return err == nil },
 		}, w)
 	}
+	if runtime.GOOS == "windows" {
+		up = nil // the installer updates the app and service together
+	}
 	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Env{Socket: socket, Hostname: host, OS: runtime.GOOS, Stdin: os.Stdin, Token: os.Getenv("LANROAM_TOKEN"), Update: up}))
 }

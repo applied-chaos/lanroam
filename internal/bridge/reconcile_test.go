@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/applied-chaos/lanroam/internal/bridge"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/private"
 )
 
 func loadFixture(t *testing.T) bridge.Desired {
@@ -66,9 +68,8 @@ func TestLoadOrCreateKeyPersists(t *testing.T) {
 	if err != nil || a != b {
 		t.Fatalf("key not reused: %v", err)
 	}
-	fi, err := os.Stat(filepath.Join(dir, "wg.key"))
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("key file: %v %v", fi, err)
+	if err := private.Check(filepath.Join(dir, "wg.key")); err != nil {
+		t.Fatal(err)
 	}
 }
 

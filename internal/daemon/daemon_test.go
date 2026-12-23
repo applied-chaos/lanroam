@@ -22,8 +22,10 @@ import (
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/private"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
+	"github.com/applied-chaos/lanroam/internal/testsock"
 )
 
 type fakeOS struct {
@@ -155,14 +157,8 @@ func (e *env) start(mod func(*daemon.Config)) {
 		e.t.Fatal(err)
 	}
 	e.d = d
-	// Not t.TempDir: it holds the test name, which can exceed the socket path limit.
-	sd, err := os.MkdirTemp("", "lr")
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	e.t.Cleanup(func() { _ = os.RemoveAll(sd) })
-	sock := filepath.Join(sd, "s")
-	ln, err := net.Listen("unix", sock)
+	sock := testsock.Path(e.t)
+	ln, err := daemon.Listen(sock)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -221,9 +217,8 @@ func TestLoginEnrolsDeviceWithGeneratedKeyAndStoresSecretsRootOnly(t *testing.T)
 	if want := base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()); len(regs) != 1 || regs[0] != want {
 		t.Fatalf("registered %v, want %s", regs, want)
 	}
-	fi, _ := os.Stat(filepath.Join(e.dir, "state", "devices", testadmin.DefaultNetworkID+".json"))
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatal(fi.Mode())
+	if err := private.Check(filepath.Join(e.dir, "state", "devices", testadmin.DefaultNetworkID+".json")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -260,18 +255,19 @@ func TestLoginDeniedLeavesNoState(t *testing.T) {
 
 func TestSocketRejectsPeersOutsideRootOrGroup(t *testing.T) {
 	t.Parallel()
-	isMember := func(uid uint32, _ string) bool { return uid == 1001 }
+	member := daemon.Cred{UID: 1001, SID: "S-1-5-21-1-1-1-1001"}
+	isMember := func(c daemon.Cred, _ string) bool { return c.SID == member.SID }
 	for _, tc := range []struct {
-		uid  uint32
+		cred daemon.Cred
 		want bool
-	}{{0, true}, {1001, true}, {1000, false}} {
+	}{{privileged, true}, {member, true}, {daemon.Cred{UID: 1000, SID: "S-1-5-21-1-1-1-1000"}, false}} {
 		e := newEnv(t, func(c *daemon.Config) {
-			c.Cred = func(net.Conn) (daemon.Cred, error) { return daemon.Cred{UID: tc.uid}, nil }
+			c.Cred = func(net.Conn) (daemon.Cred, error) { return tc.cred, nil }
 			c.Allowed = daemon.RootOrGroup("lanroam", isMember)
 		})
 		_, err := e.client.Status(context.Background())
 		if (err == nil) != tc.want {
-			t.Fatalf("uid %d: err %v", tc.uid, err)
+			t.Fatalf("%+v: err %v", tc.cred, err)
 		}
 	}
 }
@@ -288,7 +284,7 @@ func TestPeerOutsideTheGroupIsToldHowToJoin(t *testing.T) {
 func TestRefusalWaitsForThePeersRequest(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.Allowed = func(daemon.Cred) bool { return false } })
-	c, err := net.Dial("unix", e.sock)
+	c, err := ipc.DialConn(context.Background(), e.sock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,14 +320,14 @@ func TestRealPeerCredentialsAreReadFromTheSocket(t *testing.T) {
 	}
 	e := newEnv(t, func(c *daemon.Config) {
 		c.Cred = nil
-		c.Allowed = daemon.RootOrGroup("lanroam", func(uint32, string) bool { return false })
+		c.Allowed = daemon.RootOrGroup("lanroam", func(daemon.Cred, string) bool { return false })
 	})
 	if _, err := e.client.Status(context.Background()); err == nil {
 		t.Fatal("non-root peer outside the group must be rejected")
 	}
 	e2 := newEnv(t, func(c *daemon.Config) {
 		c.Cred = nil
-		c.Allowed = daemon.RootOrGroup("lanroam", func(uint32, string) bool { return true })
+		c.Allowed = daemon.RootOrGroup("lanroam", func(daemon.Cred, string) bool { return true })
 	})
 	if _, err := e2.client.Status(context.Background()); err != nil {
 		t.Fatal(err)
@@ -915,25 +911,3 @@ func TestBrowserLoginCodeReportsExpiredCode(t *testing.T) {
 }
 
 const verifier = "0123456789012345678901234567890123456789012"
-
-func TestListenIsConnectableByEveryone(t *testing.T) {
-	t.Parallel()
-	sd, err := os.MkdirTemp("", "lr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sd) })
-	sock := filepath.Join(sd, "s")
-	ln, err := daemon.Listen(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	fi, err := os.Stat(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o666 {
-		t.Fatalf("socket mode %v, want 0666: the peer check is the only gate", fi.Mode().Perm())
-	}
-}

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/applied-chaos/lanroam/internal/private"
 )
 
 type fakeAdmin struct {
@@ -67,9 +69,8 @@ func TestEnrolSwapsTokenForCredentialAndStoresIt(t *testing.T) {
 	if _, leaked := f.lastBody["private_key"]; leaked {
 		t.Fatal("private key sent")
 	}
-	fi, err := os.Stat(filepath.Join(dir, "credential"))
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("credential file: %v %v", fi, err)
+	if err := private.Check(filepath.Join(dir, "credential")); err != nil {
+		t.Fatal(err)
 	}
 }
 
