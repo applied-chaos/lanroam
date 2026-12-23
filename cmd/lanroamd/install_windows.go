@@ -22,7 +22,7 @@ import (
 const serviceName = "lanroamd"
 
 // install is safe to repeat: it installs, repairs and upgrades alike.
-func install(member string) error {
+func install(member string, session bool) error {
 	if err := elevated(); err != nil {
 		return err
 	}
@@ -40,6 +40,10 @@ func install(member string) error {
 	if err != nil {
 		return err
 	}
+	cli, err := cliDir(exe)
+	if err != nil {
+		return err
+	}
 	dir, err := dataDir()
 	if err != nil {
 		return err
@@ -49,6 +53,14 @@ func install(member string) error {
 	}
 	if err := addGroup(daemon.Group); err != nil {
 		return fmt.Errorf("create the %s group: %w", daemon.Group, err)
+	}
+	if session && member == "" {
+		if member, err = sessionUser(); err != nil {
+			return err
+		}
+		if member == "" {
+			fmt.Printf("Nobody is signed in here, so no one was added to the %s group.\n", daemon.Group)
+		}
 	}
 	if member != "" {
 		if err := addMember(daemon.Group, member); err != nil {
@@ -77,8 +89,47 @@ func install(member string) error {
 	if err := waitFor(s, svc.Running); err != nil {
 		return fmt.Errorf("the service did not start; see %s: %w", filepath.Join(dir, "logs"), err)
 	}
+	if cli != "" {
+		if err := editMachinePath(func(p string) string { return withPath(p, cli) }); err != nil {
+			return fmt.Errorf("add the lanroam command to PATH: %w", err)
+		}
+	}
 	fmt.Println("The LANRoam service is installed and running.")
 	return nil
+}
+
+// cliDir is the folder the installer puts the lanroam command in, or "" when it did not. Every user will run what is
+// in it, so it must be as safe as the service.
+func cliDir(exe string) (string, error) {
+	cli, err := realPath(filepath.Join(filepath.Dir(filepath.Dir(exe)), "cli", "lanroam.exe"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(cli), onlyAdminsCanReplace(cli)
+}
+
+// stop is safe to repeat and when nothing is installed.
+func stop() error {
+	if err := elevated(); err != nil {
+		return err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = m.Disconnect() }()
+	s, err := m.OpenService(serviceName)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close() }()
+	return stopService(s)
 }
 
 func serviceConfig(exe string) mgr.Config {
@@ -151,6 +202,17 @@ func uninstall(purge bool) error {
 	// Only now: the stopping service undid its routes and addresses, which needs the adapter.
 	if err := adapter.RemoveAdapter(); err != nil {
 		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = realPath(exe); err != nil {
+		return err
+	}
+	cli := filepath.Join(filepath.Dir(filepath.Dir(exe)), "cli")
+	if err := editMachinePath(func(p string) string { return withoutPath(p, cli) }); err != nil {
+		return fmt.Errorf("remove the lanroam command from PATH: %w", err)
 	}
 	if purge {
 		dir, err := dataDir()

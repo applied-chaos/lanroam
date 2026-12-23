@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,12 +177,51 @@ func TestInstallAndUninstallNeedElevation(t *testing.T) {
 	if elevated() == nil {
 		t.Skip("needs an unelevated process")
 	}
-	for _, args := range [][]string{{"install"}, {"uninstall"}} {
+	for _, args := range [][]string{{"install"}, {"install", "--session-user"}, {"stop"}, {"uninstall"}} {
 		if handled, err := osMain(args); !handled || !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("%v: %v %v", args, handled, err)
 		}
 	}
 	if handled, err := osMain([]string{"nonsense"}); !handled || err == nil {
 		t.Fatal("unknown command accepted")
+	}
+}
+
+func TestMachinePathEditsKeepEverythingElse(t *testing.T) {
+	const dir = `C:\Program Files\LANRoam\cli`
+	for _, tc := range []struct{ before, with, without string }{
+		{"", dir, ""},
+		{`%SystemRoot%\system32;C:\Go\bin`, `%SystemRoot%\system32;C:\Go\bin;` + dir, `%SystemRoot%\system32;C:\Go\bin`},
+		{`C:\a;`, `C:\a;` + dir, `C:\a;`},
+		{`C:\a;"c:\program files\lanroam\CLI\";C:\b`, `C:\a;"c:\program files\lanroam\CLI\";C:\b`, `C:\a;C:\b`},
+	} {
+		if got := withPath(tc.before, dir); got != tc.with || withPath(got, dir) != got {
+			t.Errorf("with %q: %q", tc.before, got)
+		}
+		if got := withoutPath(tc.before, dir); got != tc.without {
+			t.Errorf("without %q: %q", tc.before, got)
+		}
+	}
+}
+
+func TestSessionUserIsAnAccount(t *testing.T) {
+	name, err := sessionUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name == "" {
+		t.Skip("nobody is signed in to this session")
+	}
+	if _, _, _, err := windows.LookupSID("", name); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+}
+
+func TestRestartNeededHasItsOwnExitCode(t *testing.T) {
+	if got := exitCode(fmt.Errorf("install: %w", errRestart)); got != 3010 {
+		t.Fatal(got)
+	}
+	if got := exitCode(os.ErrPermission); got != 1 {
+		t.Fatal(got)
 	}
 }

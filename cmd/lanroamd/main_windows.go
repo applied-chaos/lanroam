@@ -20,10 +20,24 @@ import (
 const usage = `usage: lanroamd [command]
 
   (no command)               run in this console
-  install [--user NAME]      install or repair the service and network adapter;
-                             NAME, or a SID, joins the lanroam group
+  install [--user NAME | --session-user]
+                             install or repair the service and network adapter;
+                             NAME, a SID, or whoever is signed in to this
+                             session joins the lanroam group. Exit code 3010
+                             means Windows must restart to finish
+  stop                       stop the service, for an upgrade
   uninstall [--purge]        remove both; --purge also deletes the state,
                              logs and the lanroam group`
+
+// errRestart means everything is installed, but Windows must restart before the network adapter works.
+var errRestart = errors.New("restart Windows to finish installing the LANRoam network adapter")
+
+func exitCode(err error) int {
+	if errors.Is(err, errRestart) {
+		return int(windows.ERROR_SUCCESS_REBOOT_REQUIRED)
+	}
+	return 1
+}
 
 func osMain(args []string) (handled bool, err error) {
 	if service, err := svc.IsWindowsService(); err != nil || service {
@@ -38,13 +52,16 @@ func osMain(args []string) (handled bool, err error) {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	member := fs.String("user", "", "")
+	session := fs.Bool("session-user", false, "")
 	purge := fs.Bool("purge", false, "")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return true, errors.New(usage)
 	}
 	switch args[0] {
 	case "install":
-		return true, install(*member)
+		return true, install(*member, *session)
+	case "stop":
+		return true, stop()
 	case "uninstall":
 		return true, uninstall(*purge)
 	}

@@ -24,7 +24,8 @@ func getenv(k, def string) string {
 func main() {
 	if handled, err := osMain(os.Args[1:]); handled {
 		if err != nil {
-			log.Fatal(err)
+			log.Print(err)
+			os.Exit(exitCode(err))
 		}
 		return
 	}

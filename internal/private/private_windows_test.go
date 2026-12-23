@@ -10,8 +10,15 @@ import (
 // loosen lets everyone in, as a folder made under ProgramData partly does. Temp folders are private already.
 func loosen(t *testing.T, path string) {
 	t.Helper()
-	if out, err := exec.Command("icacls", path, "/grant", "*S-1-1-0:(OI)(CI)F").CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
+	self, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An elevated process may create folders owned by its user, which it would then not trust.
+	for _, args := range [][]string{{"/setowner", "*" + self.Owner()}, {"/grant", "*S-1-1-0:(OI)(CI)F"}} {
+		if out, err := exec.Command("icacls", append([]string{path}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
 	}
 }
 

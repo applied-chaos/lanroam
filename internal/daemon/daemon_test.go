@@ -315,8 +315,8 @@ func TestSocketRejectsWhenPeerCredentialsUnavailable(t *testing.T) {
 
 func TestRealPeerCredentialsAreReadFromTheSocket(t *testing.T) {
 	t.Parallel()
-	if os.Getuid() == 0 {
-		t.Skip("running as root")
+	if runningPrivileged(t) {
+		t.Skip("running as root or elevated")
 	}
 	e := newEnv(t, func(c *daemon.Config) {
 		c.Cred = nil

@@ -12,6 +12,8 @@ import (
 
 var privileged = daemon.Cred{UID: 0}
 
+func runningPrivileged(*testing.T) bool { return os.Getuid() == 0 }
+
 func TestListenIsConnectableByEveryone(t *testing.T) {
 	t.Parallel()
 	sock := testsock.Path(t)
