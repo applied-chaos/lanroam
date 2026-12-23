@@ -85,8 +85,8 @@ func TestInstallAndRemoveAdapterLive(t *testing.T) {
 	}
 	var first Adapter
 	for i := range 2 {
-		if err := InstallAdapter(inf); err != nil {
-			t.Fatal(err)
+		if reboot, err := InstallAdapter(inf); err != nil || reboot {
+			t.Fatalf("reboot %v: %v", reboot, err)
 		}
 		a, err := (winSystem{}).Adapter()
 		if err != nil {
@@ -118,7 +118,7 @@ func TestInstallAndRemoveAdapterLive(t *testing.T) {
 		}
 	}
 	within(t, 5*time.Second, "removal", func() bool { return slices.Equal(tapAdapters(t), others) })
-	if err := InstallAdapter(inf); err != nil {
+	if _, err := InstallAdapter(inf); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -403,7 +403,7 @@ func TestLostAdapterLive(t *testing.T) {
 			t.Errorf("state %s", h.State)
 		}
 	})
-	if err := InstallAdapter(inf); err != nil {
+	if _, err := InstallAdapter(inf); err != nil {
 		t.Fatal(err)
 	}
 	ours := func(r Route) bool { return r.Dest == netip.MustParsePrefix("fe80::/64") } // the new adapter's GUID differs
