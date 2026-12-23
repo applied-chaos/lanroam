@@ -3,6 +3,7 @@ module github.com/applied-chaos/lanroam
 go 1.26.0
 
 require (
+	github.com/Microsoft/go-winio v0.6.4
 	github.com/coder/websocket v1.8.16
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/google/nftables v0.3.0
@@ -14,7 +15,6 @@ require (
 )
 
 require (
-	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/go-openapi/jsonpointer v0.22.5 // indirect
 	github.com/go-openapi/swag/jsonname v0.25.5 // indirect
 	github.com/google/go-cmp v0.6.0 // indirect
