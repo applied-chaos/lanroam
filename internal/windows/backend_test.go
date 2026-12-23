@@ -1,0 +1,595 @@
+package windows_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
+	"github.com/applied-chaos/lanroam/internal/windows"
+)
+
+const (
+	tapGUID  = "{TAP}"
+	ethGUID  = "{ETH}"
+	wifiGUID = "{WIFI}"
+)
+
+var (
+	addr = netip.MustParseAddr
+	pfx  = netip.MustParsePrefix
+)
+
+// system fakes Windows: a routing table, addresses and a log of the changes made.
+type system struct {
+	mu      sync.Mutex
+	adapter windows.Adapter
+	missing bool
+	config  windows.AdapterConfig
+	table   []windows.Route
+	addrs   map[string][]windows.Address
+	lease   *plan.Lease
+	onlyDNS bool     // DNS is held to the adapter
+	routed  []string // "domain -> servers"
+	log     []string
+	t       *testing.T
+	onAdd   func(windows.Route) error
+}
+
+func newSystem() *system {
+	return &system{
+		adapter: windows.Adapter{GUID: tapGUID, Name: "LANRoam"},
+		table: []windows.Route{
+			{Dest: pfx("0.0.0.0/0"), Iface: ethGUID, Gateway: addr("172.20.10.1"), IfaceMetric: 25},
+			{Dest: pfx("172.20.10.0/28"), Iface: ethGUID, Metric: 256, IfaceMetric: 25},
+		},
+		addrs: map[string][]windows.Address{ethGUID: {{Prefix: pfx("172.20.10.4/28"), Preferred: true}}},
+		lease: &plan.Lease{Address: addr("192.168.161.50"), Subnet: pfx("192.168.160.0/22"), Router: addr("192.168.160.1"), DNS: []netip.Addr{addr("192.168.160.1"), addr("1.1.1.1")}, Domain: "home.lan"},
+	}
+}
+
+func (s *system) Adapter() (windows.Adapter, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.missing {
+		return windows.Adapter{}, windows.ErrNoAdapter
+	}
+	return s.adapter, nil
+}
+
+func (s *system) Prepare(c windows.AdapterConfig) error {
+	s.mu.Lock()
+	s.config = c
+	s.mu.Unlock()
+	return s.Reset(c.GUID)
+}
+
+func (s *system) Reset(guid string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = append(s.log, "reset "+guid)
+	if guid != s.adapter.GUID {
+		return nil
+	}
+	delete(s.addrs, guid)
+	s.table = slices.DeleteFunc(s.table, func(r windows.Route) bool { return r.Iface == guid })
+	return nil
+}
+
+func (s *system) Routes() ([]windows.Route, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.table), nil
+}
+
+func sameRoute(r windows.Route) func(windows.Route) bool {
+	return func(o windows.Route) bool { return r.Dest == o.Dest && r.Iface == o.Iface && r.Gateway == o.Gateway }
+}
+
+func show(r windows.Route) string {
+	via := r.Iface
+	if r.Gateway.IsValid() {
+		via += " " + r.Gateway.String()
+	}
+	return r.Dest.String() + " " + via
+}
+
+func (s *system) AddRoute(r windows.Route) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.onAdd != nil {
+		if err := s.onAdd(r); err != nil {
+			return err
+		}
+	}
+	s.log = append(s.log, "add "+show(r))
+	if !slices.ContainsFunc(s.table, sameRoute(r)) {
+		s.table = append(s.table, r)
+	}
+	return nil
+}
+
+func (s *system) DeleteRoute(r windows.Route) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = append(s.log, "delete "+show(r))
+	s.table = slices.DeleteFunc(s.table, sameRoute(r))
+	return nil
+}
+
+func (s *system) Addresses(guid string) ([]windows.Address, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.addrs[guid]), nil
+}
+
+func (s *system) Index(guid string) (uint32, error) {
+	return map[string]uint32{tapGUID: 24, ethGUID: 11, wifiGUID: 12}[guid], nil
+}
+
+func (s *system) Lease(string) (plan.Lease, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lease == nil {
+		return plan.Lease{}, false
+	}
+	return *s.lease, true
+}
+
+func (s *system) OnlyDNS(string) (func(), error) {
+	s.edit(func() { s.onlyDNS = true })
+	return func() { s.edit(func() { s.onlyDNS = false }) }, nil
+}
+
+func (s *system) RouteDNS(domains []string, servers []netip.Addr) error {
+	s.edit(func() { s.routed = []string{fmt.Sprint(domains, " -> ", servers)} })
+	return nil
+}
+
+func (s *system) UnrouteDNS() error { s.edit(func() { s.routed = nil }); return nil }
+
+func (s *system) edit(f func()) { s.mu.Lock(); defer s.mu.Unlock(); f() }
+
+func (s *system) routes() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, r := range s.table {
+		out = append(out, show(r))
+	}
+	return out
+}
+
+type fakePlane struct {
+	sys     *system
+	cfg     windows.PlaneConfig
+	started bool
+	stopped int
+	link    bool
+	bound   []uint32
+	age     time.Duration
+	noShake bool
+	router  netip.Addr
+	err     error
+}
+
+func (p *fakePlane) Start() error { p.started = true; return nil }
+func (p *fakePlane) Stop() {
+	if p.sys.routed != nil {
+		p.sys.t.Error("the plane stopped with DNS still sent to the LAN")
+	}
+	p.stopped++
+	p.link = false
+}
+
+// SetLink plays Windows' DHCP client: a lease brings its address and the LAN's own route.
+func (p *fakePlane) SetLink(up bool) error {
+	p.link = up
+	if p.sys.lease != nil {
+		l := *p.sys.lease
+		p.sys.edit(func() {
+			p.sys.addrs[tapGUID] = append(p.sys.addrs[tapGUID], windows.Address{Prefix: netip.PrefixFrom(l.Address, l.Subnet.Bits()), Preferred: true})
+			p.sys.table = append(p.sys.table, windows.Route{Dest: l.Subnet, Iface: tapGUID, Metric: 256, IfaceMetric: 5})
+		})
+	}
+	return nil
+}
+func (p *fakePlane) Rebind(i uint32) error { p.bound = append(p.bound, i); return nil }
+func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
+	return p.age, !p.noShake
+}
+func (p *fakePlane) Router6() (netip.Addr, bool) { return p.router, p.router.IsValid() }
+func (p *fakePlane) Stats() (uint64, uint64)     { return 7, 9 }
+func (p *fakePlane) Err() error                  { return p.err }
+
+type rig struct {
+	t     *testing.T
+	sys   *system
+	plane *fakePlane
+	b     *windows.Backend
+	j     *journal.Journal
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	j, err := journal.Open(filepath.Join(t.TempDir(), "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	r := &rig{t: t, sys: newSystem(), j: j}
+	r.sys.t = t
+	r.plane = &fakePlane{sys: r.sys}
+	r.b = &windows.Backend{
+		System:   r.sys,
+		NewPlane: func(c windows.PlaneConfig) (windows.Plane, error) { r.plane.cfg = c; return r.plane, nil },
+		Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+		Logf:     t.Logf,
+	}
+	return r
+}
+
+func (r *rig) spec(mode plan.Mode, routes ...string) daemon.Spec {
+	sp := daemon.Spec{Network: "net-1", MACSeed: "dev-1", Mode: mode, Journal: r.j, Conn: state.Connection{
+		PrivateKey: state.Key{1}, BridgeKey: state.Key{2}, PSK: state.Key{3}, Endpoint: netip.MustParseAddrPort("203.0.113.9:51820"),
+		Device: addr("100.96.0.2"), Bridge: addr("100.96.0.1"), MTU: 1420, Keepalive: 25,
+	}}
+	for _, p := range routes {
+		sp.Routes = append(sp.Routes, pfx(p))
+	}
+	return sp
+}
+
+func (r *rig) connect(sp daemon.Spec) daemon.Session {
+	r.t.Helper()
+	s, err := r.b.Connect(context.Background(), sp)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+func (r *rig) undoAll() {
+	r.t.Helper()
+	if err := r.j.Replay(func(op journal.Op) error { return r.b.Undo(context.Background(), op) }); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) has(route string) bool { return slices.Contains(r.sys.routes(), route) }
+
+func TestConnectFullMode(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Full))
+	c := r.plane.cfg
+	if !r.plane.started || !r.plane.link || c.Adapter != tapGUID || c.MTU != 1420 || c.PresharedKey != (state.Key{3}) || c.MAC.String() != vxlan.MAC("dev-1").String() {
+		t.Fatalf("plane %+v", r.plane)
+	}
+	if r.sys.config.MTU != 1370 || r.sys.config.NoGeneralDNS || r.sys.config.MAC.String() != vxlan.MAC("dev-1").String() {
+		t.Errorf("adapter config %+v", r.sys.config)
+	}
+	for _, want := range []string{"203.0.113.9/32 {ETH} 172.20.10.1", "0.0.0.0/1 {TAP} 192.168.160.1", "128.0.0.0/1 {TAP} 192.168.160.1"} {
+		if !r.has(want) {
+			t.Errorf("no route %s in %v", want, r.sys.routes())
+		}
+	}
+	if pin, def := slices.Index(r.sys.log, "add 203.0.113.9/32 {ETH} 172.20.10.1"), slices.Index(r.sys.log, "add 0.0.0.0/1 {TAP} 192.168.160.1"); pin > def {
+		t.Error("the endpoint must be pinned before the default moves")
+	}
+	if !slices.Equal(r.plane.bound, []uint32{11}) {
+		t.Errorf("socket bound to %v, want the physical interface", r.plane.bound)
+	}
+	if !r.sys.onlyDNS || !slices.Equal(r.sys.routed, []string{"[.] -> [192.168.160.1 1.1.1.1]"}) {
+		t.Errorf("DNS held to the LAN %v, rules %v", r.sys.onlyDNS, r.sys.routed)
+	}
+	h := s.Health(context.Background())
+	if h.State != daemon.SessionConnected || h.Lease != "192.168.161.50" || h.RxBytes != 7 || h.TxBytes != 9 {
+		t.Errorf("health %+v", h)
+	}
+	var got []string
+	for _, ro := range h.Routes {
+		got = append(got, ro.Dest.String())
+	}
+	if want := []string{"203.0.113.9/32", "192.168.160.0/22", "0.0.0.0/1", "128.0.0.0/1"}; !slices.Equal(got, want) {
+		t.Errorf("routes %v, want %v", got, want)
+	}
+}
+
+func TestConnectSubnetMode(t *testing.T) {
+	r := newRig(t)
+	r.connect(r.spec(plan.Subnet, "10.20.0.0/16"))
+	if !r.has("10.20.0.0/16 {TAP} 192.168.160.1") {
+		t.Errorf("routes %v", r.sys.routes())
+	}
+	for _, bad := range []string{"0.0.0.0/1", "203.0.113.9"} {
+		if strings.Contains(strings.Join(r.sys.log, "\n"), bad) {
+			t.Errorf("subnet mode touched %s", bad)
+		}
+	}
+	if want := "[home.lan] -> [192.168.160.1 1.1.1.1]"; r.sys.onlyDNS || !r.sys.config.NoGeneralDNS || !slices.Equal(r.sys.routed, []string{want}) {
+		t.Errorf("subnet mode must only take the LAN's own names: rules %v, config %+v", r.sys.routed, r.sys.config)
+	}
+}
+
+func TestSubnetRouteOverTheEndpointIsPinned(t *testing.T) {
+	r := newRig(t)
+	r.connect(r.spec(plan.Subnet, "203.0.113.0/24"))
+	if !r.has("203.0.113.9/32 {ETH} 172.20.10.1") {
+		t.Errorf("routes %v", r.sys.routes())
+	}
+}
+
+func TestUndoRestoresTheTable(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		r := newRig(t)
+		r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2"), Metric: 7})
+		before := r.sys.routes()
+		s := r.connect(r.spec(mode))
+		if r.has("192.168.161.0/24 {ETH} 172.20.10.2") {
+			t.Error("a route inside the home LAN was not shadowed")
+		}
+		s.Close()
+		s.Close()
+		if r.sys.onlyDNS {
+			t.Error("closing left DNS restricted")
+		}
+		r.undoAll()
+		if r.sys.routed != nil {
+			t.Errorf("undo left DNS rules %v", r.sys.routed)
+		}
+		if got := r.sys.routes(); !slices.Equal(got, before) {
+			t.Errorf("%s: table %v, want %v", mode, got, before)
+		}
+		if got := r.sys.table[len(r.sys.table)-1].Metric; got != 7 {
+			t.Errorf("shadowed route restored with metric %d", got)
+		}
+	}
+}
+
+func TestUndoIsIdempotent(t *testing.T) {
+	r := newRig(t)
+	before := r.sys.routes()
+	r.connect(r.spec(plan.Full))
+	ops := r.j.Pending()
+	for range 2 {
+		for _, op := range slices.Backward(ops) {
+			if err := r.b.Undo(context.Background(), op); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := r.sys.routes(); !slices.Equal(got, before) {
+		t.Errorf("table %v, want %v", got, before)
+	}
+}
+
+func TestARouteThatWasAlreadyThereIsKept(t *testing.T) {
+	r := newRig(t)
+	own := windows.Route{Dest: pfx("203.0.113.9/32"), Iface: ethGUID, Gateway: addr("172.20.10.1")}
+	r.sys.table = append(r.sys.table, own)
+	r.connect(r.spec(plan.Full))
+	r.undoAll()
+	if !r.has(show(own)) {
+		t.Error("undo removed a route the user had")
+	}
+}
+
+func TestShadowedRouteStaysOutOnAnotherNetwork(t *testing.T) {
+	r := newRig(t)
+	r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")})
+	r.connect(r.spec(plan.Subnet))
+	r.sys.edit(func() { r.sys.addrs[ethGUID] = []windows.Address{{Prefix: pfx("10.1.1.5/24"), Preferred: true}} })
+	r.undoAll()
+	if r.has("192.168.161.0/24 {ETH} 172.20.10.2") {
+		t.Error("a route of the old network came back on the new one")
+	}
+}
+
+func TestEveryChangeIsJournalledFirst(t *testing.T) {
+	r := newRig(t)
+	r.sys.onAdd = func(ro windows.Route) error {
+		if !slices.ContainsFunc(r.j.Pending(), func(op journal.Op) bool { return op.Args["dest"] == ro.Dest.String() && op.Network == "net-1" }) {
+			t.Errorf("%s added before it was journalled", ro.Dest)
+		}
+		return nil
+	}
+	r.connect(r.spec(plan.Full))
+	if ops := r.j.Pending(); ops[0].Kind != "adapter" || ops[0].Args["guid"] != tapGUID {
+		t.Errorf("first op %+v", ops[0])
+	}
+}
+
+func TestConnectFailures(t *testing.T) {
+	boom := errors.New("boom")
+	for name, tc := range map[string]struct {
+		set  func(*rig)
+		want error
+		text string
+	}{
+		"no adapter":   {func(r *rig) { r.sys.missing = true }, windows.ErrNoAdapter, ""},
+		"no handshake": {func(r *rig) { r.plane.noShake = true }, daemon.ErrNoHandshake, ""},
+		"no lease":     {func(r *rig) { r.sys.lease = nil }, nil, "no DHCP lease"},
+		"offline":      {func(r *rig) { r.sys.table = nil }, nil, "no route to the Bridge endpoint"},
+		"route fails":  {func(r *rig) { r.sys.onAdd = func(windows.Route) error { return boom } }, boom, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			tc.set(r)
+			_, err := r.b.Connect(context.Background(), r.spec(plan.Full))
+			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("err %v", err)
+			}
+			if r.plane.started && r.plane.stopped == 0 {
+				t.Error("the data plane was left running")
+			}
+		})
+	}
+}
+
+func TestCancelStopsConnect(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.b.Connect(ctx, r.spec(plan.Full)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestHealthFollowsANewPhysicalNetwork(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Full))
+	r.sys.edit(func() {
+		r.sys.table = slices.DeleteFunc(r.sys.table, func(ro windows.Route) bool { return ro.Iface == ethGUID })
+		r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("0.0.0.0/0"), Iface: wifiGUID, Gateway: addr("10.1.1.1")})
+	})
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Fatalf("health %+v", h)
+	}
+	if !r.has("203.0.113.9/32 {WIFI} 10.1.1.1") || !slices.Equal(r.plane.bound, []uint32{11, 12}) {
+		t.Errorf("routes %v, bound %v", r.sys.routes(), r.plane.bound)
+	}
+	r.undoAll()
+	if got := r.sys.routes(); !slices.Equal(got, []string{"0.0.0.0/0 {WIFI} 10.1.1.1"}) {
+		t.Errorf("table %v", got)
+	}
+}
+
+func TestHealthRestoresAMissingPin(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Full))
+	pin := windows.Route{Dest: pfx("203.0.113.9/32"), Iface: ethGUID, Gateway: addr("172.20.10.1")}
+	_ = r.sys.DeleteRoute(pin)
+	s.Health(context.Background())
+	if !r.has(show(pin)) || len(r.plane.bound) != 1 {
+		t.Errorf("routes %v, bound %v", r.sys.routes(), r.plane.bound)
+	}
+}
+
+func TestHealthRestartsAStaleHandshake(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Subnet))
+	r.plane.age = 4 * time.Minute
+	s.Health(context.Background())
+	if !slices.Equal(r.plane.bound, []uint32{11, 11}) {
+		t.Errorf("bound %v, want a second handshake", r.plane.bound)
+	}
+}
+
+func TestHealthStates(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set    func(*rig)
+		state  daemon.SessionState
+		reason string
+	}{
+		"stale handshake": {func(r *rig) { r.plane.age = 4 * time.Minute }, daemon.SessionUnderlayDown, ""},
+		"adapter removed": {func(r *rig) { r.sys.missing = true }, daemon.SessionLost, "missing"},
+		"adapter failed":  {func(r *rig) { r.plane.err = errors.New("device gone") }, daemon.SessionLost, "device gone"},
+		"new adapter":     {func(r *rig) { r.sys.adapter.GUID = "{NEW}" }, daemon.SessionLost, "replaced"},
+		"lease gone":      {func(r *rig) { r.sys.lease = nil }, daemon.SessionLost, "no DHCP lease"},
+		"address changed": {func(r *rig) { l := *r.sys.lease; l.Address = addr("192.168.161.51"); r.sys.lease = &l }, daemon.SessionLost, "address changed"},
+		"route gone": {func(r *rig) {
+			_ = r.sys.DeleteRoute(windows.Route{Dest: pfx("0.0.0.0/1"), Iface: tapGUID, Gateway: addr("192.168.160.1")})
+		}, daemon.SessionLost, "0.0.0.0/1"},
+		"offline": {func(r *rig) {
+			r.sys.table = slices.DeleteFunc(r.sys.table, func(ro windows.Route) bool { return ro.Iface == ethGUID })
+			r.plane.age = 4 * time.Minute
+		}, daemon.SessionUnderlayDown, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			s := r.connect(r.spec(plan.Full))
+			tc.set(r)
+			if h := s.Health(context.Background()); h.State != tc.state || !strings.Contains(h.Reason, tc.reason) {
+				t.Errorf("health %+v", h)
+			}
+		})
+	}
+}
+
+func TestFullModeIPv6FollowsTheRouter(t *testing.T) {
+	r := newRig(t)
+	r.plane.router = addr("fe80::1")
+	r.sys.addrs[tapGUID] = []windows.Address{
+		{Prefix: pfx("fe80::9/64"), Preferred: true}, {Prefix: pfx("2001:db8::bad/64"), Preferred: true, Temporary: true}, {Prefix: pfx("2001:db8::9/64"), Preferred: true},
+	}
+	keep := r.sys.addrs[tapGUID]
+	r.b.NewPlane = func(c windows.PlaneConfig) (windows.Plane, error) {
+		r.sys.edit(func() { r.sys.addrs[tapGUID] = keep })
+		r.plane.cfg = c
+		return r.plane, nil
+	}
+	s := r.connect(r.spec(plan.Full))
+	if !r.has("::/1 {TAP} fe80::1") || !r.has("8000::/1 {TAP} fe80::1") {
+		t.Fatalf("routes %v", r.sys.routes())
+	}
+	r.plane.router = addr("fe80::2")
+	if h := s.Health(context.Background()); h.IPv6 != "2001:db8::9" {
+		t.Errorf("IPv6 %q", h.IPv6)
+	}
+	if r.has("::/1 {TAP} fe80::1") || !r.has("::/1 {TAP} fe80::2") {
+		t.Errorf("routes %v", r.sys.routes())
+	}
+	r.plane.router = netip.Addr{}
+	s.Health(context.Background())
+	if r.has("::/1 {TAP} fe80::2") {
+		t.Error("the IPv6 default outlived its router")
+	}
+}
+
+func TestSubnetIPv6RoutesWaitForARouter(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Subnet, "fd12::/48"))
+	if h := s.Health(context.Background()); !slices.Equal(h.PendingRoutes, []netip.Prefix{pfx("fd12::/48")}) {
+		t.Fatalf("health %+v", h)
+	}
+	r.plane.router = addr("fe80::1")
+	r.sys.edit(func() {
+		r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("fd12::9/64"), Preferred: true})
+	})
+	if h := s.Health(context.Background()); len(h.PendingRoutes) != 0 || !r.has("fd12::/48 {TAP} fe80::1") {
+		t.Errorf("health %+v routes %v", h, r.sys.routes())
+	}
+}
+
+func TestUndoRejectsBadOps(t *testing.T) {
+	r := newRig(t)
+	for _, op := range []journal.Op{
+		{Kind: "feth"}, {Kind: "adapter"}, {Kind: "route", Args: map[string]string{"dest": "10.0.0.0/8"}},
+		{Kind: "route", Args: map[string]string{"dest": "x", "interface": ethGUID, "metric": "0"}},
+		{Kind: "shadow", Args: map[string]string{"dest": "10.0.0.0/8", "interface": ethGUID, "metric": "0", "gateway": "x"}},
+		{Kind: "route", Args: map[string]string{"dest": "10.0.0.0/8", "interface": ethGUID}},
+	} {
+		if err := r.b.Undo(context.Background(), op); err == nil {
+			t.Errorf("%+v accepted", op)
+		}
+	}
+	if len(r.sys.log) != 0 {
+		t.Errorf("changed the system: %v", r.sys.log)
+	}
+}
+
+func TestUnderlayIgnoresTheTunnel(t *testing.T) {
+	s := newSystem()
+	s.table = append(s.table, windows.Route{Dest: pfx("0.0.0.0/0"), Iface: tapGUID, Gateway: addr("192.168.160.1")},
+		windows.Route{Dest: pfx("0.0.0.0/0"), Iface: wifiGUID, Gateway: addr("10.1.1.1"), Metric: 10, IfaceMetric: 25})
+	s.addrs[tapGUID] = []windows.Address{{Prefix: pfx("192.168.161.50/22"), Preferred: true}}
+	s.addrs[wifiGUID] = []windows.Address{{Prefix: pfx("10.1.1.5/24"), Preferred: true}}
+	if u := windows.CurrentUnderlay(s); u.Interface != ethGUID || u.Gateway != addr("172.20.10.1") || u.Source != addr("172.20.10.4") {
+		t.Errorf("underlay %+v", u)
+	}
+	s.table = nil
+	if u := windows.CurrentUnderlay(s); u != (daemon.Underlay{}) {
+		t.Errorf("offline underlay %+v", u)
+	}
+}

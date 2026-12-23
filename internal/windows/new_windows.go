@@ -1,0 +1,35 @@
+package windows
+
+import (
+	"context"
+	"log"
+
+	"golang.zx2c4.com/wireguard/conn"
+
+	"github.com/applied-chaos/lanroam/internal/clock"
+	"github.com/applied-chaos/lanroam/internal/daemon"
+)
+
+// New returns the production backend.
+func New() *Backend {
+	return &Backend{System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Logf: log.Printf}
+}
+
+// NewPlane opens the TAP adapter; Start runs the loops.
+func NewPlane(cfg PlaneConfig) (Plane, error) {
+	t, err := openTAP(cfg.Adapter)
+	if err != nil {
+		return nil, err
+	}
+	return NewPlaneOn(cfg, t, conn.NewDefaultBind(), log.Printf)
+}
+
+// Watch reports the physical network now and after each change to it, until ctx ends.
+func Watch(ctx context.Context) <-chan daemon.Underlay {
+	raw, err := networkChanges(ctx)
+	if err != nil {
+		log.Printf("cannot watch for network changes: %v", err)
+		return nil
+	}
+	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return CurrentUnderlay(winSystem{}) })
+}

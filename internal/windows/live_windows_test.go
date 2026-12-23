@@ -1,0 +1,544 @@
+package windows
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	sys "golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/state"
+)
+
+// Live tests change this computer's network and need administrator rights. LANROAM_TAP_INF is the driver's .inf file.
+func tapInf(t *testing.T) string {
+	t.Helper()
+	inf := os.Getenv("LANROAM_TAP_INF")
+	if inf == "" {
+		t.Skip("set LANROAM_TAP_INF to the tap-windows6 .inf file to test against real adapters (administrator only)")
+	}
+	return inf
+}
+
+// tapAdapters lists the GUIDs of every adapter using the TAP driver, ours or not.
+func tapAdapters(t *testing.T) []string {
+	t.Helper()
+	rows, err := winipcfg.GetIfTable2Ex(winipcfg.MibIfEntryNormal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for i := range rows {
+		if d := rows[i].Description(); len(d) >= 11 && d[:11] == "TAP-Windows" && rows[i].InterfaceAndOperStatusFlags&winipcfg.IAOSFFilterInterface == 0 {
+			out = append(out, rows[i].InterfaceGUID.String())
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// presentTAPs lists the TAP devices Plug and Play knows. A removed one stays among the interfaces for a moment longer.
+func presentTAPs(t *testing.T) []string {
+	t.Helper()
+	set, err := sys.SetupDiGetClassDevsEx(&netClass, "ROOT", 0, sys.DIGCF_PRESENT, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = set.Close() }()
+	var out []string
+	for i := 0; ; i++ {
+		info, err := set.EnumDeviceInfo(i)
+		if err != nil {
+			return out
+		}
+		ids, _ := set.DeviceRegistryProperty(info, sys.SPDRP_HARDWAREID)
+		if s, ok := ids.([]string); ok && slices.Contains(s, hardwareID) {
+			id, _ := set.DeviceInstanceID(info)
+			out = append(out, id)
+		}
+	}
+}
+
+func TestInstallAndRemoveAdapterLive(t *testing.T) {
+	inf := tapInf(t)
+	if err := RemoveAdapter(); err != nil {
+		t.Fatal(err)
+	}
+	within(t, 5*time.Second, "removal of an earlier adapter", func() bool { return len(tapAdapters(t)) == len(presentTAPs(t)) })
+	others := tapAdapters(t)
+	if _, err := (winSystem{}).Adapter(); !errors.Is(err, ErrNoAdapter) {
+		t.Fatalf("found an adapter that is not ours: %v", err)
+	}
+	var first Adapter
+	for i := range 2 {
+		if err := InstallAdapter(inf); err != nil {
+			t.Fatal(err)
+		}
+		a, err := (winSystem{}).Adapter()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = a
+			t.Logf("installed %+v beside %v", a, others)
+		} else if a.GUID != first.GUID {
+			t.Errorf("a second install made another adapter: %+v", a)
+		}
+	}
+	if got := tapAdapters(t); len(got) != len(others)+1 {
+		t.Errorf("adapters %v, want one more than %v", got, others)
+	}
+	port, err := openTAP(first.GUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openTAP(first.GUID); !errors.Is(err, ErrAdapterBusy) {
+		t.Errorf("second open: %v, want ErrAdapterBusy", err)
+	}
+	if err := port.Close(); err != nil {
+		t.Error(err)
+	}
+	for range 2 {
+		if err := RemoveAdapter(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	within(t, 5*time.Second, "removal", func() bool { return slices.Equal(tapAdapters(t), others) })
+	if err := InstallAdapter(inf); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func within(t *testing.T, limit time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Errorf("no %s within %s", what, limit)
+}
+
+// liveBridge describes a throwaway Bridge, read from the file LANROAM_LIVE_BRIDGE names so its keys stay out of the repo.
+type liveBridge struct {
+	PrivateKey, BridgeKey, PSK string
+	Endpoint                   netip.AddrPort
+	Device, Bridge             netip.Addr
+	// Name resolves only on the Bridge's LAN, by the server LANDNS.
+	Name, LANDNS string
+}
+
+func liveSpec(t *testing.T, mode plan.Mode) (daemon.Spec, liveBridge) {
+	t.Helper()
+	tapInf(t)
+	path := os.Getenv("LANROAM_LIVE_BRIDGE")
+	if path == "" {
+		t.Skip("set LANROAM_LIVE_BRIDGE to a JSON file describing a test Bridge")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lb liveBridge
+	if err := json.Unmarshal(raw, &lb); err != nil {
+		t.Fatal(err)
+	}
+	c := state.Connection{Endpoint: lb.Endpoint, Device: lb.Device, Bridge: lb.Bridge, MTU: 1420, Keepalive: 25}
+	for _, k := range []struct {
+		to   *state.Key
+		text string
+	}{{&c.PrivateKey, lb.PrivateKey}, {&c.BridgeKey, lb.BridgeKey}, {&c.PSK, lb.PSK}} {
+		if *k.to, err = state.ParseKey(k.text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := os.Getenv(killedDir)
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	j, err := journal.Open(filepath.Join(dir, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	return daemon.Spec{Network: "live", MACSeed: "live-test", Conn: c, Mode: mode, Journal: j, Progress: func(s string) { t.Log(s) }}, lb
+}
+
+// table is the routing table and DNS-relevant state to compare around a session, without lifetimes.
+func table(t *testing.T) []Route {
+	t.Helper()
+	rs, err := (winSystem{}).Routes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range rs {
+		rs[i].IfaceMetric = 0 // ours differs once the adapter has been set up
+	}
+	slices.SortFunc(rs, func(a, b Route) int { return compareText(showRoute(a), showRoute(b)) })
+	return rs
+}
+
+func showRoute(r Route) string { return r.Dest.String() + " " + r.Iface + " " + r.Gateway.String() }
+
+func compareText(a, b string) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+func connectLive(t *testing.T, sp daemon.Spec) daemon.Session {
+	t.Helper()
+	b := New()
+	b.Logf = t.Logf
+	t.Cleanup(func() {
+		for range 2 {
+			if err := sp.Journal.Replay(func(op journal.Op) error { return b.Undo(context.Background(), op) }); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	start := time.Now()
+	s, err := b.Connect(context.Background(), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	t.Logf("connected in %s", time.Since(start).Round(time.Millisecond))
+	return s
+}
+
+// checkSession is what must hold in both modes.
+func checkSession(t *testing.T, s daemon.Session, lb liveBridge) {
+	t.Helper()
+	h := s.Health(context.Background())
+	t.Logf("health %+v", h)
+	if h.State != daemon.SessionConnected {
+		t.Fatalf("state %s: %s", h.State, h.Reason)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addrs, err := (&net.Resolver{}).LookupHost(ctx, lb.Name)
+	if err != nil {
+		t.Errorf("the LAN's own name does not resolve: %v", err)
+	}
+	t.Logf("%s is %v", lb.Name, addrs)
+	if _, err := (&net.Resolver{}).LookupHost(ctx, "github.com"); err != nil {
+		t.Errorf("a public name does not resolve: %v", err)
+	}
+}
+
+func sourceTo(t *testing.T, to string) string {
+	t.Helper()
+	c, err := net.Dial("udp4", to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	host, _, _ := net.SplitHostPort(c.LocalAddr().String())
+	return host
+}
+
+func TestSubnetModeLive(t *testing.T) {
+	sp, lb := liveSpec(t, plan.Subnet)
+	before := table(t)
+	physical := sourceTo(t, "192.0.2.1:9")
+	t.Run("connected", func(t *testing.T) {
+		s := connectLive(t, sp)
+		checkSession(t, s, lb)
+		if got := sourceTo(t, "192.0.2.1:9"); got != physical {
+			t.Errorf("internet traffic leaves from %s, want %s", got, physical)
+		}
+	})
+	if after := table(t); !slices.Equal(after, before) {
+		t.Errorf("routes after %v\nbefore %v", after, before)
+	}
+}
+
+// TestFullModeLive moves this computer's default route for a few seconds. Arrange a rollback that does not depend on it.
+func TestFullModeLive(t *testing.T) {
+	sp, lb := liveSpec(t, plan.Full)
+	before := table(t)
+	physical := sourceTo(t, sp.Conn.Endpoint.String())
+	var router string
+	for _, r := range before {
+		if r.Dest == netip.MustParsePrefix("0.0.0.0/0") {
+			router = r.Gateway.String()
+		}
+	}
+	t.Run("connected", func(t *testing.T) {
+		s := connectLive(t, sp)
+		checkSession(t, s, lb)
+		if got, want := sourceTo(t, "192.0.2.1:9"), s.Health(context.Background()).Lease; got != want {
+			t.Errorf("internet traffic leaves from %s, want %s", got, want)
+		}
+		if got := sourceTo(t, sp.Conn.Endpoint.String()); got != physical {
+			t.Errorf("traffic to the Bridge leaves from %s, want %s", got, physical)
+		}
+		for _, to := range []string{"github.com:443", lb.LANDNS + ":53"} {
+			c, err := net.DialTimeout("tcp4", to, 5*time.Second)
+			if err != nil {
+				t.Errorf("no TCP through the LAN: %v", err)
+				continue
+			}
+			t.Logf("TCP %s to %s", c.LocalAddr(), to)
+			_ = c.Close()
+		}
+		start := time.Now()
+		if _, err := net.LookupHost(fmt.Sprintf("missing-%d.example.com", start.UnixNano())); err == nil || time.Since(start) > 3*time.Second {
+			t.Errorf("a name that does not exist took %s: %v", time.Since(start), err)
+		}
+		if err := askDNS(router + ":53"); err == nil {
+			t.Error("DNS to the physical network's router was not blocked")
+		}
+		if err := askDNS(lb.LANDNS + ":53"); err != nil {
+			t.Errorf("DNS through the LAN: %v", err)
+		}
+	})
+	if after := table(t); !slices.Equal(after, before) {
+		t.Errorf("routes after %v\nbefore %v", after, before)
+	}
+	if err := askDNS(router + ":53"); err != nil {
+		t.Errorf("DNS stayed blocked after the session: %v", err)
+	}
+}
+
+// askDNS sends server a query for github.com and waits for any answer.
+func askDNS(server string) error {
+	c, err := net.Dial("udp4", server)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := c.Write([]byte("\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06github\x03com\x00\x00\x01\x00\x01")); err != nil {
+		return err
+	}
+	_, err = c.Read(make([]byte, 512))
+	return err
+}
+
+// killedDir holds the journal of a session that TestKilledSessionLive kills.
+const killedDir = "LANROAM_LIVE_KILLED_DIR"
+
+func TestKilledSessionLive(t *testing.T) {
+	if os.Getenv(killedDir) != "" {
+		sp, _ := liveSpec(t, plan.Subnet)
+		sp.Routes = []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}
+		b := New()
+		if _, err := b.Connect(context.Background(), sp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(os.Getenv(killedDir), "up"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		return
+	}
+	liveSpec(t, plan.Subnet)
+	before, dir := table(t), t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestKilledSessionLive$")
+	cmd.Env = append(os.Environ(), killedDir+"="+dir)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	within(t, 30*time.Second, "connection", func() bool { _, err := os.Stat(filepath.Join(dir, "up")); return err == nil })
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	if slices.Equal(table(t), before) {
+		t.Error("a killed session left no routes, so this proves nothing about undoing them")
+	}
+	j, err := journal.Open(filepath.Join(dir, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	b := New()
+	for _, op := range j.Pending() {
+		t.Logf("left behind: %+v", op)
+	}
+	if err := j.Replay(func(op journal.Op) error { return b.Undo(context.Background(), op) }); err != nil {
+		t.Fatal(err)
+	}
+	if after := table(t); !slices.Equal(after, before) {
+		t.Errorf("routes after %v\nbefore %v", after, before)
+	}
+	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, dnsRule, registry.QUERY_VALUE); err == nil {
+		_ = k.Close()
+		t.Error("the DNS rule is still there")
+	}
+}
+
+func TestLostAdapterLive(t *testing.T) {
+	inf := tapInf(t)
+	sp, _ := liveSpec(t, plan.Subnet)
+	before := table(t)
+	t.Run("connected", func(t *testing.T) {
+		s := connectLive(t, sp)
+		if err := RemoveAdapter(); err != nil {
+			t.Fatal(err)
+		}
+		h := s.Health(context.Background())
+		t.Logf("health %+v", h)
+		if h.State != daemon.SessionLost {
+			t.Errorf("state %s", h.State)
+		}
+	})
+	if err := InstallAdapter(inf); err != nil {
+		t.Fatal(err)
+	}
+	ours := func(r Route) bool { return r.Dest == netip.MustParsePrefix("fe80::/64") } // the new adapter's GUID differs
+	if a, b := slices.DeleteFunc(table(t), ours), slices.DeleteFunc(before, ours); !slices.Equal(a, b) {
+		t.Errorf("routes after %v\nbefore %v", a, b)
+	}
+}
+
+func TestWatchReportsRouteChangesLive(t *testing.T) {
+	tapInf(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := Watch(ctx)
+	first := <-ch
+	t.Logf("on %+v", first)
+	if first.Interface == "" || !first.Source.IsValid() {
+		t.Fatalf("underlay %+v", first)
+	}
+	r := Route{Dest: netip.MustParsePrefix("198.51.100.7/32"), Iface: first.Interface, Gateway: first.Gateway}
+	if err := (winSystem{}).AddRoute(r); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := (winSystem{}).DeleteRoute(r); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case u := <-ch:
+		if u != first {
+			t.Errorf("an unrelated route moved us to %+v", u)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("no signal after a route change")
+	}
+}
+
+// TestKilledFullModeLive measures how long a crash leaves the computer without DNS once the daemon is back.
+func TestKilledFullModeLive(t *testing.T) {
+	dir := os.Getenv(killedDir)
+	if dir != "" {
+		sp, _ := liveSpec(t, plan.Full)
+		if _, err := New().Connect(context.Background(), sp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "up"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		return
+	}
+	liveSpec(t, plan.Full)
+	before := table(t)
+	dir = t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestKilledFullModeLive$")
+	cmd.Env = append(os.Environ(), killedDir+"="+dir)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	within(t, 30*time.Second, "connection", func() bool { _, err := os.Stat(filepath.Join(dir, "up")); return err == nil })
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	lookup := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, err := net.DefaultResolver.LookupHost(ctx, "github.com")
+		return err
+	}
+	t.Logf("DNS before the daemon is back: %v", lookup())
+	start := time.Now()
+	j, err := journal.Open(filepath.Join(dir, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	b := New()
+	if err := j.Replay(func(op journal.Op) error { return b.Undo(context.Background(), op) }); err != nil {
+		t.Fatal(err)
+	}
+	undone := time.Since(start)
+	within(t, 10*time.Second, "DNS after the undo", func() bool { return lookup() == nil })
+	t.Logf("undone in %s, DNS back after %s", undone.Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
+	if after := table(t); !slices.Equal(after, before) {
+		t.Errorf("routes after %v\nbefore %v", after, before)
+	}
+}
+
+func TestDNSRuleIsVolatileLive(t *testing.T) {
+	tapInf(t)
+	w := winSystem{}
+	if err := w.RouteDNS([]string{"lanroam-volatile.example"}, []netip.Addr{netip.MustParseAddr("192.0.2.1")}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for range 2 {
+			if err := w.UnrouteDNS(); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, dnsRule, registry.CREATE_SUB_KEY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = k.Close() }()
+	// Windows refuses a lasting key inside a volatile one.
+	if sub, _, err := registry.CreateKey(k, "lasting", registry.SET_VALUE); !errors.Is(err, sys.ERROR_CHILD_MUST_BE_VOLATILE) {
+		if err == nil {
+			_ = sub.Close()
+			_ = registry.DeleteKey(k, "lasting")
+		}
+		t.Errorf("the rule would survive a reboot: %v", err)
+	}
+}
+
+func TestShadowedRouteLive(t *testing.T) {
+	sp, _ := liveSpec(t, plan.Subnet)
+	u := CurrentUnderlay(winSystem{})
+	inside := Route{Dest: netip.MustParsePrefix("10.77.77.64/26"), Iface: u.Interface, Gateway: u.Gateway, Metric: 7}
+	if err := (winSystem{}).AddRoute(inside); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := (winSystem{}).DeleteRoute(inside); err != nil {
+			t.Error(err)
+		}
+	})
+	before := table(t)
+	t.Run("connected", func(t *testing.T) {
+		connectLive(t, sp)
+		if slices.ContainsFunc(table(t), inside.same) {
+			t.Error("a route inside the home LAN still leads to the physical network")
+		}
+	})
+	if after := table(t); !slices.Equal(after, before) {
+		t.Errorf("routes after %v\nbefore %v", after, before)
+	}
+}
