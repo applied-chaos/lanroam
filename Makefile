@@ -47,13 +47,14 @@ test-scripts:
 	sh scripts/opnsense-plugin.test.sh
 	sh scripts/macos-sign.test.sh
 
-# Linux, matching the CI lint job.
+# The host is Linux in the CI lint job; the other systems' files are linted from there too.
 $(GOLANGCI_LINT_BIN):
 	GOBIN=$(CURDIR)/.tools go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	mv .tools/golangci-lint $@
 
 lint: $(NEEDS_BORINGTUN) $(GOLANGCI_LINT_BIN)
 	GOOS=linux $(GOLANGCI_LINT_BIN) run
+	GOOS=windows $(GOLANGCI_LINT_BIN) run
 	GOOS=freebsd $(GOLANGCI_LINT_BIN) run ./cmd/lanroam-bridge/... ./internal/bridge/...
 
 test: $(NEEDS_BORINGTUN)

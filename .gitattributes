@@ -1,0 +1,2 @@
+# Keep Unix line endings everywhere: Git for Windows would otherwise break the shell scripts and gofmt.
+* text=auto eol=lf

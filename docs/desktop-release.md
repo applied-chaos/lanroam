@@ -4,6 +4,7 @@
 
 - Linux: `lanroam-desktop_VER_ARCH.deb` and `lanroam-desktop-VER-1.ARCH.rpm`, each carrying `lanroam`, `lanroamd` and the systemd unit, with the `lanroam` package's postinst and prerm, so installing one starts the service. They conflict with and replace the `lanroam` package, so install one or the other.
 - macOS: one universal arm64 + x86_64 app that also holds lanroam, lanroamd and the launchd plist in `Contents/Resources/install`, published twice. `lanroam-desktop_VER_darwin_universal.dmg` is the download: open it and drag LANRoam to Applications. `lanroam-desktop_VER_darwin_universal.app.tar.gz` is for the updater; the manifest points both darwin platforms at it.
+- Windows: `lanroam-desktop_VER_windows_amd64.exe`, Tauri's NSIS installer, per machine under Program Files. `packaging/windows/hooks.nsh` adds our steps: it stops a running service before copying, then runs `lanroamd install`, which creates the group, adapter and service and puts `cli\` on PATH. Uninstalling runs `lanroamd uninstall` first. `scripts/fetch-tap.sh` downloads the pinned tap-windows6 driver and its source; the source archive is a release file because the driver is GPLv2. `scripts/windows-installer-check.ps1` installs, upgrades and uninstalls the result; it needs elevation and a PC without LANRoam.
 - `latest.json`, the updater manifest the app reads from the latest release, once the updater key is set.
 
 The files are in `SHA256SUMS` and attested like the daemon builds.
@@ -24,10 +25,12 @@ The secrets live in the `release` environment. It admits only `v*` tags and need
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | Developer ID signing of the app, disk image and binaries (certificate and private key as base64 `.p12`; the identity is `Developer ID Application: NAME (TEAMID)`). |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarisation (an app-specific password). |
 
+Windows files are unsigned until `WINDOWS_CERTIFICATE` (a base64 `.pfx`) and `WINDOWS_CERTIFICATE_PASSWORD` are set. `scripts/windows-sign.ps1` then signs the app, both binaries, the installer and the uninstaller; a cloud signing service would replace that one script.
+
 To sign a local build, set `APPLE_SIGNING_IDENTITY` to an identity in your keychain and run `scripts/desktop-build.sh darwin universal v0.0.0-dev`; add the three notarisation variables to notarise it too. The build needs the rustup toolchain ahead of any Homebrew `cargo` on `PATH`, for the second architecture.
 
 Create the updater key pair with `npx tauri signer generate -w updater.key` in `desktop/`. Put the `.pub` contents in `plugins.updater.pubkey`. Keep the private key out of the repository.
 
 ## Updates
 
-On macOS the app checks `releases/latest/download/latest.json` once a day (Settings turns that off), installs the new tarball and restarts. On Linux the packages are the update path, so the app only reports that Admin wants a newer version and opens the releases page.
+On macOS the app checks `releases/latest/download/latest.json` once a day (Settings turns that off), installs the new tarball and restarts. On Linux and Windows the packages are the update path, so the app only reports that Admin wants a newer version and opens the releases page.

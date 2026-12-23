@@ -40,7 +40,7 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +58,14 @@ jobs:
         if: runner.os == 'macOS'
         run: make boringtun
       - run: make vet test ${{ runner.os == 'macOS' && 'VET_CROSS=' || '' }}
+        if: runner.os != 'Windows'
+      # Hosted Windows runners are elevated, so tests that need an ordinary user skip themselves here.
+      - name: Vet and test on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          go vet ./...
+          CGO_ENABLED=1 go test -race ./...
       - name: macOS data plane (real feth and BPF, needs root)
         if: runner.os == 'macOS'
         run: |
@@ -116,3 +124,60 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test
+  desktop-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          key: desktop-x86_64-pc-windows-msvc
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  # The installer takes a while, so it is built only when something that goes into it changed.
+  windows-installer-changed:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          files=$(git diff --name-only "$BASE...HEAD" -- desktop packaging/windows internal/windows internal/private internal/atomicfile cmd/lanroamd \
+            scripts/desktop-build.sh scripts/fetch-tap.sh 'scripts/windows-*' .github/workflows)
+          echo "$files"
+          echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+  windows-installer:
+    needs: windows-installer-changed
+    if: needs.windows-installer-changed.outputs.changed == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          key: desktop-windows-installer
+      - name: Build the installer
+        shell: bash
+        run: scripts/desktop-build.sh windows amd64 v0.0.0-dev
+      - name: Install, upgrade and uninstall
+        shell: powershell
+        run: .\scripts\windows-installer-check.ps1 -Installer (Get-Item dist\lanroam-desktop_*_windows_amd64.exe).FullName
