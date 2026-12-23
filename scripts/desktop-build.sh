@@ -3,8 +3,8 @@
 # The lanroam and lanroamd binaries are built first into dist/desktop-bin and bundled: the deb and rpm install them with the systemd unit
 # (and conflict with the lanroam package); the macOS app carries them in Contents/Resources/install for its Install button.
 # linux: lanroam-desktop_VER_ARCH.deb and lanroam-desktop-VER-1.RPMARCH.rpm.
-# darwin: lanroam-desktop_VER_darwin_universal.app.tar.gz, one universal (arm64 + x86_64) bundle (unsigned unless the APPLE_* variables are set),
-#   plus a .sig next to it when TAURI_SIGNING_PRIVATE_KEY is set, which the updater needs.
+# darwin: one universal (arm64 + x86_64) app as lanroam-desktop_VER_darwin_universal.dmg to install from and .app.tar.gz for the updater,
+#   plus the tarball's .sig when TAURI_SIGNING_PRIVATE_KEY is set. Unsigned unless the APPLE_* variables are set, see docs/desktop-release.md.
 set -euo pipefail
 os=$1 arch=$2 tag=$3
 ver=${tag#v}
@@ -19,7 +19,8 @@ if [ "$os" = linux ]; then
   GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o "$bin/lanroamd" ./cmd/lanroamd
 else
   # The daemon links boringtun through cgo, so each arch is built natively and the two are joined with lipo.
-  for a in arm64 amd64; do
+  # arm64 goes last: later go builds on this host link the library it leaves behind.
+  for a in amd64 arm64; do
     t=aarch64-apple-darwin
     [ "$a" = amd64 ] && t=x86_64-apple-darwin
     make -B boringtun CARGO_TARGET="$t"
@@ -31,6 +32,8 @@ else
     lipo -create -output "$bin/$b" "$bin/$b-arm64" "$bin/$b-amd64"
     rm "$bin/$b-arm64" "$bin/$b-amd64"
   done
+  # Tauri does not sign executables in Resources, and Apple rejects an app that holds unsigned ones.
+  scripts/macos-sign.sh sign "$bin/lanroam" "$bin/lanroamd"
   cp packaging/macos/com.lanroam.lanroamd.plist "$bin/"
 fi
 cd "$root/desktop"
@@ -47,8 +50,11 @@ if [ "$os" = linux ]; then
 else
   target=universal-apple-darwin
   arch=universal
-  npx tauri build --ci --bundles app --target "$target" --config "$cfg"
+  npx tauri build --ci --bundles app,dmg --target "$target" --config "$cfg"
   b=target/$target/release/bundle/macos
+  dmg=$root/dist/lanroam-desktop_${ver}_darwin_${arch}.dmg
+  cp "$b/../dmg/LANRoam_${ver}_${arch}.dmg" "$dmg"
+  "$root/scripts/macos-sign.sh" notarise "$dmg"
   out=$root/dist/lanroam-desktop_${ver}_darwin_${arch}.app.tar.gz
   if [ -f "$b/LANRoam.app.tar.gz.sig" ]; then
     cp "$b/LANRoam.app.tar.gz" "$out"
