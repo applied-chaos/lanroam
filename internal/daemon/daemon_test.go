@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -146,12 +147,16 @@ func (e *env) start(mod func(*daemon.Config)) {
 	if mod != nil {
 		mod(&cfg)
 	}
+	if e.d != nil {
+		_ = e.d.Journal().Close() // a restart: the old process no longer holds the file
+	}
 	d, err := daemon.New(context.Background(), cfg)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	e.d = d
-	sd, err := os.MkdirTemp("/tmp", "lr")
+	// Not t.TempDir: it holds the test name, which can exceed the socket path limit.
+	sd, err := os.MkdirTemp("", "lr")
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -164,7 +169,7 @@ func (e *env) start(mod func(*daemon.Config)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = d.Serve(ctx, ln); close(done) }()
-	e.t.Cleanup(func() { cancel(); <-done })
+	e.t.Cleanup(func() { cancel(); <-done; _ = d.Journal().Close() })
 	e.sock = sock
 	e.client = ipc.Dial(sock)
 }
@@ -341,19 +346,27 @@ func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
 	_, _ = j.Record(journal.Op{Kind: "iface", Network: testadmin.DefaultNetworkID})
 	_, _ = j.Record(journal.Op{Kind: "route", Network: testadmin.DefaultNetworkID})
 	_, _ = j.Record(journal.Op{Kind: "dns", Network: testadmin.DefaultNetworkID})
+	_ = j.Close()
 
 	f := &fakeOS{fail: true}
 	if _, err := daemon.New(context.Background(), daemon.Config{StateDir: filepath.Join(dir, "state"), OS: f}); err == nil {
 		t.Fatal("want replay failure")
 	}
 	f.fail = false
-	if _, err := daemon.New(context.Background(), daemon.Config{StateDir: filepath.Join(dir, "state"), OS: f}); err != nil {
+	d, err := daemon.New(context.Background(), daemon.Config{StateDir: filepath.Join(dir, "state"), OS: f})
+	if err != nil {
 		t.Fatal(err)
 	}
+	_ = d.Journal().Close()
 	if got := f.Undone(); !slices.Equal(got, []string{"dns", "route", "iface"}) {
 		t.Fatalf("undone %v", got)
 	}
-	if j2, _ := journal.Open(filepath.Join(dir, "state", "journal")); len(j2.Pending()) != 0 {
+	j2, err := journal.Open(filepath.Join(dir, "state", "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j2.Close() })
+	if len(j2.Pending()) != 0 {
 		t.Fatal("journal not cleared")
 	}
 }
@@ -492,6 +505,47 @@ func TestLogoutKeepsStateWhenAdminUnreachableSoItCanBeRetried(t *testing.T) {
 	}
 	if devs, _ := e.store().List(); len(devs) != 1 {
 		t.Fatal("state lost")
+	}
+}
+
+// blockDelete makes deleting path fail until the returned func is called.
+func blockDelete(t *testing.T, path string) func() {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = f.Close() }
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = os.Chmod(dir, 0o700) }
+}
+
+func TestLogoutReportsStateItCouldNotDeleteAndCanBeRetried(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	release := blockDelete(t, filepath.Join(e.dir, "state", "devices", testadmin.DefaultNetworkID+".json"))
+	err := e.client.Logout(context.Background(), testadmin.DefaultNetworkID)
+	release()
+	if err == nil {
+		t.Fatal("want error: the keys are still on disk")
+	}
+	if devs, _ := e.store().List(); len(devs) != 1 {
+		t.Fatalf("devices %+v", devs)
+	}
+	if err := e.client.Logout(context.Background(), testadmin.DefaultNetworkID); err != nil {
+		t.Fatal(err)
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatal("state kept")
 	}
 }
 
@@ -864,7 +918,7 @@ const verifier = "0123456789012345678901234567890123456789012"
 
 func TestListenIsConnectableByEveryone(t *testing.T) {
 	t.Parallel()
-	sd, err := os.MkdirTemp("/tmp", "lr")
+	sd, err := os.MkdirTemp("", "lr")
 	if err != nil {
 		t.Fatal(err)
 	}

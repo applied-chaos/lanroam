@@ -95,6 +95,26 @@ type Device struct {
 type Store struct {
 	dir string
 	mu  sync.Mutex // serialises MachineID creation
+	// files is held around each file operation: Windows cannot replace or remove a file while it is being read.
+	files sync.RWMutex
+}
+
+func (s *Store) read(p string) ([]byte, error) {
+	s.files.RLock()
+	defer s.files.RUnlock()
+	return os.ReadFile(p)
+}
+
+func (s *Store) write(p string, b []byte) error {
+	s.files.Lock()
+	defer s.files.Unlock()
+	return atomicfile.Write(p, b, 0o600)
+}
+
+func (s *Store) remove(p string) error {
+	s.files.Lock()
+	defer s.files.Unlock()
+	return atomicfile.Remove(p)
 }
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -143,7 +163,7 @@ func (s *Store) MachineID() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := filepath.Join(s.dir, "machine-id")
-	if b, err := os.ReadFile(p); err == nil && validID.Match(bytes.TrimSpace(b)) {
+	if b, err := s.read(p); err == nil && validID.Match(bytes.TrimSpace(b)) {
 		return string(bytes.TrimSpace(b)), nil
 	}
 	b := make([]byte, 16)
@@ -151,7 +171,7 @@ func (s *Store) MachineID() (string, error) {
 		return "", err
 	}
 	id := hex.EncodeToString(b)
-	return id, atomicfile.Write(p, []byte(id+"\n"), 0o600)
+	return id, s.write(p, []byte(id+"\n"))
 }
 
 // SetLast records the Network to reconnect when the daemon next starts.
@@ -159,12 +179,12 @@ func (s *Store) SetLast(networkID string) error {
 	if !validID.MatchString(networkID) {
 		return fmt.Errorf("invalid network id %q", networkID)
 	}
-	return atomicfile.Write(filepath.Join(s.dir, "last-network"), []byte(networkID+"\n"), 0o600)
+	return s.write(filepath.Join(s.dir, "last-network"), []byte(networkID+"\n"))
 }
 
 // Last returns the Network to reconnect, or "" when there is none.
 func (s *Store) Last() (string, error) {
-	b, err := os.ReadFile(filepath.Join(s.dir, "last-network"))
+	b, err := s.read(filepath.Join(s.dir, "last-network"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -177,7 +197,7 @@ func (s *Store) Last() (string, error) {
 
 // ClearLast forgets the Network to reconnect; absent is not an error.
 func (s *Store) ClearLast() error {
-	if err := os.Remove(filepath.Join(s.dir, "last-network")); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.remove(filepath.Join(s.dir, "last-network")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -185,7 +205,7 @@ func (s *Store) ClearLast() error {
 
 // Server returns the saved Admin URL, or "" when none is saved.
 func (s *Store) Server() (string, error) {
-	b, err := os.ReadFile(filepath.Join(s.dir, "server"))
+	b, err := s.read(filepath.Join(s.dir, "server"))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -196,12 +216,12 @@ func (s *Store) Server() (string, error) {
 func (s *Store) SetServer(url string) error {
 	p := filepath.Join(s.dir, "server")
 	if url == "" {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := s.remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	return atomicfile.Write(p, []byte(url+"\n"), 0o600)
+	return s.write(p, []byte(url+"\n"))
 }
 
 // Dir is the state directory.
@@ -227,7 +247,7 @@ func (s *Store) Save(d Device) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(p, b, 0o600)
+	return s.write(p, b)
 }
 
 // Get returns the Device for a Network.
@@ -236,7 +256,7 @@ func (s *Store) Get(networkID string) (Device, bool, error) {
 	if err != nil {
 		return Device{}, false, nil
 	}
-	b, err := os.ReadFile(p)
+	b, err := s.read(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return Device{}, false, nil
 	}
@@ -276,7 +296,7 @@ func (s *Store) Delete(networkID string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -311,7 +331,7 @@ func (s *Store) SavePending(p Pending) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(path, b, 0o600)
+	return s.write(path, b)
 }
 
 // GetPending returns the enrolment in flight for key, if any.
@@ -320,7 +340,7 @@ func (s *Store) GetPending(key string) (Pending, bool, error) {
 	if err != nil {
 		return Pending{}, false, err
 	}
-	b, err := os.ReadFile(path)
+	b, err := s.read(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Pending{}, false, nil
 	}
@@ -346,7 +366,7 @@ func (s *Store) DeletePending(key string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := s.remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

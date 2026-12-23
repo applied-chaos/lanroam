@@ -61,7 +61,11 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sd, _ := os.MkdirTemp("/tmp", "lr")
+	// Not t.TempDir: it holds the test name, which can exceed the socket path limit.
+	sd, err := os.MkdirTemp("", "lr")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = os.RemoveAll(sd) })
 	sock := filepath.Join(sd, "s")
 	ln, err := net.Listen("unix", sock)
@@ -71,7 +75,7 @@ func newRig(t *testing.T) *rig {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = d.Serve(ctx, ln); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); <-done; _ = d.Journal().Close() })
 	return &rig{t: t, sock: sock, admin: a}
 }
 

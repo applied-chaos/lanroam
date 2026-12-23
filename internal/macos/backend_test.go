@@ -182,6 +182,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = j.Close() })
 	r := &rig{t: t, sys: newSystem(), plane: &fakePlane{handshook: true, age: time.Second}, j: j}
 	r.b = &macos.Backend{
 		Runner:   r.sys,

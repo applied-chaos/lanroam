@@ -1,9 +1,11 @@
 package journal
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -13,7 +15,17 @@ func open(t *testing.T, path string) *Journal {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = j.Close() })
 	return j
+}
+
+// reopen is a daemon restart: the old process's file handle is gone.
+func reopen(t *testing.T, j *Journal) *Journal {
+	t.Helper()
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return open(t, j.path)
 }
 
 func kinds(ops []Op) []string {
@@ -33,7 +45,7 @@ func TestPendingSurvivesReopenAndCompletedAreDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := open(t, path).Pending()
+	got := reopen(t, j).Pending()
 	if !reflect.DeepEqual(kinds(got), []string{"dns"}) {
 		t.Fatalf("pending = %v", kinds(got))
 	}
@@ -47,14 +59,14 @@ func TestTornTrailingLineIsIgnored(t *testing.T) {
 	_, _ = f.WriteString(`{"op":{"kind":"dn`)
 	_ = f.Close()
 
-	j2 := open(t, path)
+	j2 := reopen(t, j)
 	if n := len(j2.Pending()); n != 1 {
 		t.Fatalf("pending = %d", n)
 	}
 	if _, err := j2.Record(Op{Kind: "dns"}); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(open(t, path).Pending()); n != 2 {
+	if n := len(reopen(t, j2).Pending()); n != 2 {
 		t.Fatalf("after record, pending = %d", n)
 	}
 }
@@ -84,7 +96,7 @@ func TestReplayUndoesNewestFirstAndRetriesFailures(t *testing.T) {
 
 	fail = false
 	order = nil
-	j = open(t, path)
+	j = reopen(t, j)
 	if err := j.Replay(func(o Op) error { order = append(order, o.Kind); return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +129,7 @@ func TestCorruptLineBeforeValidOpsFailsOpen(t *testing.T) {
 }
 
 func TestRenameMovesPendingOpsToTheNewNetworkDurably(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "j")
-	j, _ := Open(p)
+	j := open(t, filepath.Join(t.TempDir(), "j"))
 	_, _ = j.Record(Op{Kind: "a", Network: "n1"})
 	_, _ = j.Record(Op{Kind: "b", Network: "n2"})
 	for range 2 {
@@ -126,10 +137,7 @@ func TestRenameMovesPendingOpsToTheNewNetworkDurably(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	j2, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	j2 := reopen(t, j)
 	if got := j2.PendingFor("net_x"); len(got) != 1 || got[0].Kind != "a" {
 		t.Fatalf("%+v", j2.Pending())
 	}
@@ -138,5 +146,73 @@ func TestRenameMovesPendingOpsToTheNewNetworkDurably(t *testing.T) {
 	}
 	if _, err := j2.Record(Op{Kind: "c"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// blockReplace makes replacing path fail until the returned func is called.
+func blockReplace(t *testing.T, path string) func() {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = f.Close() }
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = os.Chmod(dir, 0o700) }
+}
+
+func TestFailedRewriteKeepsTheJournalUsable(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "journal"))
+	_, _ = j.Record(Op{Kind: "a", Network: "n1"})
+
+	release := blockReplace(t, j.path)
+	err := j.Rename("n1", "net_x")
+	if err == nil {
+		release()
+		t.Fatal("want error")
+	}
+	_, err = j.Record(Op{Kind: "b", Network: "n1"})
+	release()
+	if err != nil {
+		t.Fatalf("record after a failed rewrite: %v", err)
+	}
+
+	if got := kinds(reopen(t, j).PendingFor("n1")); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("pending = %v", got)
+	}
+}
+
+func TestRecordAfterCloseFailsAndCloseIsIdempotent(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "journal"))
+	for range 2 {
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := j.Record(Op{Kind: "a"}); !errors.Is(err, errNotOpen) {
+		t.Fatalf("err = %v: the op was not saved", err)
+	}
+}
+
+func TestRecordFailsWhenTheJournalCannotBeReopened(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "journal"))
+	_, _ = j.Record(Op{Kind: "a", Network: "n1"})
+	j.path = filepath.Join(t.TempDir(), "gone", "journal")
+	if err := j.Rename("n1", "net_x"); err == nil {
+		t.Fatal("want error")
+	}
+	if _, err := j.Record(Op{Kind: "b"}); !errors.Is(err, errNotOpen) {
+		t.Fatalf("err = %v: the op was not saved", err)
+	}
+	if got := kinds(j.Pending()); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("pending = %v", got)
 	}
 }

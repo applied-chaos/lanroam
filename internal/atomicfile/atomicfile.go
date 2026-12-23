@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-// Write replaces path with data (mode perm): temp file, fsync, rename, then fsync of the directory.
+// Write replaces path with data (mode perm): temp file, fsync, then a rename that is on disk when Write returns.
 func Write(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
@@ -17,13 +17,12 @@ func Write(path string, data []byte, perm os.FileMode) error {
 	tmp := f.Name()
 	err = errors.Join(f.Chmod(perm), write(f, data))
 	if err == nil {
-		err = os.Rename(tmp, path)
+		err = replace(tmp, path)
 	}
 	if err != nil {
-		_ = os.Remove(tmp)
-		return err
+		_ = Remove(tmp)
 	}
-	return SyncDir(dir)
+	return err
 }
 
 func write(f *os.File, data []byte) error {
@@ -32,13 +31,4 @@ func write(f *os.File, data []byte) error {
 		err = f.Sync()
 	}
 	return errors.Join(err, f.Close())
-}
-
-// SyncDir flushes directory entries (renames, creations) to disk.
-func SyncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	return errors.Join(d.Sync(), d.Close())
 }

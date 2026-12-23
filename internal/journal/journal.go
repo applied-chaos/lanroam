@@ -25,6 +25,9 @@ type line struct {
 	Done uint64 `json:"done,omitempty"`
 }
 
+// errNotOpen stops a change going ahead unrecorded, after Close or when the file could not be reopened.
+var errNotOpen = errors.New("journal is not open")
+
 // Journal is an append-only, fsynced log of changes and their completions.
 type Journal struct {
 	mu      sync.Mutex
@@ -63,6 +66,7 @@ func Open(path string) (*Journal, error) {
 		}
 	}
 	if err := j.rewrite(); err != nil {
+		_ = j.Close()
 		return nil, err
 	}
 	return j, nil
@@ -77,7 +81,8 @@ func hasLaterContent(rest [][]byte) bool {
 	return false
 }
 
-// rewrite compacts the file to the pending ops, which also drops any torn tail.
+// rewrite compacts the file to the pending ops, which also drops any torn tail. The old file is replaced atomically,
+// so a crash leaves one or the other.
 func (j *Journal) rewrite() error {
 	var buf bytes.Buffer
 	for i := range j.pending {
@@ -87,21 +92,37 @@ func (j *Journal) rewrite() error {
 		}
 		buf.Write(append(b, '\n'))
 	}
-	if err := atomicfile.Write(j.path, buf.Bytes(), 0o600); err != nil {
-		return err
-	}
+	// Windows cannot replace a file that is open.
+	_ = j.closeFile()
+	werr := atomicfile.Write(j.path, buf.Bytes(), 0o600)
+	// Reopen even when the write failed: the old journal is still there and must keep taking records.
 	f, err := os.OpenFile(j.path, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
+	if err == nil {
+		j.f = f
 	}
-	if j.f != nil {
-		_ = j.f.Close()
+	return errors.Join(werr, err)
+}
+
+func (j *Journal) closeFile() error {
+	if j.f == nil {
+		return nil
 	}
-	j.f = f
-	return nil
+	err := j.f.Close()
+	j.f = nil
+	return err
+}
+
+// Close releases the file. Later changes fail; closing again is harmless.
+func (j *Journal) Close() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.closeFile()
 }
 
 func (j *Journal) append(l line) error {
+	if j.f == nil {
+		return errNotOpen
+	}
 	b, err := json.Marshal(l)
 	if err != nil {
 		return err
