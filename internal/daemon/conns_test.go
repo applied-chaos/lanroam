@@ -89,14 +89,17 @@ func TestConnectionsAreCapped(t *testing.T) {
 				t.Cleanup(func() { _ = c.Close() })
 				return c
 			}
-			a, b, c := dial(), dial(), dial()
-			if closedWithin(a, 300*time.Millisecond) || closedWithin(b, 300*time.Millisecond) {
-				t.Fatal("connections under the cap were closed")
+			// They are admitted in any order, so any one of them may be the one over the cap.
+			var open []net.Conn
+			for _, c := range []net.Conn{dial(), dial(), dial()} {
+				if !closedWithin(c, 500*time.Millisecond) {
+					open = append(open, c)
+				}
 			}
-			if !closedWithin(c, 3*time.Second) {
-				t.Fatal("connection over the cap was kept")
+			if len(open) != 2 {
+				t.Fatalf("%d of 3 connections kept with a cap of 2", len(open))
 			}
-			_ = a.Close()
+			_ = open[0].Close()
 			var err error
 			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 				if _, err = e.client.Status(context.Background()); err == nil {
