@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { extname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "../ui");
@@ -9,7 +9,7 @@ const csp = JSON.parse(readFileSync(join(root, "../src-tauri/tauri.conf.json"), 
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 
 createServer(async (req, res) => {
-  let path = normalize(new URL(req.url, "http://x").pathname).replace(/^(\.\.[/\\])+/, "");
+  let path = posix.normalize(new URL(req.url, "http://x").pathname).replace(/^(\.\.[/\\])+/, "");
   if (path === "/") path = "/index.html";
   try {
     const body = await readFile(join(root, path));

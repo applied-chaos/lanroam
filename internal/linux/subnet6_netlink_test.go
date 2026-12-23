@@ -55,6 +55,7 @@ func subnetSession(t *testing.T, h *netlink.Handle, routes ...netip.Prefix) *ses
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = j.Close() })
 	return &session{b: &Backend{}, nl: h, spec: daemon.Spec{Network: "n1", MACSeed: "dev-1", Mode: plan.Subnet, Routes: routes, Journal: j},
 		p: state.Connection{MTU: 1420, Device: netip.MustParseAddr("100.96.0.2"), Bridge: netip.MustParseAddr("100.96.0.1")}}
 }

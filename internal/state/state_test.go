@@ -157,3 +157,41 @@ func TestOlderDeviceFilesBecomePendingRouting(t *testing.T) {
 		t.Fatalf("%+v %v", d, err)
 	}
 }
+
+func TestDevicesCanBeSavedAndDeletedWhileListed(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, listed := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				listed <- nil
+				return
+			default:
+			}
+			if _, err := s.List(); err != nil {
+				listed <- err
+				return
+			}
+		}
+	}()
+	for i := range 100 {
+		if err := s.Save(Device{NetworkID: "n1", DeviceID: "d1"}); err != nil {
+			t.Errorf("save %d: %v", i, err)
+			break
+		}
+		if i%10 == 9 {
+			if err := s.Delete("n1"); err != nil {
+				t.Errorf("delete %d: %v", i, err)
+				break
+			}
+		}
+	}
+	close(stop)
+	if err := <-listed; err != nil {
+		t.Errorf("list: %v", err)
+	}
+}
