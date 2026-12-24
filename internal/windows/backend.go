@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/dnsforward"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
@@ -27,7 +28,18 @@ type Backend struct {
 	NewPlane func(PlaneConfig) (Plane, error)
 	Sleep    func(context.Context, time.Duration) error
 	Now      func() time.Time
-	Logf     func(string, ...any)
+	// Forward starts the DNS forwarder that Full mode sends every name to.
+	Forward func([]netip.AddrPort, *dnsforward.Network) (Forwarder, error)
+	Logf    func(string, ...any)
+}
+
+// Forwarder is a running dnsforward.Server.
+type Forwarder interface {
+	Addr() netip.AddrPort
+	SetNetwork(*dnsforward.Network)
+	Done() <-chan struct{}
+	Err() error
+	Close()
 }
 
 // Connect brings a Network up: adapter, data plane, DHCP, routes, DNS and IPv6.
@@ -52,7 +64,7 @@ type session struct {
 	pinned   bool    // the endpoint has its own route along path
 	planned  []netip.Prefix
 	unblock  func()
-	rule     bool // our name resolution rule is in
+	dns      dnsState
 	v6       struct {
 		addr   string
 		wanted []netip.Prefix
@@ -232,27 +244,11 @@ func (s *session) applyLease() error {
 		}
 		s.routes = append(s.routes, ro)
 	}
-	return s.applyDNS(p.DNS)
-}
-
-func (s *session) applyDNS(d *plan.DNS) error {
-	if d == nil {
+	if p.DNS == nil {
 		s.releaseDNS() // the LAN has no DNS to offer, so names stay with the local network
 		return nil
 	}
-	domains := d.Domains
-	if d.Primary {
-		// The block alone keeps names in, but Windows then waits 12s for the blocked servers before it believes that a name does not exist.
-		domains = []string{"."}
-	}
-	if err := s.record(opDNS, nil); err != nil {
-		return err
-	}
-	s.rule = true
-	if err := s.b.System.RouteDNS(domains, d.Servers); err != nil {
-		return fmt.Errorf("send names to the LAN's DNS: %w", err)
-	}
-	return nil
+	return s.applyDNS(*p.DNS)
 }
 
 // addRoute journals and adds r. A route that was there before us is used but never journalled, so never deleted.
@@ -437,6 +433,7 @@ func (s *session) Health(context.Context) daemon.Health {
 	if err := s.followIPv6(); err != nil {
 		s.b.Logf("IPv6 routes: %v", err)
 	}
+	s.updateDNS()
 	h.IPv6, h.Routes = s.v6.addr, s.installedRoutes()
 	if !s.v6.router.IsValid() && s.spec.Mode != plan.Full {
 		h.PendingRoutes = s.v6.wanted
@@ -462,6 +459,9 @@ func (s *session) lostReason(table []Route, haveTable bool) string {
 		return "the LANRoam network adapter was replaced"
 	}
 	lease, ok := s.b.System.Lease(s.adapter.GUID)
+	if ok && lease.Address == s.lease.Address {
+		s.lease = lease
+	}
 	switch {
 	case !ok:
 		return "no DHCP lease on " + s.adapter.Name
@@ -508,13 +508,7 @@ func (s *session) installedRoutes() []plan.Route {
 
 // Close stops the data plane. The daemon replays the journal to undo the system changes.
 func (s *session) Close() {
-	// First, because its servers are out of reach once the plane stops. The journal still holds it in case this fails.
-	if s.rule {
-		if err := s.b.System.UnrouteDNS(); err != nil {
-			s.b.Logf("remove the DNS rule: %v", err)
-		}
-		s.rule = false
-	}
+	s.stopDNS()
 	if s.plane != nil {
 		s.plane.Stop()
 	}

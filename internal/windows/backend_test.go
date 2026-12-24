@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/dnsforward"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
@@ -244,6 +245,45 @@ func (p *fakePlane) Router6() (netip.Addr, bool) { return p.router, p.router.IsV
 func (p *fakePlane) Stats() (uint64, uint64)     { return 7, 9 }
 func (p *fakePlane) Err() error                  { return p.err }
 
+// forwarder fakes the DNS forwarder. It checks that the rule never points at it while it is closed.
+type forwarder struct {
+	sys  *system
+	mu   sync.Mutex
+	net  *dnsforward.Network
+	sets int
+	done chan struct{}
+	once sync.Once
+	err  error
+}
+
+func (f *forwarder) Addr() netip.AddrPort { return netip.MustParseAddrPort("127.83.0.1:53") }
+func (f *forwarder) SetNetwork(n *dnsforward.Network) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.net = n
+	f.sets++
+}
+func (f *forwarder) Done() <-chan struct{} { return f.done }
+func (f *forwarder) Err() error            { return f.err }
+func (f *forwarder) Close() {
+	if strings.Contains(strings.Join(f.sys.rules(), ""), "127.83.0.1") {
+		f.sys.t.Error("the forwarder closed with names still sent to it")
+	}
+	f.stop(nil)
+}
+func (f *forwarder) stop(err error) { f.once.Do(func() { f.err = err; close(f.done) }) }
+func (f *forwarder) network() dnsforward.Network {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return dnsforward.Network{Servers: f.net.Servers, Link: f.net.Link, LocalDomains: f.net.LocalDomains}
+}
+
+func (s *system) rules() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.routed)
+}
+
 type rig struct {
 	t     *testing.T
 	sys   *system
@@ -251,6 +291,8 @@ type rig struct {
 	b     *windows.Backend
 	j     *journal.Journal
 	now   time.Time
+	fwd   *forwarder
+	noFwd error // why the forwarder cannot start
 }
 
 func newRig(t *testing.T) *rig {
@@ -269,6 +311,13 @@ func newRig(t *testing.T) *rig {
 		Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Now:      func() time.Time { return r.now },
 		Logf:     t.Logf,
+		Forward: func(_ []netip.AddrPort, n *dnsforward.Network) (windows.Forwarder, error) {
+			if r.noFwd != nil {
+				return nil, r.noFwd
+			}
+			r.fwd = &forwarder{sys: r.sys, net: n, done: make(chan struct{})}
+			return r.fwd, nil
+		},
 	}
 	return r
 }
@@ -323,7 +372,7 @@ func TestConnectFullMode(t *testing.T) {
 	if !slices.Equal(r.plane.bound, []uint32{11}) {
 		t.Errorf("socket bound to %v, want the physical interface", r.plane.bound)
 	}
-	if !r.sys.onlyDNS || !slices.Equal(r.sys.routed, []string{"[.] -> [192.168.160.1 1.1.1.1]"}) {
+	if !r.sys.onlyDNS || !slices.Equal(r.sys.routed, []string{"[.] -> [127.83.0.1]"}) {
 		t.Errorf("DNS held to the LAN %v, rules %v", r.sys.onlyDNS, r.sys.routed)
 	}
 	h := s.Health(context.Background())
@@ -534,6 +583,92 @@ func TestFullModeHoldsDNSBeforeTheLease(t *testing.T) {
 	}
 	if r = newRig(t); r.connect(r.spec(plan.Subnet)) == nil || r.plane.heldAtLink {
 		t.Error("subnet mode blocked DNS")
+	}
+}
+
+const straight = "[.] -> [192.168.160.1 1.1.1.1]"
+
+func TestFullModeForwardsNames(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Full))
+	n := r.fwd.network()
+	if want := []netip.AddrPort{netip.MustParseAddrPort("192.168.160.1:53"), netip.MustParseAddrPort("1.1.1.1:53")}; !slices.Equal(n.Servers, want) ||
+		n.Link.Index != 24 || !slices.Equal(n.Link.Prefixes, []netip.Prefix{pfx("192.168.161.50/22")}) || !slices.Equal(n.LocalDomains, []string{"home.lan"}) {
+		t.Errorf("network %+v", &n)
+	}
+	s.Health(context.Background())
+	if r.fwd.sets != 0 {
+		t.Error("replaced the network with nothing changed")
+	}
+	r.sys.edit(func() {
+		l := *r.sys.lease
+		l.DNS, l.Domain = []netip.Addr{addr("192.168.160.2")}, "new.lan"
+		r.sys.lease = &l
+		r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("fe80::9/64"), Preferred: true}, windows.Address{Prefix: pfx("fe80::a/64")})
+	})
+	s.Health(context.Background())
+	n = r.fwd.network()
+	if !slices.Equal(n.Servers, []netip.AddrPort{netip.MustParseAddrPort("192.168.160.2:53")}) || !slices.Equal(n.LocalDomains, []string{"new.lan"}) ||
+		!slices.Equal(n.Link.Prefixes, []netip.Prefix{pfx("192.168.161.50/22"), pfx("fe80::9/64")}) {
+		t.Errorf("network after the lease changed %+v", &n)
+	}
+	s.Close()
+	select {
+	case <-r.fwd.done:
+	default:
+		t.Error("the forwarder outlived the session")
+	}
+	if got := r.sys.rules(); got != nil {
+		t.Errorf("rules after closing %v", got)
+	}
+}
+
+func TestNamesGoStraightToTheLANWithoutAForwarder(t *testing.T) {
+	r := newRig(t)
+	r.noFwd = dnsforward.ErrPortInUse
+	s := r.connect(r.spec(plan.Full))
+	if got := r.sys.rules(); !slices.Equal(got, []string{straight}) {
+		t.Errorf("rules %v", got)
+	}
+	r.sys.edit(func() { l := *r.sys.lease; l.DNS = []netip.Addr{addr("192.168.160.2")}; r.sys.lease = &l })
+	s.Health(context.Background())
+	if got := r.sys.rules(); !slices.Equal(got, []string{"[.] -> [192.168.160.2]"}) {
+		t.Errorf("rules after the lease changed %v", got)
+	}
+	s.Close()
+
+	r = newRig(t)
+	s = r.connect(r.spec(plan.Full))
+	r.fwd.stop(errors.New("socket broke"))
+	for end := time.Now().Add(5 * time.Second); !slices.Equal(r.sys.rules(), []string{straight}); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("rules after the forwarder stopped %v", r.sys.rules())
+		}
+	}
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Errorf("health %+v", h)
+	}
+	s.Close()
+	r.undoAll()
+	if got := r.sys.rules(); got != nil {
+		t.Errorf("rules after undo %v", got)
+	}
+}
+
+func TestSubnetModeHasNoForwarderAndFollowsTheLease(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Subnet))
+	if r.fwd != nil {
+		t.Error("subnet mode started the forwarder")
+	}
+	r.sys.edit(func() {
+		l := *r.sys.lease
+		l.DNS, l.Domain = []netip.Addr{addr("192.168.160.2")}, "new.lan"
+		r.sys.lease = &l
+	})
+	s.Health(context.Background())
+	if got := r.sys.rules(); !slices.Equal(got, []string{"[new.lan] -> [192.168.160.2]"}) {
+		t.Errorf("rules %v", got)
 	}
 }
 

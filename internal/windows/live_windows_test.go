@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/dnsforward"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
@@ -142,8 +144,8 @@ type liveBridge struct {
 	PrivateKey, BridgeKey, PSK string
 	Endpoint                   netip.AddrPort
 	Device, Bridge             netip.Addr
-	// Name resolves only on the Bridge's LAN, by the server LANDNS.
-	Name, LANDNS string
+	// Name resolves only on the Bridge's LAN, by the server LANDNS. A device there answers to LocalName by multicast DNS.
+	Name, LANDNS, LocalName string
 }
 
 func liveSpec(t *testing.T, mode plan.Mode) (daemon.Spec, liveBridge) {
@@ -491,6 +493,83 @@ func TestKilledFullModeLive(t *testing.T) {
 	if after := table(t); !slices.Equal(after, before) {
 		t.Errorf("routes after %v\nbefore %v", after, before)
 	}
+}
+
+func lookup(t *testing.T, name string) (took time.Duration, addrs []string, err error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	start := time.Now()
+	addrs, err = net.DefaultResolver.LookupHost(ctx, name)
+	took = time.Since(start)
+	t.Logf("%s: %v %v in %s", name, addrs, err, took.Round(time.Millisecond))
+	return took, addrs, err
+}
+
+func unknown(tld string) string { return fmt.Sprintf("missing-%d.%s", time.Now().UnixNano(), tld) }
+
+// takeDNSPorts plays another program on every address the forwarder would use.
+func takeDNSPorts(t *testing.T) (release func()) {
+	t.Helper()
+	var held []io.Closer
+	for _, a := range dnsforward.DefaultAddrs {
+		c, err := net.ListenPacket("udp4", a.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+	}
+	return func() {
+		for _, c := range held {
+			_ = c.Close()
+		}
+	}
+}
+
+func TestForwarderLive(t *testing.T) {
+	sp, lb := liveSpec(t, plan.Full)
+	if lb.LocalName == "" {
+		t.Skip("the test Bridge names no multicast DNS device")
+	}
+	works := func(t *testing.T) {
+		t.Helper()
+		for _, name := range []string{"github.com", lb.Name} {
+			if took, _, err := lookup(t, name); err != nil || took > 2*time.Second {
+				t.Errorf("%s: %v after %s", name, err, took)
+			}
+		}
+		if took, _, err := lookup(t, unknown("example.com")); err == nil || took > 2*time.Second {
+			t.Errorf("an unknown name took %s: %v", took, err)
+		}
+	}
+	t.Run("connected", func(t *testing.T) {
+		s := connectLive(t, sp)
+		works(t)
+		if took, addrs, err := lookup(t, lb.LocalName); err != nil || len(addrs) == 0 || took > 2*time.Second {
+			t.Errorf("%s: %v after %s", lb.LocalName, err, took)
+		}
+		if took, _, err := lookup(t, unknown("local")); err == nil || took > 2*time.Second {
+			t.Errorf("a .local name nobody has took %s: %v", took, err)
+		}
+		f := s.(*session).dns.forwarder
+		f.Close()
+		start := time.Now()
+		within(t, 5*time.Second, "names without the forwarder", func() bool { _, err := net.LookupHost("github.com"); return err == nil })
+		t.Logf("names back %s after the forwarder stopped", time.Since(start).Round(time.Millisecond))
+		works(t)
+	})
+	checkNoDNSRule(t)
+	t.Run("ports taken", func(t *testing.T) {
+		release := takeDNSPorts(t)
+		defer release()
+		sp, _ := liveSpec(t, plan.Full)
+		s := connectLive(t, sp)
+		if s.(*session).dns.forwarder != nil {
+			t.Error("the forwarder started on a taken port")
+		}
+		works(t)
+	})
+	checkNoDNSRule(t)
 }
 
 func TestDNSRuleIsVolatileLive(t *testing.T) {

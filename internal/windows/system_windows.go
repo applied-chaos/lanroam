@@ -164,11 +164,9 @@ func (winSystem) RouteDNS(domains []string, servers []netip.Addr) error {
 
 var regCreateKeyEx = sys.NewLazySystemDLL("advapi32.dll").NewProc("RegCreateKeyExW")
 
-// createVolatileKey makes a key Windows forgets when it shuts down, replacing one that would last.
+// createVolatileKey opens a key Windows forgets when it shuts down, making it if needed. Replacing the rule's key instead
+// would leave a moment without a rule.
 func createVolatileKey(root registry.Key, path string) (registry.Key, error) {
-	if err := registry.DeleteKey(root, path); err != nil && !isGone(err) {
-		return 0, err
-	}
 	p, err := sys.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
