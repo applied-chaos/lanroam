@@ -23,6 +23,8 @@ function Invoke-Uninstall([string[]]$arguments) {
 function Get-DaemonState { "$((Get-Service lanroamd -ErrorAction SilentlyContinue).Status)" }
 function Get-DaemonId { (Get-CimInstance Win32_Service -Filter "Name='lanroamd'").ProcessId }
 function Get-Adapter { @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'ROOT\LANROAM\*') }
+# What Windows knows the network by: a new ID would turn a private home network into a new public one.
+function Get-AdapterId { "$((Get-NetAdapter -IncludeHidden | Where-Object PnPDeviceID -like 'ROOT\LANROAM\*').InterfaceGuid)" }
 function Test-OnPath { ([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') -contains "$dir\cli" }
 function Test-Installed([string]$when) {
   Test-That "$when, the service runs" ((Get-DaemonState) -eq 'Running') (Get-DaemonState)
@@ -47,17 +49,19 @@ Test-That 'the app, driver and licences are there' (@("$dir\lanroam-desktop.exe"
 Test-That "$User is in the lanroam group" (@(Get-LocalGroupMember lanroam | Where-Object { ($_.Name -split '\\')[-1] -eq ($User -split '\\')[-1] }).Count -eq 1)
 Test-That 'lanroam: links open the app' ((Get-Item $link -ErrorAction SilentlyContinue).GetValue('') -eq "`"$dir\lanroam-desktop.exe`" `"%1`"")
 
-Set-Content "$data\state\kept" 'x'; $before = Get-DaemonId
+Set-Content "$data\state\kept" 'x'; $before = Get-DaemonId; $adapter = Get-AdapterId
 $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User"
 Test-That 'silent install over a running service succeeds' ($code -in 0, 3010) "exit code $code"
 Test-Installed 'after upgrading'
 Test-That 'the service was replaced and its state kept' ((Get-DaemonId) -ne $before -and (Test-Path "$data\state\kept"))
+Test-That 'the upgrade kept the same adapter' ($adapter -and (Get-AdapterId) -eq $adapter) "$adapter, now $(Get-AdapterId)"
 
 $held = [IO.File]::Open($cli, 'Open', 'Read', 'None')
 try { $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User" } finally { $held.Close() }
 Start-Sleep 3
 Test-That 'an upgrade that cannot replace a file fails' ($code -notin 0, 3010) "exit code $code"
 Test-Installed 'after the failed upgrade'
+Test-That 'the failed upgrade kept the same adapter' ((Get-AdapterId) -eq $adapter) (Get-AdapterId)
 
 Invoke-Uninstall '/S'
 Test-Removed 'after uninstalling'

@@ -4,6 +4,8 @@
 !define LANROAMD "$INSTDIR\install\lanroamd.exe"
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes the LANRoam app, its background service and its network adapter.$\r$\n$\r$\nUnless you tick the box below, this PC's sign-ins stay on its disk, and anyone who can administer this PC can use them. Deleting them does not remove this device from your account: to do that, sign out in the app first."
 
+!define MUI_CUSTOMFUNCTION_GUIINIT LanroamGuiInit
+
 Var LanroamExit
 Var LanroamOutput
 Var LanroamUser
@@ -105,6 +107,21 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
 
 ; A top-level place after Tauri's own macros, which the function needs.
 !macro NSIS_HOOK_PREFINISHPAGE
+  ; Tauri suggests removing the old version before an upgrade. That would remove our adapter, and Windows would make the
+  ; home network a new, public one, so suggest the second choice instead: upgrading in place.
+  Function LanroamGuiInit
+    Push $0
+    ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+    ${If} $0 != ""
+      nsis_tauri_utils::SemverCompare "${VERSION}" $0
+      Pop $0
+      ${If} $0 = 1
+        StrCpy $ReinstallPageCheck 2
+      ${EndIf}
+    ${EndIf}
+    Pop $0
+  FunctionEnd
+
   Function .onInstFailed
     ${If} $LanroamStopped = 1
       nsExec::ExecToStack '"$SYSDIR\sc.exe" start lanroamd'
