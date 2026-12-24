@@ -50,6 +50,8 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub connected: bool,
     #[serde(default)]
+    pub degraded: bool,
+    #[serde(default)]
     pub mode: String,
     #[serde(default)]
     pub routes: Vec<String>,
@@ -57,11 +59,15 @@ pub struct NetworkInfo {
     pub local_ipv6: String,
     #[serde(default)]
     pub revoked: bool,
+    #[serde(default)]
+    pub suspended: bool,
     /// The Device's addresses on the Network's LAN, and the routes the session installed. Empty unless connected.
     #[serde(default)]
     pub lan_ipv4: String,
     #[serde(default)]
     pub lan_ipv6: String,
+    #[serde(default)]
+    pub mac_address: String,
     #[serde(default)]
     pub active_routes: Vec<ActiveRoute>,
     #[serde(default)]
@@ -94,6 +100,10 @@ pub struct Status {
     /// The Admin URL lanroamd talks to.
     #[serde(default)]
     pub server: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub user_email: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -421,6 +431,24 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn status_parses_user_identity_state_flags_mac_and_live_latency() {
+        let body = r#"{"version":"1.2.3","user_name":"Jess Smith","user_email":"jess@example.net","networks":[{"network_id":"n1","network":"Home LAN","address":"172.16.208.2","connected":true,"lan_ipv4":"192.168.1.84","mac_address":"02:4c:52:a1:b2:c3","latency_ms":0},{"network_id":"n2","network":"Studio","address":"172.16.208.3","suspended":true,"degraded":true}]}"#;
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let (d, _h, _t) = serve(Box::leak(reply.into_boxed_str()));
+        let st = d.status().unwrap();
+        assert_eq!((st.user_name.as_str(), st.user_email.as_str()), ("Jess Smith", "jess@example.net"));
+        let home = &st.networks[0];
+        assert_eq!(home.address, "172.16.208.2");
+        assert_eq!(home.mac_address, "02:4c:52:a1:b2:c3");
+        assert_eq!(home.latency_ms, Some(0));
+        assert!(!home.suspended && !home.degraded);
+        let studio = &st.networks[1];
+        assert!(studio.suspended);
+        assert!(studio.degraded);
+        assert_eq!(studio.latency_ms, None);
     }
 
     #[test]

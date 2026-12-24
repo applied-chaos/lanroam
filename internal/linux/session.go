@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	staleHandshake = 3 * time.Minute
-	renewRetry     = 15 * time.Second
-	pingTimeout    = time.Second
+	renewRetry  = 15 * time.Second
+	pingTimeout = time.Second
 )
 
 type session struct {
@@ -73,7 +72,7 @@ func (s *session) renewLoop(ctx context.Context) {
 		s.mu.Lock()
 		lease, expires := s.lease, s.expires
 		s.mu.Unlock()
-		if !sleep(ctx, lease.RenewAfter()) {
+		if clock.Sleep(ctx, lease.RenewAfter()) != nil {
 			return
 		}
 		for {
@@ -91,14 +90,12 @@ func (s *session) renewLoop(ctx context.Context) {
 				s.mu.Unlock()
 				return
 			}
-			if !sleep(ctx, renewRetry) {
+			if clock.Sleep(ctx, renewRetry) != nil {
 				return
 			}
 		}
 	}
 }
-
-func sleep(ctx context.Context, d time.Duration) bool { return clock.Sleep(ctx, d) == nil }
 
 // handshakeAge is the time since the Bridge last answered, or -1 if it never has.
 func (s *session) handshakeAge() time.Duration {
@@ -132,7 +129,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		if !p.LastHandshakeTime.IsZero() {
 			h.HandshakeAge = time.Since(p.LastHandshakeTime)
 		}
-		if p.LastHandshakeTime.IsZero() || h.HandshakeAge > staleHandshake {
+		if p.LastHandshakeTime.IsZero() || h.HandshakeAge > daemon.HandshakeStaleAfter {
 			h.State = daemon.SessionUnderlayDown
 		}
 	}

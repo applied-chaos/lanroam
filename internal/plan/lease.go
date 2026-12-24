@@ -6,6 +6,15 @@ import (
 	"strings"
 )
 
+// Lease is a DHCP lease held on the tunnel interface.
+type Lease struct {
+	Address netip.Addr
+	Subnet  netip.Prefix
+	Router  netip.Addr
+	DNS     []netip.Addr
+	Domain  string
+}
+
 // Prefix bounds a lease subnet must fall within; anything shorter could swallow existing routes.
 const (
 	MinLeasePrefix = 8

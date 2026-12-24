@@ -14,7 +14,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
-	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 // Watch reports the physical network now and after each change to it, until ctx ends.
@@ -73,7 +72,7 @@ func isChange(msg []byte) bool {
 func currentUnderlay(ctx context.Context, r Runner, addrs func(iface string) []netip.Addr) daemon.Underlay {
 	for _, family := range []string{"inet", "inet6"} {
 		out, _ := r.Run(ctx, "", cmdNetstat, "-rn", "-f", family)
-		for _, ro := range plan.ParseRoutes(out) {
+		for _, ro := range ParseRoutes(out) {
 			// macOS keeps an IPv6 default on every utun, online or not.
 			if ro.Dest.Bits() != 0 || strings.HasPrefix(ro.Interface, "feth") || (family == "inet6" && strings.HasPrefix(ro.Interface, "utun")) {
 				continue

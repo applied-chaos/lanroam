@@ -1,0 +1,209 @@
+package macos
+
+import (
+	"net/netip"
+	"strconv"
+	"strings"
+
+	"github.com/applied-chaos/lanroam/internal/plan"
+)
+
+// ScutilDNS renders the scutil script that sets resolver d at key.
+func ScutilDNS(d plan.DNS, key string) string {
+	domains := d.Domains
+	if d.Primary {
+		domains = []string{`""`}
+	}
+	var b strings.Builder
+	b.WriteString("d.init\nd.add ServerAddresses *")
+	for _, s := range d.Servers {
+		b.WriteString(" " + s.String())
+	}
+	b.WriteString("\nd.add SupplementalMatchDomains * " + strings.Join(domains, " ") + "\n")
+	if d.Primary && len(d.Search) > 0 {
+		b.WriteString("d.add SearchDomains * " + strings.Join(d.Search, " ") + "\n")
+	}
+	b.WriteString("set " + key + "\n")
+	return b.String()
+}
+
+// ParseLease reads `ipconfig getpacket` output; it fails without an address, mask and router.
+func ParseLease(out string) (plan.Lease, bool) {
+	f := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(line, " = "); ok {
+			f[strings.TrimSpace(k)] = v
+		} else if k, v, ok := strings.Cut(line, "): "); ok {
+			name, _, _ := strings.Cut(k, " (")
+			f[strings.TrimSpace(name)] = v
+		}
+	}
+	ips := func(key string) []netip.Addr {
+		var out []netip.Addr
+		for _, s := range strings.Split(strings.Trim(f[key], "{} "), ",") {
+			if a, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil && a.Is4() {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	addr, err := netip.ParseAddr(f["yiaddr"])
+	mask, merr := netip.ParseAddr(f["subnet_mask"])
+	routers := ips("router")
+	if err != nil || merr != nil || !addr.Is4() || !mask.Is4() || len(routers) == 0 {
+		return plan.Lease{}, false
+	}
+	subnet, ok := plan.LeaseSubnet(addr, mask)
+	if !ok {
+		return plan.Lease{}, false
+	}
+	domain, _ := plan.LeaseDomain(f["domain_name"])
+	return plan.Lease{Address: addr, Subnet: subnet, Router: routers[0], DNS: ips("domain_name_server"), Domain: domain}, true
+}
+
+// ParseRoutes reads `netstat -rn -f inet`, skipping cloned, ARP, interface-scoped and broadcast entries.
+func ParseRoutes(out string) []plan.SystemRoute {
+	var rs []plan.SystemRoute
+	for _, line := range strings.Split(out, "\n") {
+		cols := strings.Fields(line)
+		if len(cols) < 4 || strings.ContainsAny(cols[2], "WLIb") {
+			continue
+		}
+		dest, ok := parseDest(cols[0])
+		if !ok {
+			continue
+		}
+		gw, _ := netip.ParseAddr(cols[1])
+		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw})
+	}
+	return rs
+}
+
+func parseDest(s string) (netip.Prefix, bool) {
+	if s == "default" {
+		return netip.MustParsePrefix("0.0.0.0/0"), true
+	}
+	addr, bits, hasBits := strings.Cut(s, "/")
+	octets := strings.Split(addr, ".")
+	if len(octets) > 4 {
+		return netip.Prefix{}, false
+	}
+	n := len(octets)
+	for len(octets) < 4 {
+		octets = append(octets, "0")
+	}
+	a, err := netip.ParseAddr(strings.Join(octets, "."))
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	prefix := n * 8
+	if hasBits {
+		var err error
+		if prefix, err = strconv.Atoi(bits); err != nil {
+			return netip.Prefix{}, false
+		}
+	}
+	p, err := a.Prefix(prefix)
+	return p, err == nil
+}
+
+// PhysicalGateway is the default gateway that is not one of our feth interfaces.
+func PhysicalGateway(rs []plan.SystemRoute) netip.Addr {
+	for _, r := range rs {
+		if r.Dest.Bits() == 0 && !strings.HasPrefix(r.Interface, "feth") {
+			return r.Gateway
+		}
+	}
+	return netip.Addr{}
+}
+
+// NDPRouters returns default routers from `ndp -rn` on iface, as scoped link-local addresses.
+func NDPRouters(out, iface string) []string {
+	var rs []string
+	for _, line := range strings.Split(out, "\n") {
+		if c := strings.Fields(line); len(c) >= 2 && c[1] == "if="+iface+"," {
+			rs = append(rs, c[0])
+		}
+	}
+	return rs
+}
+
+// NDPAdvertisers returns routers in `ndp -pn` that advertised the on-link prefix containing address.
+func NDPAdvertisers(out, address, iface string) []string {
+	addr, err := netip.ParseAddr(strings.SplitN(address, "%", 2)[0])
+	if err != nil {
+		return nil
+	}
+	var found []string
+	matching := false
+	for _, line := range strings.Split(out, "\n") {
+		c := strings.Fields(line)
+		switch {
+		case !strings.HasPrefix(line, " ") && len(c) >= 2 && strings.Contains(c[0], "/"):
+			p, err := netip.ParsePrefix(c[0])
+			matching = err == nil && c[1] == "if="+iface && p.Contains(addr)
+		case matching && strings.HasPrefix(line, "    ") && len(c) > 0 && strings.HasPrefix(c[0], "fe80:"):
+			found = append(found, c[0])
+		}
+	}
+	return found
+}
+
+func stableIPv6(out string) []string {
+	var as []string
+	for _, line := range strings.Split(out, "\n") {
+		c := strings.Fields(line)
+		if len(c) < 2 || c[0] != "inet6" || strings.HasPrefix(c[1], "fe80:") {
+			continue
+		}
+		temporary := false
+		for _, w := range c {
+			temporary = temporary || w == "temporary"
+		}
+		if !temporary {
+			as = append(as, c[1])
+		}
+	}
+	return as
+}
+
+var ula = netip.MustParsePrefix("fc00::/7")
+
+func isULA(s string) bool {
+	a, err := netip.ParseAddr(s)
+	return err == nil && ula.Contains(a)
+}
+
+// GlobalIPv6 is the first public, non-temporary IPv6 address in `ifconfig <iface>` output, or "".
+func GlobalIPv6(out string) string {
+	for _, a := range stableIPv6(out) {
+		if !isULA(a) {
+			return a
+		}
+	}
+	return ""
+}
+
+// ULAIPv6 is the first unique-local non-temporary IPv6 address, or "".
+func ULAIPv6(out string) string {
+	for _, a := range stableIPv6(out) {
+		if isULA(a) {
+			return a
+		}
+	}
+	return ""
+}
+
+// PhysicalRouter is the first default router in `ndp -rn` that is not on one of our feth or system utun interfaces, scoped, or "".
+func PhysicalRouter(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		c := strings.Fields(line)
+		if len(c) < 2 || !strings.HasPrefix(c[1], "if=") {
+			continue
+		}
+		if dev := strings.TrimSuffix(c[1][3:], ","); !strings.HasPrefix(dev, "feth") && !strings.HasPrefix(dev, "utun") {
+			return c[0]
+		}
+	}
+	return ""
+}

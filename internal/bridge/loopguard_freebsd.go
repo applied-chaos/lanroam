@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
 )
 
@@ -19,12 +18,7 @@ type bpfLoopIO struct {
 
 // Run sends beacons and guards the tunnel until ctx ends.
 func (g *LoopGuard) Run(ctx context.Context) error {
-	tap, err := newBPFTap([]bpf.Instruction{
-		bpf.LoadAbsolute{Off: 12, Size: 2},
-		bpf.JumpIf{Cond: bpf.JumpEqual, Val: beaconEtherType, SkipFalse: 1},
-		bpf.RetConstant{Val: 0xffff},
-		bpf.RetConstant{Val: 0},
-	})
+	tap, err := newBPFTap(beaconFilter())
 	if err != nil {
 		return fmt.Errorf("loop guard filter: %w", err)
 	}
