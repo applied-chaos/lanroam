@@ -13,6 +13,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 // Link is a peer's own VXLAN port: RemoteBridgeLink or BridgeLink. A Device has none and sits behind VXLANInterface.
@@ -99,7 +100,7 @@ func bridgeAddr(subnet netip.Prefix) netip.Addr { return subnet.Addr().Next() }
 
 const maxVNI = 1<<24 - 1
 
-func validPortVNI(vni int) bool { return vni > 0 && vni <= maxVNI && vni != VNI }
+func validPortVNI(vni int) bool { return vni > 0 && vni <= maxVNI && vni != vxlan.VNI }
 
 type desiredJSON struct {
 	Role      string       `json:"role"`

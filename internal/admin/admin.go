@@ -3,6 +3,7 @@ package admin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -208,8 +209,8 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 			Recommended string `json:"recommended_client_version"`
 		}
 		_ = json.Unmarshal(raw, &p)
-		e.Code = cmpOr(p.Error, p.Code)
-		e.Description = cmpOr(p.Description, p.Message)
+		e.Code = cmp.Or(p.Error, p.Code)
+		e.Description = cmp.Or(p.Description, p.Message)
 		e.MinClientVersion, e.RecommendedClientVersion = p.Min, p.Recommended
 		return e
 	}
@@ -217,13 +218,6 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 		return nil
 	}
 	return json.Unmarshal(raw, out)
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 // withMachineID adds machine_id unless empty, which the contract rejects.

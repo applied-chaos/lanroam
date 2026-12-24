@@ -115,7 +115,7 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		if !removed {
 			var kept []string
 			for _, line := range strings.Split(s.base, "\n") {
-				if rs := plan.ParseRoutes(line); len(rs) == 1 && rs[0].Dest.String() == dest {
+				if rs := macos.ParseRoutes(line); len(rs) == 1 && rs[0].Dest.String() == dest {
 					removed = true
 					continue
 				}

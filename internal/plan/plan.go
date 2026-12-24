@@ -1,11 +1,10 @@
-// Package plan decides which routes and DNS a connected Device installs, and parses the macOS tools' output it depends on.
+// Package plan decides which routes and DNS a connected Device installs.
 package plan
 
 import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"strings"
 )
 
 // Mode is how much traffic goes through the Network.
@@ -51,25 +50,6 @@ type DNS struct {
 	Servers []netip.Addr
 	Domains []string
 	Search  []string
-}
-
-// Scutil renders the scutil script that sets this resolver at key.
-func (d DNS) Scutil(key string) string {
-	domains := d.Domains
-	if d.Primary {
-		domains = []string{`""`}
-	}
-	var b strings.Builder
-	b.WriteString("d.init\nd.add ServerAddresses *")
-	for _, s := range d.Servers {
-		b.WriteString(" " + s.String())
-	}
-	b.WriteString("\nd.add SupplementalMatchDomains * " + strings.Join(domains, " ") + "\n")
-	if d.Primary && len(d.Search) > 0 {
-		b.WriteString("d.add SearchDomains * " + strings.Join(d.Search, " ") + "\n")
-	}
-	b.WriteString("set " + key + "\n")
-	return b.String()
 }
 
 // Input is everything Make needs.
