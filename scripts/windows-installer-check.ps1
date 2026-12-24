@@ -1,8 +1,10 @@
 # Installs, upgrades and uninstalls the built Windows installer silently, checking each step. Needs elevation and a machine
-# without LANRoam. It never signs in, so nothing connects. Usage: windows-installer-check.ps1 -Installer FILE [-User NAME]
-param([Parameter(Mandatory)][string]$Installer, [string]$User = $env:USERNAME)
+# without LANRoam. It never signs in, so nothing connects. Usage: windows-installer-check.ps1 -Installer FILE [-From OLDER_INSTALLER] [-User NAME]
+# Without -From, the upgrade is from the same version.
+param([Parameter(Mandatory)][string]$Installer, [string]$From, [string]$User = $env:USERNAME)
 $ErrorActionPreference = 'Stop'
 $Installer = (Resolve-Path $Installer).Path
+$first = if ($From) { (Resolve-Path $From).Path } else { $Installer }
 $dir = "$env:ProgramFiles\LANRoam"; $data = "$env:ProgramData\LANRoam"; $daemon = "$dir\install\lanroamd.exe"; $cli = "$dir\cli\lanroam.exe"
 $link = 'HKLM:\SOFTWARE\Classes\lanroam\shell\open\command'
 $script:failed = 0
@@ -33,6 +35,14 @@ function Get-Target([string]$file) { (New-Object -ComObject WScript.Shell).Creat
 function New-Link([string]$file, [string]$target) { $l = (New-Object -ComObject WScript.Shell).CreateShortcut($file); $l.TargetPath = $target; $l.Save() }
 # Shortcuts to our app, wherever they are and whatever they are called.
 function Get-OurLinks { @($places | ForEach-Object { Get-ChildItem $_ -Filter *.lnk -ErrorAction SilentlyContinue } | Where-Object { (Get-Target $_.FullName) -like '*\lanroam-desktop.exe' } | ForEach-Object FullName) }
+function Get-Uninstall { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LANRoam' -ErrorAction SilentlyContinue }
+# The name says which version it is: lanroam-desktop_VERSION_windows_amd64.exe.
+function Test-Version([string]$when, [string]$file) {
+  $want = ([IO.Path]::GetFileName($file) -split '_')[1]
+  $got = [ordered]@{ lanroam = (& $cli version | Out-String).Trim(); lanroamd = ((& $cli status | Select-Object -First 1) -replace '^lanroamd ', ''); app = (Get-Item "$dir\lanroam-desktop.exe").VersionInfo.ProductVersion; Windows = (Get-Uninstall).DisplayVersion }
+  $wrong = @($got.Keys | Where-Object { ($got[$_] -split ' ')[-1] -ne $want })
+  Test-That "$when, everything is version $want" ($wrong.Count -eq 0) (($got.Keys | ForEach-Object { "$_=$($got[$_])" }) -join ', ')
+}
 function Test-Code([string]$what, $code) {
   Test-That $what ($code -in 0, 3010) "exit code $code"
   if ($code -eq 3010) { 'NOTE  exit code 3010: Windows must restart to finish installing the network adapter' }
@@ -59,9 +69,10 @@ $foreign = Join-Path $places[2] 'LANRoam.lnk'
 if (Test-Path $foreign) { throw "$foreign already exists." }
 New-Link $foreign "$env:WINDIR\notepad.exe"
 
-$code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User"
+$code = Invoke-Setup $first '/S', "/LANROAMUSER=$User"
 Test-Code 'silent install succeeds' $code
 Test-Installed 'after installing'
+Test-Version 'after installing' $first
 Test-That 'the app, driver and licences are there' (@("$dir\lanroam-desktop.exe", "$dir\install\driver\tap0901.sys", "$dir\licences\LANRoam.txt", "$dir\licences\tap-windows6\COPYRIGHT.GPL", "$dir\licences\tap-windows6\SOURCE.txt" | Where-Object { -not (Test-Path $_) }).Count -eq 0)
 Test-That "$User is in the lanroam group" (@(Get-LocalGroupMember lanroam | Where-Object { ($_.Name -split '\\')[-1] -eq ($User -split '\\')[-1] }).Count -eq 1)
 Test-That 'lanroam: links open the app' ((Get-Item $link -ErrorAction SilentlyContinue).GetValue('') -eq "`"$dir\lanroam-desktop.exe`" `"%1`"")
@@ -76,10 +87,18 @@ Set-Content "$data\state\kept" 'x'; $before = Get-DaemonId; $adapter = Get-Adapt
 $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User"
 Test-Code 'silent install over a running service succeeds' $code
 Test-Installed 'after upgrading'
+Test-Version 'after upgrading' $Installer
 Test-That 'the service was replaced and its state kept' ((Get-DaemonId) -ne $before -and (Test-Path "$data\state\kept"))
 Test-That 'the upgrade kept the same adapter' ($adapter -and (Get-AdapterId) -eq $adapter) "$adapter, now $(Get-AdapterId)"
 Test-That 'the upgrade corrected the owner of an old file' ((Get-Acl $cli).GetOwner([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544')
 Test-That 'the upgrade did not bring back the deleted desktop shortcut' (-not (Test-Path "$($places[0])\LANRoam.lnk") -and (Test-Path "$($places[1])\LANRoam.lnk"))
+
+if ($From) {
+  $code = Invoke-Setup $first '/S'
+  Test-That 'going back to the older version is refused' ($code -notin 0, 3010) "exit code $code"
+  Test-Installed 'after the refused downgrade'
+  Test-Version 'after the refused downgrade' $Installer
+}
 
 $held = [IO.File]::Open($cli, 'Open', 'Read', 'None')
 try { $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User" } finally { $held.Close() }
