@@ -144,7 +144,7 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 		}
 	}()
 	if err := finishInterruptedRekeys(st, j); err != nil {
-		return nil, fmt.Errorf("finish moving a Device to its new ID: %w", err)
+		return nil, fmt.Errorf("finish moving a device to its new ID: %w", err)
 	}
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
@@ -644,7 +644,7 @@ func (d *Daemon) resolve(ref string) (state.Device, error) {
 	}
 	accts := make([]string, len(hits))
 	for i, r := range hits {
-		accts[i] = fmt.Sprintf("%s in %s", r.NetworkID, cmp.Or(r.Profile.AccountName, "an unknown Account"))
+		accts[i] = fmt.Sprintf("%s in %s", r.NetworkID, cmp.Or(r.Profile.AccountName, "an unknown account"))
 	}
 	return state.Device{}, fail(409, "network name %q is ambiguous (%s); use its ID", ref, strings.Join(accts, ", "))
 }

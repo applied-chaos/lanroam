@@ -105,7 +105,7 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 }
 
 func errRevoked(r state.Device) error {
-	return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+	return fail(http.StatusForbidden, "this device was revoked; run lanroam logout %s and log in again", r.NetworkName)
 }
 
 // pick finds the Device to connect: the named one, or the only one.
@@ -159,7 +159,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		prev := d.active.network
 		if err := d.downLocked(ctx); err != nil {
 			log.Printf("up %s: cannot disconnect the current Network: %v", r.NetworkName, err)
-			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current Network: %w", err)
+			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current network: %w", err)
 		}
 		d.reportCleared(ctx, prev)
 		_ = d.store.ClearLast()
@@ -201,7 +201,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		var ae *admin.Error
 		switch {
 		case errors.As(err, &ae) && ae.Status == http.StatusForbidden:
-			return r, fail(http.StatusForbidden, "Admin has suspended this Device or the account is over its Quota")
+			return r, fail(http.StatusForbidden, "Admin has suspended this device or the account is over its quota")
 		case errors.As(err, &ae) && ae.Code == "client_update_required":
 			return r, d.adminErr(err)
 		}
@@ -239,7 +239,7 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	r.Profile.Endpoint = ep
 	conn, err := r.Connection()
 	if err != nil {
-		return nil, conn, fmt.Errorf("invalid Profile from Admin: %w", err)
+		return nil, conn, fmt.Errorf("invalid profile from Admin: %w", err)
 	}
 	progress := func(step string) { d.phase.Store(&connectPhase{r.NetworkID, step}) }
 	progress("starting")

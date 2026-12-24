@@ -104,7 +104,7 @@ func (s *session) establish(ctx context.Context) error {
 	}
 	var ok bool
 	if s.path, ok = s.physicalPath(table); !ok {
-		return fmt.Errorf("no route to the Bridge endpoint %s", s.endpoint)
+		return fmt.Errorf("no route to the bridge endpoint %s", s.endpoint)
 	}
 	if s.plane, err = s.b.NewPlane(PlaneConfig{
 		Adapter: s.adapter.GUID, Endpoint: c.Endpoint, Local: c.Device, Remote: c.Bridge,

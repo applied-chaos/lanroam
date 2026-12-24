@@ -20,8 +20,9 @@ scripts/vm-matrix.sh --os debian-12,fedora-42 --installers DIR --keep
 | Fedora 42 | rpm | matrix |
 | AlmaLinux 9 (RHEL family) | rpm | matrix |
 | macOS (Intel, Apple silicon) | tarball | CI `darwin` job (tarball, arch and boringtun symbols); the daemon needs root and a feth pair, so install by hand per `docs/macos-data-plane.md` |
+| Windows (amd64) | NSIS installer (`.exe`) | CI `windows-installer` job (`scripts/windows-installer-check.ps1`) and `windows-latest` Go and desktop checks |
 
-Windows is not supported. Arch Linux is not packaged; the Bridge installer handles `pacman` but it is not in the matrix.
+Arch Linux is not packaged; the Bridge installer handles `pacman` but it is not in the matrix.
 
 ## Steps per OS
 

@@ -2,6 +2,7 @@ package windows_test
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/curve25519"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/tuntest"
@@ -98,11 +98,11 @@ func newBridge(t *testing.T, peer, psk state.Key) *bridge {
 
 func public(t *testing.T, k state.Key) (p state.Key) {
 	t.Helper()
-	b, err := curve25519.X25519(k[:], curve25519.Basepoint)
+	priv, err := ecdh.X25519().NewPrivateKey(k[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	copy(p[:], b)
+	copy(p[:], priv.PublicKey().Bytes())
 	return p
 }
 

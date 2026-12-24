@@ -393,7 +393,7 @@ func (d *Daemon) enrolErr(err error) error {
 		if msg == "" {
 			msg = ae.Code
 		}
-		return fail(http.StatusForbidden, "Admin refused this Device: %s", msg)
+		return fail(http.StatusForbidden, "Admin refused this device: %s", msg)
 	}
 	return d.adminErr(err)
 }
@@ -421,7 +421,7 @@ func (d *Daemon) registerDevice(ctx context.Context, a *admin.Client, at string,
 		return dev, prof, d.enrolErr(err)
 	}
 	if prof.Network.ID == "" {
-		return dev, prof, errors.New("admin returned a Profile without a network")
+		return dev, prof, errors.New("profile from Admin has no network")
 	}
 	return dev, prof, nil
 }

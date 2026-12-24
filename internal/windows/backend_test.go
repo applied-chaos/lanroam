@@ -565,7 +565,7 @@ func TestConnectFailures(t *testing.T) {
 		"no adapter":   {func(r *rig) { r.sys.missing = true }, windows.ErrNoAdapter, ""},
 		"no handshake": {func(r *rig) { r.plane.noShake = true }, daemon.ErrNoHandshake, ""},
 		"no lease":     {func(r *rig) { r.sys.lease = nil }, nil, "no DHCP lease"},
-		"offline":      {func(r *rig) { r.sys.table = nil }, nil, "no route to the Bridge endpoint"},
+		"offline":      {func(r *rig) { r.sys.table = nil }, nil, "no route to the bridge endpoint"},
 		"route fails":  {func(r *rig) { r.sys.onAdd = func(windows.Route) error { return boom } }, boom, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
