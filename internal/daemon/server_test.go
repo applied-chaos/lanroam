@@ -43,7 +43,7 @@ func TestServerSettingIsRefusedWhileSignedIn(t *testing.T) {
 	if _, err := e.client.LoginToken(ctx, ipc.TokenLogin{Token: "lre_in", Name: "box", OS: "linux"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.client.SetServer(ctx, "https://admin.lanroam.dev"); err == nil {
+	if err := e.client.SetServer(ctx, "https://admin.example.net"); err == nil {
 		t.Fatal("changing the server with a network enrolled must be refused")
 	}
 }
@@ -52,12 +52,12 @@ func TestServerSettingRejectsOddURLsAndEmptyResets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t, nil)
-	for _, bad := range []string{"ftp://x", "https://x y", "https://x;rm", "admin.lanroam.dev", "https://"} {
+	for _, bad := range []string{"ftp://x", "https://x y", "https://x;rm", "admin.example.net", "https://"} {
 		if err := e.client.SetServer(ctx, bad); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}
 	}
-	if err := e.client.SetServer(ctx, "https://admin.lanroam.dev"); err != nil {
+	if err := e.client.SetServer(ctx, "https://admin.example.net"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.client.SetServer(ctx, ""); err != nil {
@@ -118,7 +118,7 @@ func TestServerSettingIsRefusedWhilePendingEnrolmentExists(t *testing.T) {
 	if err := e.store().SavePending(state.Pending{Key: "token_x", PublicKey: "p", RefreshToken: "lrr_dummy", Created: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.client.SetServer(ctx, "https://admin.lanroam.dev"); err == nil {
+	if err := e.client.SetServer(ctx, "https://admin.example.net"); err == nil {
 		t.Fatal("switching Admin with an enrolment pending must be refused")
 	}
 }
