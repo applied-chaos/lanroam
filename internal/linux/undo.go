@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/journal"
@@ -26,6 +27,7 @@ const (
 	opLink       opKind = "link"       // name, type
 	opRoute      opKind = "route"      // an added route to delete
 	opShadow     opKind = "shadow"     // a removed route to restore
+	opBlock6     opKind = kindBlock6   // an unreachable IPv6 block route to delete
 	opResolvConf opKind = "resolvconf" // path, backup, existed
 )
 
@@ -107,10 +109,33 @@ func (b *Backend) Undo(_ context.Context, op journal.Op) error {
 			return err
 		}
 		return undoRoute(r, opKind(op.Kind) == opShadow)
+	case opBlock6:
+		return undoBlock6(op.Args)
 	case opResolvConf:
 		return undoResolvConf(op.Args)
 	}
 	return fmt.Errorf("unknown journal op %q", op.Kind)
+}
+
+func undoBlock6(a map[string]string) error {
+	dst, err := decodeBlock6(a)
+	if err != nil {
+		return err
+	}
+	h, err := netlink.NewHandle()
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	nr := netlink.Route{
+		Family: netlink.FAMILY_V6,
+		Dst:    prefixNet(dst),
+		Type:   unix.RTN_UNREACHABLE,
+	}
+	if err := h.RouteDel(&nr); err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EAFNOSUPPORT) && !errors.Is(err, syscall.EOPNOTSUPP) {
+		return err
+	}
+	return nil
 }
 
 func undoLink(a map[string]string) error {

@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, user_name: "", user_email: "", networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
-const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
-const studio = { id: "b", name: "Studio", state: "disabled", degraded: false, mode: "full", routes: [], address: "", lan_ipv4: "", lan_ipv6: "", mac_address: "", active_routes: [], latency_ms: null };
+const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
+const studio = { id: "b", name: "Studio", state: "disabled", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "", lan_ipv4: "", lan_ipv6: "", mac_address: "", active_routes: [], latency_ms: null };
 const prefs = { launch_at_login: true, auto_update_check: true, last_checked: 1765703520, version: "1.0.2", app_update: null };
 const logLines = [
   { time: "09:12:01", level: "info", msg: "update check: 1.0.2 is current" },
@@ -463,6 +463,39 @@ for (const scheme of ["light", "dark"]) {
       await goTo(page, "Settings");
       await expect(page.getByText("Join a network to change its routing.")).toBeVisible();
       await expect(page.getByRole("radio", { name: "Full" })).toBeDisabled();
+      await expect(page.getByRole("switch", { name: /Block local IPv6/ })).toHaveCount(0);
+    });
+
+    test("block local IPv6 switch shows only in Full mode, updates through set_mode and reverts on error", async ({ page }) => {
+      await open(page, withNet({ mode: "full", local_ipv6: "block" }), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      const sw = page.getByRole("switch", { name: /Block local IPv6/ });
+      await expect(sw).toBeVisible();
+      await expect(sw).toBeChecked();
+      await expect(page.getByText("When Home LAN has none.")).toBeVisible();
+
+      await sw.click();
+      expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], local_ipv6: "allow" }]]);
+
+      await page.evaluate(() => (window.__fail = "cannot reach Admin, so the route mode was not changed; try again when you are online"));
+      await sw.click();
+      await expect(page.getByRole("alert")).toContainText("cannot reach Admin");
+      await expect(sw).toBeChecked();
+
+      await page.evaluate(() => {
+        window.__fail = null;
+        window.__calls = [];
+        window.__state = { ...window.__state, networks: [{ ...window.__state.networks[0], local_ipv6: "allow" }] };
+      });
+      await page.getByRole("link", { name: "Networks" }).click();
+      await goTo(page, "Settings");
+      await expect(sw).not.toBeChecked();
+      await sw.click();
+      expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], local_ipv6: "block" }]]);
+
+      await open(page, withNet({ mode: "subnet", local_ipv6: "block" }), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      await expect(page.getByRole("switch", { name: /Block local IPv6/ })).toHaveCount(0);
     });
 
     test("the tray can open the Settings page", async ({ page }) => {

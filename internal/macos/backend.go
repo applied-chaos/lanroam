@@ -132,11 +132,18 @@ func (s *session) apply(ctx context.Context, op journal.Op, do command) error {
 }
 
 func (s *session) applyOut(ctx context.Context, op journal.Op, do command) (string, error) {
+	_, out, err := s.applyID(ctx, op, do)
+	return out, err
+}
+
+func (s *session) applyID(ctx context.Context, op journal.Op, do command) (uint64, string, error) {
 	op.Network = s.spec.Network
-	if _, err := s.spec.Journal.Record(op); err != nil {
-		return "", err
+	id, err := s.spec.Journal.Record(op)
+	if err != nil {
+		return 0, "", err
 	}
-	return s.run(ctx, do)
+	out, err := s.run(ctx, do)
+	return id, out, err
 }
 
 func (s *session) establish(ctx context.Context) error {

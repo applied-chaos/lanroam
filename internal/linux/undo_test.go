@@ -4,6 +4,7 @@ package linux_test
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
 
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/linux"
@@ -146,6 +148,39 @@ func TestUndoRejectsMalformedRouteOps(t *testing.T) {
 	} {
 		if err := b.Undo(context.Background(), journal.Op{Kind: "route", Args: args}); err == nil {
 			t.Errorf("accepted %v", args)
+		}
+	}
+	for _, args := range []map[string]string{{}, {"dst": "nonsense"}, {"dst": "10.0.0.0/8"}} {
+		if err := b.Undo(context.Background(), journal.Op{Kind: "block6", Args: args}); err == nil {
+			t.Errorf("accepted malformed block6 %v", args)
+		}
+	}
+}
+
+func TestNetlinkUndoRemovesBlock6RouteIdempotently(t *testing.T) {
+	h := inNetns(t)
+	lo, err := h.LinkByName("lo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.LinkSetUp(lo); err != nil {
+		t.Fatal(err)
+	}
+	_, dst, _ := net.ParseCIDR("2000::/3")
+	if err := h.RouteReplace(&netlink.Route{Family: netlink.FAMILY_V6, Dst: dst, Type: unix.RTN_UNREACHABLE}); err != nil {
+		t.Fatal(err)
+	}
+	b := &linux.Backend{}
+	op := journal.Op{Kind: "block6", Args: map[string]string{"dst": "2000::/3"}}
+	for range 2 {
+		if err := b.Undo(context.Background(), op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, _ := h.RouteList(nil, netlink.FAMILY_V6)
+	for _, r := range rs {
+		if r.Type == unix.RTN_UNREACHABLE && r.Dst != nil && r.Dst.String() == "2000::/3" {
+			t.Fatalf("block6 route survived undo: %+v", r)
 		}
 	}
 }

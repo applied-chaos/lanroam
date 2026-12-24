@@ -64,9 +64,10 @@ type Admin struct {
 	PSKSubmissions           []string // ciphertext of each accepted PUT /client/psk
 	FailPSK                  int      // the next n PUT /client/psk get 409 bridge_not_ready
 
-	// RouteMode and Routes are the Device's routing the Profile carries; PUT /client/route-mode replaces them.
+	// RouteMode, Routes and LocalIPv6 are the Device's routing the Profile carries; PUT /client/route-mode replaces them.
 	RouteMode   string
 	Routes      []string
+	LocalIPv6   string
 	RoutingPuts []string // JSON body of each accepted PUT /client/route-mode
 	NoRouteMode bool     // answer PUT /client/route-mode 404, as an Admin that predates it
 
@@ -91,7 +92,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		NetworkID: DefaultNetworkID, DeviceID: DefaultDeviceID, NetworkName: "Home", AccountID: DefaultAccountID, AccountName: "Pat Lee",
 		UserEmail: "owner@example.com",
 		live:      map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
-		RouteMode: "full", Routes: []string{},
+		RouteMode: "full", Routes: []string{}, LocalIPv6: "block",
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
 	if priv, pub, err := psk.Generate(); err == nil {
@@ -289,9 +290,14 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		var in struct {
 			RouteMode string   `json:"route_mode"`
 			Routes    []string `json:"routes"`
+			LocalIPv6 string   `json:"local_ipv6,omitempty"`
 		}
 		if json.NewDecoder(r.Body).Decode(&in) != nil || (in.RouteMode != "full" && in.RouteMode != "subnet") || in.Routes == nil {
 			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "bad routing"})
+			return
+		}
+		if in.LocalIPv6 != "" && in.LocalIPv6 != "block" && in.LocalIPv6 != "allow" {
+			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "local_ipv6 must be block or allow"})
 			return
 		}
 		a.mu.Lock()
@@ -305,9 +311,17 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			return
 		}
 		a.RouteMode, a.Routes = in.RouteMode, in.Routes
+		if in.LocalIPv6 != "" {
+			a.LocalIPv6 = in.LocalIPv6
+		}
+		out := struct {
+			RouteMode string   `json:"route_mode"`
+			Routes    []string `json:"routes"`
+			LocalIPv6 string   `json:"local_ipv6,omitempty"`
+		}{RouteMode: a.RouteMode, Routes: a.Routes, LocalIPv6: a.LocalIPv6}
 		b, _ := json.Marshal(in)
 		a.RoutingPuts = append(a.RoutingPuts, string(b))
-		a.json(w, 200, in)
+		a.json(w, 200, out)
 	}))
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
@@ -323,6 +337,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"endpoint":     a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25, "route_mode": a.RouteMode, "routes": a.Routes,
 			"device": map[string]string{"id": a.DeviceID},
+		}
+		if a.LocalIPv6 != "" {
+			p["local_ipv6"] = a.LocalIPv6
 		}
 		if a.BridgeKEM != "" {
 			p["bridge_kem_public_key"] = a.BridgeKEM
@@ -439,5 +456,12 @@ func (a *Admin) Enrolments() []url.Values {
 func (a *Admin) SetRouting(mode string, routes ...string) {
 	a.mu.Lock()
 	a.RouteMode, a.Routes = mode, append([]string{}, routes...)
+	a.mu.Unlock()
+}
+
+// SetLocalIPv6 changes the local IPv6 policy the Profile carries, as an admin would.
+func (a *Admin) SetLocalIPv6(policy string) {
+	a.mu.Lock()
+	a.LocalIPv6 = policy
 	a.mu.Unlock()
 }

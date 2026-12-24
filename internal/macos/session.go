@@ -26,10 +26,12 @@ type session struct {
 	v6     struct {
 		addr     string
 		routes   bool
+		routeIDs []uint64
 		pinGW    string // physical IPv6 router the endpoint is pinned to
 		router   string // LAN IPv6 router the defaults go through
 		prefixes []netip.Prefix
 		subnetGW string // LAN IPv6 router the prefixes go through; "" while they wait for one
+		blockIDs map[netip.Prefix]uint64
 	}
 }
 
@@ -70,10 +72,8 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		return h
 	}
 	h.Lease = lease.Address.String()
-	if GlobalIPv6("inet6 "+s.v6.addr) == "" {
-		_, _ = s.routeIPv6(ctx)
-		h.IPv6 = s.v6.addr
-	}
+	s.syncIPv6(ctx)
+	h.IPv6 = s.v6.addr
 	_ = s.routeSubnet6(ctx)
 	h.Routes = s.installedRoutes()
 	if s.v6.subnetGW == "" {

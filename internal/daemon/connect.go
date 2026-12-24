@@ -65,15 +65,18 @@ func retryTime(base time.Duration, failures int) time.Time {
 }
 
 func routingOf(r state.Device) state.Routing {
+	localIPv6 := cmp.Or(r.Profile.LocalIPv6, plan.BlockIPv6)
 	if r.PendingRouting != nil {
-		return *r.PendingRouting
+		out := *r.PendingRouting
+		out.LocalIPv6 = localIPv6
+		return out
 	}
-	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes}
+	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes, LocalIPv6: localIPv6}
 }
 
 func sameRouting(a, b state.Device) bool {
 	x, y := routingOf(a), routingOf(b)
-	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes)
+	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes) && x.LocalIPv6 == y.LocalIPv6
 }
 
 // uploadPendingRouting sends the Route mode an older Client stored locally, once. Admin keeps a mode someone already
@@ -272,7 +275,7 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	defer d.phase.Store(nil)
 	rt := routingOf(r)
 	connect := func(conn state.Connection) (Session, error) {
-		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, Journal: d.journal, Progress: progress})
+		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, Journal: d.journal, Progress: progress})
 	}
 	sess, err := connect(conn)
 	if ctx.Err() == nil && errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
@@ -383,9 +386,18 @@ func (d *Daemon) downLocked(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []string) (ipc.NetworkInfo, error) {
-	if !m.Valid() {
+func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []string, localIPv6 plan.LocalIPv6) (ipc.NetworkInfo, error) {
+	if localIPv6 != "" && !localIPv6.Valid() {
+		return ipc.NetworkInfo{}, fail(400, "local_ipv6 must be %q or %q", plan.BlockIPv6, plan.AllowIPv6)
+	}
+	if m == "" && localIPv6 == "" {
 		return ipc.NetworkInfo{}, fail(400, "mode must be %q or %q", plan.Full, plan.Subnet)
+	}
+	if m != "" && !m.Valid() {
+		return ipc.NetworkInfo{}, fail(400, "mode must be %q or %q", plan.Full, plan.Subnet)
+	}
+	if m == "" && len(routes) > 0 {
+		return ipc.NetworkInfo{}, fail(400, "mode is required when routes are given")
 	}
 	if m == plan.Full && len(routes) > 0 {
 		return ipc.NetworkInfo{}, fail(400, "routes only apply in %s mode", plan.Subnet)
@@ -410,13 +422,17 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	if r.Revoked {
 		return ipc.NetworkInfo{}, errRevoked(r)
 	}
+	cur := routingOf(r)
+	if m == "" {
+		m, norm = cur.Mode, cur.Routes
+	}
 	at, err := d.access(ctx, &r)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.routingErr(r, err)
 	}
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm})
+	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6})
 	if err != nil {
 		if admin.IsSuspended(err) {
 			r.Suspended, r.Revoked = true, false
@@ -428,6 +444,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		return ipc.NetworkInfo{}, d.routingErr(r, err)
 	}
 	r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
+	r.Profile.LocalIPv6 = cmp.Or(got.LocalIPv6, localIPv6, cur.LocalIPv6, plan.BlockIPv6)
 	r.PendingRouting = nil
 	r.Suspended, r.Revoked = false, false
 	if err := d.store.Save(r); err != nil {

@@ -18,6 +18,7 @@ const (
 	opRoute  opKind = "route"  // dest, and gateway or interface
 	opShadow opKind = "shadow" // a removed route to restore
 	opRoute6 opKind = "route6" // dest, gateway
+	opBlock6 opKind = "block6" // dest
 	opDNS    opKind = "dns"    // key
 	opDHCP   opKind = "dhcp"   // interface
 )
@@ -58,6 +59,11 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		}
 		u.dest6 = a["dest"]
 		u.gw6, err = need(a, "gateway")
+	case opBlock6:
+		if _, err = netip.ParsePrefix(a["dest"]); err != nil {
+			return u, fmt.Errorf("journal block6 dest %q: %w", a["dest"], err)
+		}
+		u.dest6 = a["dest"]
 	default:
 		err = fmt.Errorf("unknown journal op %q", op.Kind)
 	}
@@ -81,6 +87,8 @@ func (u undoOp) command() command {
 		return command{name: cmdRoute, args: append([]string{"-n", "add", "-net", u.dest.String()}, u.hop.args()...)}
 	case opRoute6:
 		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest6, u.gw6}}
+	case opBlock6:
+		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest6, "::1"}}
 	case opDNS:
 		return command{name: cmdScutil, stdin: "remove " + u.name + "\n"}
 	case opDHCP:
@@ -94,6 +102,7 @@ func (u undoOp) command() command {
 var goneText = map[opKind][]string{
 	opFeth: {"does not exist"}, opDHCP: {"does not exist"}, opDNS: {"No such key"},
 	opRoute: {"not in table", "bad address"}, opRoute6: {"not in table", "bad address"},
+	opBlock6: {"not in table", "bad address"},
 	opShadow: {"File exists", "bad address", "Network is unreachable"},
 }
 

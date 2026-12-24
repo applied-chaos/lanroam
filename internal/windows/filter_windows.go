@@ -8,6 +8,8 @@ import (
 	"unsafe"
 
 	sys "golang.org/x/sys/windows"
+
+	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 // The Windows Filtering Platform types and values below are from fwpmtypes.h, fwptypes.h and fwpmu.h, for 64-bit Windows.
@@ -208,9 +210,6 @@ func (winSystem) OnlyDNS(guid string) (func(), error) {
 	}, nil
 }
 
-// internet6 is public IPv6, and the prefix that carries IPv4 over an IPv6-only network. Local addresses are not in it.
-var internet6 = []netip.Prefix{netip.MustParsePrefix("2000::/3"), netip.MustParsePrefix("64:ff9b::/96")}
-
 func (winSystem) BlockIPv6(guid string, endpoint netip.Addr) (func(), error) {
 	var pin runtime.Pinner
 	defer pin.Unpin()
@@ -223,8 +222,8 @@ func (winSystem) BlockIPv6(guid string, endpoint netip.Addr) (func(), error) {
 		rules = append(rules, filterRule{fwpPermit, []fwpCondition{toward(netip.PrefixFrom(endpoint, 128), &pin)}})
 	}
 	var all []fwpCondition
-	for _, p := range internet6 {
+	for _, p := range plan.IPv6BlockPrefixes {
 		all = append(all, toward(p, &pin))
 	}
-	return addFilters("IPv6 waits for the connected network", []sys.GUID{layerConnect6}, append(rules, filterRule{fwpBlock, all}), &pin)
+	return addFilters("Block local IPv6", []sys.GUID{layerConnect6}, append(rules, filterRule{fwpBlock, all}), &pin)
 }

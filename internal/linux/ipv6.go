@@ -11,7 +11,9 @@ import (
 	"syscall"
 
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
+	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
@@ -28,38 +30,93 @@ func (s *session) acceptRouterAdverts() {
 	_ = os.WriteFile(conf+"accept_ra_defrtr", []byte(defrtr), 0o644)
 }
 
-// routeIPv6 sends IPv6 through the LAN router in Full mode as two /1 routes, which beat any physical default
-// without replacing it. The router is learned from its RA, so this repeats until one arrives and when it changes.
+// routeIPv6 keeps Full-mode IPv6 defaults and local IPv6 block routes aligned with the home LAN's router.
 func (s *session) routeIPv6() {
 	if s.spec.Mode != plan.Full {
 		return
+	}
+	if s.v6 == nil {
+		s.v6 = newFullIPv6(s.spec.Mode, s.spec.LocalIPv6)
 	}
 	vx, err := s.nl.LinkByName(VXLANInterface)
 	if err != nil {
 		return
 	}
-	rs, err := s.nl.RouteList(vx, netlink.FAMILY_V6)
+	s.v6.sync(&netlinkIPv6Ops{s: s, vx: vx})
+}
+
+type netlinkIPv6Ops struct {
+	s  *session
+	vx netlink.Link
+}
+
+func (o *netlinkIPv6Ops) LANRouter() netip.Addr {
+	rs, err := o.s.nl.RouteList(o.vx, netlink.FAMILY_V6)
 	if err != nil {
-		return
+		return netip.Addr{}
 	}
-	var router net.IP
 	for _, r := range rs {
 		if r.Gw != nil && isDefault(r.Dst) {
-			router = r.Gw
-			break
+			if gw := netipAddr(r.Gw); gw.IsValid() {
+				return gw
+			}
 		}
 	}
-	if gw := netipAddr(router); !gw.IsValid() || gw == s.v6Router {
-		return
+	return netip.Addr{}
+}
+
+func (o *netlinkIPv6Ops) ReplaceDefault(dst netip.Prefix, router netip.Addr) (uint64, error) {
+	r := netlink.Route{Dst: prefixNet(dst), Gw: router.AsSlice(), LinkIndex: o.vx.Attrs().Index}
+	ro, err := routeOpOf(r, VXLANInterface)
+	if err != nil {
+		return 0, err
 	}
-	for _, d := range plan.IPv6Default {
-		_, dst, _ := net.ParseCIDR(d.Dest)
-		r := netlink.Route{Dst: dst, Gw: router, LinkIndex: vx.Attrs().Index}
-		if s.recordRoute(opRoute, r, VXLANInterface) != nil || s.nl.RouteReplace(&r) != nil {
-			return
+	id, err := o.s.spec.Journal.Record(journal.Op{Kind: string(opRoute), Network: o.s.spec.Network, Args: ro.args()})
+	if err != nil {
+		return 0, err
+	}
+	if err := o.s.nl.RouteReplace(&r); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (o *netlinkIPv6Ops) DeleteDefault(dst netip.Prefix, router netip.Addr, id uint64) error {
+	r := netlink.Route{Dst: prefixNet(dst), Gw: router.AsSlice(), LinkIndex: o.vx.Attrs().Index}
+	if err := o.s.nl.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	if id != 0 {
+		_ = o.s.spec.Journal.Complete(id)
+	}
+	return nil
+}
+
+func (o *netlinkIPv6Ops) AddBlock(dst netip.Prefix) (uint64, error) {
+	id, err := o.s.spec.Journal.Record(journal.Op{Kind: string(opBlock6), Network: o.s.spec.Network, Args: map[string]string{"dst": dst.String()}})
+	if err != nil {
+		return 0, err
+	}
+	r := netlink.Route{Family: netlink.FAMILY_V6, Dst: prefixNet(dst), Type: unix.RTN_UNREACHABLE}
+	if err := o.s.nl.RouteReplace(&r); err != nil {
+		if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EOPNOTSUPP) {
+			_ = o.s.spec.Journal.Complete(id)
 		}
+		slog.Warn("cannot block local IPv6 prefix", "dst", dst, "err", err)
+		return 0, err
 	}
-	s.v6Router = netipAddr(router)
+	return id, nil
+}
+
+func (o *netlinkIPv6Ops) RemoveBlock(dst netip.Prefix, id uint64) error {
+	r := netlink.Route{Family: netlink.FAMILY_V6, Dst: prefixNet(dst), Type: unix.RTN_UNREACHABLE}
+	if err := o.s.nl.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EAFNOSUPPORT) && !errors.Is(err, syscall.EOPNOTSUPP) {
+		return err
+	}
+	if id != 0 {
+		_ = o.s.spec.Journal.Complete(id)
+	}
+	return nil
 }
 
 // routeSubnet6 sends the Subnet-mode IPv6 prefixes through the router the RAs name, following it when it changes

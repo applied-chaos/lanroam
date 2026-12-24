@@ -143,7 +143,7 @@ func (d *Daemon) Handler() http.Handler {
 			reply(w, nil, fail(400, "%v", err))
 			return
 		}
-		out, err := d.setMode(r.Context(), r.PathValue("ref"), in.Mode, in.Routes)
+		out, err := d.setMode(r.Context(), r.PathValue("ref"), in.Mode, in.Routes, in.LocalIPv6)
 		reply(w, out, err)
 	})
 	mux.HandleFunc("GET /v1/logs", func(w http.ResponseWriter, _ *http.Request) {

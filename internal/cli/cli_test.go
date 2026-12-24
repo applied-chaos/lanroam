@@ -341,3 +341,44 @@ func TestPlainUpAndLoginHideWireGuardAddressWhileJSONPreservesIt(t *testing.T) {
 		t.Fatalf("up without LAN IPv4: %d %q %q", code, out, errs)
 	}
 }
+
+func TestSetLocalIPv6DisplaysUpdatesAndRefusesOffline(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+
+	code, out, errs := r.run("networks")
+	if code != 0 || !strings.Contains(out, "LOCAL IPV6") || !strings.Contains(out, "block") {
+		t.Fatalf("networks %d\n%s\n%s", code, out, errs)
+	}
+	_, jsonOut, _ := r.run("status", "--json")
+	if !strings.Contains(jsonOut, `"local_ipv6": "block"`) {
+		t.Fatalf("status --json missing local_ipv6:\n%s", jsonOut)
+	}
+
+	code, out, errs = r.run("set", "local-ipv6", "Home", "allow")
+	if code != 0 || !strings.Contains(out, "Home") || !strings.Contains(out, "allow") {
+		t.Fatalf("set local-ipv6 allow: %d %q %q", code, out, errs)
+	}
+	_, out, _ = r.run("status")
+	if !strings.Contains(out, "allow") {
+		t.Fatalf("status after allow:\n%s", out)
+	}
+
+	code, out, errs = r.run("set", "mode", "Home", "full", "--local-ipv6", "block")
+	if code != 0 || !strings.Contains(out, "full") || !strings.Contains(out, "block") {
+		t.Fatalf("set mode --local-ipv6 block: %d %q %q", code, out, errs)
+	}
+
+	if code, _, errs = r.run("set", "local-ipv6", "Home", "bogus"); code != 1 || !strings.Contains(errs, "local_ipv6") {
+		t.Fatalf("invalid local-ipv6: %d %q", code, errs)
+	}
+
+	r.admin.Close()
+	if code, _, errs = r.run("set", "local-ipv6", "Home", "allow"); code != 1 || !strings.Contains(errs, "cannot reach Admin") {
+		t.Fatalf("offline set local-ipv6: %d %q", code, errs)
+	}
+	_, jsonOut, _ = r.run("networks", "--json")
+	if !strings.Contains(jsonOut, `"local_ipv6": "block"`) {
+		t.Fatalf("offline refusal mutated setting:\n%s", jsonOut)
+	}
+}

@@ -402,18 +402,24 @@ async fn disconnect(st: State<'_, Arc<AppState>>) -> Result<(), String> {
     blocking(move || st.down().map_err(daemon_err)).await
 }
 
-fn set_network_mode(st: &AppState, network_id: &str, mode: &str, routes: &[String]) -> Result<(), String> {
+fn set_network_mode(st: &AppState, network_id: &str, mode: &str, routes: &[String], local_ipv6: Option<&str>) -> Result<(), String> {
     let id = network_id.trim();
     if id.is_empty() {
         return Err("Network is required.".into());
     }
-    st.daemon.set_mode(id, mode, routes).map(|_| ()).map_err(daemon_err)
+    st.daemon.set_mode(id, mode, routes, local_ipv6).map(|_| ()).map_err(daemon_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn set_mode(network_id: String, mode: String, routes: Vec<String>, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn set_mode(
+    network_id: String,
+    mode: String,
+    routes: Vec<String>,
+    local_ipv6: Option<String>,
+    st: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || set_network_mode(&st, &network_id, &mode, &routes)).await
+    blocking(move || set_network_mode(&st, &network_id, &mode, &routes, local_ipv6.as_deref())).await
 }
 
 #[derive(Serialize)]
@@ -968,10 +974,12 @@ mod tests {
     use lanroam_core::daemon::{AuthorizeRequest, CodeLogin, NetworkInfo, SignInPreview, Status};
     use lanroam_core::settings::UPDATE_CHECK_INTERVAL_SECS;
 
+    type SetModeCall = (String, String, Vec<String>, Option<String>);
+
     #[derive(Default)]
     struct FakeDaemon {
         status: Mutex<Status>,
-        set_mode_calls: Mutex<Vec<(String, String, Vec<String>)>>,
+        set_mode_calls: Mutex<Vec<SetModeCall>>,
         declined: Mutex<Vec<String>>,
         authorized: Mutex<Vec<AuthorizeRequest>>,
         authorize_err: Mutex<Option<DaemonError>>,
@@ -1035,15 +1043,16 @@ mod tests {
         fn logout(&self, _: &str) -> Result<(), DaemonError> {
             Ok(())
         }
-        fn set_mode(&self, network: &str, mode: &str, routes: &[String]) -> Result<NetworkInfo, DaemonError> {
+        fn set_mode(&self, network: &str, mode: &str, routes: &[String], local_ipv6: Option<&str>) -> Result<NetworkInfo, DaemonError> {
             self.set_mode_calls
                 .lock()
                 .unwrap()
-                .push((network.into(), mode.into(), routes.to_vec()));
+                .push((network.into(), mode.into(), routes.to_vec(), local_ipv6.map(String::from)));
             Ok(NetworkInfo {
                 network_id: network.into(),
                 mode: mode.into(),
                 routes: routes.to_vec(),
+                local_ipv6: local_ipv6.unwrap_or("block").into(),
                 ..Default::default()
             })
         }
@@ -1239,14 +1248,18 @@ mod tests {
         ]);
         let st = test_state(daemon.clone());
 
-        set_network_mode(&st, "b", "subnet", &["10.20.0.0/16".into()]).unwrap();
+        set_network_mode(&st, "b", "subnet", &["10.20.0.0/16".into()], None).unwrap();
+        set_network_mode(&st, "a", "full", &[], Some("allow")).unwrap();
         assert_eq!(
             *daemon.set_mode_calls.lock().unwrap(),
-            vec![("b".into(), "subnet".into(), vec!["10.20.0.0/16".into()])]
+            vec![
+                ("b".into(), "subnet".into(), vec!["10.20.0.0/16".into()], None),
+                ("a".into(), "full".into(), vec![], Some("allow".into())),
+            ]
         );
 
-        assert!(set_network_mode(&st, "  ", "full", &[]).is_err());
-        assert_eq!(daemon.set_mode_calls.lock().unwrap().len(), 1);
+        assert!(set_network_mode(&st, "  ", "full", &[], None).is_err());
+        assert_eq!(daemon.set_mode_calls.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -1295,7 +1308,7 @@ mod tests {
                 cmd: "set_mode".into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url,
+                url: url.clone(),
                 body: tauri::ipc::InvokeBody::Json(serde_json::json!({
                     "network_id": "b",
                     "mode": "subnet",
@@ -1306,9 +1319,30 @@ mod tests {
             },
             Ok(()),
         );
+        tauri::test::assert_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "set_mode".into(),
+                callback: tauri::ipc::CallbackFn(2),
+                error: tauri::ipc::CallbackFn(3),
+                url,
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({
+                    "network_id": "a",
+                    "mode": "full",
+                    "routes": [],
+                    "local_ipv6": "allow",
+                })),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+            Ok(()),
+        );
         assert_eq!(
             *daemon.set_mode_calls.lock().unwrap(),
-            vec![("b".into(), "subnet".into(), vec!["10.20.0.0/16".into()])]
+            vec![
+                ("b".into(), "subnet".into(), vec!["10.20.0.0/16".into()], None),
+                ("a".into(), "full".into(), vec![], Some("allow".into())),
+            ]
         );
     }
 

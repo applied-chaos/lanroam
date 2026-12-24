@@ -1,6 +1,9 @@
 package plan_test
 
 import (
+	"encoding/json"
+	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,6 +33,42 @@ func TestRouterAdvertLifetime(t *testing.T) {
 	} {
 		if _, ok := plan.RouterAdvertLifetime(c.msg, c.hop); ok {
 			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestLocalIPv6PolicyValidationAndJSON(t *testing.T) {
+	if !plan.BlockIPv6.Valid() || !plan.AllowIPv6.Valid() || plan.LocalIPv6("").Valid() || plan.LocalIPv6("drop").Valid() {
+		t.Fatal("unexpected Valid results")
+	}
+	var p plan.LocalIPv6
+	if err := json.Unmarshal([]byte(`"block"`), &p); err != nil || p != plan.BlockIPv6 {
+		t.Fatalf("block: %q %v", p, err)
+	}
+	if err := json.Unmarshal([]byte(`"allow"`), &p); err != nil || p != plan.AllowIPv6 {
+		t.Fatalf("allow: %q %v", p, err)
+	}
+	if err := json.Unmarshal([]byte(`""`), &p); err != nil || p != "" {
+		t.Fatalf("empty: %q %v", p, err)
+	}
+	if err := json.Unmarshal([]byte(`"drop"`), &p); err == nil {
+		t.Fatal("accepted invalid local_ipv6")
+	}
+}
+
+func TestIPv6BlockPrefixesExcludeLinkLocalMulticastAndLoopback(t *testing.T) {
+	covered := func(s string) bool {
+		a := netip.MustParseAddr(s)
+		return slices.ContainsFunc(plan.IPv6BlockPrefixes, func(p netip.Prefix) bool { return p.Contains(a) })
+	}
+	for _, wantBlocked := range []string{"2001:4860:4860::8888", "2606:4700:4700::1111", "64:ff9b::192.0.2.1", "fd12:3456::1"} {
+		if !covered(wantBlocked) {
+			t.Errorf("%s should be covered by IPv6BlockPrefixes", wantBlocked)
+		}
+	}
+	for _, wantExempt := range []string{"::1", "fe80::1", "febf::1", "ff02::1", "ff02::2"} {
+		if covered(wantExempt) {
+			t.Errorf("%s must not be covered by IPv6BlockPrefixes", wantExempt)
 		}
 	}
 }

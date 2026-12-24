@@ -59,6 +59,7 @@ mod tests {
             degraded: false,
             mode: "full".into(),
             routes: vec![],
+            local_ipv6: "block".into(),
             address: String::new(),
             lan_ipv4: "192.168.1.84".into(),
             lan_ipv6: String::new(),

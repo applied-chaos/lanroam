@@ -49,6 +49,7 @@ pub struct NetworkView {
     pub degraded: bool,
     pub mode: String,
     pub routes: Vec<String>,
+    pub local_ipv6: String,
     pub address: String,
     pub lan_ipv4: String,
     pub lan_ipv6: String,
@@ -122,6 +123,11 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         degraded: n.degraded,
         mode: n.mode.clone(),
         routes: n.routes.clone(),
+        local_ipv6: if n.local_ipv6.is_empty() {
+            "block".into()
+        } else {
+            n.local_ipv6.clone()
+        },
         address: n.address.clone(),
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
@@ -868,6 +874,15 @@ mod tests {
     fn signed_in_with_no_networks_only_after_a_session_sign_in() {
         assert!(!view(st(vec![], false)).signed_in);
         assert!(ViewState::from_status(st(vec![], false), SignInView::Idle, true).signed_in);
+    }
+
+    #[test]
+    fn local_ipv6_defaults_to_block_and_passes_through_to_view() {
+        let mut allowed = net("b", "Office", false);
+        allowed.local_ipv6 = "allow".into();
+        let v = view(st(vec![net("a", "Home", false), allowed], false));
+        assert_eq!(v.networks[0].local_ipv6, "block");
+        assert_eq!(v.networks[1].local_ipv6, "allow");
     }
 }
 
