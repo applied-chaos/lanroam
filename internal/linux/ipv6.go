@@ -4,7 +4,7 @@ package linux
 
 import (
 	"errors"
-	"log"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -90,7 +90,7 @@ func (s *session) routeSubnet6() {
 		}
 	}
 	if !gw.IsValid() {
-		log.Printf("IPv6 router %s expired; IPv6 routes pending", s.subnetGW)
+		slog.Info("IPv6 router expired; IPv6 routes pending", "router", s.subnetGW)
 	}
 	s.subnetGW = gw
 }

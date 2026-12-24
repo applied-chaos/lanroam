@@ -11,6 +11,7 @@ pub enum DaemonState {
     NotInstalled,
     NotRunning,
     Denied,
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -225,7 +226,7 @@ impl ViewState {
             Err(DaemonError::NotInstalled) => base(DaemonState::NotInstalled, String::new()),
             Err(DaemonError::NotRunning) => base(DaemonState::NotRunning, String::new()),
             Err(DaemonError::Denied(m)) => base(DaemonState::Denied, m),
-            Err(e) => base(DaemonState::NotRunning, e.to_string()),
+            Err(e) => base(DaemonState::Error, e.to_string()),
         }
     }
 
@@ -307,6 +308,7 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         DaemonState::NotInstalled => return [vec![Head("LANRoam: Service not installed".into())], tail()].concat(),
         DaemonState::NotRunning => return [vec![Head("LANRoam: Service not running".into())], tail()].concat(),
         DaemonState::Denied => return [vec![Head("LANRoam: No permission".into())], tail()].concat(),
+        DaemonState::Error => return [vec![Head("LANRoam: Service error".into())], tail()].concat(),
         DaemonState::Ok => {}
     }
     if !s.signed_in {
@@ -610,8 +612,8 @@ mod tests {
     #[test]
     fn view_carries_the_admin_server_the_daemon_reports() {
         let mut s = st(vec![], false).unwrap();
-        s.server = "https://admin.lanroam.dev".into();
-        assert_eq!(view(Ok(s)).admin_url, "https://admin.lanroam.dev");
+        s.server = "https://admin.example.net".into();
+        assert_eq!(view(Ok(s)).admin_url, "https://admin.example.net");
     }
 
     #[test]
@@ -749,6 +751,27 @@ mod tests {
                 "Quit LANRoam"
             ]
         );
+    }
+
+    #[test]
+    fn untrusted_pipe_and_io_errors_become_daemon_error_state() {
+        let msg = r"\\.\pipe\lanroam is not served by the LANRoam service";
+        let v = view(Err(DaemonError::Io(msg.into())));
+        assert_eq!(v.daemon, DaemonState::Error);
+        assert_eq!(v.daemon_message, msg);
+        assert_eq!(serde_json::to_value(&v).unwrap()["daemon"], "error");
+        assert_eq!(tray_icon(&v), TrayIcon::Disconnected);
+        assert!(!v.clone().with_app_version("9.0.0").service_outdated);
+        assert_eq!(
+            texts(&tray_menu(&v)),
+            ["LANRoam: Service error", "-", "Open LANRoam", "Settings…", "-", "Quit LANRoam"]
+        );
+        let api = view(Err(DaemonError::Api {
+            status: 500,
+            message: "internal error".into(),
+        }));
+        assert_eq!(api.daemon, DaemonState::Error);
+        assert_eq!(api.daemon_message, "internal error");
     }
 
     #[test]

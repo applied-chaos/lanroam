@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -61,6 +61,8 @@ type Config struct {
 	RetryBase time.Duration
 	// Logs, when set, is served at /v1/logs.
 	Logs *LogRing
+	// Log, when set, receives daemon log records instead of slog.Default().
+	Log *slog.Logger
 	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP). bridge is the
 	// connected Bridge's address, or zero when not connected.
 	LANIP func(bridge netip.Addr) netip.Addr
@@ -212,6 +214,13 @@ func (d *Daemon) undoer(ctx context.Context) func(journal.Op) error {
 }
 
 // Journal exposes the change journal for the data plane to record into.
+func (d *Daemon) log() *slog.Logger {
+	if d.cfg.Log != nil {
+		return d.cfg.Log
+	}
+	return slog.Default()
+}
+
 func (d *Daemon) Journal() *journal.Journal { return d.journal }
 
 // Serve answers socket API requests on ln until ctx ends.
@@ -227,7 +236,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	go d.restore()
 	err := srv.Serve(ln)
 	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {
-		log.Printf("shutdown: %v", derr)
+		d.log().Error("shutdown failed", "err", derr)
 	}
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -132,7 +133,7 @@ func startPlane(t *testing.T) (windows.Plane, *port, *bridge) {
 	pt := newPort()
 	pl, err := windows.NewPlaneOn(windows.PlaneConfig{
 		Endpoint: br.at, Local: local, Remote: remote, PrivateKey: priv, PeerPublicKey: br.key, PresharedKey: psk, Keepalive: 25, MTU: 1420, MAC: ourMAC,
-	}, pt, conn.NewDefaultBind(), t.Logf)
+	}, pt, conn.NewDefaultBind(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

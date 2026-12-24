@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -21,10 +21,15 @@ func getenv(k, def string) string {
 	return def
 }
 
+func newLogger(logTo io.Writer, logs *daemon.LogRing) *slog.Logger {
+	return slog.New(slog.NewMultiHandler(slog.NewJSONHandler(logTo, nil), logs))
+}
+
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if handled, err := osMain(os.Args[1:]); handled {
 		if err != nil {
-			log.Print(err)
+			slog.Error("lanroamd failed", "err", err)
 			os.Exit(exitCode(err))
 		}
 		return
@@ -32,14 +37,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := serve(ctx, os.Stderr, func() {}); err != nil {
-		log.Fatal(err)
+		slog.Error("lanroamd failed", "err", err)
+		os.Exit(1)
 	}
 }
 
 // serve runs the daemon until ctx ends. It calls ready once the local API answers.
 func serve(ctx context.Context, logTo io.Writer, ready func()) error {
 	logs := daemon.NewLogRing(500)
-	log.SetOutput(io.MultiWriter(logTo, logs))
+	slog.SetDefault(newLogger(logTo, logs))
 
 	// Listen first: it refuses when another lanroamd is running, and New replays the journal, which would
 	// tear down that daemon's live session.

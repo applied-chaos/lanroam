@@ -1,9 +1,12 @@
 package macos_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -77,7 +80,7 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		var b strings.Builder
 		b.WriteString(s.base)
 		for _, r := range s.table {
-			b.WriteString(r + " UGSc\n")
+			b.WriteString(r + "\n")
 		}
 		return b.String(), nil
 	case strings.HasPrefix(cmd, "/sbin/ifconfig feth100") && len(args) == 1:
@@ -95,15 +98,32 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 		hop := args[4]
 		if hop == "-interface" {
-			s.table = append(s.table, dest+" link#9 "+args[5])
+			s.table = append(s.table, dest+" link#9 UCS "+args[5])
 		} else {
-			s.table = append(s.table, dest+" "+hop+" utun9")
+			s.table = append(s.table, dest+" "+hop+" UGSc utun9")
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "):
 		dest := args[3]
-		before := len(s.table)
-		s.table = slices.DeleteFunc(s.table, func(r string) bool { return strings.HasPrefix(r, dest+" ") })
-		if len(s.table) == before {
+		removed := false
+		s.table = slices.DeleteFunc(s.table, func(r string) bool {
+			if strings.HasPrefix(r, dest+" ") {
+				removed = true
+				return true
+			}
+			return false
+		})
+		if !removed {
+			var kept []string
+			for _, line := range strings.Split(s.base, "\n") {
+				if rs := plan.ParseRoutes(line); len(rs) == 1 && rs[0].Dest.String() == dest {
+					removed = true
+					continue
+				}
+				kept = append(kept, line)
+			}
+			s.base = strings.Join(kept, "\n")
+		}
+		if !removed {
 			return "route: writing to routing socket: not in table", errors.New("exit status 1")
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n get -inet6"):
@@ -188,7 +208,7 @@ func newRig(t *testing.T) *rig {
 		Runner:   r.sys,
 		NewPlane: func(cfg macos.PlaneConfig) (macos.Plane, error) { r.plane.cfg = cfg; return r.plane, nil },
 		Sleep:    func(context.Context, time.Duration) error { return nil },
-		Logf:     func(string, ...any) {},
+		Log:      slog.New(slog.DiscardHandler),
 	}
 	return r
 }
@@ -742,4 +762,121 @@ func TestIPv6SubnetRoutesGoPendingWhenTheLANRouterLeaves(t *testing.T) {
 	if h := s.Health(context.Background()); len(h.PendingRoutes) != 0 {
 		t.Fatalf("not re-added: %+v", h)
 	}
+}
+
+func TestConnectLogsStructuredJSON(t *testing.T) {
+	r := newRig(t)
+	var buf bytes.Buffer
+	r.b.Log = slog.New(slog.NewJSONHandler(&buf, nil))
+	r.connect(plan.Subnet)
+	var sawLease bool
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) == nil && rec["level"] == "INFO" && rec["msg"] == "DHCP lease acquired" && rec["address"] == "192.168.161.50" {
+			sawLease = true
+			break
+		}
+	}
+	if !sawLease {
+		t.Fatalf("missing structured lease log:\n%s", buf.String())
+	}
+}
+
+func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.sys.base = defaultRoutes +
+				"192.168.160.128/25 link#15 UCS en0\n" +
+				"192.168.161/24 172.20.10.2 UGSc en0\n" +
+				"192.168.160.50 127.0.0.1 UHS lo0\n" +
+				"192.168.0.0/16 172.20.10.2 UGSc en0\n"
+			s := r.connect(mode)
+			cmds := r.sys.commands()
+			inOrder(t, cmds,
+				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
+				"/sbin/route -n delete -net 192.168.161.0/24 172.20.10.2",
+				"/sbin/route -n add -net 192.168.160.0/22 -interface feth100",
+			)
+			for _, kept := range []string{"192.168.160.50", "192.168.0.0/16"} {
+				if r.sys.saw("/sbin/route -n delete -net " + kept) {
+					t.Errorf("should not have shadowed %s", kept)
+				}
+			}
+			if !slices.Contains(r.kinds(), "shadow") {
+				t.Fatalf("shadow op not journalled: %v", r.kinds())
+			}
+
+			s.Close()
+			beforeUndo := len(r.sys.commands())
+			if err := r.undoAll(); err != nil {
+				t.Fatal(err)
+			}
+			undo := r.sys.commands()[beforeUndo:]
+			inOrder(t, undo,
+				"/sbin/route -n delete -net 192.168.160.0/22 -interface feth100",
+				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
+				"/sbin/route -n add -net 192.168.160.128/25 -interface en0",
+			)
+		})
+	}
+}
+
+func TestShadowKeepsPhysicalGatewayAndEndpointRoutes(t *testing.T) {
+	r := newRig(t)
+	r.sys.base = "Internet:\nDestination Gateway Flags Netif Expire\n" +
+		"default 192.168.160.1 UGScg en0\n" +
+		"192.168.160/24 link#15 UCS en0\n" +
+		"192.168.162/23 link#16 UCS en1\n"
+	s := r.connect(plan.Subnet)
+	if r.sys.saw("/sbin/route -n delete -net 192.168.160.0/24") {
+		t.Error("shadowed route covering physical gateway")
+	}
+	if !r.sys.saw("/sbin/route -n delete -net 192.168.162.0/23 -interface en1") {
+		t.Error("did not shadow overlapping route on en1")
+	}
+	s.Close()
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.saw("/sbin/route -n add -net 192.168.162.0/23 -interface en1") {
+		t.Error("did not restore shadowed route on undo")
+	}
+}
+
+func TestUndoShadowIdempotencyAndErrors(t *testing.T) {
+	for name, out := range map[string]string{
+		"already exists":      "route: writing to routing socket: File exists",
+		"gone interface":      "route: bad address: en9",
+		"unreachable gateway": "route: writing to routing socket: Network is unreachable",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.sys.fail["/sbin/route -n add -net "] = out
+			op := journal.Op{Kind: "shadow", Args: map[string]string{"dest": "192.168.161.0/24", "gateway": "172.20.10.2"}}
+			if err := r.b.Undo(context.Background(), op); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+	t.Run("real failure surfaces", func(t *testing.T) {
+		r := newRig(t)
+		r.sys.fail["/sbin/route -n add -net "] = "route: permission denied"
+		op := journal.Op{Kind: "shadow", Args: map[string]string{"dest": "192.168.161.0/24", "interface": "en0"}}
+		if err := r.b.Undo(context.Background(), op); err == nil {
+			t.Fatal("permission error swallowed")
+		}
+	})
+	t.Run("malformed shadow ops rejected", func(t *testing.T) {
+		r := newRig(t)
+		for _, op := range []journal.Op{
+			{Kind: "shadow", Args: map[string]string{"dest": "bad", "interface": "en0"}},
+			{Kind: "shadow", Args: map[string]string{"dest": "192.168.161.0/24", "gateway": "bad"}},
+			{Kind: "shadow", Args: map[string]string{"dest": "192.168.161.0/24"}},
+		} {
+			if err := r.b.Undo(context.Background(), op); err == nil {
+				t.Errorf("accepted malformed op %+v", op)
+			}
+		}
+	})
 }

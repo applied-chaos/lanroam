@@ -42,4 +42,13 @@ keep='utun17 192.168.175.3 link#46 UScg lanroam0 192.168.160/22 /var/log/lanroam
 out=$(printf '%s\n' "$keep" | sh "$here/diagnose.sh" --redact)
 [ "$out" = "$keep" ] || { echo "FAIL over-redacted: $out"; bad=1; }
 
+darwin=$(sed -n '/^collect_darwin()/,/^}/p' "$here/diagnose.sh")
+case $darwin in
+  *'"/Library/Application Support/LANRoam"'*) ;;
+  *) echo "FAIL collect_darwin missing /Library/Application Support/LANRoam"; bad=1 ;;
+esac
+case $darwin in
+  */var/lib/lanroam*) echo "FAIL collect_darwin still inspects /var/lib/lanroam"; bad=1 ;;
+esac
+
 if [ "$bad" = 0 ]; then echo "ok   redaction"; else exit 1; fi
