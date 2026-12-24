@@ -8,7 +8,7 @@
             <Required>Y</Required>
         </enabled>
         <join_token type="TextField">
-            <Mask>/^([A-Za-z0-9_-]{43})?$/</Mask>
+            <Mask>/^(lrj_[A-Za-z0-9_-]{43})?$/</Mask>
             <ValidationMessage>Paste the join token exactly as Admin shows it.</ValidationMessage>
         </join_token>
         <admin_url type="UrlField">
