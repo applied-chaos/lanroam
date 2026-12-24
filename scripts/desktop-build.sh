@@ -12,6 +12,9 @@ os=$1 arch=$2 tag=$3
 ver=${tag#v}
 root=$(cd "$(dirname "$0")/.." && pwd)
 bin=$root/dist/desktop-bin
+# The version releases are built with, even where a newer Go is installed, so that what is tested is what ships.
+GOTOOLCHAIN=go$(awk '$1 == "go" { print $2 }' "$root/go.mod")
+export GOTOOLCHAIN
 ld="-s -w -X github.com/applied-chaos/lanroam/internal/version.Version=$ver"
 rm -rf "$bin"
 mkdir -p "$bin" "$root/dist"
