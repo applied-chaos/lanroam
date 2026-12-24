@@ -90,7 +90,7 @@ for (const scheme of ["light", "dark"]) {
     });
 
     test("untrusted pipe error shows the message and does not offer Repair service", async ({ page }) => {
-      const msg = "\\\\.\\pipe\\lanroam is not served by the LANRoam service";
+      const msg = "\\\\.\\pipe\\lanroam is not served by the LANRoam service.";
       await open(page, { ...base, os: "windows", daemon: "error", daemon_message: msg, signed_in: false }, scheme);
       await expect(page.getByRole("heading", { name: "Service error" })).toBeVisible();
       await expect(page.getByRole("alert")).toContainText(msg);
@@ -136,8 +136,8 @@ for (const scheme of ["light", "dark"]) {
     });
 
     test("a failed sign-in shows why and offers another try", async ({ page }) => {
-      await open(page, { ...base, signed_in: false, signin: { phase: "failed", message: "sign-in timed out" } }, scheme);
-      await expect(page.getByRole("alert")).toContainText("sign-in timed out");
+      await open(page, { ...base, signed_in: false, signin: { phase: "failed", message: "Sign-in timed out." } }, scheme);
+      await expect(page.getByRole("alert")).toContainText("Sign-in timed out.");
       await expect(page.getByRole("button", { name: "Sign in with browser" })).toBeVisible();
     });
 
@@ -606,4 +606,22 @@ test("names from the daemon are escaped", async ({ page }) => {
   await expect(page.getByText("<img src=x onerror=alert(1)>", { exact: true })).toBeVisible();
   await expect(page.locator(".ae-sidebar__user-name")).toHaveText("<b>Jess</b>");
   await expect(page.locator(".ae-sidebar__user-meta")).toHaveText("<script>alert(1)</script>@example.net");
+});
+
+test("app.css has no local ae-* overrides, hex colours, or unprefixed net-meta classes", () => {
+  const css = readFileSync(new URL("../ui/app.css", import.meta.url), "utf8");
+  expect(css).not.toMatch(/\.ae-/);
+  expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  expect(css).not.toMatch(/(?<![\w-])\.net-meta/);
+  expect(css).toContain(".lr-net-meta");
+  expect(css).toContain(".lr-net-meta__error");
+});
+
+test("about brand mark inherits the light foreground on the ink band in light mode", async ({ page }) => {
+  await open(page, base, "light", { get_about: { version: "1.0.2" } }, "/about.html");
+  const colors = await page.evaluate(() => ({
+    band: getComputedStyle(document.querySelector(".lr-about__band")).color,
+    brand: getComputedStyle(document.querySelector(".lr-about__band .ae-brand")).color,
+  }));
+  expect(colors.brand).toBe(colors.band);
 });

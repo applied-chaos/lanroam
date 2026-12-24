@@ -1,5 +1,5 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
-use crate::daemon::{ActiveRoute, DaemonError, NetworkInfo, Status};
+use crate::daemon::{ActiveRoute, DaemonError, NetworkInfo, RouteMode, Status};
 use crate::install::InstallView;
 use serde::Serialize;
 use std::time::Duration;
@@ -39,6 +39,14 @@ impl NetState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    Networks,
+    Settings,
+    Diagnostics,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct NetworkView {
     pub id: String,
@@ -47,7 +55,7 @@ pub struct NetworkView {
     pub account: String,
     pub state: NetState,
     pub degraded: bool,
-    pub mode: String,
+    pub mode: RouteMode,
     pub routes: Vec<String>,
     pub local_ipv6: String,
     pub address: String,
@@ -121,7 +129,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
             NetState::Offline
         },
         degraded: n.degraded,
-        mode: n.mode.clone(),
+        mode: n.mode,
         routes: n.routes.clone(),
         local_ipv6: if n.local_ipv6.is_empty() {
             "block".into()
@@ -190,9 +198,9 @@ pub fn tray_icon(v: &ViewState) -> TrayIcon {
 
 /// Networks whose connect call has not returned yet, so they show as connecting before the daemon says so.
 #[derive(Debug, Clone, Default)]
-pub struct Pending(Vec<String>);
+pub struct PendingConnects(Vec<String>);
 
-impl Pending {
+impl PendingConnects {
     pub fn begin(&mut self, network: &str) {
         self.0.push(network.into());
     }
@@ -265,7 +273,7 @@ impl ViewState {
     }
 
     /// Shows the latest pending connect.
-    pub fn with_pending(mut self, pending: &Pending) -> ViewState {
+    pub fn with_pending(mut self, pending: &PendingConnects) -> ViewState {
         let latest = pending.0.last();
         if let Some(n) = self.networks.iter_mut().find(|n| Some(&n.id) == latest) {
             if matches!(n.state, NetState::Offline | NetState::Connecting) {
@@ -316,6 +324,7 @@ pub const MENU_SIGN_IN: &str = "signin";
 pub const MENU_JOIN: &str = "join";
 pub const MENU_DISCONNECT: &str = "disconnect";
 pub const MENU_SETTINGS: &str = "settings";
+pub const MENU_ABOUT: &str = "about";
 pub const MENU_UPDATE: &str = "update";
 pub const MENU_NETWORK_PREFIX: &str = "network:";
 
@@ -563,7 +572,7 @@ mod tests {
 
     #[test]
     fn a_pending_connect_is_connecting_before_the_daemon_says_so() {
-        let mut p = Pending::default();
+        let mut p = PendingConnects::default();
         p.begin("a");
         let off = || view(st(vec![net("a", "Home LAN", false), net("b", "Studio", false)], false));
         let v = off().with_pending(&p);
@@ -575,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_pending_connect_lasts_until_every_up_call_for_it_returns() {
-        let mut p = Pending::default();
+        let mut p = PendingConnects::default();
         p.begin("a");
         p.begin("a");
         p.begin("b");
@@ -594,7 +603,7 @@ mod tests {
 
     #[test]
     fn a_pending_connect_leaves_connected_suspended_and_revoked_networks_alone() {
-        let mut p = Pending::default();
+        let mut p = PendingConnects::default();
         p.begin("a");
         let on = view(st(vec![net("a", "Home LAN", true)], false));
         assert_eq!(on.clone().with_pending(&p), on);
@@ -884,35 +893,12 @@ mod tests {
         assert_eq!(v.networks[0].local_ipv6, "block");
         assert_eq!(v.networks[1].local_ipv6, "allow");
     }
-}
-
-/// Where the macOS updater finds the manifest for the release Admin recommends. GitHub's "latest" link skips
-/// pre-releases, so a recommended release candidate is fetched by its tag. None when Admin recommends nothing.
-pub fn update_manifest_url(recommended: &str) -> Option<String> {
-    let v = recommended.trim().trim_start_matches('v');
-    let ok = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    ok.then(|| format!("https://github.com/applied-chaos/lanroam/releases/download/v{v}/latest.json"))
-}
-
-#[cfg(test)]
-mod update_manifest_tests {
-    use super::update_manifest_url;
 
     #[test]
-    fn recommended_release_candidate_is_fetched_by_tag() {
-        assert_eq!(
-            update_manifest_url("0.1.0-rc.5").as_deref(),
-            Some("https://github.com/applied-chaos/lanroam/releases/download/v0.1.0-rc.5/latest.json")
-        );
-        assert_eq!(
-            update_manifest_url("v1.2.3").as_deref(),
-            Some("https://github.com/applied-chaos/lanroam/releases/download/v1.2.3/latest.json")
-        );
-    }
-
-    #[test]
-    fn no_or_odd_recommendation_falls_back() {
-        assert_eq!(update_manifest_url(""), None);
-        assert_eq!(update_manifest_url("1.0/../x"), None);
+    fn page_serialises_snake_case_and_menu_about_is_defined() {
+        assert_eq!(serde_json::to_value(Page::Networks).unwrap(), "networks");
+        assert_eq!(serde_json::to_value(Page::Settings).unwrap(), "settings");
+        assert_eq!(serde_json::to_value(Page::Diagnostics).unwrap(), "diagnostics");
+        assert_eq!(MENU_ABOUT, "about");
     }
 }
