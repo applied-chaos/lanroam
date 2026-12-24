@@ -19,6 +19,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/private"
 )
 
 // Profile is the cached connection profile for a Device.
@@ -119,14 +120,11 @@ func (s *Store) remove(p string) error {
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// Open creates dir (and its devices and pending subdirectories) as 0700, tightening it if it already exists looser,
+// Open creates dir (and its devices and pending subdirectories) as a private folder, tightening it if it already exists looser,
 // and pins the MAC seed of any Device stored without one.
 func Open(dir string) (*Store, error) {
 	for _, d := range []string{dir, filepath.Join(dir, "devices"), filepath.Join(dir, "pending")} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(d, 0o700); err != nil {
+		if err := private.Dir(d); err != nil {
 			return nil, err
 		}
 	}

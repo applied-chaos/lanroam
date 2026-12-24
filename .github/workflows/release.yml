@@ -311,11 +311,51 @@ jobs:
           name: dist-desktop-linux-${{ matrix.arch }}
           path: dist/lanroam*
 
+  # The Windows installer: the desktop app, lanroamd, lanroam and the TAP driver. Unsigned unless the signing secret exists.
+  windows:
+    needs: check
+    runs-on: windows-latest
+    # As for darwin: the signing secrets live here.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          key: desktop-windows-installer
+      - name: Signing inputs
+        shell: bash
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keep() { if [ -n "${!1}" ]; then echo "::add-mask::${!1}"; printf '%s<<EOF\n%s\nEOF\n' "$1" "${!1}" >> "$GITHUB_ENV"; fi; }
+          keep WINDOWS_CERTIFICATE
+          keep WINDOWS_CERTIFICATE_PASSWORD
+          [ -n "$WINDOWS_CERTIFICATE" ] || echo "::notice::WINDOWS_CERTIFICATE is not set, so the Windows installer is unsigned"
+      - name: Build
+        shell: bash
+        run: scripts/desktop-build.sh windows amd64 "${{ needs.check.outputs.version }}"
+      - name: Install, upgrade and uninstall
+        shell: powershell
+        run: .\scripts\windows-installer-check.ps1 -Installer (Get-Item dist\lanroam-desktop_*_windows_amd64.exe).FullName
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-desktop-windows-amd64
+          path: dist/lanroam*
+
   release:
-    needs: [check, linux, darwin, desktop, freebsd]
+    needs: [check, linux, darwin, desktop, windows, freebsd]
     if: >-
       !cancelled() && github.ref_type == 'tag' && needs.check.result == 'success' && needs.linux.result == 'success' &&
-      needs.darwin.result == 'success' && needs.desktop.result == 'success'
+      needs.darwin.result == 'success' && needs.desktop.result == 'success' &&
+      needs.windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/applied-chaos/lanroam/internal/private"
 )
 
 func TestSaveLoadAndRootOnlyModes(t *testing.T) {
@@ -25,12 +27,11 @@ func TestSaveLoadAndRootOnlyModes(t *testing.T) {
 	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], d) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
-		t.Fatalf("dir mode %v", fi.Mode())
+	if err := private.Check(dir); err != nil {
+		t.Fatal(err)
 	}
-	fi, _ := os.Stat(filepath.Join(dir, "devices", "n1.json"))
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("file mode %v", fi.Mode())
+	if err := private.Check(filepath.Join(dir, "devices", "n1.json")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -41,8 +42,8 @@ func TestOpenTightensLooseDirAndDeleteIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
-		t.Fatalf("dir mode %v", fi.Mode())
+	if err := private.Check(dir); err != nil {
+		t.Fatal(err)
 	}
 	_ = s.Save(Device{NetworkID: "n1"})
 	for range 2 {

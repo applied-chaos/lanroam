@@ -8,16 +8,17 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/applied-chaos/lanroam/internal/plan"
 	"io"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/applied-chaos/lanroam/internal/plan"
+
 	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/private"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -358,7 +359,7 @@ func diag(ctx context.Context, c *ipc.Client, args []string, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(*path, b, 0o600); err != nil {
+	if err := private.WriteFile(*path, b); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Wrote %s\n", *path)

@@ -28,3 +28,6 @@ tauri-plugin-updater = "2"
 tauri = { version = "2", features = ["test"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

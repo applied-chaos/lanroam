@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"net/netip"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -12,7 +13,9 @@ func TestICMPPingerMeasuresLoopbackRTT(t *testing.T) {
 	if err != nil {
 		t.Skipf("ICMP sockets not permitted here: %v", err)
 	}
-	if rtt <= 0 || rtt > time.Second {
+	// The Windows clock can stand still for longer than a loopback reply takes.
+	tooFast := rtt < 0 || (rtt == 0 && runtime.GOOS != "windows")
+	if tooFast || rtt > time.Second {
 		t.Fatalf("rtt %s", rtt)
 	}
 }

@@ -15,9 +15,6 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// DefaultSocket is where lanroamd listens.
-const DefaultSocket = "/var/run/lanroam.sock"
-
 type LoginRequest struct {
 	Name string `json:"name"`
 	OS   string `json:"os"`
@@ -140,7 +137,7 @@ type errorBody struct {
 	Error string `json:"error"`
 }
 
-// Client calls the daemon over its Unix socket.
+// Client calls the daemon over its Unix socket, or its named pipe on Windows.
 type Client struct {
 	http *http.Client
 }
@@ -149,7 +146,7 @@ type Client struct {
 func Dial(path string) *Client {
 	return &Client{http: &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+			return DialConn(ctx, path)
 		},
 	}}}
 }

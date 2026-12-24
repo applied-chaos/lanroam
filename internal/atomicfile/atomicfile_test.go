@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
+	"github.com/applied-chaos/lanroam/internal/private"
 )
 
 func TestWriteReplacesAndLeavesNoTemp(t *testing.T) {
@@ -19,8 +20,8 @@ func TestWriteReplacesAndLeavesNoTemp(t *testing.T) {
 	if b, _ := os.ReadFile(p); string(b) != "two" {
 		t.Fatalf("got %q", b)
 	}
-	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v", fi.Mode())
+	if err := private.Check(p); err != nil {
+		t.Fatal(err)
 	}
 	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
 		t.Fatalf("leftovers: %v", ents)

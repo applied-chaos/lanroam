@@ -22,22 +22,39 @@ func getenv(k, def string) string {
 }
 
 func main() {
+	if handled, err := osMain(os.Args[1:]); handled {
+		if err != nil {
+			log.Print(err)
+			os.Exit(exitCode(err))
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if err := serve(ctx, os.Stderr, func() {}); err != nil {
+		log.Fatal(err)
+	}
+}
 
+// serve runs the daemon until ctx ends. It calls ready once the local API answers.
+func serve(ctx context.Context, logTo io.Writer, ready func()) error {
 	logs := daemon.NewLogRing(500)
-	log.SetOutput(io.MultiWriter(os.Stderr, logs))
+	log.SetOutput(io.MultiWriter(logTo, logs))
 
 	// Listen first: it refuses when another lanroamd is running, and New replays the journal, which would
 	// tear down that daemon's live session.
 	sock := getenv("LANROAM_SOCKET", ipc.DefaultSocket)
 	ln, err := daemon.Listen(sock)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	defer func() { _ = os.Remove(sock) }()
+	defer removeSocket(sock)
 
-	stateDir := getenv("LANROAM_STATE_DIR", "/var/lib/lanroam")
+	stateDir, err := stateDir()
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
 	d, err := daemon.New(ctx, daemon.Config{
 		StateDir: stateDir,
 		AdminURL: daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
@@ -47,10 +64,9 @@ func main() {
 		Logs:     logs,
 	})
 	if err != nil {
-		_ = os.Remove(sock)
-		log.Fatal(err)
+		_ = ln.Close()
+		return err
 	}
-	if err := d.Serve(ctx, ln); err != nil {
-		log.Fatal(err)
-	}
+	ready()
+	return d.Serve(ctx, ln)
 }

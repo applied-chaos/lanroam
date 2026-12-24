@@ -1,9 +1,10 @@
-//! The lanroamd socket API: types, the `Daemon` trait the app depends on, and the real client over the Unix socket.
+//! The lanroamd socket API: types, the `Daemon` trait the app depends on, and the real client over the Unix socket or named pipe.
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
+
+use crate::transport;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonError {
@@ -148,7 +149,7 @@ pub trait Daemon: Send + Sync {
     fn set_server(&self, url: &str) -> Result<(), DaemonError>;
 }
 
-/// Talks HTTP/1.1 to lanroamd over its Unix socket.
+/// Talks HTTP/1.1 to lanroamd over its Unix socket, or its named pipe on Windows.
 pub struct SocketDaemon {
     pub socket: PathBuf,
     /// Service files whose presence means the daemon is installed even when its socket is gone.
@@ -157,7 +158,7 @@ pub struct SocketDaemon {
 
 impl SocketDaemon {
     pub fn system() -> SocketDaemon {
-        let socket = std::env::var("LANROAM_SOCKET").unwrap_or_else(|_| "/var/run/lanroam.sock".into());
+        let socket = std::env::var("LANROAM_SOCKET").unwrap_or_else(|_| transport::DEFAULT_SOCKET.into());
         SocketDaemon {
             socket: socket.into(),
             installed_markers: [
@@ -172,8 +173,7 @@ impl SocketDaemon {
     }
 
     fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<String, DaemonError> {
-        let mut s = UnixStream::connect(&self.socket).map_err(|e| self.connect_error(e))?;
-        let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+        let mut s = transport::connect(&self.socket, Duration::from_secs(60)).map_err(|e| self.connect_error(e))?;
         let body = body.unwrap_or_default();
         let ctype = if body.is_empty() {
             ""
@@ -206,7 +206,11 @@ impl SocketDaemon {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             return DaemonError::Denied("permission denied: join the lanroam group".into());
         }
-        if self.socket.exists() || self.installed_markers.iter().any(|p| p.exists()) {
+        // Something answered, but not the service: installing would not help.
+        if e.kind() == std::io::ErrorKind::Other {
+            return DaemonError::Io(e.to_string());
+        }
+        if transport::exists(&self.socket) || transport::service_installed() || self.installed_markers.iter().any(|p| p.exists()) {
             DaemonError::NotRunning
         } else {
             DaemonError::NotInstalled
@@ -323,15 +327,13 @@ impl Daemon for SocketDaemon {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
 
     /// Serves one canned raw HTTP response and returns the request it received.
     fn serve(reply: &'static str) -> (SocketDaemon, std::thread::JoinHandle<String>, tempdir::Dir) {
         let dir = tempdir::Dir::new();
-        let sock = dir.0.join("s");
-        let l = UnixListener::bind(&sock).unwrap();
+        let (l, sock) = transport::Listener::bind(&dir.0);
         let h = std::thread::spawn(move || {
-            let (mut c, _) = l.accept().unwrap();
+            let mut c = l.accept();
             let mut got = Vec::new();
             let mut buf = [0u8; 4096];
             loop {

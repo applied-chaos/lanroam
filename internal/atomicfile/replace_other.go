@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 )
 
+func createTemp(dir, prefix string, _ os.FileMode) (*os.File, error) {
+	return os.CreateTemp(dir, prefix+"*")
+}
+
 // Remove deletes path.
 func Remove(path string) error { return os.Remove(path) }
 
