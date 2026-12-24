@@ -14,7 +14,7 @@ func TestBeaconFilterMatchesOnlyBeaconEtherType(t *testing.T) {
 		t.Fatal(err)
 	}
 	beacon := make([]byte, 20)
-	beacon[12], beacon[13] = byte(beaconEtherType>>8), byte(beaconEtherType)
+	beacon[12], beacon[13] = byte(beaconEtherType>>8), byte(beaconEtherType&0xff)
 	if n, err := vm.Run(beacon); err != nil || n == 0 {
 		t.Fatalf("beacon frame: n=%d err=%v", n, err)
 	}
