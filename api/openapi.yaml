@@ -2796,9 +2796,13 @@ components:
       properties:
         name: { type: string, maxLength: 255 }
         note: { type: string, maxLength: 2000 }
+        kind: { type: string, enum: [app, cli, bridge], description: "What the file installs: the desktop app, the lanroam command or the Bridge" }
+        platform: { type: string, maxLength: 255, description: "The systems it runs on, such as Debian, Ubuntu" }
+        arch: { type: string, enum: [amd64, arm64, universal] }
+        size: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991, description: Bytes; absent when unknown }
     Downloads:
       type: object
-      required: [version, base_url, releases_url, slug, client_sh, mac, linux, bridge]
+      required: [version, base_url, releases_url, slug, client_sh, mac, windows, linux, bridge]
       properties:
         version: { type: string, maxLength: 64, description: Latest release without the v; empty when it could not be read }
         recommended: { type: string, maxLength: 64 }
@@ -2810,6 +2814,7 @@ components:
         image: { type: string, maxLength: 255, description: The Bridge Docker image }
         sums_note: { type: string, maxLength: 2000 }
         mac: { type: array, items: { $ref: "#/components/schemas/DownloadFile" } }
+        windows: { type: array, items: { $ref: "#/components/schemas/DownloadFile" }, description: Empty when the release has no Windows build }
         linux: { type: array, items: { $ref: "#/components/schemas/DownloadFile" } }
         bridge: { type: array, items: { $ref: "#/components/schemas/DownloadFile" } }
     SuggestedSubnet:
