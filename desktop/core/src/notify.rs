@@ -57,7 +57,7 @@ mod tests {
             account: String::new(),
             state: if connected { NetState::Connected } else { NetState::Offline },
             degraded: false,
-            mode: "full".into(),
+            mode: crate::daemon::RouteMode::Full,
             routes: vec![],
             local_ipv6: "block".into(),
             address: String::new(),

@@ -38,19 +38,19 @@ fn safe_user(u: &str) -> bool {
 /// The root script. Safe to run again: it installs, repairs and upgrades alike.
 pub fn script(plan: &Plan) -> Result<String, InstallError> {
     if !safe_user(plan.user) {
-        return Err(InstallError("cannot tell which account to add to the lanroam group".into()));
+        return Err(InstallError("Cannot tell which account to add to the lanroam group.".into()));
     }
     let user = sh_quote(plan.user);
     let src = match plan.bundle {
         Some(p) => Some(sh_quote(
-            p.to_str().ok_or_else(|| InstallError("the app path is not valid text".into()))?,
+            p.to_str().ok_or_else(|| InstallError("The app path is not valid text.".into()))?,
         )),
         None => None,
     };
     let mut s = String::from("set -eu\n");
     match plan.os {
         Os::MacOs => {
-            let src = src.ok_or_else(|| InstallError("this build does not bundle the service".into()))?;
+            let src = src.ok_or_else(|| InstallError("This build does not include the service.".into()))?;
             s += &format!(
                 "src={src}\nplist=/Library/LaunchDaemons/com.lanroam.lanroamd.plist\n\
                  base='/Library/Application Support/LANRoam'\n\
@@ -112,7 +112,7 @@ pub fn elevate(os: Os, script: &str) -> (&'static str, Vec<String>) {
 pub fn windows_args(user_sid: &str) -> Result<String, InstallError> {
     let digits = user_sid.strip_prefix("S-1-").unwrap_or("");
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-        return Err(InstallError("cannot tell which account to add to the lanroam group".into()));
+        return Err(InstallError("Cannot tell which account to add to the lanroam group.".into()));
     }
     Ok(format!("install --user {user_sid}"))
 }
@@ -126,7 +126,7 @@ pub fn windows_outcome(r: std::io::Result<u32>) -> Result<(), String> {
         Ok(ERROR_SUCCESS_REBOOT_REQUIRED) => Err("Restart Windows to finish installing the service.".into()),
         Ok(code) => Err(format!("The install did not finish (code {code}).")),
         Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED) => Err("The administrator prompt was cancelled.".into()),
-        Err(e) => Err(format!("The install did not finish: {e}")),
+        Err(e) => Err(format!("The install did not finish: {}.", e.to_string().trim_end_matches('.'))),
     }
 }
 
@@ -149,7 +149,7 @@ pub fn outcome(os: Os, code: Option<i32>, stderr: &str) -> Result<(), String> {
     Err(if detail.is_empty() {
         "The install did not finish.".into()
     } else {
-        format!("The install did not finish: {detail}")
+        format!("The install did not finish: {}.", detail.trim_end_matches('.'))
     })
 }
 
@@ -338,9 +338,31 @@ mod tests {
         );
         assert_eq!(
             outcome(Os::MacOs, Some(1), "x\nlaunchctl: boom\n"),
-            Err("The install did not finish: launchctl: boom".into())
+            Err("The install did not finish: launchctl: boom.".into())
         );
         assert_eq!(outcome(Os::Linux, None, ""), Err("The install did not finish.".into()));
+        assert_eq!(
+            script(&mac(Path::new("/x"), "")).unwrap_err().to_string(),
+            "Cannot tell which account to add to the lanroam group."
+        );
+        assert_eq!(
+            script(&Plan {
+                os: Os::MacOs,
+                bundle: None,
+                user: "jess"
+            })
+            .unwrap_err()
+            .to_string(),
+            "This build does not include the service."
+        );
+        assert_eq!(
+            windows_args("bad").unwrap_err().to_string(),
+            "Cannot tell which account to add to the lanroam group."
+        );
+        assert_eq!(
+            windows_outcome(Err(std::io::Error::other("access denied"))),
+            Err("The install did not finish: access denied.".into())
+        );
     }
 
     #[test]
