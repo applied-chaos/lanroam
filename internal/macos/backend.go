@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/applied-chaos/lanroam/internal/clock"
-	"log"
+	"log/slog"
 	"net/netip"
 	"os/exec"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/applied-chaos/lanroam/internal/clock"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/journal"
@@ -64,7 +65,7 @@ type Backend struct {
 	Runner   Runner
 	NewPlane func(PlaneConfig) (Plane, error)
 	Sleep    func(context.Context, time.Duration) error
-	Logf     func(string, ...any)
+	Log      *slog.Logger
 }
 
 // New returns the production backend.
@@ -73,8 +74,14 @@ func New() *Backend {
 		Runner:   execRunner{},
 		NewPlane: NewPlane,
 		Sleep:    clock.Sleep,
-		Logf:     log.Printf,
 	}
+}
+
+func (b *Backend) log() *slog.Logger {
+	if b.Log != nil {
+		return b.Log
+	}
+	return slog.Default()
 }
 
 // opKind is a journal op kind; each has the Args that undo it.
@@ -287,7 +294,7 @@ func (s *session) establish(ctx context.Context) error {
 			return err
 		}
 	}
-	s.b.Logf("feth mtu %s, endpoint %s", mtu, s.cfg.Endpoint)
+	s.b.log().Info("interface configured", "iface", hostIface, "mtu", s.mtu, "endpoint", s.cfg.Endpoint)
 
 	pl, err := s.b.NewPlane(s.cfg)
 	if err != nil {
@@ -309,7 +316,7 @@ func (s *session) establish(ctx context.Context) error {
 	if err := s.waitFor(ctx, 30, func() bool { l, ok := s.currentLease(ctx); s.lease = l; return ok }); err != nil {
 		return fmt.Errorf("no DHCP lease from the LAN within 30s: %w", err)
 	}
-	s.b.Logf("lease %s router %s", s.lease.Address, s.lease.Router)
+	s.b.log().Info("DHCP lease acquired", "address", s.lease.Address, "router", s.lease.Router)
 
 	s.spec.Report("setting up routes and DNS")
 	out, err := s.tool(ctx, cmdNetstat, "-rn", "-f", "inet")
@@ -407,7 +414,7 @@ func (s *session) establishIPv6(ctx context.Context) error {
 		return routeErr
 	}
 	if err != nil {
-		s.b.Logf("no public IPv6 on the LAN yet; IPv6 internet stays on the local network")
+		s.b.log().Info("no public IPv6 on LAN yet; IPv6 internet stays on local network")
 		out, _ := s.tool(ctx, cmdIfconfig, hostIface)
 		s.v6.addr = plan.ULAIPv6(out)
 	}
@@ -448,7 +455,7 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 	}
 	if ep := s.cfg.Endpoint.Addr(); router != "" && s.v6.pinGW == "" && slices.ContainsFunc(s.v6.prefixes, func(p netip.Prefix) bool { return p.Contains(ep) }) {
 		if err := s.pinEndpoint6(ctx, rs); err != nil {
-			s.b.Logf("%v; IPv6 routes wait", err)
+			s.b.log().Warn("IPv6 routes waiting", "err", err)
 			return nil
 		}
 	}
@@ -465,9 +472,9 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 		}
 	}
 	if router == "" {
-		s.b.Logf("IPv6 router %s gone; IPv6 routes pending", s.v6.subnetGW)
+		s.b.log().Info("IPv6 router gone; IPv6 routes pending", "router", s.v6.subnetGW)
 	} else {
-		s.b.Logf("IPv6 routes via %s", router)
+		s.b.log().Info("IPv6 routes installed", "router", router)
 	}
 	s.v6.subnetGW = router
 	return nil
@@ -483,12 +490,12 @@ func (s *session) routeIPv6(ctx context.Context) (bool, error) {
 	s.v6.addr = addr
 	router, rs := s.lanRouter6(ctx, addr)
 	if router == "" {
-		s.b.Logf("ipv6 %s has no default router; home IPv6 is LAN-only", addr)
+		s.b.log().Info("IPv6 address has no default router; home IPv6 is LAN-only", "address", addr)
 		return true, nil
 	}
 	if s.spec.Mode == plan.Full && !s.v6.routes {
 		if err := s.pinEndpoint6(ctx, rs); err != nil {
-			s.b.Logf("%v; IPv6 internet stays on the local network", err)
+			s.b.log().Warn("IPv6 internet stays on local network", "err", err)
 			return true, nil
 		}
 		for _, r := range plan.IPv6Default {
@@ -531,7 +538,7 @@ func (s *session) repin6(ctx context.Context) {
 	if gw == "" || gw == s.v6.pinGW {
 		return
 	}
-	s.b.Logf("physical IPv6 router %s -> %s, re-pinning", s.v6.pinGW, gw)
+	s.b.log().Info("physical IPv6 router changed; re-pinning", "from", s.v6.pinGW, "to", gw)
 	_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", netip.PrefixFrom(s.cfg.Endpoint.Addr(), 128).String(), s.v6.pinGW)
 	_ = s.pinEndpoint6(ctx, routers)
 }
@@ -546,9 +553,9 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	s.repin6(ctx)
 	if s.plane.SourceAddressStale() {
-		s.b.Logf("local address changed, reconnecting WireGuard socket")
+		s.b.log().Info("local address changed; reconnecting WireGuard socket")
 		if err := s.plane.Reconnect(); err != nil {
-			s.b.Logf("reconnect: %v", err)
+			s.b.log().Warn("WireGuard socket reconnect failed", "err", err)
 		}
 	}
 	age, ok := s.plane.HandshakeAge()
@@ -647,7 +654,7 @@ func (s *session) repin(ctx context.Context, table []plan.SystemRoute) (changed 
 	}
 	moved := gw != s.pinned
 	if moved {
-		s.b.Logf("physical gateway %s -> %s, re-pinning", s.pinned, gw)
+		s.b.log().Info("physical gateway changed; re-pinning", "from", s.pinned, "to", gw)
 	}
 	for i, r := range s.pins {
 		if !moved && slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == r.Dest }) {
@@ -656,7 +663,7 @@ func (s *session) repin(ctx context.Context, table []plan.SystemRoute) (changed 
 		if moved {
 			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", r.Dest.String(), s.pinned.String())
 		} else {
-			s.b.Logf("the route to the Bridge endpoint %s is gone, re-pinning", r.Dest)
+			s.b.log().Info("Bridge endpoint route missing; re-pinning", "dest", r.Dest)
 		}
 		s.pins[i].Via.Gateway = gw
 		_ = s.addRoute(ctx, s.pins[i])

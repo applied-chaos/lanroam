@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -21,7 +21,7 @@ import (
 func Watch(ctx context.Context) <-chan daemon.Underlay {
 	raw, err := routeChanges(ctx)
 	if err != nil {
-		log.Printf("cannot watch for network changes: %v", err)
+		slog.Warn("cannot watch for network changes", "err", err)
 		return nil
 	}
 	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return currentUnderlay(ctx, execRunner{}, interfaceAddrs) })
@@ -49,7 +49,7 @@ func routeChanges(ctx context.Context) (<-chan struct{}, error) {
 			overflowed := errors.Is(err, unix.ENOBUFS)
 			if err != nil && !overflowed {
 				if ctx.Err() == nil {
-					log.Printf("no longer watching for network changes: %v", err)
+					slog.Warn("no longer watching for network changes", "err", err)
 				}
 				return
 			}

@@ -7,7 +7,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"log"
 	"net/http"
 	"net/url"
 	"time"
@@ -303,7 +302,7 @@ func (d *Daemon) loginDecline(ctx context.Context, id string) error {
 func (d *Daemon) discard(ctx context.Context, a *awaiting) {
 	if at, err := d.refreshPending(ctx, a.a, &a.p); err == nil {
 		if err := a.a.RevokeDevice(ctx, at); err != nil {
-			log.Printf("enrol: could not revoke the declined Device %s: %v", a.dev.ID, err)
+			d.log().Warn("could not revoke declined Device", "device", a.dev.ID, "err", err)
 		}
 	}
 	_ = d.store.DeletePending(a.p.Key)
@@ -459,7 +458,7 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 		return ipc.NetworkInfo{}, err
 	}
 	if err := d.store.DeletePending(p.Key); err != nil {
-		log.Printf("enrol: removing pending record: %v", err)
+		d.log().Warn("cannot remove pending enrolment record", "err", err)
 	}
 	return d.info(rec), nil
 }
@@ -472,6 +471,6 @@ func (d *Daemon) revokeReplaced(ctx context.Context, a *admin.Client, old state.
 		err = a.RevokeDevice(ctx, at)
 	}
 	if err != nil && !admin.IsUnauthorized(err) && !admin.IsCode(err, "invalid_grant") {
-		log.Printf("enrol: could not revoke the replaced Device %s: %v", old.DeviceID, err)
+		d.log().Warn("could not revoke replaced Device", "device", old.DeviceID, "err", err)
 	}
 }

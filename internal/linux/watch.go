@@ -4,7 +4,7 @@ package linux
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/netip"
 
 	"github.com/vishvananda/netlink"
@@ -17,11 +17,11 @@ import (
 func Watch(ctx context.Context) <-chan daemon.Underlay {
 	routes, addrs := make(chan netlink.RouteUpdate), make(chan netlink.AddrUpdate)
 	if err := netlink.RouteSubscribe(routes, ctx.Done()); err != nil {
-		log.Printf("cannot watch for route changes: %v", err)
+		slog.Warn("cannot watch for route changes", "err", err)
 		routes = nil
 	}
 	if err := netlink.AddrSubscribe(addrs, ctx.Done()); err != nil {
-		log.Printf("cannot watch for address changes: %v", err)
+		slog.Warn("cannot watch for address changes", "err", err)
 		addrs = nil
 	}
 	raw := make(chan struct{}, 1)
@@ -46,7 +46,7 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 				default:
 				}
 			} else if ctx.Err() == nil {
-				log.Print("a network change subscription ended")
+				slog.Warn("network change subscription ended")
 			}
 		}
 	}()

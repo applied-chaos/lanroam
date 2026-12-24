@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -111,7 +110,7 @@ func (d *Daemon) reportSession(ctx context.Context, r state.Device) {
 	}
 	at, err := d.access(ctx, &r)
 	if err != nil {
-		log.Printf("%s: cannot report the Network addresses: %v", r.NetworkName, err)
+		d.log().Warn("cannot report Network addresses", "network", r.NetworkName, "err", err)
 		return
 	}
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)

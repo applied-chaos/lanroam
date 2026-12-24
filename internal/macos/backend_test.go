@@ -1,9 +1,12 @@
 package macos_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -188,7 +191,7 @@ func newRig(t *testing.T) *rig {
 		Runner:   r.sys,
 		NewPlane: func(cfg macos.PlaneConfig) (macos.Plane, error) { r.plane.cfg = cfg; return r.plane, nil },
 		Sleep:    func(context.Context, time.Duration) error { return nil },
-		Logf:     func(string, ...any) {},
+		Log:      slog.New(slog.DiscardHandler),
 	}
 	return r
 }
@@ -741,5 +744,23 @@ func TestIPv6SubnetRoutesGoPendingWhenTheLANRouterLeaves(t *testing.T) {
 	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
 	if h := s.Health(context.Background()); len(h.PendingRoutes) != 0 {
 		t.Fatalf("not re-added: %+v", h)
+	}
+}
+
+func TestConnectLogsStructuredJSON(t *testing.T) {
+	r := newRig(t)
+	var buf bytes.Buffer
+	r.b.Log = slog.New(slog.NewJSONHandler(&buf, nil))
+	r.connect(plan.Subnet)
+	var sawLease bool
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) == nil && rec["level"] == "INFO" && rec["msg"] == "DHCP lease acquired" && rec["address"] == "192.168.161.50" {
+			sawLease = true
+			break
+		}
+	}
+	if !sawLease {
+		t.Fatalf("missing structured lease log:\n%s", buf.String())
 	}
 }

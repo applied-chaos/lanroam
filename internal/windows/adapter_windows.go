@@ -3,7 +3,7 @@ package windows
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,7 +210,7 @@ func InstallAdapter(infPath string) (reboot bool, err error) {
 	}
 	// The name is only for people, and may be taken.
 	if err := rename(guid); err != nil {
-		log.Printf("name the network adapter: %v", err)
+		slog.Warn("cannot rename network adapter", "err", err)
 	}
 	return reboot, nil
 }

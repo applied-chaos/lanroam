@@ -6,7 +6,7 @@ package linux
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -229,7 +229,7 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 	s.acceptRouterAdverts()
 	if s.spec.Mode == plan.Subnet && slices.ContainsFunc(s.spec.Routes, func(p netip.Prefix) bool { return p.Addr().Is6() }) {
 		if s.ra, err = watchRouterAdverts(l.Attrs().Index); err != nil {
-			log.Printf("cannot read IPv6 router advertisements, IPv6 routes stay pending: %v", err)
+			slog.Warn("cannot read IPv6 router advertisements; IPv6 routes stay pending", "err", err)
 		}
 	}
 	return l, s.nl.LinkSetUp(l)

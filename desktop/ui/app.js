@@ -250,8 +250,13 @@ function settingsPage(s) {
   return shell(s, `${header("Settings", "Changes apply straight away.")}${routing}${start}${updates}${advanced}`);
 }
 
+const formatAttr = ([k, v]) => `${k}=${v === "" || /[\s"=]/.test(v) ? JSON.stringify(v) : v}`;
+const logMsg = (l) => {
+  const attrs = l.attrs ? Object.entries(l.attrs).map(formatAttr).join(" ") : "";
+  return attrs ? `${l.msg} ${attrs}` : l.msg;
+};
 const logLine = (l, i) =>
-  `<div class="ae-log-viewer__line" data-level="${esc(l.level)}" data-n="${i + 1}"><span class="ae-log-viewer__time">${esc(l.time)}</span><span class="ae-log-viewer__level">${esc(l.level)}</span><span class="ae-log-viewer__src">lanroamd</span><span class="ae-log-viewer__msg">${esc(l.msg)}</span></div>`;
+  `<div class="ae-log-viewer__line" data-level="${esc(l.level)}" data-n="${i + 1}"><span class="ae-log-viewer__time">${esc(l.time)}</span><span class="ae-log-viewer__level">${esc(l.level)}</span><span class="ae-log-viewer__src">lanroamd</span><span class="ae-log-viewer__msg">${esc(logMsg(l))}</span></div>`;
 
 function diagnostics(s) {
   const ui = logUi ?? { levels: LEVELS, q: "", wrap: true };
