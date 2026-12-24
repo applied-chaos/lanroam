@@ -89,6 +89,18 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.getByText("launchctl")).toHaveCount(0);
     });
 
+    test("untrusted pipe error shows the message and does not offer Repair service", async ({ page }) => {
+      const msg = "\\\\.\\pipe\\lanroam is not served by the LANRoam service";
+      await open(page, { ...base, os: "windows", daemon: "error", daemon_message: msg, signed_in: false }, scheme);
+      await expect(page.getByRole("heading", { name: "Service error" })).toBeVisible();
+      await expect(page.getByRole("alert")).toContainText(msg);
+      await expect(page.getByRole("heading", { name: "Service not running" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Repair service" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Install service" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Check again" }).click();
+      expect(await calls(page)).toEqual([]);
+    });
+
     test("signed out offers browser sign-in and the token hint", async ({ page }) => {
       await open(page, { ...base, signed_in: false }, scheme);
       await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
