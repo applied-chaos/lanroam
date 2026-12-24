@@ -11,6 +11,7 @@ Var LanroamOutput
 Var LanroamUser
 Var LanroamFile
 Var LanroamTries
+Var LanroamDir32
 Var LanroamKeepShortcuts ; 1 during an upgrade, which leaves shortcuts as the user has them
 Var LanroamStopped ; 1 while an upgrade has the old service stopped
 
@@ -58,6 +59,10 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
   ${DoWhile} ${FileExists} "${FILE}"
     !insertmacro IsShortcutTarget "${FILE}" "$INSTDIR\${MAINBINARYNAME}.exe"
     Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches <> 1
+      !insertmacro IsShortcutTarget "${FILE}" "$LanroamDir32\${MAINBINARYNAME}.exe"
+      Pop $ShortcutTargetMatches
+    ${EndIf}
     ${If} $ShortcutTargetMatches = 1
       Delete "${FILE}"
     ${EndIf}
@@ -80,6 +85,16 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
 
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
+    ; This uninstaller is a 32-bit program. When a 64-bit one, such as Explorer, made the shortcut, Windows tells us its
+    ; target is under Program Files (x86).
+    StrLen $LanroamTries "$PROGRAMFILES64\"
+    StrCpy $LanroamDir32 $INSTDIR $LanroamTries
+    ${If} $LanroamDir32 == "$PROGRAMFILES64\"
+      StrCpy $LanroamDir32 $INSTDIR "" $LanroamTries
+      StrCpy $LanroamDir32 "$PROGRAMFILES32\$LanroamDir32"
+    ${Else}
+      StrCpy $LanroamDir32 $INSTDIR
+    ${EndIf}
     SetShellVarContext current
     !insertmacro LanroamRemoveShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
     !insertmacro LanroamRemoveShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"

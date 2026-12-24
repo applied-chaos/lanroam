@@ -54,7 +54,7 @@ if (Get-DaemonState) { throw 'LANRoam is already installed here.' }
 foreach ($p in $dir, $data) { if (Test-Path $p) { throw "$p already exists." } }
 if (@(Get-Adapter).Count) { throw 'A LANRoam network adapter already exists.' }
 
-# Someone else's shortcut with our name must survive everything below.
+# Someone else's shortcut with our name must survive the first uninstall.
 $foreign = Join-Path $places[2] 'LANRoam.lnk'
 if (Test-Path $foreign) { throw "$foreign already exists." }
 New-Link $foreign "$env:WINDIR\notepad.exe"
@@ -91,10 +91,14 @@ Test-That 'the failed upgrade kept the same adapter' ((Get-AdapterId) -eq $adapt
 Invoke-Uninstall '/S'
 Test-Removed 'after uninstalling'
 Test-That 'state is kept by default' (Test-Path "$data\state\kept")
+Test-That 'another program''s shortcut called LANRoam was left alone' ((Test-Path $foreign) -and (Get-Target $foreign) -like '*\notepad.exe')
+Remove-Item $foreign -ErrorAction SilentlyContinue
 
 $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User"
 Test-Code 'installing again succeeds' $code
 Test-That 'the kept state is still used' (Test-Path "$data\state\kept")
+foreach ($d in $places[2], $places[3]) { New-Link "$d\LANRoam.lnk" "$dir\lanroam-desktop.exe" }
+Test-That 'there is a shortcut in all four places before uninstalling' (@(Get-OurLinks).Count -eq 4) ((Get-OurLinks) -join '; ')
 # Explorer or a virus scanner can have the shortcut open just as it should go.
 $held = [IO.File]::Open("$($places[0])\LANRoam.lnk", 'Open', 'Read', 'ReadWrite')
 Start-Process -FilePath "$dir\uninstall.exe" -ArgumentList '/S', '/DELETEAPPDATA'
@@ -105,8 +109,5 @@ $held.Close()
 for ($i = 0; $i -lt 40 -and @(Get-OurLinks).Count; $i++) { Start-Sleep -Milliseconds 250 }
 Test-Removed 'after uninstalling with /DELETEAPPDATA'
 Test-That 'state and group are gone' (-not (Test-Path $data) -and -not (Get-LocalGroup lanroam -ErrorAction SilentlyContinue))
-Test-That 'another program''s shortcut called LANRoam was left alone' ((Test-Path $foreign) -and (Get-Target $foreign) -like '*\notepad.exe')
-Remove-Item $foreign -ErrorAction SilentlyContinue
-
 if ($script:failed) { "$($script:failed) checks failed"; if (Test-Path "$data\logs") { Get-Content "$data\logs\lanroamd.log" -Tail 30 }; exit 1 }
 'All checks passed.'
