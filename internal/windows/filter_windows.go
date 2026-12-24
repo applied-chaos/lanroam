@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"runtime"
+	"slices"
 	"unsafe"
 
 	sys "golang.org/x/sys/windows"
@@ -80,7 +81,6 @@ const (
 	fwpDynamic     = 1 // Windows removes the session's objects when the process ends
 	fwpIsLoopback  = 1
 	rpcAuthnWinNT  = 10
-	dnsPort        = 53
 	maxWeight      = 15
 )
 
@@ -177,8 +177,11 @@ func toward(p netip.Prefix, pin *runtime.Pinner) fwpCondition {
 	return fwpCondition{field: fieldRemote, match: fwpEqual, value: fwpValue{fwpAddr6, uintptr(unsafe.Pointer(m))}}
 }
 
-// OnlyDNS blocks port 53 on every interface but the adapter and loopback. Windows sends a query to all adapters' servers
-// at once, so routes alone would leak names to the physical network. Any server reached through the adapter still works.
+// namePorts carry names in the clear: DNS, multicast DNS, LLMNR and NetBIOS.
+var namePorts = []uintptr{53, 5353, 5355, 137}
+
+// OnlyDNS blocks namePorts on every interface but the adapter and loopback. Windows asks for a name on all adapters at once,
+// so routes alone would leak names to the physical network. Any server reached through the adapter still works.
 func (winSystem) OnlyDNS(guid string) (func(), error) {
 	var pin runtime.Pinner
 	defer pin.Unpin()
@@ -186,10 +189,13 @@ func (winSystem) OnlyDNS(guid string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	port := fwpCondition{field: fieldPort, match: fwpEqual, value: fwpValue{fwpUint16, dnsPort}}
+	var names []fwpCondition
+	for _, p := range namePorts {
+		names = append(names, fwpCondition{field: fieldPort, match: fwpEqual, value: fwpValue{fwpUint16, p}})
+	}
 	loopback := fwpCondition{field: fieldFlags, match: fwpFlagsAllSet, value: fwpValue{fwpUint32, fwpIsLoopback}}
 	release, err := addFilters("DNS stays on the connected network", []sys.GUID{layerConnect4, layerConnect6}, []filterRule{
-		{fwpPermit, []fwpCondition{port, ours}}, {fwpPermit, []fwpCondition{port, loopback}}, {fwpBlock, []fwpCondition{port}},
+		{fwpPermit, append(slices.Clone(names), ours)}, {fwpPermit, append(slices.Clone(names), loopback)}, {fwpBlock, names},
 	}, &pin)
 	if err != nil {
 		return nil, err

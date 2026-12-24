@@ -386,10 +386,7 @@ func TestKilledSessionLive(t *testing.T) {
 	if after := table(t); !slices.Equal(after, before) {
 		t.Errorf("routes after %v\nbefore %v", after, before)
 	}
-	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, dnsRule, registry.QUERY_VALUE); err == nil {
-		_ = k.Close()
-		t.Error("the DNS rule is still there")
-	}
+	checkNoDNSRule(t)
 }
 
 func TestLostAdapterLive(t *testing.T) {
@@ -489,6 +486,7 @@ func TestKilledFullModeLive(t *testing.T) {
 	}
 	undone := time.Since(start)
 	within(t, 10*time.Second, "DNS after the undo", func() bool { return lookup() == nil })
+	checkNoDNSRule(t)
 	t.Logf("undone in %s, DNS back after %s", undone.Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
 	if after := table(t); !slices.Equal(after, before) {
 		t.Errorf("routes after %v\nbefore %v", after, before)
@@ -520,6 +518,14 @@ func TestDNSRuleIsVolatileLive(t *testing.T) {
 			_ = registry.DeleteKey(k, "lasting")
 		}
 		t.Errorf("the rule would survive a reboot: %v", err)
+	}
+}
+
+func checkNoDNSRule(t *testing.T) {
+	t.Helper()
+	if k, err := registry.OpenKey(registry.LOCAL_MACHINE, dnsRule, registry.QUERY_VALUE); err == nil {
+		_ = k.Close()
+		t.Error("the DNS rule is still there")
 	}
 }
 
