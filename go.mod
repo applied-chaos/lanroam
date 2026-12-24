@@ -1,6 +1,6 @@
 module github.com/applied-chaos/lanroam
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/Microsoft/go-winio v0.6.4

@@ -9,6 +9,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
+	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 )
 
@@ -91,22 +92,51 @@ func (p *packetLoopIO) view() (loopView, error) {
 		case a.MasterIndex != hb.Attrs().Index:
 		case l.Type() == "vxlan" && strings.HasPrefix(a.Name, ownedPortPrefix):
 			v.tunnels = append(v.tunnels, tunnelPort{name: a.Name, index: a.Index, vni: l.(*netlink.Vxlan).VxlanId})
+			if a.Statistics != nil {
+				v.received += a.Statistics.RxPackets
+			}
 		default:
 			v.lan[a.Index] = true
+			if a.OperState == netlink.OperUp || a.OperState == netlink.OperUnknown {
+				v.up = append(v.up, a.Index)
+			}
 		}
 	}
 	return v, nil
 }
 
-// setPortState uses disabled, not blocking: with STP off the kernel puts a blocking port straight back to forwarding.
 func (p *packetLoopIO) setPortState(t tunnelPort, forwarding bool) error {
+	return routeSockets(nil).setBridgePortState(t.index, forwarding)
+}
+
+// routeSockets keeps requests in the namespace they were opened in; nil uses the calling thread's.
+type routeSockets map[int]*nl.SocketHandle
+
+func openRouteSockets() (routeSockets, error) {
+	s, err := nl.GetNetlinkSocketAt(netns.None(), netns.None(), unix.NETLINK_ROUTE)
+	if err != nil {
+		return nil, err
+	}
+	return routeSockets{unix.NETLINK_ROUTE: {Socket: s}}, nil
+}
+
+func (r routeSockets) close() {
+	for _, s := range r {
+		s.Close()
+	}
+}
+
+// setBridgePortState uses disabled, not blocking: with STP off the kernel puts a blocking port straight back to
+// forwarding.
+func (r routeSockets) setBridgePortState(index int, forwarding bool) error {
 	state := byte(brStateDisabled)
 	if forwarding {
 		state = brStateForwarding
 	}
 	req := nl.NewNetlinkRequest(unix.RTM_SETLINK, unix.NLM_F_ACK)
+	req.Sockets = r
 	msg := nl.NewIfInfomsg(unix.AF_BRIDGE)
-	msg.Index = int32(t.index)
+	msg.Index = int32(index)
 	req.AddData(msg)
 	pi := nl.NewRtAttr(unix.IFLA_PROTINFO|unix.NLA_F_NESTED, nil)
 	pi.AddRtAttr(nl.IFLA_BRPORT_STATE, []byte{state})

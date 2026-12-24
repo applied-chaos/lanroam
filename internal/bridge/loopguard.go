@@ -14,6 +14,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +37,11 @@ const (
 	beaconEtherType = 0x88b5
 	// Paused sites hear nothing from each other; up to loopHold of jitter makes one resume first and keep the other paused.
 	loopHold = 3 * time.Second
+	// listenFor is several beacons long, so losing one does not hide a loop.
+	listenFor = 4 * BeaconInterval
+	// tunnelDownAfter leaves time for a Bridge to restart without cutting its Remote bridges off.
+	tunnelDownAfter = 10 * time.Second
+	noBeaconsAfter  = 10 * time.Second
 	// beaconMaxSkew is how far a beacon's timestamp may be from the receiver's clock, which bounds replay.
 	beaconMaxSkew   = 5 * time.Second
 	beaconMACLen    = 16
@@ -168,6 +174,7 @@ type LoopGuard struct {
 	senderKey        wgtypes.Key
 	log              *slog.Logger
 	remote, detected atomic.Bool
+	roleKnown        atomic.Bool
 	changed          chan struct{}
 	mu               sync.Mutex
 	looped           map[int]bool // the Bridge's tunnels by VNI that brought its own beacon back to its LAN
@@ -233,7 +240,11 @@ func (g *LoopGuard) verify(b unverifiedBeacon, now time.Time) error {
 	return nil
 }
 
-func (g *LoopGuard) SetRole(r Role) { g.remote.Store(r == RoleRemoteBridge) }
+// SetRole lets the guard start setting port states; until then it leaves them as it found them.
+func (g *LoopGuard) SetRole(r Role) {
+	g.remote.Store(r == RoleRemoteBridge)
+	g.roleKnown.Store(true)
+}
 
 func (g *LoopGuard) Detected() bool { return g.detected.Load() }
 
@@ -297,16 +308,99 @@ func (g *LoopGuard) supervise(ctx context.Context, run func(context.Context) err
 	return err
 }
 
+type checkPhase int
+
+const (
+	awaitingFarEnd checkPhase = iota // closed: until the far end is heard, silence proves nothing
+	listening                        // closed: a loop would bring this node's own beacon back
+	checked                          // open
+)
+
+// loopCheck keeps a Remote bridge's tunnel closed until a loop would have shown itself. Beacons cross a closed port,
+// so a loop that is already there is found before any frame goes round.
+type loopCheck struct {
+	phase    checkPhase
+	until    time.Time    // end of listening, or of waiting for beacons on a tunnel that carries traffic
+	farEnd   time.Time    // last beacon from the far end; zero if it never sent one
+	ports    map[int]bool // tunnel ports and LAN ports with a link
+	received uint64
+}
+
+func (c *loopCheck) restart() { c.phase, c.until = awaitingFarEnd, time.Time{} }
+
+func (c *loopCheck) tick(v loopView, now time.Time) {
+	ports := map[int]bool{}
+	for _, t := range v.tunnels {
+		ports[t.index] = true
+	}
+	for _, i := range v.up {
+		ports[i] = true
+	}
+	carries := c.ports != nil && v.received > c.received
+	for i := range ports {
+		if !c.ports[i] {
+			c.restart()
+		}
+	}
+	c.ports, c.received = ports, v.received
+
+	switch c.phase {
+	case awaitingFarEnd:
+		if c.until.IsZero() && carries {
+			c.until = now.Add(noBeaconsAfter)
+		}
+		if !c.until.IsZero() && !now.Before(c.until) {
+			c.phase, c.farEnd = checked, time.Time{} // a far end without a loop guard
+		}
+	case listening:
+		if now.Before(c.until) {
+			return
+		}
+		if c.phase = checked; now.Sub(c.farEnd) > listenFor {
+			c.restart()
+		}
+	case checked:
+		if !c.farEnd.IsZero() && now.Sub(c.farEnd) >= tunnelDownAfter {
+			c.restart()
+		}
+	}
+}
+
+func (c *loopCheck) heardFarEnd(now time.Time) {
+	if c.phase == awaitingFarEnd || c.phase == checked && c.farEnd.IsZero() {
+		c.phase, c.until = listening, now.Add(listenFor)
+	}
+	c.farEnd = now
+}
+
+// loopEnded: beacons also stop when the tunnel drops, which does not mean that the loop has gone.
+func (c *loopCheck) loopEnded(now time.Time) {
+	if now.Sub(c.farEnd) >= loopHold {
+		c.restart()
+	}
+}
+
 type tunnelPort struct {
 	name       string
 	index, vni int
 }
 
 type loopView struct {
-	remote  bool
-	tunnels []tunnelPort
-	lan     map[int]bool
+	remote   bool
+	tunnels  []tunnelPort
+	lan      map[int]bool
+	up       []int  // LAN ports with a link
+	received uint64 // packets the tunnels have brought in
+	// deafWhenPaused: a paused port carries no beacons either, so listening on it would prove nothing.
+	deafWhenPaused bool
 }
+
+func (v loopView) hasTunnel(ifindex int) bool {
+	return slices.ContainsFunc(v.tunnels, func(t tunnelPort) bool { return t.index == ifindex })
+}
+
+// checksFirst: only a Remote bridge closes its tunnel, and only where beacons still cross a closed port.
+func (v loopView) checksFirst() bool { return v.remote && !v.deafWhenPaused }
 
 type forwardedSincePause map[int]bool
 
@@ -328,18 +422,27 @@ func (g *LoopGuard) run(ctx context.Context, io loopIO) error {
 	var next time.Time
 	var err error
 	fwd := forwardedSincePause{}
+	var check loopCheck
 	rejects := rateLimit{every: beaconRejectLog}
 	for ctx.Err() == nil {
 		if now := time.Now(); !now.Before(next) {
 			next = now.Add(BeaconInterval)
-			if view, err = io.view(); err != nil {
-				g.log.Warn("loop guard: reading the host bridge failed", "err", err)
-			}
+			view, err = io.view()
 			view.remote = g.remote.Load()
 			if st.tick(now) {
-				g.log.Info("loop cleared: resuming forwarding on the tunnel")
+				g.log.Info("loop cleared")
+				check.loopEnded(now)
 			}
-			g.enforce(io, view, st.paused, fwd)
+			switch {
+			case err != nil: // an empty view would look as if every port had gone
+				g.log.Warn("loop guard: reading the host bridge failed", "err", err)
+			case view.checksFirst():
+				check.tick(view, now)
+			default:
+				check = loopCheck{phase: checked}
+			}
+			g.set(st.paused && view.remote)
+			g.enforce(io, view, st.paused || check.phase != checked, fwd)
 			g.tickTunnelLoops(tunnelLoops, now)
 			for _, p := range view.tunnels {
 				frame, ok := g.beaconFrame(p.vni, now)
@@ -357,7 +460,8 @@ func (g *LoopGuard) run(ctx context.Context, io loopIO) error {
 		} else if err != nil {
 			return fmt.Errorf("loop guard: %w", err)
 		}
-		if !view.lan[ifindex] {
+		fromTunnel := view.hasTunnel(ifindex)
+		if !view.lan[ifindex] && !fromTunnel {
 			continue
 		}
 		b, ok := parseBeacon(buf[:n])
@@ -365,18 +469,27 @@ func (g *LoopGuard) run(ctx context.Context, io loopIO) error {
 			continue
 		}
 		if err := g.verify(b, time.Now()); err != nil {
+			if fromTunnel {
+				continue
+			}
 			if ok, skipped := rejects.allow(time.Now()); ok {
 				g.log.Warn("ignoring a loop guard beacon that did not authenticate", "err", err, "claimed_sender", b.sender.String(), "lan_ifindex", ifindex, "also_ignored", skipped)
 			}
 			continue
 		}
 		switch {
+		case fromTunnel:
+			if view.checksFirst() && b.sender != g.senderKey {
+				check.heardFarEnd(time.Now())
+				g.enforce(io, view, st.paused || check.phase != checked, fwd)
+			}
 		case view.remote && b.sender != g.senderKey:
 			// The Bridge's beacons flood out of a Remote bridge's LAN, so a LAN host can replay one; only its own count.
 			g.log.Debug("ignoring another node's beacon on the LAN", "beacon_from", b.sender.String(), "lan_ifindex", ifindex)
 		case view.remote:
 			if st.heard(time.Now()) {
 				g.log.Warn("loop detected: pausing forwarding on the tunnel until it clears", "beacon_from", b.sender.String(), "lan_ifindex", ifindex)
+				g.set(true)
 				g.enforce(io, view, true, fwd)
 			}
 		case b.sender == g.senderKey:
@@ -413,25 +526,25 @@ func (g *LoopGuard) publishTunnelLoops(loops map[int]*loopState) {
 	g.setLooped(vnis)
 }
 
-func (g *LoopGuard) enforce(io loopIO, v loopView, paused bool, fwd forwardedSincePause) {
-	paused = paused && v.remote
-	if paused {
+func (g *LoopGuard) enforce(io loopIO, v loopView, closed bool, fwd forwardedSincePause) {
+	if !g.roleKnown.Load() {
+		return
+	}
+	closed = closed && v.remote
+	if closed {
 		clear(fwd)
 	}
 	for _, t := range v.tunnels {
-		switch {
-		case paused:
-			g.setPortState(io, t, false)
-		case !fwd[t.index]:
-			fwd[t.index] = true
-			g.setPortState(io, t, true)
+		if closed || !fwd[t.index] {
+			fwd[t.index] = g.setPortState(io, t, !closed) && !closed
 		}
 	}
-	g.set(paused)
 }
 
-func (g *LoopGuard) setPortState(io loopIO, t tunnelPort, forwarding bool) {
-	if err := io.setPortState(t, forwarding); err != nil {
+func (g *LoopGuard) setPortState(io loopIO, t tunnelPort, forwarding bool) bool {
+	err := io.setPortState(t, forwarding)
+	if err != nil {
 		g.log.Error("loop guard: setting the tunnel port state failed", "port", t.name, "err", err)
 	}
+	return err == nil
 }

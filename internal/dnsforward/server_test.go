@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"runtime"
@@ -29,21 +30,28 @@ const (
 	success  = dnsmessage.RCodeSuccess
 )
 
+// loopbackPort is random because Windows hands out free ports in order, and can reserve a whole run of them for TCP or UDP.
+func loopbackPort() netip.AddrPort {
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(20000+rand.IntN(40000)))
+}
+
 func pair(t testing.TB) (*net.UDPConn, *net.TCPListener) {
 	t.Helper()
-	for range 20 {
-		u, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		if err != nil {
-			t.Fatal(err)
+	var err error
+	for range 50 {
+		a := loopbackPort()
+		var u *net.UDPConn
+		if u, err = net.ListenUDP("udp", net.UDPAddrFromAddrPort(a)); err != nil {
+			continue
 		}
-		l, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: u.LocalAddr().(*net.UDPAddr).Port})
-		if err == nil {
+		var l *net.TCPListener
+		if l, err = net.ListenTCP("tcp", net.TCPAddrFromAddrPort(a)); err == nil {
 			t.Cleanup(func() { _ = u.Close(); _ = l.Close() })
 			return u, l
 		}
 		_ = u.Close()
 	}
-	t.Fatal("no port free for both UDP and TCP")
+	t.Fatalf("no port free for both UDP and TCP: %v", err)
 	return nil, nil
 }
 
@@ -201,9 +209,9 @@ func run(t testing.TB, n *Network, devices *upstream) *Server {
 		devices = newDevices(t)
 	}
 	var err error
-	for range 20 { // the port free for UDP may be taken for TCP
+	for range 50 { // the port may be taken
 		var s *Server
-		if s, err = start([]netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:0")}, n, []netip.AddrPort{devices.addr}); err == nil {
+		if s, err = start([]netip.AddrPort{loopbackPort()}, n, []netip.AddrPort{devices.addr}); err == nil {
 			t.Cleanup(s.Close)
 			return s
 		}
@@ -844,7 +852,7 @@ func TestStartTriesTheNextAddressAndSaysWhenAllAreTaken(t *testing.T) {
 	if _, err := Start([]netip.AddrPort{taken, port(udpOnly)}, &Network{}); !errors.Is(err, ErrPortInUse) {
 		t.Fatalf("err = %v", err)
 	}
-	s, err := Start([]netip.AddrPort{taken, netip.MustParseAddrPort("127.0.0.1:0")}, &Network{})
+	s, err := Start([]netip.AddrPort{taken, loopbackPort(), loopbackPort(), loopbackPort()}, &Network{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -932,7 +940,7 @@ func TestRealMulticastOnLoopback(t *testing.T) {
 		}
 	}()
 	group := netip.AddrPortFrom(mdnsGroups[0].Addr(), port(c).Port())
-	s, err := start([]netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:0")}, &Network{Link: l}, []netip.AddrPort{group})
+	s, err := start([]netip.AddrPort{loopbackPort(), loopbackPort(), loopbackPort()}, &Network{Link: l}, []netip.AddrPort{group})
 	if err != nil {
 		t.Fatal(err)
 	}

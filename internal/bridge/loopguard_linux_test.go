@@ -29,6 +29,12 @@ const home, remote, host = "lrt-lg-home", "lrt-lg-remote", "lrt-lg-host"
 // loopRig links a home bridge and a Remote bridge by VXLAN; without remoteGuard the Remote bridge cannot pause.
 func loopRig(t *testing.T, remoteGuard bool) (map[string]netns.NsHandle, map[string]*bridge.LoopGuard) {
 	t.Helper()
+	nss, start := loopRigStopped(t, remoteGuard)
+	return nss, start()
+}
+
+func loopRigStopped(t *testing.T, remoteGuard bool) (map[string]netns.NsHandle, func() map[string]*bridge.LoopGuard) {
+	t.Helper()
 	if os.Getenv("LANROAM_NETLINK_TESTS") == "" {
 		t.Skip("set LANROAM_NETLINK_TESTS=1 (root needed)")
 	}
@@ -58,6 +64,11 @@ func loopRig(t *testing.T, remoteGuard bool) (map[string]netns.NsHandle, map[str
 		})
 	}
 
+	return nss, func() map[string]*bridge.LoopGuard { return startGuards(t, nss, remoteGuard) }
+}
+
+func startGuards(t *testing.T, nss map[string]netns.NsHandle, remoteGuard bool) map[string]*bridge.LoopGuard {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	guards := map[string]*bridge.LoopGuard{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -93,7 +104,53 @@ func loopRig(t *testing.T, remoteGuard bool) (map[string]netns.NsHandle, map[str
 			})
 		}()
 	}
-	return nss, guards
+	return guards
+}
+
+func runGuard(t *testing.T, ns netns.NsHandle, role bridge.Role, key wgtypes.Key, d bridge.Desired) (g *bridge.LoopGuard, stop func()) {
+	t.Helper()
+	g = bridge.NewLoopGuard("br0", key, slog.New(slog.NewTextHandler(os.Stderr, nil)).With("role", role))
+	g.SetRole(role)
+	g.SetPeers(d)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	stop = func() { cancel(); <-done }
+	t.Cleanup(stop)
+	go func() {
+		defer close(done)
+		within(t, ns, func() {
+			if err := g.Run(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+	}()
+	return g, stop
+}
+
+func bridgePortState(t *testing.T, ns, port string) string {
+	t.Helper()
+	return linkPortState(t, port, "-n", ns)
+}
+
+func linkPortState(t *testing.T, port string, ipArgs ...string) string {
+	t.Helper()
+	out, err := exec.Command("ip", append(ipArgs, "-d", "link", "show", port)...).CombinedOutput()
+	must(t, err)
+	_, after, ok := strings.Cut(string(out), "bridge_slave state ")
+	if !ok {
+		return ""
+	}
+	return strings.Fields(after)[0]
+}
+
+func rxPackets(t *testing.T, ns netns.NsHandle, link string) uint64 {
+	t.Helper()
+	h, err := netlink.NewHandleAt(ns)
+	must(t, err)
+	defer h.Close()
+	l, err := h.LinkByName(link)
+	must(t, err)
+	return l.Attrs().Statistics.RxPackets
 }
 
 func waitFor(t *testing.T, what string, limit time.Duration, f func() bool) time.Duration {
@@ -117,27 +174,9 @@ func addSecondCable(t *testing.T) {
 
 func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	nss, guards := loopRig(t, true)
-	portState := func() string {
-		out, err := exec.Command("ip", "-n", remote, "-d", "link", "show", bridge.PortName(11)).CombinedOutput()
-		must(t, err)
-		f := strings.Fields(string(out))
-		for i, w := range f {
-			if w == "state" && i+1 < len(f) && strings.ToLower(f[i+1]) == f[i+1] {
-				return f[i+1]
-			}
-		}
-		return ""
-	}
-	rx := func(ns, link string) uint64 {
-		h, err := netlink.NewHandleAt(nss[ns])
-		must(t, err)
-		defer h.Close()
-		l, err := h.LinkByName(link)
-		must(t, err)
-		return l.Attrs().Statistics.RxPackets
-	}
-
+	portState := func() string { return bridgePortState(t, remote, bridge.PortName(11)) }
 	time.Sleep(2 * bridge.BeaconInterval)
+	waitFor(t, "open tunnel", 5*time.Second, func() bool { return portState() == "forwarding" })
 	if guards[remote].Detected() || portState() != "forwarding" {
 		t.Fatalf("loop reported without a loop: port %s", portState())
 	}
@@ -150,12 +189,12 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	if guards[home].Detected() {
 		t.Fatal("the home bridge paused")
 	}
-	hostBefore, homeBefore := rx(host, "h0"), rx(home, "lh")
+	hostBefore, homeBefore := rxPackets(t, nss[host], "h0"), rxPackets(t, nss[home], "lh")
 	time.Sleep(time.Second)
-	if n := rx(host, "h0") - hostBefore; n > 20 {
+	if n := rxPackets(t, nss[host], "h0") - hostBefore; n > 20 {
 		t.Fatalf("the remote LAN host got %d frames in a second with the loop paused", n)
 	}
-	if n := rx(home, "lh") - homeBefore; n > 20 {
+	if n := rxPackets(t, nss[home], "lh") - homeBefore; n > 20 {
 		t.Fatalf("the home bridge got %d frames in a second on the second cable with the loop paused", n)
 	}
 
@@ -165,6 +204,30 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 	if s := portState(); s != "forwarding" {
 		t.Fatalf("tunnel port is %s after the loop cleared", s)
 	}
+}
+
+// The loop is there before the guards start, as when a Remote bridge connects to a LAN already joined to home.
+func TestNetlinkRemoteBridgeNeverForwardsIntoALoopThatIsAlreadyThere(t *testing.T) {
+	nss, start := loopRigStopped(t, true)
+	within(t, nss[remote], func() {
+		must(t, bridge.SetPortForwarding(bridge.PortName(11), false))
+	})
+	addSecondCable(t)
+	before := rxPackets(t, nss[host], "h0")
+	guards := start()
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if s := bridgePortState(t, remote, bridge.PortName(11)); s != "disabled" {
+			t.Fatalf("tunnel port went %s with a loop in place", s)
+		}
+	}
+	if !guards[remote].Detected() {
+		t.Fatal("the loop was not reported")
+	}
+	if n := rxPackets(t, nss[host], "h0") - before; n > 60 {
+		t.Fatalf("the remote LAN host got %d frames in 4s, so frames went round", n)
+	}
+	ipIn(t, "-n", home, "link", "del", "lh")
+	waitFor(t, "forwarding", 10*time.Second, func() bool { return bridgePortState(t, remote, bridge.PortName(11)) == "forwarding" })
 }
 
 func TestNetlinkBridgeReportsTheTunnelALoopCameBackThrough(t *testing.T) {
