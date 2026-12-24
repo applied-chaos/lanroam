@@ -59,7 +59,8 @@ start_service() {
 	procd_set_param respawn 3600 5 0
 	procd_set_param stderr 1
 	procd_close_instance
-	[ -n "$join_token" ] && clear_join_token_once_enrolled </dev/null >/dev/null 2>&1 &
+	# fd 1000 is procd's service lock: kept open, it would block stop and restart until enrolment.
+	(exec 1000>&-; [ -z "$join_token" ] || clear_join_token_once_enrolled) </dev/null >/dev/null 2>&1 &
 }
 
 service_triggers() {
