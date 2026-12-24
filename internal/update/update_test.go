@@ -17,8 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/crypto/blake2b"
-
 	"github.com/applied-chaos/lanroam/internal/update"
 )
 
@@ -46,10 +44,9 @@ func newTestSigner(t *testing.T) testSigner {
 }
 
 func (s testSigner) sign(msg []byte) string {
-	digest := blake2b.Sum512(msg)
-	sig := ed25519.Sign(s.priv, digest[:])
+	sig := ed25519.Sign(s.priv, msg)
 	sigBin := make([]byte, 0, 74)
-	sigBin = append(sigBin, 'E', 'D')
+	sigBin = append(sigBin, 'E', 'd')
 	sigBin = append(sigBin, s.keyID[:]...)
 	sigBin = append(sigBin, sig...)
 
@@ -445,26 +442,46 @@ func TestCorruptSignaturesRefused(t *testing.T) {
 }
 
 func TestRealMinisignVectorsAccepted(t *testing.T) {
-	// Independent test vectors produced by the minisign CLI (prehashed ED and legacy Ed).
+	// Independent test vectors produced by the minisign CLI (prehashed ED, multi-block ED and legacy Ed).
 	const (
-		pub  = "RWRczUpBGpTi4UD3rIV+h7LI09OsY7HkXwOU7jx+M01Urj+DL+1kvQBv"
-		sums = "e0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n"
+		pub      = "RWRczUpBGpTi4UD3rIV+h7LI09OsY7HkXwOU7jx+M01Urj+DL+1kvQBv"
+		sums     = "e0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n"
+		multiPub = "RWSjncfQq7EWl6M5Hr7I4Lf5ydFkT5p8lb63zbOmJbVlUv6v27big3zq"
+		multiSum = "e0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n" +
+			"1c5726bf96b1968f905d481c1cc671b833e73a6ba1d9b4044049829d2a8655a0  lanroam_1.3.0_arm64.deb\n" +
+			"a8ef53a8d3fe018d6f7b255e9baeed0cd148fa796581a3f0a0ea19f5057b0dcd  lanroam_1.3.0_darwin_arm64.tar.gz\n"
 	)
-	vectors := map[string]string{
-		"prehashed": "untrusted comment: signature from minisign secret key\n" +
-			"RURczUpBGpTi4YCygG405KWvtRNnP3UgnsUIphpbM6dWmps8teZBzVj2MOZGJkxdDOzAT7culecGVjII+nhUdOlxDIMXFXqwNgM=\n" +
-			"trusted comment: file:SHA256SUMS\n" +
-			"WnYjfhK0sXLFFWepGsrgKajMh71eSnR/Wh1xcQe+O0/hj+mtpa1XNxV8KgEu9bzTFY1zzJEp2mxT0lfBEow8DA==\n",
-		"legacy": "untrusted comment: signature from minisign secret key\n" +
-			"RWRczUpBGpTi4T/C5lJFQBtZi1qVkIh42A/mRvt3+MqWY6ID/p3nncdHa3kVsp+lRmvnWB9JnMEQbQpCFR+ORaFsJR/BV9y35w4=\n" +
-			"trusted comment: file:SHA256SUMS\n" +
-			"s6VdjSY3qD0FyQmilYpgho9h8LjZG3TjPzJWOJcRMP/LlQRX+W8R1xJRkzipWROGjSRrQ161EsF6MRIpA5LABQ==\n",
+	vectors := map[string]struct{ pub, sums, sig string }{
+		"prehashed": {
+			pub:  pub,
+			sums: sums,
+			sig: "untrusted comment: signature from minisign secret key\n" +
+				"RURczUpBGpTi4YCygG405KWvtRNnP3UgnsUIphpbM6dWmps8teZBzVj2MOZGJkxdDOzAT7culecGVjII+nhUdOlxDIMXFXqwNgM=\n" +
+				"trusted comment: file:SHA256SUMS\n" +
+				"WnYjfhK0sXLFFWepGsrgKajMh71eSnR/Wh1xcQe+O0/hj+mtpa1XNxV8KgEu9bzTFY1zzJEp2mxT0lfBEow8DA==\n",
+		},
+		"prehashed_multiblock": {
+			pub:  multiPub,
+			sums: multiSum,
+			sig: "untrusted comment: signature from minisign secret key\n" +
+				"RUSjncfQq7EWl9q4UNFlWoyL16FN4zU2HETagIKar0xgvHPMy5aJkR1gttZo/qL7ntgBMI1D1Ng2dmEwWhvlgrY31KJDQe8dLw4=\n" +
+				"trusted comment: file:SHA256SUMS\n" +
+				"dEn3wXkL4SLMxwe7ZF4TT7cC09n+PzYKgcFleGkCQDxIPzqHhFGieR2141KBAtI6EbM8NE6dBrZAeWI6sEalAQ==\n",
+		},
+		"legacy": {
+			pub:  pub,
+			sums: sums,
+			sig: "untrusted comment: signature from minisign secret key\n" +
+				"RWRczUpBGpTi4T/C5lJFQBtZi1qVkIh42A/mRvt3+MqWY6ID/p3nncdHa3kVsp+lRmvnWB9JnMEQbQpCFR+ORaFsJR/BV9y35w4=\n" +
+				"trusted comment: file:SHA256SUMS\n" +
+				"s6VdjSY3qD0FyQmilYpgho9h8LjZG3TjPzJWOJcRMP/LlQRX+W8R1xJRkzipWROGjSRrQ161EsF6MRIpA5LABQ==\n",
+		},
 	}
-	for name, sig := range vectors {
+	for name, v := range vectors {
 		t.Run(name, func(t *testing.T) {
-			r := release{tag: "v1.3.0", assets: map[string][]byte{"lanroam_1.3.0_amd64.deb": []byte("pkg")}, sums: sums, sig: ptr(sig)}
+			r := release{tag: "v1.3.0", assets: map[string][]byte{"lanroam_1.3.0_amd64.deb": []byte("pkg")}, sums: v.sums, sig: ptr(v.sig)}
 			f := setup(t, "1.2.3", r, "linux", "")
-			f.opts.PublicKey = pub
+			f.opts.PublicKey = v.pub
 			f.opts.PackageDir = f.dir
 			f.opts.Has = func(n string) bool { return n == "dpkg" }
 			if err := update.Run(context.Background(), f.opts, f.out); err != nil {
