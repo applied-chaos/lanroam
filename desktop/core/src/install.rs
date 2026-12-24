@@ -120,8 +120,10 @@ pub fn windows_args(user_sid: &str) -> Result<String, InstallError> {
 /// Turns the result of running `lanroamd install` elevated into a message for the window.
 pub fn windows_outcome(r: std::io::Result<u32>) -> Result<(), String> {
     const ERROR_CANCELLED: i32 = 1223;
+    const ERROR_SUCCESS_REBOOT_REQUIRED: u32 = 3010;
     match r {
         Ok(0) => Ok(()),
+        Ok(ERROR_SUCCESS_REBOOT_REQUIRED) => Err("Restart Windows to finish installing the service.".into()),
         Ok(code) => Err(format!("The install did not finish (code {code}).")),
         Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED) => Err("The administrator prompt was cancelled.".into()),
         Err(e) => Err(format!("The install did not finish: {e}")),
@@ -352,6 +354,10 @@ mod tests {
     #[test]
     fn windows_outcomes() {
         assert_eq!(windows_outcome(Ok(0)), Ok(()));
+        assert_eq!(
+            windows_outcome(Ok(3010)),
+            Err("Restart Windows to finish installing the service.".into())
+        );
         assert_eq!(windows_outcome(Ok(1)), Err("The install did not finish (code 1).".into()));
         assert_eq!(
             windows_outcome(Err(std::io::Error::from_raw_os_error(1223))),

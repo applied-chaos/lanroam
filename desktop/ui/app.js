@@ -61,9 +61,18 @@ function daemonMissing(s) {
       true,
     );
   }
+  if (s.daemon === "not_running") {
+    return centre(
+      card(
+        `<h1>Service not running</h1>${failed || `<p class="ae-help">The service is installed but stopped. Repair it here.</p>`}${installBtn(failed ? "Try again" : "Repair service", "refresh")}${checkBtn}`,
+      ),
+      "",
+      true,
+    );
+  }
   return centre(
     card(
-      `<h1>Service not running</h1>${failed || `<p class="ae-help">The service is installed but stopped. Repair it here.</p>`}${installBtn(failed ? "Try again" : "Repair service", "refresh")}${checkBtn}`,
+      `<h1>Service error</h1>${alert(s.daemon_message || "Could not reach the LANRoam service.")}<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`,
     ),
     "",
     true,
