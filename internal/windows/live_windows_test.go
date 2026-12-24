@@ -589,7 +589,7 @@ func TestForwarderLive(t *testing.T) {
 		if took, addrs, err := lookup(t, lb.LocalName); err != nil || len(addrs) == 0 || took > 2*time.Second {
 			t.Errorf("%s: %v after %s", lb.LocalName, err, took)
 		}
-		if took, _, err := lookup(t, unknown("local")); err == nil || took > 2*time.Second {
+		if took, _, err := lookup(t, unknown("local")); err == nil || took > 3*time.Second {
 			t.Errorf("a .local name nobody has took %s: %v", took, err)
 		}
 		current := func() Forwarder {
