@@ -144,9 +144,22 @@ func TestNetlinkICMPPingerMeasuresRTTToAnsweringPeer(t *testing.T) {
 func TestRemoteBridgeNetlink(t *testing.T) {
 	k, ns := newNetns(t, "br0")
 	addHostBridge(t, ns, "br0")
+	var remoteNS netns.NsHandle
 	remoteSuite(t, k, func() bridge.Kernel {
 		r, rns := newNetns(t, "br0")
 		addHostBridge(t, rns, "br0")
+		remoteNS = rns
 		return r
 	})
+	// The loop guard opens a Remote bridge's port once it has listened for a loop.
+	if s := portState(t, remoteNS, 1001); s != "disabled" {
+		t.Fatalf("a Remote bridge's new port is %q, want disabled", s)
+	}
+}
+
+func portState(t *testing.T, ns netns.NsHandle, vni int) string {
+	t.Helper()
+	var state string
+	within(t, ns, func() { state = linkPortState(t, bridge.PortName(vni)) })
+	return state
 }

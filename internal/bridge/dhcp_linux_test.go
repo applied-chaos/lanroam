@@ -70,6 +70,7 @@ func newDHCPRig(t *testing.T, bridgeBlocks, remoteBlocks, remoteLocal bool) dhcp
 	}}
 	_, err = bridge.Reconcile(rk, rcfg, rd)
 	must(t, err)
+	within(t, rns, func() { must(t, bridge.SetPortForwarding(bridge.PortName(1001), true)) })
 	for _, kc := range []struct {
 		k   bridge.Kernel
 		cfg bridge.Config

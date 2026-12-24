@@ -23,6 +23,7 @@ type Netlink struct {
 	wg         *wgctrl.Client
 	nft        *nftables.Conn
 	ns         netns.NsHandle
+	route      routeSockets
 	hostBridge string
 }
 
@@ -66,7 +67,14 @@ func NewNetlink(hostBridge string) (*Netlink, error) {
 		_ = ns.Close()
 		return nil, err
 	}
-	return &Netlink{nl: nl, wg: wg, nft: nft, ns: ns, hostBridge: hostBridge}, nil
+	route, err := openRouteSockets()
+	if err != nil {
+		nl.Close()
+		_ = wg.Close()
+		_ = ns.Close()
+		return nil, err
+	}
+	return &Netlink{nl: nl, wg: wg, nft: nft, ns: ns, route: route, hostBridge: hostBridge}, nil
 }
 
 // OpenKernel opens the Linux backend in the calling thread's network namespace.
@@ -79,6 +87,7 @@ func OpenKernel(hostBridge string) (OSKernel, error) {
 }
 
 func (n *Netlink) Close() error {
+	n.route.close()
 	n.nl.Close()
 	_ = n.ns.Close()
 	return n.wg.Close()
@@ -276,7 +285,7 @@ func (n *Netlink) portRoute(wg netlink.Link, p Port) *netlink.Route {
 		Scope: netlink.SCOPE_LINK, MTU: p.RouteMTU}
 }
 
-func (n *Netlink) createPort(p Port) error {
+func (n *Netlink) createPort(p Port, closed bool) error {
 	wg, err := n.link()
 	if err != nil {
 		return err
@@ -298,7 +307,11 @@ func (n *Netlink) createPort(p Port) error {
 	if err := n.nl.LinkSetMaster(v, m); err != nil {
 		return err
 	}
-	return n.nl.LinkSetUp(v)
+	if err := n.nl.LinkSetUp(v); err != nil || !closed {
+		return err
+	}
+	// The kernel opens a port as it comes up, so it can only be closed afterwards. A loop dies as soon as it closes.
+	return n.route.setBridgePortState(v.Index, false)
 }
 
 func (n *Netlink) deletePort(p Port) error {
@@ -374,7 +387,7 @@ func (n *Netlink) Apply(a Action) error {
 	}
 	switch a := a.(type) {
 	case CreatePort:
-		return n.createPort(a.Port)
+		return n.createPort(a.Port, a.Closed)
 	case DeletePort:
 		return n.deletePort(a.Port)
 	case SetBridgeRules:

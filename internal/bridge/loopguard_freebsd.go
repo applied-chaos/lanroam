@@ -47,7 +47,7 @@ func (b *bpfLoopIO) view() (loopView, error) {
 		return loopView{}, err
 	}
 	b.paused = m.paused
-	v := loopView{tunnels: m.tunnels, lan: map[int]bool{}}
+	v := loopView{tunnels: m.tunnels, lan: map[int]bool{}, deafWhenPaused: true}
 	for _, i := range m.lan {
 		v.lan[i] = true
 	}

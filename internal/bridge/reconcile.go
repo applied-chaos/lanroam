@@ -179,7 +179,11 @@ type (
 	DelFDB       struct{ Dst netip.Addr }
 
 	// CreatePort builds the whole port, so any drift is fixed by DeletePort then CreatePort.
-	CreatePort struct{ Port Port }
+	// Closed leaves it to the loop guard to open the port, where the OS can.
+	CreatePort struct {
+		Port   Port
+		Closed bool
+	}
 	DeletePort struct{ Port Port }
 
 	// SetBridgeRules replaces every drop rule at once.
@@ -315,7 +319,8 @@ func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {
 		if ok {
 			acts = append(acts, DeletePort{got})
 		}
-		acts = append(acts, CreatePort{port})
+		_, remote := p.Link.(BridgeLink)
+		acts = append(acts, CreatePort{Port: port, Closed: remote})
 	}
 	var stale []int
 	for vni := range cur {

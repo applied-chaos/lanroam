@@ -285,6 +285,13 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 			t.Fatalf("not converged: %#v %v", acts, err)
 		}
 	}
+	runGuard(t, ns, bridge.RoleBridge, priv, d)
+	remoteGuard := runGuard(t, rns, bridge.RoleRemoteBridge, rpriv, rd)
+	took := waitFor(t, "open tunnel", 8*time.Second, func() bool { return portState(t, rns, 1001) == "forwarding" })
+	t.Logf("the tunnel opened %s after the guards started", took)
+	if remoteGuard.Detected() {
+		t.Fatal("a loop was reported where there is none")
+	}
 
 	ping(t, "lrt-home", "192.168.77.20")
 	ping(t, "lrt-rlan", a.lan)
