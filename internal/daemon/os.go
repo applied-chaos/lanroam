@@ -12,7 +12,11 @@ import (
 )
 
 // ErrNoHandshake is wrapped by Connect when the Bridge never answered the WireGuard handshake.
-var ErrNoHandshake = errors.New("no WireGuard handshake with the Bridge")
+var ErrNoHandshake = errors.New("no WireGuard handshake with the bridge")
+
+// HandshakeStaleAfter is how old a WireGuard handshake gets before Health reports the underlay down.
+// Sessions rekey every 120s while keepalives flow.
+const HandshakeStaleAfter = 3 * time.Minute
 
 // OS is the platform backend. Undo must be idempotent: it is retried after a crash.
 type OS interface {
@@ -32,11 +36,12 @@ type DriverReporter interface {
 type Spec struct {
 	Network string
 	// MACSeed keeps the bridged MAC, and so the LAN's DHCP lease, stable for the Device.
-	MACSeed string
-	Conn    state.Connection
-	Mode    plan.Mode
-	Routes  []netip.Prefix
-	Journal *journal.Journal
+	MACSeed   string
+	Conn      state.Connection
+	Mode      plan.Mode
+	Routes    []netip.Prefix
+	LocalIPv6 plan.LocalIPv6
+	Journal   *journal.Journal
 	// Progress, when set, is told which step of the connect is running, in words for a person.
 	Progress func(step string)
 }
@@ -79,4 +84,5 @@ type Health struct {
 	RxBytes       uint64
 	TxBytes       uint64
 	HandshakeAge  time.Duration
+	Latency       *time.Duration
 }

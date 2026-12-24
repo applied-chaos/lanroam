@@ -4,6 +4,7 @@ package macos
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -244,5 +245,92 @@ func TestReconnectForcesAHandshakeOnlyWhenReplacingASocket(t *testing.T) {
 		if got := err == nil && n == 148 && buf[0] == 1; got != want {
 			t.Fatalf("handshake initiation sent = %v, want %v (%d bytes, %v)", got, want, n, err)
 		}
+	}
+}
+
+func TestPlanePingsTheBridge(t *testing.T) {
+	skP, pkP := keypair(t)
+	skB, pkB := keypair(t)
+	bridge, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bridge.Close() }()
+	bt, err := newWGTunnel(skB, pkP, testPSK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bt.free()
+	pt, err := newWGTunnel(skP, pkB, testPSK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, remote := netip.MustParseAddr("100.96.0.2"), netip.MustParseAddr("100.96.0.1")
+	p := &plane{
+		cfg:   PlaneConfig{Endpoint: bridge.LocalAddr().(*net.UDPAddr).AddrPort(), Local: local, Remote: remote},
+		tun:   pt,
+		bpf:   -1,
+		udp:   -1,
+		done:  make(chan struct{}),
+		pings: map[uint16]chan struct{}{},
+	}
+	if err := p.Reconnect(); err != nil {
+		pt.free()
+		t.Fatal(err)
+	}
+	p.running.Store(true)
+	p.loops.Add(2)
+	go func() { defer p.loops.Done(); p.packetLoop() }()
+	go func() { defer p.loops.Done(); p.timerLoop() }()
+	defer p.Stop()
+
+	stopBridge := make(chan struct{})
+	bridgeDone := make(chan struct{})
+	go func() {
+		defer close(bridgeDone)
+		buf, plain, out := make([]byte, 2048), make([]byte, 2048), make([]byte, 2048)
+		for {
+			_ = bridge.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			n, addr, err := bridge.ReadFromUDP(buf)
+			if err != nil {
+				select {
+				case <-stopBridge:
+					return
+				default:
+					continue
+				}
+			}
+			r := bt.decrypt(buf[:n], plain)
+			for r.op == opNetwork {
+				_, _ = bridge.WriteToUDP(plain[:r.size], addr)
+				r = bt.decrypt(nil, plain)
+			}
+			if r.op == opTunnelV4 {
+				if reply := vxlan.EchoReply(plain[:r.size], local, remote); reply != nil {
+					if e := bt.encrypt(reply, out); e.op == opNetwork {
+						_, _ = bridge.WriteToUDP(out[:e.size], addr)
+					}
+				}
+			}
+		}
+	}()
+	defer func() { close(stopBridge); <-bridgeDone }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, ok := p.HandshakeAge(); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("handshake never completed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	rtt, err := p.Ping(ctx)
+	if err != nil || rtt < 0 || rtt > time.Second {
+		t.Fatalf("ping rtt=%v err=%v", rtt, err)
 	}
 }

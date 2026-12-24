@@ -91,7 +91,10 @@ mod windows {
         };
         let owner = owner_of(&pipe, SE_KERNEL_OBJECT)?;
         if !trusted_server(&owner, &current_user()?, path) {
-            return Err(io::Error::other(format!("{} is not served by the LANRoam service", path.display())));
+            return Err(io::Error::other(format!(
+                "{} is not served by the LANRoam service.",
+                path.display()
+            )));
         }
         Ok(Stream { pipe, read_timeout })
     }

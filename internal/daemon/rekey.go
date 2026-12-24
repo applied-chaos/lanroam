@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"log"
-
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/state"
@@ -18,7 +16,7 @@ func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 	if to != "" && to != from {
 		if _, taken, err := d.store.Get(to); err != nil || taken {
 			if taken {
-				log.Printf("%s: Admin names this Network %s, which another Device holds; keeping %s", r.NetworkName, to, from)
+				d.log().Warn("Admin network ID already held by another device; keeping existing ID", "network", r.NetworkName, "admin_id", to, "local_id", from)
 			}
 			return err
 		}
@@ -28,12 +26,12 @@ func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 			return err
 		}
 		*r = moved
-		log.Printf("%s: Admin renamed the Network %s to %s", r.NetworkName, from, to)
+		d.log().Info("Admin renamed network ID", "network", r.NetworkName, "from", from, "to", to)
 		d.followRekey(from, to)
 	}
 	if r.PreviousNetworkID != "" {
 		if err := finishRekey(d.store, d.journal, r); err != nil {
-			log.Printf("%s: finishing the move to %s: %v", r.NetworkName, r.NetworkID, err)
+			d.log().Warn("cannot finish network ID move", "network", r.NetworkName, "to", r.NetworkID, "err", err)
 		}
 	}
 	return nil

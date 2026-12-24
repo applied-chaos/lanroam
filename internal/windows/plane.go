@@ -1,9 +1,11 @@
 package windows
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -51,6 +53,8 @@ type Plane interface {
 	Router6() (netip.Addr, bool)
 	// Stats are frame bytes delivered to the adapter (rx) and sent to the Bridge (tx).
 	Stats() (rx, tx uint64)
+	// Ping sends one ICMP echo to the Bridge's VTEP address through WireGuard and returns the round-trip time.
+	Ping(ctx context.Context) (time.Duration, error)
 	// Err is why the adapter stopped delivering frames, or nil.
 	Err() error
 }
@@ -67,6 +71,7 @@ const (
 	frameRoom  = 2048
 	queueDepth = 256
 	batchSize  = 32
+	pingID     = 0x4c52
 )
 
 type packet struct {
@@ -78,7 +83,7 @@ type plane struct {
 	cfg  PlaneConfig
 	port FramePort
 	bind conn.Bind
-	logf func(string, ...any)
+	log  *slog.Logger
 	dev  *device.Device
 
 	events  chan tun.Event
@@ -92,6 +97,10 @@ type plane struct {
 	rx, tx  atomic.Uint64
 	failure atomic.Pointer[error]
 	router  atomic.Pointer[router6]
+
+	pingMu  sync.Mutex
+	pingSeq uint16
+	pings   map[uint16]chan struct{}
 }
 
 type router6 struct {
@@ -100,20 +109,24 @@ type router6 struct {
 }
 
 // NewPlaneOn returns a Plane over an open adapter and a UDP bind. It owns port from here on.
-func NewPlaneOn(cfg PlaneConfig, port FramePort, bind conn.Bind, logf func(string, ...any)) (Plane, error) {
+func NewPlaneOn(cfg PlaneConfig, port FramePort, bind conn.Bind, log *slog.Logger) (Plane, error) {
 	if !cfg.Local.Is4() || !cfg.Remote.Is4() {
 		_ = port.Close()
 		return nil, errors.New("the VXLAN tunnel addresses must be IPv4")
 	}
+	if log == nil {
+		log = slog.Default()
+	}
 	return &plane{
-		cfg: cfg, port: port, bind: bind, logf: logf,
+		cfg: cfg, port: port, bind: bind, log: log,
 		events: make(chan tun.Event, 1), out: make(chan packet, queueDepth), done: make(chan struct{}),
-		free: sync.Pool{New: func() any { b := make([]byte, frameRoom); return &b }},
+		free:  sync.Pool{New: func() any { b := make([]byte, frameRoom); return &b }},
+		pings: map[uint16]chan struct{}{},
 	}, nil
 }
 
 func (p *plane) Start() error {
-	p.dev = device.NewDevice((*innerTun)(p), p.bind, &device.Logger{Verbosef: device.DiscardLogf, Errorf: func(f string, a ...any) { p.logf("wireguard: "+f, a...) }})
+	p.dev = device.NewDevice((*innerTun)(p), p.bind, &device.Logger{Verbosef: device.DiscardLogf, Errorf: func(f string, a ...any) { p.log.Error("wireguard", "detail", fmt.Sprintf(f, a...)) }})
 	if err := p.dev.IpcSet(fmt.Sprintf(
 		"private_key=%s\nreplace_peers=true\npublic_key=%s\npreshared_key=%s\nendpoint=%s\nallowed_ip=%s/32\npersistent_keepalive_interval=%d\n",
 		hex.EncodeToString(p.cfg.PrivateKey[:]), hex.EncodeToString(p.cfg.PeerPublicKey[:]), hex.EncodeToString(p.cfg.PresharedKey[:]),
@@ -162,7 +175,7 @@ func (p *plane) Rebind(ifIndex uint32) error {
 	}
 	// The Bridge learns our new address from the next packet; a handshake also renews keys that expired in sleep.
 	if err := p.handshake(); err != nil {
-		p.logf("WireGuard handshake: %v", err)
+		p.log.Warn("WireGuard handshake initiation failed", "err", err)
 	}
 	return nil
 }
@@ -192,6 +205,42 @@ func (p *plane) Router6() (netip.Addr, bool) {
 
 func (p *plane) Stats() (rx, tx uint64) { return p.rx.Load(), p.tx.Load() }
 
+func (p *plane) Ping(ctx context.Context) (time.Duration, error) {
+	p.pingMu.Lock()
+	p.pingSeq++
+	seq := p.pingSeq
+	ch := make(chan struct{})
+	p.pings[seq] = ch
+	p.pingMu.Unlock()
+	defer func() {
+		p.pingMu.Lock()
+		delete(p.pings, seq)
+		p.pingMu.Unlock()
+	}()
+
+	req := vxlan.EchoRequest(p.cfg.Local, p.cfg.Remote, pingID, seq)
+	buf := *p.free.Get().(*[]byte)
+	n := copy(buf, req)
+	start := time.Now()
+	select {
+	case p.out <- packet{buf, n}:
+	case <-ctx.Done():
+		p.free.Put(&buf)
+		return 0, ctx.Err()
+	case <-p.done:
+		p.free.Put(&buf)
+		return 0, os.ErrClosed
+	}
+	select {
+	case <-ch:
+		return time.Since(start), nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-p.done:
+		return 0, os.ErrClosed
+	}
+}
+
 func (p *plane) Err() error {
 	if e := p.failure.Load(); e != nil {
 		return *e
@@ -210,7 +259,7 @@ func (p *plane) readFrames() {
 		default:
 		}
 		if err != nil {
-			p.logf("read from the network adapter: %v", err)
+			p.log.Error("read from network adapter failed", "err", err)
 			p.failure.Store(&err)
 			return
 		}
@@ -231,7 +280,14 @@ func (p *plane) readFrames() {
 func (p *plane) deliver(inner []byte) {
 	frame, ok := vxlan.InnerFrame(inner, p.cfg.Remote, p.cfg.MAC)
 	if !ok {
-		if reply := vxlan.EchoReply(inner, p.cfg.Remote, p.cfg.Local); reply != nil && len(reply) <= frameRoom {
+		if seq, ok := vxlan.EchoReplySeq(inner, p.cfg.Remote, p.cfg.Local, pingID); ok {
+			p.pingMu.Lock()
+			if ch := p.pings[seq]; ch != nil {
+				delete(p.pings, seq)
+				close(ch)
+			}
+			p.pingMu.Unlock()
+		} else if reply := vxlan.EchoReply(inner, p.cfg.Remote, p.cfg.Local); reply != nil && len(reply) <= frameRoom {
 			select {
 			case p.out <- packet{append(make([]byte, 0, frameRoom), reply...)[:frameRoom], len(reply)}:
 			default:

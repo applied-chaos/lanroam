@@ -95,13 +95,17 @@ type NetworkInfo struct {
 	Reconnecting bool           `json:"reconnecting,omitempty"`
 	Mode         plan.Mode      `json:"mode"`
 	Routes       []netip.Prefix `json:"routes,omitempty"`
+	LocalIPv6    plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 	Revoked      bool           `json:"revoked,omitempty"`
+	Suspended    bool           `json:"suspended,omitempty"`
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`
 	// MACAddress is the Device's MAC on the Network's LAN, stable across connects. Connected only.
 	MACAddress   string        `json:"mac_address,omitempty"`
 	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`
+	// LatencyMS is the latest round-trip time to the Bridge in milliseconds. Connected only.
+	LatencyMS *int `json:"latency_ms,omitempty"`
 	// ConnectPhase is the step a connect or reconnect is on; Connected is false while it is set.
 	ConnectPhase string `json:"connect_phase,omitempty"`
 	// LastError is why the last connect attempt failed; NextAttempt (RFC 3339) is when the daemon tries again.
@@ -109,11 +113,12 @@ type NetworkInfo struct {
 	NextAttempt string `json:"next_attempt,omitempty"`
 }
 
-// ModeRequest sets a Network's routing mode. Routes are extra IPv4 or IPv6 CIDRs through the Network, Subnet mode only.
-// They stay strings on the wire so the daemon can name the field when one does not parse.
+// ModeRequest sets a Network's routing mode, extra routes (Subnet mode only) and local IPv6 policy.
+// Routes stay strings on the wire so the daemon can name the field when one does not parse.
 type ModeRequest struct {
-	Mode   plan.Mode `json:"mode"`
-	Routes []string  `json:"routes,omitempty"`
+	Mode      plan.Mode      `json:"mode,omitempty"`
+	Routes    []string       `json:"routes,omitempty"`
+	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 }
 
 type Status struct {
@@ -126,6 +131,9 @@ type Status struct {
 	UpdateAvailable    bool   `json:"update_available"`
 	// Server is the Admin URL the daemon talks to.
 	Server string `json:"server"`
+	// UserName and UserEmail identify the signed-in User, when known.
+	UserName  string `json:"user_name,omitempty"`
+	UserEmail string `json:"user_email,omitempty"`
 }
 
 // ServerRequest is the body of PUT /v1/server.
@@ -271,15 +279,26 @@ func (c *Client) Down(ctx context.Context) error {
 
 // SetMode stores the routing mode (full or subnet) for a Network and applies it if connected.
 func (c *Client) SetMode(ctx context.Context, network string, mode plan.Mode, routes ...netip.Prefix) (NetworkInfo, error) {
+	return c.SetRouting(ctx, network, ModeRequest{Mode: mode, Routes: prefixStrings(routes)})
+}
+
+// SetLocalIPv6 stores the local IPv6 policy (block or allow) for a Network and applies it if connected.
+func (c *Client) SetLocalIPv6(ctx context.Context, network string, localIPv6 plan.LocalIPv6) (NetworkInfo, error) {
+	return c.SetRouting(ctx, network, ModeRequest{LocalIPv6: localIPv6})
+}
+
+// SetRouting updates a Network's routing mode, routes and/or local IPv6 policy and applies it if connected.
+func (c *Client) SetRouting(ctx context.Context, network string, req ModeRequest) (NetworkInfo, error) {
 	var out NetworkInfo
-	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", ModeRequest{Mode: mode, Routes: prefixStrings(routes)}, &out)
+	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", req, &out)
 }
 
 // LogLine is one recent lanroamd log line.
 type LogLine struct {
-	Time  string `json:"time"`
-	Level string `json:"level"`
-	Msg   string `json:"msg"`
+	Time  string            `json:"time"`
+	Level string            `json:"level"`
+	Msg   string            `json:"msg"`
+	Attrs map[string]string `json:"attrs,omitempty"`
 }
 
 // Logs returns the daemon's recent log lines.

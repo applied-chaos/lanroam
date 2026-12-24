@@ -2,9 +2,9 @@ import { expect, test } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
-const home = { id: "a", name: "Home LAN", state: "connected", mode: "full", routes: [], lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
-const studio = { id: "b", name: "Studio", state: "disabled", mode: "full", routes: [], lan_ipv4: "", lan_ipv6: "", active_routes: [], latency_ms: null };
+const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, user_name: "", user_email: "", networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
+const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
+const studio = { id: "b", name: "Studio", state: "disabled", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "", lan_ipv4: "", lan_ipv6: "", mac_address: "", active_routes: [], latency_ms: null };
 const prefs = { launch_at_login: true, auto_update_check: true, last_checked: 1765703520, version: "1.0.2", app_update: null };
 const logLines = [
   { time: "09:12:01", level: "info", msg: "update check: 1.0.2 is current" },
@@ -75,6 +75,16 @@ for (const scheme of ["light", "dark"]) {
       expect(await calls(page)).toEqual([["install_service", {}]]);
     });
 
+    test("an install requiring a reboot shows an info notice and Check again instead of a failure alert", async ({ page }) => {
+      const install = { phase: "reboot_required", message: "Restart Windows to finish installing the service." };
+      await open(page, { ...base, os: "windows", daemon: "not_installed", signed_in: false, install }, scheme);
+      await expect(page.locator(".ae-alert--info")).toContainText("Restart Windows to finish installing the service.");
+      await expect(page.locator(".ae-alert--danger")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Check again" }).click();
+      expect(await calls(page)).toEqual([]);
+    });
+
     test("service not running can be repaired", async ({ page }) => {
       await open(page, { ...base, daemon: "not_running", signed_in: false }, scheme);
       await page.getByRole("button", { name: "Repair service" }).click();
@@ -87,6 +97,18 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.getByText("Repair it here.")).toBeVisible();
       await expect(page.getByText("systemctl")).toHaveCount(0);
       await expect(page.getByText("launchctl")).toHaveCount(0);
+    });
+
+    test("untrusted pipe error shows the message and does not offer Repair service", async ({ page }) => {
+      const msg = "\\\\.\\pipe\\lanroam is not served by the LANRoam service.";
+      await open(page, { ...base, os: "windows", daemon: "error", daemon_message: msg, signed_in: false }, scheme);
+      await expect(page.getByRole("heading", { name: "Service error" })).toBeVisible();
+      await expect(page.getByRole("alert")).toContainText(msg);
+      await expect(page.getByRole("heading", { name: "Service not running" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Repair service" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Install service" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Check again" }).click();
+      expect(await calls(page)).toEqual([]);
     });
 
     test("signed out offers browser sign-in and the token hint", async ({ page }) => {
@@ -124,8 +146,8 @@ for (const scheme of ["light", "dark"]) {
     });
 
     test("a failed sign-in shows why and offers another try", async ({ page }) => {
-      await open(page, { ...base, signed_in: false, signin: { phase: "failed", message: "sign-in timed out" } }, scheme);
-      await expect(page.getByRole("alert")).toContainText("sign-in timed out");
+      await open(page, { ...base, signed_in: false, signin: { phase: "failed", message: "Sign-in timed out." } }, scheme);
+      await expect(page.getByRole("alert")).toContainText("Sign-in timed out.");
       await expect(page.getByRole("button", { name: "Sign in with browser" })).toBeVisible();
     });
 
@@ -180,11 +202,27 @@ for (const scheme of ["light", "dark"]) {
       await expect(card.getByText("LAN IPv4")).toBeVisible();
       await expect(card.getByText("192.168.1.84")).toBeVisible();
       await expect(card.getByText("2001:db8:1::57")).toBeVisible();
-      await expect(page.getByText("100.96")).toHaveCount(0);
+      await expect(card.getByText("MAC address")).toBeVisible();
+      await expect(card.getByText("02:4c:52:a1:b2:c3")).toBeVisible();
+      await expect(page.getByText("172.16.208.2")).toHaveCount(0);
       await expect(card.getByText("192.168.0.0/24 via interface feth100")).toBeVisible();
       await expect(card.getByText("0.0.0.0/1 via 192.168.0.1")).toBeVisible();
       await expect(card.getByText("2001:db8:5::/48 pending: no IPv6 router on the home LAN yet")).toBeVisible();
       await expect(page.getByRole("region", { name: "Studio connection" })).toHaveCount(0);
+    });
+
+    test("live latency updates on connected networks including 0 ms and absent", async ({ page }) => {
+      await page.clock.install();
+      await open(page, { ...base, networks: [home] }, scheme);
+      const row = page.getByRole("listitem").filter({ hasText: "Home LAN" }).first();
+      await expect(row).toContainText("Connected·LAN 192.168.1.84·18 ms");
+      await page.evaluate(() => (window.__state = { ...window.__state, networks: [{ ...window.__state.networks[0], latency_ms: 0 }] }));
+      await page.clock.runFor(1500);
+      await expect(row).toContainText("Connected·LAN 192.168.1.84·0 ms");
+      await page.evaluate(() => (window.__state = { ...window.__state, networks: [{ ...window.__state.networks[0], latency_ms: null }] }));
+      await page.clock.runFor(1500);
+      await expect(row).toContainText("Connected·LAN 192.168.1.84");
+      await expect(row).not.toContainText(" ms");
     });
 
     test("a connecting network shows its step and the last error", async ({ page }) => {
@@ -201,6 +239,37 @@ for (const scheme of ["light", "dark"]) {
       const failed = { ...studio, state: "offline", last_error: "no WireGuard handshake with the Bridge within 10s", connect_phase: "", next_attempt: "" };
       await open(page, { ...base, networks: [failed] }, scheme);
       await expect(page.getByText("Last attempt failed: no WireGuard handshake with the Bridge within 10s")).toBeVisible();
+    });
+
+    test("suspended, revoked and degraded networks render distinct labels and actions", async ({ page }) => {
+      const suspended = { ...studio, id: "s", name: "Cabin", state: "suspended", degraded: false, address: "172.16.208.4" };
+      const revoked = { ...studio, id: "r", name: "Old office", state: "revoked", degraded: false, address: "172.16.208.5" };
+      const degraded = { ...studio, id: "d", name: "Workshop", state: "offline", degraded: true, address: "172.16.208.6" };
+      await open(page, { ...base, networks: [suspended, revoked, degraded] }, scheme);
+
+      const cabin = page.getByRole("listitem").filter({ hasText: "Cabin" });
+      await expect(cabin.locator(".ae-status--degraded")).toHaveText("Suspended");
+      await expect(cabin).toContainText("Suspended by Admin");
+      await expect(cabin).not.toContainText("Disabled");
+      await expect(cabin.getByRole("button", { name: "Connect" })).toBeDisabled();
+
+      const oldOffice = page.getByRole("listitem").filter({ hasText: "Old office" });
+      await expect(oldOffice.locator(".ae-status--down")).toHaveText("Revoked");
+      await expect(oldOffice).toContainText("Sign out and join again");
+      await expect(oldOffice).not.toContainText("Disabled");
+      await expect(oldOffice.getByRole("button", { name: "Connect" })).toBeDisabled();
+
+      const workshop = page.getByRole("listitem").filter({ hasText: "Workshop" });
+      await expect(workshop.locator(".ae-status--degraded")).toHaveText("Degraded");
+      await expect(workshop).toContainText("Cleanup pending");
+      await expect(workshop.getByRole("button", { name: "Connect" })).toBeEnabled();
+
+      await page.getByRole("link", { name: "Diagnostics" }).click();
+      await expect(page.getByRole("listitem").filter({ hasText: "Cabin" }).locator(".ae-status--degraded")).toHaveText("Suspended");
+      await expect(page.getByRole("listitem").filter({ hasText: "Old office" }).locator(".ae-status--down")).toHaveText("Revoked");
+      const diagWorkshop = page.getByRole("listitem").filter({ hasText: "Workshop" });
+      await expect(diagWorkshop.locator(".ae-status--degraded")).toHaveText("Degraded");
+      await expect(diagWorkshop).toContainText("Cleanup pending");
     });
 
     test("update required disables connecting", async ({ page }) => {
@@ -224,9 +293,31 @@ for (const scheme of ["light", "dark"]) {
 
     test("sign out is in the account menu", async ({ page }) => {
       await open(page, { ...base, networks: [home] }, scheme);
+      await expect(page.locator(".ae-sidebar__footer .ae-avatar")).toHaveCount(0);
       await page.getByRole("button", { name: "Account menu" }).click();
       await page.getByRole("menuitem", { name: "Sign out" }).click();
       expect(await calls(page)).toEqual([["sign_out", {}]]);
+    });
+
+    test("sidebar footer shows the signed-in user's avatar, name and email", async ({ page }) => {
+      await open(page, { ...base, user_name: "Jess Smith", user_email: "jess@example.net", networks: [home] }, scheme);
+      const userBtn = page.getByRole("button", { name: "Jess Smith, account menu" });
+      await expect(userBtn).toBeVisible();
+      await expect(userBtn.locator(".ae-avatar")).toHaveText("JS");
+      await expect(userBtn.locator(".ae-sidebar__user-name")).toHaveText("Jess Smith");
+      await expect(userBtn.locator(".ae-sidebar__user-meta")).toHaveText("jess@example.net");
+      await userBtn.click();
+      await page.getByRole("menuitem", { name: "Sign out" }).click();
+      expect(await calls(page)).toEqual([["sign_out", {}]]);
+    });
+
+    test("sidebar footer falls back to email when display name is absent", async ({ page }) => {
+      await open(page, { ...base, user_name: "", user_email: "pat.lee@example.net", networks: [home] }, scheme);
+      const userBtn = page.getByRole("button", { name: "pat.lee@example.net, account menu" });
+      await expect(userBtn).toBeVisible();
+      await expect(userBtn.locator(".ae-avatar")).toHaveText("PL");
+      await expect(userBtn.locator(".ae-sidebar__user-name")).toHaveText("pat.lee@example.net");
+      await expect(userBtn.locator(".ae-sidebar__user-meta")).toHaveCount(0);
     });
   });
 }
@@ -241,10 +332,11 @@ for (const scheme of ["light", "dark"]) {
       await open(page, withNet(), scheme, { get_settings: prefs });
       await goTo(page, "Settings");
       await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+      await expect(page.getByLabel("Network")).toHaveCount(0);
       await expect(page.getByRole("textbox", { name: "Extra routes" })).toBeDisabled();
       await expect(page.getByText("Switch to Subnet mode to add routes.")).toBeVisible();
       await page.getByRole("radio", { name: "Subnet" }).click();
-      expect(await calls(page)).toEqual([["set_mode", { mode: "subnet", routes: [] }]]);
+      expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "subnet", routes: [] }]]);
     });
 
     test("subnet routes are listed, added and removed", async ({ page }) => {
@@ -256,8 +348,44 @@ for (const scheme of ["light", "dark"]) {
       await page.getByRole("button", { name: "Add route" }).click();
       await page.getByRole("button", { name: "Remove 10.20.0.0/16" }).click();
       expect(await calls(page)).toEqual([
-        ["set_mode", { mode: "subnet", routes: ["10.20.0.0/16", "172.16.5.0/24", "192.168.50.0/24"] }],
-        ["set_mode", { mode: "subnet", routes: ["172.16.5.0/24"] }],
+        ["set_mode", { network_id: "a", mode: "subnet", routes: ["10.20.0.0/16", "172.16.5.0/24", "192.168.50.0/24"] }],
+        ["set_mode", { network_id: "a", mode: "subnet", routes: ["172.16.5.0/24"] }],
+      ]);
+    });
+
+    test("multiple networks let you pick which network to configure routing for", async ({ page }) => {
+      const office = { ...home, id: "b", name: "Office", state: "offline", mode: "subnet", routes: ["10.9.0.0/16"], lan_ipv4: "", lan_ipv6: "", active_routes: [], latency_ms: null };
+      await open(page, { ...base, networks: [home, office] }, scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      const picker = page.getByLabel("Network");
+      await expect(picker).toHaveValue("a");
+      await expect(page.getByRole("radio", { name: "Full" })).toBeChecked();
+
+      await picker.selectOption("b");
+      await expect(picker).toHaveValue("b");
+      await expect(page.getByRole("radio", { name: "Subnet" })).toBeChecked();
+      await expect(page.getByText("10.9.0.0/16")).toBeVisible();
+
+      await page.getByRole("textbox", { name: "Extra routes" }).fill("10.10.0.0/16");
+      await page.getByRole("button", { name: "Add route" }).click();
+      await page.getByRole("button", { name: "Remove 10.9.0.0/16" }).click();
+      await page.getByRole("radio", { name: "Full" }).click();
+
+      expect(await calls(page)).toEqual([
+        ["set_mode", { network_id: "b", mode: "subnet", routes: ["10.9.0.0/16", "10.10.0.0/16"] }],
+        ["set_mode", { network_id: "b", mode: "subnet", routes: [] }],
+        ["set_mode", { network_id: "b", mode: "full", routes: [] }],
+      ]);
+    });
+
+    test("routing picker distinguishes networks from different accounts", async ({ page }) => {
+      const a = { ...home, id: "a", name: "Home LAN", account_id: "acc_1", account: "Smith household" };
+      const b = { ...home, id: "b", name: "Home LAN", state: "offline", account_id: "acc_2", account: "Studio Collective" };
+      await open(page, { ...base, networks: [a, b] }, scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      await expect(page.getByLabel("Network").locator("option")).toHaveText([
+        "Home LAN (Smith household)",
+        "Home LAN (Studio Collective)",
       ]);
     });
 
@@ -331,9 +459,9 @@ for (const scheme of ["light", "dark"]) {
       await goTo(page, "Settings");
       const field = page.getByLabel("Admin server");
       await expect(field).toHaveValue("https://admin.example.net");
-      await field.fill("https://admin.lanroam.dev");
+      await field.fill("https://staging.example.net");
       await page.getByRole("button", { name: "Save" }).click();
-      expect(await calls(page)).toContainEqual(["set_admin_server", { url: "https://admin.lanroam.dev" }]);
+      expect(await calls(page)).toContainEqual(["set_admin_server", { url: "https://staging.example.net" }]);
       await page.evaluate(() => (window.__fail = "sign out of your networks before changing the Admin server"));
       await page.getByRole("button", { name: "Save" }).click();
       await expect(page.getByRole("alert")).toContainText("sign out of your networks");
@@ -345,6 +473,39 @@ for (const scheme of ["light", "dark"]) {
       await goTo(page, "Settings");
       await expect(page.getByText("Join a network to change its routing.")).toBeVisible();
       await expect(page.getByRole("radio", { name: "Full" })).toBeDisabled();
+      await expect(page.getByRole("switch", { name: /Block local IPv6/ })).toHaveCount(0);
+    });
+
+    test("block local IPv6 switch shows only in Full mode, updates through set_mode and reverts on error", async ({ page }) => {
+      await open(page, withNet({ mode: "full", local_ipv6: "block" }), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      const sw = page.getByRole("switch", { name: /Block local IPv6/ });
+      await expect(sw).toBeVisible();
+      await expect(sw).toBeChecked();
+      await expect(page.getByText("When Home LAN has none.")).toBeVisible();
+
+      await sw.click();
+      expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], local_ipv6: "allow" }]]);
+
+      await page.evaluate(() => (window.__fail = "cannot reach Admin, so the route mode was not changed; try again when you are online"));
+      await sw.click();
+      await expect(page.getByRole("alert")).toContainText("cannot reach Admin");
+      await expect(sw).toBeChecked();
+
+      await page.evaluate(() => {
+        window.__fail = null;
+        window.__calls = [];
+        window.__state = { ...window.__state, networks: [{ ...window.__state.networks[0], local_ipv6: "allow" }] };
+      });
+      await page.getByRole("link", { name: "Networks" }).click();
+      await goTo(page, "Settings");
+      await expect(sw).not.toBeChecked();
+      await sw.click();
+      expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], local_ipv6: "block" }]]);
+
+      await open(page, withNet({ mode: "subnet", local_ipv6: "block" }), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      await expect(page.getByRole("switch", { name: /Block local IPv6/ })).toHaveCount(0);
     });
 
     test("the tray can open the Settings page", async ({ page }) => {
@@ -360,12 +521,21 @@ for (const scheme of ["light", "dark"]) {
       await open(page, state, scheme, { get_logs: logLines, export_diag: "/Users/me/Downloads/lanroam-diagnostics-1.json" });
       await goTo(page, "Diagnostics");
       await expect(page.getByText("lanroamd 1.0.2 · /var/run/lanroam.sock")).toBeVisible();
-      await expect(page.getByText("LAN 192.168.1.84", { exact: true })).toBeVisible();
+      await expect(page.getByText("LAN 192.168.1.84 · MAC 02:4c:52:a1:b2:c3 · WireGuard 172.16.208.2", { exact: true })).toBeVisible();
       await expect(page.getByText("update check: 1.0.2 is current")).toBeVisible();
       await page.getByRole("button", { name: "Info" }).click();
       await expect(page.getByText("update check: 1.0.2 is current")).toBeHidden();
       await page.getByRole("button", { name: "Export diagnostics" }).click();
       await expect(page.getByRole("status")).toContainText("Saved to /Users/me/Downloads/lanroam-diagnostics-1.json");
+    });
+
+    test("shows WireGuard address alongside Home LAN IP even without a MAC address", async ({ page }) => {
+      const noMac = { ...home, mac_address: "" };
+      const offline = { ...studio, id: "o", name: "Office", state: "offline", address: "172.16.208.9" };
+      await open(page, { ...base, networks: [noMac, offline] }, scheme, { get_logs: [] });
+      await goTo(page, "Diagnostics");
+      await expect(page.getByText("LAN 192.168.1.84 · WireGuard 172.16.208.2", { exact: true })).toBeVisible();
+      await expect(page.getByText("Not connected · WireGuard 172.16.208.9", { exact: true })).toBeVisible();
     });
 
     test("a log filter survives new lines", async ({ page }) => {
@@ -378,6 +548,21 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.locator(".ae-log-viewer__line", { hasText: "later line" })).toHaveCount(1);
       await expect(page.getByText("later line")).toBeHidden();
       await expect(page.getByRole("searchbox", { name: "Search logs" })).toHaveValue("reconnect");
+    });
+
+    test("renders structured log attributes and filters by level and attribute", async ({ page }) => {
+      const structured = [
+        { time: "09:12:01", level: "warn", msg: "session lost; rebuilding", attrs: { network: "Home", reason: "lease changed" } },
+        { time: "09:12:05", level: "error", msg: "up failed", attrs: { err: "<b>timeout</b>", network: "Studio" } },
+      ];
+      await open(page, state, scheme, { get_logs: structured });
+      await goTo(page, "Diagnostics");
+      await expect(page.getByText('session lost; rebuilding network=Home reason="lease changed"')).toBeVisible();
+      await expect(page.getByText("up failed err=<b>timeout</b> network=Studio")).toBeVisible();
+      await page.getByRole("searchbox", { name: "Search logs" }).fill("lease changed");
+      await expect(page.locator(".ae-log-viewer__line:visible")).toHaveCount(1);
+      await page.getByRole("button", { name: "Warn" }).click();
+      await expect(page.locator(".ae-log-viewer__line:visible")).toHaveCount(0);
     });
   });
 }
@@ -422,6 +607,31 @@ test("about shows the version and sends links to the system browser", async ({ p
 });
 
 test("names from the daemon are escaped", async ({ page }) => {
-  await open(page, { ...base, networks: [{ ...home, name: "<img src=x onerror=alert(1)>" }] });
+  await open(page, {
+    ...base,
+    user_name: "<b>Jess</b>",
+    user_email: "<script>alert(1)</script>@example.net",
+    networks: [{ ...home, name: "<img src=x onerror=alert(1)>" }],
+  });
   await expect(page.getByText("<img src=x onerror=alert(1)>", { exact: true })).toBeVisible();
+  await expect(page.locator(".ae-sidebar__user-name")).toHaveText("<b>Jess</b>");
+  await expect(page.locator(".ae-sidebar__user-meta")).toHaveText("<script>alert(1)</script>@example.net");
+});
+
+test("app.css has no local ae-* overrides, hex colours, or unprefixed net-meta classes", () => {
+  const css = readFileSync(new URL("../ui/app.css", import.meta.url), "utf8");
+  expect(css).not.toMatch(/\.ae-/);
+  expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  expect(css).not.toMatch(/(?<![\w-])\.net-meta/);
+  expect(css).toContain(".lr-net-meta");
+  expect(css).toContain(".lr-net-meta__error");
+});
+
+test("about brand mark inherits the light foreground on the ink band in light mode", async ({ page }) => {
+  await open(page, base, "light", { get_about: { version: "1.0.2" } }, "/about.html");
+  const colors = await page.evaluate(() => ({
+    band: getComputedStyle(document.querySelector(".lr-about__band")).color,
+    brand: getComputedStyle(document.querySelector(".lr-about__band .ae-brand")).color,
+  }));
+  expect(colors.brand).toBe(colors.band);
 });

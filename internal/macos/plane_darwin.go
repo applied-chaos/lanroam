@@ -3,11 +3,13 @@
 package macos
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,11 +26,13 @@ const (
 	slotSize     = 16384
 	socketBuffer = 4 << 20
 	bpfBuffer    = 1 << 20
+	pingID       = 0x4c52
 )
 
 type plane struct {
 	cfg    PlaneConfig
 	tun    *wgTunnel
+	tunMu  sync.RWMutex // keeps Ping from touching tun while Stop frees it
 	bpf    int
 	bpfLen int // BIOCSBLEN clamps the request; reads must use the size the kernel settled on
 
@@ -36,9 +40,14 @@ type plane struct {
 	udp int
 
 	running atomic.Bool
+	done    chan struct{}
 	loops   sync.WaitGroup
 	stopped sync.Once
 	rx, tx  atomic.Uint64
+
+	pingMu  sync.Mutex
+	pingSeq uint16
+	pings   map[uint16]chan struct{}
 }
 
 // NewPlane opens the BPF device on the feth peer and the UDP socket to the Bridge; Start runs the loops.
@@ -50,7 +59,7 @@ func NewPlane(cfg PlaneConfig) (Plane, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &plane{cfg: cfg, tun: tun, udp: -1}
+	p := &plane{cfg: cfg, tun: tun, udp: -1, done: make(chan struct{}), pings: map[uint16]chan struct{}{}}
 	if p.bpf, p.bpfLen, err = openBPF(cfg.FrameInterface); err != nil {
 		tun.free()
 		return nil, err
@@ -182,6 +191,47 @@ func (p *plane) HandshakeAge() (time.Duration, bool) {
 
 func (p *plane) Stats() (rx, tx uint64) { return p.rx.Load(), p.tx.Load() }
 
+func (p *plane) Ping(ctx context.Context) (time.Duration, error) {
+	p.pingMu.Lock()
+	p.pingSeq++
+	seq := p.pingSeq
+	ch := make(chan struct{})
+	p.pings[seq] = ch
+	p.pingMu.Unlock()
+	defer func() {
+		p.pingMu.Lock()
+		delete(p.pings, seq)
+		p.pingMu.Unlock()
+	}()
+
+	req := vxlan.EchoRequest(p.cfg.Local, p.cfg.Remote, pingID, seq)
+	out := make([]byte, 2048)
+	start := time.Now()
+	p.tunMu.RLock()
+	if !p.running.Load() {
+		p.tunMu.RUnlock()
+		return 0, os.ErrClosed
+	}
+	r := p.tun.encrypt(req, out)
+	s := p.fd()
+	var werr error
+	if r.op == opNetwork && s >= 0 {
+		_, werr = unix.Write(s, out[:r.size])
+	}
+	p.tunMu.RUnlock()
+	if werr != nil {
+		return 0, werr
+	}
+	select {
+	case <-ch:
+		return time.Since(start), nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-p.done:
+		return 0, os.ErrClosed
+	}
+}
+
 func (p *plane) Start() error {
 	p.running.Store(true)
 	for _, f := range []func(){p.frameLoop, p.packetLoop, p.timerLoop} {
@@ -195,15 +245,20 @@ func (p *plane) Start() error {
 func (p *plane) Stop() {
 	p.stopped.Do(func() {
 		p.running.Store(false)
+		close(p.done)
 		done := make(chan struct{})
 		go func() { p.loops.Wait(); close(done) }()
 		select {
 		case <-done:
+			p.tunMu.Lock()
 			p.tun.free()
+			p.tunMu.Unlock()
 		case <-time.After(5 * time.Second):
-			log.Print("data plane loops did not exit")
+			slog.Warn("data plane loops did not exit")
 		}
-		_ = unix.Close(p.bpf)
+		if p.bpf >= 0 {
+			_ = unix.Close(p.bpf)
+		}
 		p.mu.Lock()
 		if p.udp >= 0 {
 			_ = unix.Close(p.udp)
@@ -248,7 +303,7 @@ func (p *plane) frameLoop() {
 			continue
 		}
 		if err != nil {
-			log.Printf("bpf read: %v", err)
+			slog.Error("BPF read failed", "err", err)
 			return
 		}
 		s := p.fd()
@@ -301,6 +356,13 @@ func (p *plane) packetLoop() {
 				if w, _ := unix.Write(p.bpf, frame); w > 0 {
 					p.rx.Add(uint64(len(frame)))
 				}
+			} else if seq, ok := vxlan.EchoReplySeq(packet, p.cfg.Remote, p.cfg.Local, pingID); ok {
+				p.pingMu.Lock()
+				if ch := p.pings[seq]; ch != nil {
+					delete(p.pings, seq)
+					close(ch)
+				}
+				p.pingMu.Unlock()
 			} else if reply := vxlan.EchoReply(packet, p.cfg.Remote, p.cfg.Local); reply != nil {
 				if e := p.tun.encrypt(reply, echo); e.op == opNetwork {
 					_, _ = unix.Write(s, echo[:e.size])
@@ -317,7 +379,7 @@ func (p *plane) timerLoop() {
 			return
 		}
 		if _, err := unix.Write(p.fd(), buf[:r.size]); err != nil {
-			log.Printf("WireGuard send: %v", err)
+			slog.Warn("WireGuard send failed", "err", err)
 		}
 	}
 	transmit(p.tun.forceHandshake(buf))

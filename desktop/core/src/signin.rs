@@ -20,16 +20,16 @@ impl std::fmt::Display for SignInError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SignInError::Daemon(e) => write!(f, "{e}"),
-            SignInError::Browser(loopback::Error::Cancelled) => write!(f, "sign-in cancelled"),
-            SignInError::Browser(loopback::Error::TimedOut) => write!(f, "sign-in timed out"),
-            SignInError::Browser(loopback::Error::Denied(_)) => write!(f, "sign-in was denied in the browser"),
+            SignInError::Browser(loopback::Error::Cancelled) => write!(f, "Sign-in was cancelled."),
+            SignInError::Browser(loopback::Error::TimedOut) => write!(f, "Sign-in timed out."),
+            SignInError::Browser(loopback::Error::Denied(_)) => write!(f, "Sign-in was denied in the browser."),
             SignInError::Browser(loopback::Error::Io(e)) => write!(f, "{e}"),
         }
     }
 }
 
 /// A sign-in that has its browser URL and is waiting for the redirect.
-pub struct Pending {
+pub struct PendingSignIn {
     /// Open this in the browser.
     pub url: String,
     pkce: Pkce,
@@ -39,7 +39,7 @@ pub struct Pending {
     loopback: Loopback,
 }
 
-pub fn begin(d: &dyn Daemon, name: &str, os: &str) -> Result<Pending, SignInError> {
+pub fn begin(d: &dyn Daemon, name: &str, os: &str) -> Result<PendingSignIn, SignInError> {
     let loopback = Loopback::bind().map_err(|e| SignInError::Browser(loopback::Error::Io(e.to_string())))?;
     let (pkce, state, nonce, redirect_uri) = (Pkce::generate(), random_token(24), random_token(24), loopback.redirect_uri());
     let url = d
@@ -52,7 +52,7 @@ pub fn begin(d: &dyn Daemon, name: &str, os: &str) -> Result<Pending, SignInErro
             nonce: nonce.clone(),
         })
         .map_err(SignInError::Daemon)?;
-    Ok(Pending {
+    Ok(PendingSignIn {
         url,
         pkce,
         state,
@@ -62,7 +62,7 @@ pub fn begin(d: &dyn Daemon, name: &str, os: &str) -> Result<Pending, SignInErro
     })
 }
 
-impl Pending {
+impl PendingSignIn {
     pub fn complete(self, d: &dyn Daemon, deadline: Instant, cancel: &AtomicBool) -> Result<SignInPreview, SignInError> {
         let code = self
             .loopback
@@ -108,7 +108,7 @@ mod tests {
         fn logout(&self, _: &str) -> Result<(), DaemonError> {
             unimplemented!()
         }
-        fn set_mode(&self, _: &str, _: &str, _: &[String]) -> Result<NetworkInfo, DaemonError> {
+        fn set_mode(&self, _: &str, _: &crate::daemon::RoutingUpdate) -> Result<NetworkInfo, DaemonError> {
             unimplemented!()
         }
         fn diag(&self) -> Result<String, DaemonError> {
@@ -235,5 +235,18 @@ mod tests {
         ] {
             assert!(!is_signed_in_link(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn sign_in_error_messages_are_full_sentences() {
+        assert_eq!(
+            SignInError::Browser(loopback::Error::Cancelled).to_string(),
+            "Sign-in was cancelled."
+        );
+        assert_eq!(SignInError::Browser(loopback::Error::TimedOut).to_string(), "Sign-in timed out.");
+        assert_eq!(
+            SignInError::Browser(loopback::Error::Denied("access_denied".into())).to_string(),
+            "Sign-in was denied in the browser."
+        );
     }
 }

@@ -3,9 +3,9 @@ package daemon_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"log"
-	"os"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -26,13 +26,23 @@ type logBuf struct {
 func (l *logBuf) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.b.Write(p) }
 func (l *logBuf) String() string              { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
-// captureLog takes over the global logger, so its callers must not run in parallel.
-func captureLog(t *testing.T) *logBuf {
-	t.Helper()
+func (l *logBuf) records() []map[string]any {
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(l.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func captureLog() (*logBuf, *slog.Logger) {
 	l := &logBuf{}
-	log.SetOutput(l)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	return l
+	return l, slog.New(slog.NewJSONHandler(l, nil))
 }
 
 func (e *env) networkIPs() [][2]string {
@@ -109,8 +119,12 @@ func TestUnchangedNetworkAddressesAreNotReportedAgain(t *testing.T) {
 }
 
 func TestRebuildLogsWhyTheSessionWasLost(t *testing.T) {
-	logs := captureLog(t)
-	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
+	t.Parallel()
+	logs, logger := captureLog()
+	e := newEnv(t, func(c *daemon.Config) {
+		c.HealthInterval = 5 * time.Millisecond
+		c.Log = logger
+	})
 	e.login()
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
@@ -119,17 +133,23 @@ func TestRebuildLogsWhyTheSessionWasLost(t *testing.T) {
 	e.os.health = daemon.SessionLost
 	e.os.mu.Unlock()
 	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(logs.String(), "session lost (lease changed)") {
+	for {
+		if slices.ContainsFunc(logs.records(), func(r map[string]any) bool {
+			return r["level"] == "WARN" && r["msg"] == "session lost; rebuilding" && r["network"] == "Home" && r["reason"] == "lease changed"
+		}) {
+			return
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no reason logged:\n%s", logs.String())
+			t.Fatalf("no structured reason logged:\n%s", logs.String())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }
 
 func TestFailedUpIsLogged(t *testing.T) {
-	logs := captureLog(t)
-	e := newEnv(t, nil)
+	t.Parallel()
+	logs, logger := captureLog()
+	e := newEnv(t, func(c *daemon.Config) { c.Log = logger })
 	e.login()
 	e.os.mu.Lock()
 	e.os.connErr = errors.New("no WireGuard handshake")
@@ -137,8 +157,10 @@ func TestFailedUpIsLogged(t *testing.T) {
 	if _, err := e.client.Up(context.Background(), "Home"); err == nil {
 		t.Fatal("up succeeded")
 	}
-	if out := logs.String(); !strings.Contains(out, "Home: up failed: no WireGuard handshake") {
-		t.Fatalf("log:\n%s", out)
+	if !slices.ContainsFunc(logs.records(), func(r map[string]any) bool {
+		return r["level"] == "ERROR" && r["msg"] == "up failed" && r["network"] == "Home" && r["err"] == "no WireGuard handshake"
+	}) {
+		t.Fatalf("log:\n%s", logs.String())
 	}
 }
 
@@ -239,5 +261,45 @@ func TestTheBridgedMACIsReportedWhileConnectedAndClearedOnDown(t *testing.T) {
 	}
 	if got := macs(); got[len(got)-1] != "" {
 		t.Fatalf("not cleared: %v", got)
+	}
+}
+
+func TestStatusEmitsLiveLatencyWhileConnected(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
+	e.login()
+	rtt := 18400 * time.Microsecond
+	e.os.mu.Lock()
+	e.os.latency = &rtt
+	e.os.mu.Unlock()
+
+	n, err := e.client.Up(context.Background(), "Home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.LatencyMS == nil || *n.LatencyMS != 18 {
+		t.Fatalf("latency on up: %+v", n.LatencyMS)
+	}
+
+	zero := 200 * time.Microsecond
+	e.os.mu.Lock()
+	e.os.latency = &zero
+	e.os.mu.Unlock()
+	e.waitStatus("0ms latency", func(n ipc.NetworkInfo) bool { return n.LatencyMS != nil && *n.LatencyMS == 0 })
+
+	e.os.mu.Lock()
+	e.os.latency = nil
+	e.os.mu.Unlock()
+	e.waitStatus("cleared latency", func(n ipc.NetworkInfo) bool { return n.LatencyMS == nil })
+
+	e.os.mu.Lock()
+	e.os.latency = &rtt
+	e.os.mu.Unlock()
+	e.waitStatus("restored latency", func(n ipc.NetworkInfo) bool { return n.LatencyMS != nil && *n.LatencyMS == 18 })
+	if err := e.client.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.network(); n.LatencyMS != nil {
+		t.Fatalf("stale latency after down: %v", *n.LatencyMS)
 	}
 }

@@ -6,7 +6,7 @@ package linux
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -29,8 +29,6 @@ import (
 const (
 	WGInterface    = "lanroam0"
 	VXLANInterface = "lanroam-vx"
-	// Ethernet 14 + VXLAN 8 + UDP 8 + IPv4 20
-	vxlanOverhead = 50
 )
 
 // Backend implements daemon.OS with kernel WireGuard and vxlan. The zero value uses systemd-resolved when present.
@@ -39,6 +37,7 @@ type Backend struct {
 	DNS          DNSMode       // how to apply DNS; default auto
 	ResolvConf   string        // default /etc/resolv.conf
 	LeaseTimeout time.Duration // default 30s
+	Pinger       bridge.Pinger // nil uses bridge.ICMPPinger
 }
 
 // Connect brings the tunnel, DHCP lease, routes and DNS up. Every change is journalled before it is made.
@@ -52,7 +51,11 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 		nl.Close()
 		return nil, err
 	}
-	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg}
+	pinger := b.Pinger
+	if pinger == nil {
+		pinger = &bridge.ICMPPinger{}
+	}
+	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg, pinger: pinger, v6: newFullIPv6(spec.Mode, spec.LocalIPv6)}
 	if err := s.setup(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -99,7 +102,7 @@ func (s *session) pinEndpoint() error {
 	ep := s.p.Endpoint.Addr().AsSlice()
 	rs, err := s.nl.RouteGet(ep)
 	if err != nil || len(rs) == 0 {
-		return fmt.Errorf("no route to the Bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
+		return fmt.Errorf("no route to the bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
 	}
 	s.endpoint = s.p.Endpoint.Addr()
 	return s.installPin(rs[0])
@@ -157,7 +160,7 @@ func (s *session) systemRoutes(rs []netlink.Route) ([]plan.SystemRoute, map[int]
 	names := map[int]string{}
 	var out []plan.SystemRoute
 	for _, r := range rs {
-		if r.Table != unix.RT_TABLE_MAIN {
+		if r.Table != unix.RT_TABLE_MAIN || (r.Type != 0 && r.Type != unix.RTN_UNICAST) {
 			continue
 		}
 		if _, ok := names[r.LinkIndex]; !ok {
@@ -216,8 +219,8 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 		return nil, err
 	}
 	if err := s.nl.LinkAdd(&netlink.Vxlan{
-		LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: s.p.MTU - vxlanOverhead, HardwareAddr: vxlan.MAC(s.spec.MACSeed)},
-		VxlanId:   bridge.VNI, Port: bridge.VXLANPort,
+		LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: s.p.MTU - vxlan.Overhead, HardwareAddr: vxlan.MAC(s.spec.MACSeed)},
+		VxlanId:   vxlan.VNI, Port: vxlan.Port,
 		SrcAddr: s.p.Device.AsSlice(), Group: s.p.Bridge.AsSlice(), VtepDevIndex: wgl.Attrs().Index,
 	}); err != nil {
 		return nil, fmt.Errorf("create %s: %w", VXLANInterface, err)
@@ -229,7 +232,7 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 	s.acceptRouterAdverts()
 	if s.spec.Mode == plan.Subnet && slices.ContainsFunc(s.spec.Routes, func(p netip.Prefix) bool { return p.Addr().Is6() }) {
 		if s.ra, err = watchRouterAdverts(l.Attrs().Index); err != nil {
-			log.Printf("cannot read IPv6 router advertisements, IPv6 routes stay pending: %v", err)
+			slog.Warn("cannot read IPv6 router advertisements; IPv6 routes stay pending", "err", err)
 		}
 	}
 	return l, s.nl.LinkSetUp(l)
@@ -251,9 +254,9 @@ func (s *session) acquire(ctx context.Context, vx netlink.Link) (dhcp.Lease, err
 	lease, err := s.dhcp.Acquire(actx)
 	if err != nil {
 		if s.handshakeAge() < 0 {
-			return lease, fmt.Errorf("%w at %s: check the endpoint is reachable and the Bridge is online", daemon.ErrNoHandshake, s.p.Endpoint)
+			return lease, fmt.Errorf("%w at %s: check the endpoint is reachable and the bridge is online", daemon.ErrNoHandshake, s.p.Endpoint)
 		}
-		return lease, fmt.Errorf("the Bridge answered but the home LAN gave no DHCP lease: %w", err)
+		return lease, fmt.Errorf("the bridge answered but the home LAN gave no DHCP lease: %w", err)
 	}
 	return lease, nil
 }
@@ -295,25 +298,7 @@ func (s *session) shadow(lease dhcp.Lease) error {
 	if err != nil {
 		return err
 	}
-	names := map[int]string{}
-	var existing []plan.SystemRoute
-	for _, r := range rs {
-		if r.Dst == nil || r.Table != unix.RT_TABLE_MAIN {
-			continue
-		}
-		if _, ok := names[r.LinkIndex]; !ok {
-			l, err := s.nl.LinkByIndex(r.LinkIndex)
-			if err != nil {
-				continue
-			}
-			names[r.LinkIndex] = l.Attrs().Name
-		}
-		ro, err := routeOpOf(r, names[r.LinkIndex])
-		if err != nil {
-			continue
-		}
-		existing = append(existing, plan.SystemRoute{Dest: ro.dst, Interface: ro.dev, Gateway: ro.gw})
-	}
+	existing, names := s.systemRoutes(rs)
 	keep := []netip.Addr{s.endpoint}
 	if s.physGW.IsValid() {
 		keep = append(keep, s.physGW)

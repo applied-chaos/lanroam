@@ -1,5 +1,5 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
-use crate::daemon::{ActiveRoute, DaemonError, NetworkInfo, Status};
+use crate::daemon::{ActiveRoute, DaemonError, LocalIPv6, NetworkInfo, RouteMode, Status};
 use crate::install::InstallView;
 use serde::Serialize;
 use std::time::Duration;
@@ -11,6 +11,7 @@ pub enum DaemonState {
     NotInstalled,
     NotRunning,
     Denied,
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -28,6 +29,22 @@ pub enum NetState {
     Connected,
     Offline,
     Disabled,
+    Suspended,
+    Revoked,
+}
+
+impl NetState {
+    pub fn can_connect(self) -> bool {
+        matches!(self, NetState::Offline | NetState::Connecting | NetState::Connected)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    Networks,
+    Settings,
+    Diagnostics,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -37,10 +54,14 @@ pub struct NetworkView {
     pub account_id: String,
     pub account: String,
     pub state: NetState,
-    pub mode: String,
+    pub degraded: bool,
+    pub mode: RouteMode,
     pub routes: Vec<String>,
+    pub local_ipv6: LocalIPv6,
+    pub address: String,
     pub lan_ipv4: String,
     pub lan_ipv6: String,
+    pub mac_address: String,
     pub active_routes: Vec<ActiveRoute>,
     pub connect_phase: String,
     pub last_error: String,
@@ -76,6 +97,8 @@ pub struct ViewState {
     /// Lets the window word its help for this system.
     pub os: &'static str,
     pub signed_in: bool,
+    pub user_name: String,
+    pub user_email: String,
     pub networks: Vec<NetworkView>,
     pub update: Update,
     pub signin: SignInView,
@@ -95,7 +118,9 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         account_id: n.account_id.clone(),
         account: n.account.clone(),
         state: if n.revoked {
-            NetState::Disabled
+            NetState::Revoked
+        } else if n.suspended {
+            NetState::Suspended
         } else if !n.connect_phase.is_empty() || n.reconnecting {
             NetState::Connecting
         } else if n.connected {
@@ -103,10 +128,14 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         } else {
             NetState::Offline
         },
-        mode: n.mode.clone(),
+        degraded: n.degraded,
+        mode: n.mode,
         routes: n.routes.clone(),
+        local_ipv6: n.local_ipv6,
+        address: n.address.clone(),
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
+        mac_address: n.mac_address.clone(),
         active_routes: n.active_routes.clone(),
         connect_phase: n.connect_phase.clone(),
         last_error: n.last_error.clone(),
@@ -165,9 +194,9 @@ pub fn tray_icon(v: &ViewState) -> TrayIcon {
 
 /// Networks whose connect call has not returned yet, so they show as connecting before the daemon says so.
 #[derive(Debug, Clone, Default)]
-pub struct Pending(Vec<String>);
+pub struct PendingConnects(Vec<String>);
 
-impl Pending {
+impl PendingConnects {
     pub fn begin(&mut self, network: &str) {
         self.0.push(network.into());
     }
@@ -194,6 +223,8 @@ impl ViewState {
             socket: String::new(),
             os: std::env::consts::OS,
             signed_in: false,
+            user_name: String::new(),
+            user_email: String::new(),
             networks: vec![],
             update: Update::None,
             signin: signin.clone(),
@@ -210,6 +241,8 @@ impl ViewState {
                     version: s.version,
                     min_version: s.min_version,
                     signed_in: !networks.is_empty() || session_signed_in,
+                    user_name: s.user_name,
+                    user_email: s.user_email,
                     update: if s.update_required {
                         Update::Required
                     } else if s.update_available {
@@ -225,7 +258,7 @@ impl ViewState {
             Err(DaemonError::NotInstalled) => base(DaemonState::NotInstalled, String::new()),
             Err(DaemonError::NotRunning) => base(DaemonState::NotRunning, String::new()),
             Err(DaemonError::Denied(m)) => base(DaemonState::Denied, m),
-            Err(e) => base(DaemonState::NotRunning, e.to_string()),
+            Err(e) => base(DaemonState::Error, e.to_string()),
         }
     }
 
@@ -236,7 +269,7 @@ impl ViewState {
     }
 
     /// Shows the latest pending connect.
-    pub fn with_pending(mut self, pending: &Pending) -> ViewState {
+    pub fn with_pending(mut self, pending: &PendingConnects) -> ViewState {
         let latest = pending.0.last();
         if let Some(n) = self.networks.iter_mut().find(|n| Some(&n.id) == latest) {
             if matches!(n.state, NetState::Offline | NetState::Connecting) {
@@ -287,6 +320,7 @@ pub const MENU_SIGN_IN: &str = "signin";
 pub const MENU_JOIN: &str = "join";
 pub const MENU_DISCONNECT: &str = "disconnect";
 pub const MENU_SETTINGS: &str = "settings";
+pub const MENU_ABOUT: &str = "about";
 pub const MENU_UPDATE: &str = "update";
 pub const MENU_NETWORK_PREFIX: &str = "network:";
 
@@ -307,6 +341,7 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         DaemonState::NotInstalled => return [vec![Head("LANRoam: Service not installed".into())], tail()].concat(),
         DaemonState::NotRunning => return [vec![Head("LANRoam: Service not running".into())], tail()].concat(),
         DaemonState::Denied => return [vec![Head("LANRoam: No permission".into())], tail()].concat(),
+        DaemonState::Error => return [vec![Head("LANRoam: Service error".into())], tail()].concat(),
         DaemonState::Ok => {}
     }
     if !s.signed_in {
@@ -348,7 +383,7 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         m.push(Action {
             id: format!("{MENU_NETWORK_PREFIX}{}", n.id),
             text: n.name.clone(),
-            enabled: !required && n.state != NetState::Disabled,
+            enabled: !required && n.state.can_connect(),
             checked: Some(n.state == NetState::Connected),
         });
     }
@@ -533,7 +568,7 @@ mod tests {
 
     #[test]
     fn a_pending_connect_is_connecting_before_the_daemon_says_so() {
-        let mut p = Pending::default();
+        let mut p = PendingConnects::default();
         p.begin("a");
         let off = || view(st(vec![net("a", "Home LAN", false), net("b", "Studio", false)], false));
         let v = off().with_pending(&p);
@@ -545,7 +580,7 @@ mod tests {
 
     #[test]
     fn a_pending_connect_lasts_until_every_up_call_for_it_returns() {
-        let mut p = Pending::default();
+        let mut p = PendingConnects::default();
         p.begin("a");
         p.begin("a");
         p.begin("b");
@@ -563,8 +598,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_connect_leaves_connected_and_disabled_networks_alone() {
-        let mut p = Pending::default();
+    fn a_pending_connect_leaves_connected_suspended_and_revoked_networks_alone() {
+        let mut p = PendingConnects::default();
         p.begin("a");
         let on = view(st(vec![net("a", "Home LAN", true)], false));
         assert_eq!(on.clone().with_pending(&p), on);
@@ -572,6 +607,10 @@ mod tests {
         revoked.revoked = true;
         let off = view(st(vec![revoked], false));
         assert_eq!(off.clone().with_pending(&p), off);
+        let mut suspended = net("a", "Home LAN", false);
+        suspended.suspended = true;
+        let susp = view(st(vec![suspended], false));
+        assert_eq!(susp.clone().with_pending(&p), susp);
     }
 
     #[test]
@@ -610,8 +649,8 @@ mod tests {
     #[test]
     fn view_carries_the_admin_server_the_daemon_reports() {
         let mut s = st(vec![], false).unwrap();
-        s.server = "https://admin.lanroam.dev".into();
-        assert_eq!(view(Ok(s)).admin_url, "https://admin.lanroam.dev");
+        s.server = "https://admin.example.net".into();
+        assert_eq!(view(Ok(s)).admin_url, "https://admin.example.net");
     }
 
     #[test]
@@ -752,14 +791,88 @@ mod tests {
     }
 
     #[test]
-    fn revoked_device_is_disabled_and_cannot_be_chosen() {
+    fn untrusted_pipe_and_io_errors_become_daemon_error_state() {
+        let msg = r"\\.\pipe\lanroam is not served by the LANRoam service";
+        let v = view(Err(DaemonError::Io(msg.into())));
+        assert_eq!(v.daemon, DaemonState::Error);
+        assert_eq!(v.daemon_message, msg);
+        assert_eq!(serde_json::to_value(&v).unwrap()["daemon"], "error");
+        assert_eq!(tray_icon(&v), TrayIcon::Disconnected);
+        assert!(!v.clone().with_app_version("9.0.0").service_outdated);
+        assert_eq!(
+            texts(&tray_menu(&v)),
+            ["LANRoam: Service error", "-", "Open LANRoam", "Settings…", "-", "Quit LANRoam"]
+        );
+        let api = view(Err(DaemonError::Api {
+            status: 500,
+            message: "internal error".into(),
+        }));
+        assert_eq!(api.daemon, DaemonState::Error);
+        assert_eq!(api.daemon_message, "internal error");
+    }
+
+    #[test]
+    fn revoked_device_is_revoked_and_cannot_be_chosen() {
         let mut n = net("a", "Studio", false);
         n.revoked = true;
+        n.suspended = true;
         let v = view(st(vec![n], false));
-        assert_eq!(v.networks[0].state, NetState::Disabled);
+        assert_eq!(v.networks[0].state, NetState::Revoked);
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["state"], "revoked");
         assert!(tray_menu(&v)
             .iter()
             .any(|i| matches!(i, Action { id, enabled: false, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn suspended_device_is_suspended_and_cannot_be_chosen() {
+        let mut n = net("a", "Studio", false);
+        n.suspended = true;
+        let v = view(st(vec![n], false));
+        assert_eq!(v.networks[0].state, NetState::Suspended);
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["state"], "suspended");
+        assert!(tray_menu(&v)
+            .iter()
+            .any(|i| matches!(i, Action { id, enabled: false, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn degraded_teardown_state_reaches_the_view_while_remaining_connectable() {
+        let mut n = net("a", "Home LAN", false);
+        n.degraded = true;
+        let v = view(st(vec![n], false));
+        assert_eq!(v.networks[0].state, NetState::Offline);
+        assert!(v.networks[0].degraded);
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["degraded"], true);
+        assert!(tray_menu(&v)
+            .iter()
+            .any(|i| matches!(i, Action { id, enabled: true, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn mac_wireguard_address_latency_and_user_identity_reach_the_view() {
+        let mut home = net("a", "Home LAN", true);
+        home.address = "172.16.208.2".into();
+        home.lan_ipv4 = "192.168.1.84".into();
+        home.mac_address = "02:4c:52:a1:b2:c3".into();
+        home.latency_ms = Some(0);
+        let mut s = st(vec![home], false).unwrap();
+        s.user_name = "Jess Smith".into();
+        s.user_email = "jess@example.net".into();
+        let v = view(Ok(s));
+        assert_eq!((v.user_name.as_str(), v.user_email.as_str()), ("Jess Smith", "jess@example.net"));
+        let n = &v.networks[0];
+        assert_eq!(n.address, "172.16.208.2");
+        assert_eq!(n.mac_address, "02:4c:52:a1:b2:c3");
+        assert_eq!(n.latency_ms, Some(0));
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["user_name"], "Jess Smith");
+        assert_eq!(json["user_email"], "jess@example.net");
+        assert_eq!(json["networks"][0]["address"], "172.16.208.2");
+        assert_eq!(json["networks"][0]["mac_address"], "02:4c:52:a1:b2:c3");
+        assert_eq!(json["networks"][0]["latency_ms"], 0);
+        let down = view(Err(DaemonError::NotRunning));
+        assert!(down.user_name.is_empty() && down.user_email.is_empty());
     }
 
     #[test]
@@ -767,35 +880,23 @@ mod tests {
         assert!(!view(st(vec![], false)).signed_in);
         assert!(ViewState::from_status(st(vec![], false), SignInView::Idle, true).signed_in);
     }
-}
-
-/// Where the macOS updater finds the manifest for the release Admin recommends. GitHub's "latest" link skips
-/// pre-releases, so a recommended release candidate is fetched by its tag. None when Admin recommends nothing.
-pub fn update_manifest_url(recommended: &str) -> Option<String> {
-    let v = recommended.trim().trim_start_matches('v');
-    let ok = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    ok.then(|| format!("https://github.com/applied-chaos/lanroam/releases/download/v{v}/latest.json"))
-}
-
-#[cfg(test)]
-mod update_manifest_tests {
-    use super::update_manifest_url;
 
     #[test]
-    fn recommended_release_candidate_is_fetched_by_tag() {
-        assert_eq!(
-            update_manifest_url("0.1.0-rc.5").as_deref(),
-            Some("https://github.com/applied-chaos/lanroam/releases/download/v0.1.0-rc.5/latest.json")
-        );
-        assert_eq!(
-            update_manifest_url("v1.2.3").as_deref(),
-            Some("https://github.com/applied-chaos/lanroam/releases/download/v1.2.3/latest.json")
-        );
+    fn local_ipv6_defaults_to_block_and_passes_through_to_view() {
+        let mut allowed = net("b", "Office", false);
+        allowed.local_ipv6 = LocalIPv6::Allow;
+        let v = view(st(vec![net("a", "Home", false), allowed], false));
+        assert_eq!(v.networks[0].local_ipv6, LocalIPv6::Block);
+        assert_eq!(v.networks[1].local_ipv6, LocalIPv6::Allow);
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["local_ipv6"], "block");
+        assert_eq!(serde_json::to_value(&v.networks[1]).unwrap()["local_ipv6"], "allow");
     }
 
     #[test]
-    fn no_or_odd_recommendation_falls_back() {
-        assert_eq!(update_manifest_url(""), None);
-        assert_eq!(update_manifest_url("1.0/../x"), None);
+    fn page_serialises_snake_case_and_menu_about_is_defined() {
+        assert_eq!(serde_json::to_value(Page::Networks).unwrap(), "networks");
+        assert_eq!(serde_json::to_value(Page::Settings).unwrap(), "settings");
+        assert_eq!(serde_json::to_value(Page::Diagnostics).unwrap(), "diagnostics");
+        assert_eq!(MENU_ABOUT, "about");
     }
 }

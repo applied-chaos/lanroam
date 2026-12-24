@@ -1,6 +1,6 @@
-# lanroam
+# LANRoam
 
-Open-source Client and Bridge for lanroam. Licensed under [MPL-2.0](LICENSE).
+Open-source Client and Bridge for LANRoam. Licensed under [MPL-2.0](LICENSE).
 
 Layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
 

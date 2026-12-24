@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
@@ -34,8 +35,14 @@ func TestFakeAdminAndClientFollowThePinnedContract(t *testing.T) {
 	if err := cl.SubmitPSK(ctx, tok.AccessToken, a.BridgeKEM, ct); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := cl.Profile(ctx, tok.AccessToken); err != nil || p.PSK != ct || p.BridgeKEMPublicKey != a.BridgeKEM {
+	if p, err := cl.Profile(ctx, tok.AccessToken); err != nil || p.PSK != ct || p.BridgeKEMPublicKey != a.BridgeKEM || p.LocalIPv6 != plan.BlockIPv6 {
 		t.Fatalf("profile: %+v %v", p, err)
+	}
+	if got, err := cl.SetRouteMode(ctx, tok.AccessToken, admin.Routing{RouteMode: plan.Full, LocalIPv6: plan.AllowIPv6}); err != nil || got.LocalIPv6 != plan.AllowIPv6 {
+		t.Fatalf("set route mode local_ipv6: %+v %v", got, err)
+	}
+	if p, err := cl.Profile(ctx, tok.AccessToken); err != nil || p.LocalIPv6 != plan.AllowIPv6 {
+		t.Fatalf("profile after allow: %+v %v", p, err)
 	}
 	if err := cl.SubmitPSK(ctx, tok.AccessToken, "stale", ct); !admin.IsCode(err, "stale_bridge_key") {
 		t.Fatalf("stale: %v", err)

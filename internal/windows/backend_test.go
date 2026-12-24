@@ -1,9 +1,12 @@
 package windows_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -165,8 +168,16 @@ func (s *system) OnlyDNS(string) (func(), error) {
 }
 
 func (s *system) BlockIPv6(_ string, endpoint netip.Addr) (func(), error) {
-	s.edit(func() { s.held6 = endpoint })
-	return func() { s.edit(func() { s.held6 = netip.Addr{} }) }, nil
+	s.edit(func() {
+		s.held6 = endpoint
+		s.log = append(s.log, "block6 "+endpoint.String())
+	})
+	return func() {
+		s.edit(func() {
+			s.held6 = netip.Addr{}
+			s.log = append(s.log, "unblock6")
+		})
+	}, nil
 }
 
 func (s *system) RouteDNS(domains []string, servers []netip.Addr) error {
@@ -213,6 +224,8 @@ type fakePlane struct {
 	noShake    bool
 	router     netip.Addr
 	err        error
+	rtt        time.Duration
+	pingErr    error
 }
 
 func (p *fakePlane) Start() error { p.started = true; return nil }
@@ -243,7 +256,13 @@ func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
 }
 func (p *fakePlane) Router6() (netip.Addr, bool) { return p.router, p.router.IsValid() }
 func (p *fakePlane) Stats() (uint64, uint64)     { return 7, 9 }
-func (p *fakePlane) Err() error                  { return p.err }
+func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
+	if p.pingErr != nil {
+		return 0, p.pingErr
+	}
+	return p.rtt, nil
+}
+func (p *fakePlane) Err() error { return p.err }
 
 // forwarder fakes the DNS forwarder. It checks that the rule never points at it while it is closed.
 type forwarder struct {
@@ -335,7 +354,7 @@ func newRig(t *testing.T) *rig {
 		NewPlane: func(c windows.PlaneConfig) (windows.Plane, error) { r.plane.cfg = c; return r.plane, nil },
 		Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Now:      func() time.Time { return r.now },
-		Logf:     t.Logf,
+		Log:      slog.New(slog.DiscardHandler),
 		After:    func(_ time.Duration, f func()) { r.mu.Lock(); defer r.mu.Unlock(); r.later = append(r.later, f) },
 		Forward: func(at []netip.AddrPort, n *dnsforward.Network) (windows.Forwarder, error) {
 			r.mu.Lock()
@@ -565,7 +584,7 @@ func TestConnectFailures(t *testing.T) {
 		"no adapter":   {func(r *rig) { r.sys.missing = true }, windows.ErrNoAdapter, ""},
 		"no handshake": {func(r *rig) { r.plane.noShake = true }, daemon.ErrNoHandshake, ""},
 		"no lease":     {func(r *rig) { r.sys.lease = nil }, nil, "no DHCP lease"},
-		"offline":      {func(r *rig) { r.sys.table = nil }, nil, "no route to the Bridge endpoint"},
+		"offline":      {func(r *rig) { r.sys.table = nil }, nil, "no route to the bridge endpoint"},
 		"route fails":  {func(r *rig) { r.sys.onAdd = func(windows.Route) error { return boom } }, boom, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -584,15 +603,23 @@ func TestConnectFailures(t *testing.T) {
 
 func TestConnectLogsTheDriverVersion(t *testing.T) {
 	for version, want := range map[string]string{
-		"9.27.0.0": "driver 9.27.0.0 mtu", "9.24.7.601": "driver 9.24.7.601 (LANRoam is tested with 9.27.0.0) mtu", "": "driver of unknown version mtu",
+		"9.27.0.0": "9.27.0.0", "9.24.7.601": "9.24.7.601 (LANRoam is tested with 9.27.0.0)", "": "of unknown version",
 	} {
 		r := newRig(t)
 		r.sys.adapter.Driver = version
-		var lines []string
-		r.b.Logf = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+		var buf bytes.Buffer
+		r.b.Log = slog.New(slog.NewJSONHandler(&buf, nil))
 		r.connect(r.spec(plan.Subnet))
-		if log := strings.Join(lines, "\n"); !strings.Contains(log, want) {
-			t.Errorf("%q: log lacks %q:\n%s", version, want, log)
+		var matched bool
+		for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+			var rec map[string]any
+			if json.Unmarshal([]byte(line), &rec) == nil && rec["driver"] == want {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("%q: log lacks driver %q:\n%s", version, want, buf.String())
 		}
 	}
 }
@@ -879,6 +906,11 @@ func TestFullModeIPv6FollowsTheRouter(t *testing.T) {
 
 func TestFullModeHoldsIPv6UntilTheRouterAppears(t *testing.T) {
 	physical6 := windows.Route{Dest: pfx("::/0"), Iface: ethGUID, Gateway: addr("fe80::99")}
+	allowSpec := func(r *rig, mode plan.Mode) daemon.Spec {
+		sp := r.spec(mode)
+		sp.LocalIPv6 = plan.AllowIPv6
+		return sp
+	}
 	for name, tc := range map[string]struct {
 		mode   plan.Mode
 		native bool
@@ -898,7 +930,7 @@ func TestFullModeHoldsIPv6UntilTheRouterAppears(t *testing.T) {
 				routedWhileOpen = routedWhileOpen || !r.sys.held6.IsValid()
 				return nil
 			}
-			s := r.connect(r.spec(tc.mode))
+			s := r.connect(allowSpec(r, tc.mode))
 			if r.sys.held6.IsValid() != tc.held || (tc.held && routedWhileOpen) {
 				t.Fatalf("held %v, routes added before it %v", r.sys.held6, routedWhileOpen)
 			}
@@ -921,18 +953,79 @@ func TestFullModeHoldsIPv6UntilTheRouterAppears(t *testing.T) {
 	}
 	r := newRig(t)
 	r.sys.table = append(r.sys.table, physical6)
-	s := r.connect(r.spec(plan.Full))
+	s := r.connect(allowSpec(r, plan.Full))
 	r.now = r.now.Add(6 * time.Second)
 	s.Health(context.Background())
 	if r.sys.held6.IsValid() {
-		t.Error("a LAN without IPv6 kept it blocked")
+		t.Error("allow mode kept local IPv6 blocked")
 	}
 	r = newRig(t)
 	r.sys.table = append(r.sys.table, physical6)
-	r.connect(r.spec(plan.Full)).Close()
+	r.connect(allowSpec(r, plan.Full)).Close()
 	if r.sys.held6.IsValid() {
 		t.Error("closing left IPv6 blocked")
 	}
+}
+
+func TestFullModeBlockLocalIPv6SteadyStateAndTransitions(t *testing.T) {
+	r := newRig(t)
+	r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("::/0"), Iface: ethGUID, Gateway: addr("fe80::99")})
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.BlockIPv6
+	sp.Conn.Endpoint = netip.MustParseAddrPort("[2001:db8:113::1]:51820")
+
+	s := r.connect(sp)
+	if r.sys.held6 != addr("2001:db8:113::1") {
+		t.Fatalf("expected steady-state block exempting IPv6 endpoint, got %v", r.sys.held6)
+	}
+	r.now = r.now.Add(10 * time.Minute)
+	s.Health(context.Background())
+	if r.sys.held6 != addr("2001:db8:113::1") {
+		t.Fatalf("block dropped after wait without home LAN IPv6: %v", r.sys.held6)
+	}
+
+	r.plane.router = addr("fe80::1")
+	r.sys.edit(func() {
+		r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("2001:db8::9/64"), Preferred: true})
+	})
+	s.Health(context.Background())
+	if r.sys.held6.IsValid() || !r.has("::/1 {TAP} fe80::1") || !r.has("8000::/1 {TAP} fe80::1") {
+		t.Fatalf("home LAN IPv6 did not replace block: held=%v routes=%v", r.sys.held6, r.sys.routes())
+	}
+
+	r.plane.router = netip.Addr{}
+	r.sys.edit(func() { r.sys.log = nil })
+	s.Health(context.Background())
+	if r.sys.held6 != addr("2001:db8:113::1") || r.has("::/1 {TAP} fe80::1") {
+		t.Fatalf("block did not re-engage when home LAN IPv6 disappeared: held=%v routes=%v", r.sys.held6, r.sys.routes())
+	}
+	if bi, di := slices.Index(r.sys.log, "block6 2001:db8:113::1"), slices.Index(r.sys.log, "delete ::/1 {TAP} fe80::1"); bi < 0 || di < 0 || bi > di {
+		t.Fatalf("block must engage before removing home routes: %v", r.sys.log)
+	}
+
+	s.Close()
+	if r.sys.held6.IsValid() {
+		t.Fatal("closing left local IPv6 blocked")
+	}
+
+	r = newRig(t)
+	sp = r.spec(plan.Full)
+	sp.LocalIPv6 = plan.BlockIPv6
+	s = r.connect(sp)
+	if !r.sys.held6.IsValid() {
+		t.Fatal("block did not engage without a physical IPv6 route at connect")
+	}
+	s.Close()
+
+	r = newRig(t)
+	r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("::/0"), Iface: ethGUID, Gateway: addr("fe80::99")})
+	sp = r.spec(plan.Subnet)
+	sp.LocalIPv6 = plan.BlockIPv6
+	s = r.connect(sp)
+	if r.sys.held6.IsValid() {
+		t.Fatal("subnet mode blocked local IPv6")
+	}
+	s.Close()
 }
 
 func TestSubnetIPv6RoutesWaitForARouter(t *testing.T) {
@@ -979,5 +1072,23 @@ func TestUnderlayIgnoresTheTunnel(t *testing.T) {
 	s.table = nil
 	if u := windows.CurrentUnderlay(s); u != (daemon.Underlay{}) {
 		t.Errorf("offline underlay %+v", u)
+	}
+}
+
+func TestHealthReportsBridgeLatency(t *testing.T) {
+	r := newRig(t)
+	r.plane.rtt = 14 * time.Millisecond
+	s := r.connect(r.spec(plan.Full))
+	if h := s.Health(context.Background()); h.Latency == nil || *h.Latency != 14*time.Millisecond {
+		t.Fatalf("latency %v", h.Latency)
+	}
+	r.plane.pingErr = context.DeadlineExceeded
+	if h := s.Health(context.Background()); h.Latency != nil {
+		t.Fatalf("expected nil latency on ping error, got %v", *h.Latency)
+	}
+	r.plane.pingErr = nil
+	r.plane.noShake = true
+	if h := s.Health(context.Background()); h.State != daemon.SessionUnderlayDown || h.Latency != nil {
+		t.Fatalf("expected nil latency when underlay down, got %+v", h)
 	}
 }

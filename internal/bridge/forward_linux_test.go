@@ -17,6 +17,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 func within(t *testing.T, ns netns.NsHandle, f func()) {
@@ -163,7 +164,7 @@ func addDevice(t *testing.T, bridgeNS netns.NsHandle, bridgeKey wgtypes.Key, i i
 	must(t, h.LinkSetUp(wgl))
 	must(t, h.LinkAdd(&netlink.Vxlan{
 		LinkAttrs: netlink.LinkAttrs{Name: "vxlan10", MTU: 1370, HardwareAddr: net.HardwareAddr{0x02, 0, 0, 0, 0, byte(i)}},
-		VxlanId:   bridge.VNI, Port: bridge.VXLANPort,
+		VxlanId:   vxlan.VNI, Port: vxlan.Port,
 		SrcAddr: d.vtep.AsSlice(), Group: net.IPv4(10, 200, 0, 1), VtepDevIndex: wgl.Attrs().Index,
 	}))
 	vx, err := h.LinkByName("vxlan10")

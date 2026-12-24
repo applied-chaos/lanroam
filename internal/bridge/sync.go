@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/applied-chaos/lanroam/internal/clock"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/applied-chaos/lanroam/internal/clock"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
@@ -313,7 +313,7 @@ func (s *Syncer) wsLoop(ctx context.Context) error {
 		if time.Since(start) > s.cfg.RetryMax {
 			backoff = s.cfg.Retry
 		}
-		if !sleep(ctx, backoff) {
+		if clock.Sleep(ctx, backoff) != nil {
 			return nil
 		}
 		backoff = min(backoff*2, s.cfg.RetryMax)
@@ -478,8 +478,6 @@ func (s *Syncer) adminDo(ctx context.Context, method, path string, body []byte) 
 	}
 	return out, nil
 }
-
-func sleep(ctx context.Context, d time.Duration) bool { return clock.Sleep(ctx, d) == nil }
 
 // statusVersion is the bare version for Status, or empty (omitted) for builds such as "dev" or "develop".
 func statusVersion(v string) string {

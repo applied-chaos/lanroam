@@ -1,9 +1,12 @@
 package macos_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -77,7 +80,7 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		var b strings.Builder
 		b.WriteString(s.base)
 		for _, r := range s.table {
-			b.WriteString(r + " UGSc\n")
+			b.WriteString(r + "\n")
 		}
 		return b.String(), nil
 	case strings.HasPrefix(cmd, "/sbin/ifconfig feth100") && len(args) == 1:
@@ -95,20 +98,37 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 		hop := args[4]
 		if hop == "-interface" {
-			s.table = append(s.table, dest+" link#9 "+args[5])
+			s.table = append(s.table, dest+" link#9 UCS "+args[5])
 		} else {
-			s.table = append(s.table, dest+" "+hop+" utun9")
+			s.table = append(s.table, dest+" "+hop+" UGSc utun9")
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "):
 		dest := args[3]
-		before := len(s.table)
-		s.table = slices.DeleteFunc(s.table, func(r string) bool { return strings.HasPrefix(r, dest+" ") })
-		if len(s.table) == before {
+		removed := false
+		s.table = slices.DeleteFunc(s.table, func(r string) bool {
+			if strings.HasPrefix(r, dest+" ") {
+				removed = true
+				return true
+			}
+			return false
+		})
+		if !removed {
+			var kept []string
+			for _, line := range strings.Split(s.base, "\n") {
+				if rs := macos.ParseRoutes(line); len(rs) == 1 && rs[0].Dest.String() == dest {
+					removed = true
+					continue
+				}
+				kept = append(kept, line)
+			}
+			s.base = strings.Join(kept, "\n")
+		}
+		if !removed {
 			return "route: writing to routing socket: not in table", errors.New("exit status 1")
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n get -inet6"):
 		for _, r := range s.table {
-			if strings.HasPrefix(r, "v6 ") {
+			if strings.HasPrefix(r, "v6 ") && strings.Contains(r, "%feth100") {
 				return "interface: feth100", nil
 			}
 		}
@@ -116,7 +136,20 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 	case strings.HasPrefix(cmd, "/sbin/route -n get "):
 		return s.routeGet, nil
 	case strings.HasPrefix(cmd, "/sbin/route -n add -inet6"):
-		s.table = append(s.table, "v6 "+args[4])
+		s.table = append(s.table, "v6 "+args[3]+" "+args[4])
+	case strings.HasPrefix(cmd, "/sbin/route -n delete -inet6"):
+		want := "v6 " + args[3] + " " + args[4]
+		removed := false
+		s.table = slices.DeleteFunc(s.table, func(r string) bool {
+			if r == want {
+				removed = true
+				return true
+			}
+			return false
+		})
+		if !removed {
+			return "route: writing to routing socket: not in table", errors.New("exit status 1")
+		}
 	case strings.HasPrefix(cmd, "/sbin/ifconfig ") && args[len(args)-1] == "destroy":
 		if strings.Contains(cmd, "gone") {
 			return "ifconfig: interface gone does not exist", errors.New("exit status 1")
@@ -141,6 +174,8 @@ type fakePlane struct {
 	age        time.Duration
 	handshook  bool
 	rx, tx     uint64
+	rtt        time.Duration
+	pingErr    error
 	startErr   error
 }
 
@@ -165,6 +200,14 @@ func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
 	return p.age, p.handshook
 }
 func (p *fakePlane) Stats() (uint64, uint64) { p.mu.Lock(); defer p.mu.Unlock(); return p.rx, p.tx }
+func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pingErr != nil {
+		return 0, p.pingErr
+	}
+	return p.rtt, nil
+}
 
 type rig struct {
 	t     *testing.T
@@ -188,7 +231,7 @@ func newRig(t *testing.T) *rig {
 		Runner:   r.sys,
 		NewPlane: func(cfg macos.PlaneConfig) (macos.Plane, error) { r.plane.cfg = cfg; return r.plane, nil },
 		Sleep:    func(context.Context, time.Duration) error { return nil },
-		Logf:     func(string, ...any) {},
+		Log:      slog.New(slog.DiscardHandler),
 	}
 	return r
 }
@@ -486,16 +529,21 @@ func TestHealth(t *testing.T) {
 	t.Run("stats and stale handshake", func(t *testing.T) {
 		r := newRig(t)
 		s := r.connect(plan.Full)
-		r.plane.rx, r.plane.tx = 10, 20
-		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.RxBytes != 10 || h.TxBytes != 20 {
+		r.plane.rx, r.plane.tx, r.plane.rtt = 10, 20, 12*time.Millisecond
+		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.RxBytes != 10 || h.TxBytes != 20 || h.Latency == nil || *h.Latency != 12*time.Millisecond {
 			t.Fatalf("%+v", h)
 		}
+		r.plane.pingErr = context.DeadlineExceeded
+		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.Latency != nil {
+			t.Fatalf("expected nil latency on ping error: %+v", h)
+		}
+		r.plane.pingErr = nil
 		r.plane.age = 181 * time.Second
-		if h := s.Health(ctx); h.State != daemon.SessionUnderlayDown {
+		if h := s.Health(ctx); h.State != daemon.SessionUnderlayDown || h.Latency != nil {
 			t.Fatalf("%+v", h)
 		}
 		r.plane.age = time.Second
-		if h := s.Health(ctx); h.State != daemon.SessionConnected {
+		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.Latency == nil || *h.Latency != 12*time.Millisecond {
 			t.Fatalf("did not recover: %+v", h)
 		}
 	})
@@ -741,5 +789,296 @@ func TestIPv6SubnetRoutesGoPendingWhenTheLANRouterLeaves(t *testing.T) {
 	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
 	if h := s.Health(context.Background()); len(h.PendingRoutes) != 0 {
 		t.Fatalf("not re-added: %+v", h)
+	}
+}
+
+func TestConnectLogsStructuredJSON(t *testing.T) {
+	r := newRig(t)
+	var buf bytes.Buffer
+	r.b.Log = slog.New(slog.NewJSONHandler(&buf, nil))
+	r.connect(plan.Subnet)
+	var sawLease bool
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) == nil && rec["level"] == "INFO" && rec["msg"] == "DHCP lease acquired" && rec["address"] == "192.168.161.50" {
+			sawLease = true
+			break
+		}
+	}
+	if !sawLease {
+		t.Fatalf("missing structured lease log:\n%s", buf.String())
+	}
+}
+
+func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.sys.base = defaultRoutes +
+				"192.168.160.128/25 link#15 UCS en0\n" +
+				"192.168.161/24 172.20.10.2 UGSc en0\n" +
+				"192.168.160.50 127.0.0.1 UHS lo0\n" +
+				"192.168.0.0/16 172.20.10.2 UGSc en0\n"
+			s := r.connect(mode)
+			cmds := r.sys.commands()
+			inOrder(t, cmds,
+				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
+				"/sbin/route -n delete -net 192.168.161.0/24 172.20.10.2",
+				"/sbin/route -n add -net 192.168.160.0/22 -interface feth100",
+			)
+			for _, kept := range []string{"192.168.160.50", "192.168.0.0/16"} {
+				if r.sys.saw("/sbin/route -n delete -net " + kept) {
+					t.Errorf("should not have shadowed %s", kept)
+				}
+			}
+			if !slices.Contains(r.kinds(), "shadow") {
+				t.Fatalf("shadow op not journalled: %v", r.kinds())
+			}
+
+			s.Close()
+			beforeUndo := len(r.sys.commands())
+			if err := r.undoAll(); err != nil {
+				t.Fatal(err)
+			}
+			undo := r.sys.commands()[beforeUndo:]
+			inOrder(t, undo,
+				"/sbin/route -n delete -net 192.168.160.0/22 -interface feth100",
+				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
+				"/sbin/route -n add -net 192.168.160.128/25 -interface en0",
+			)
+		})
+	}
+}
+
+func TestShadowKeepsPhysicalGatewayAndEndpointRoutes(t *testing.T) {
+	r := newRig(t)
+	r.sys.base = "Internet:\nDestination Gateway Flags Netif Expire\n" +
+		"default 192.168.160.1 UGScg en0\n" +
+		"192.168.160/24 link#15 UCS en0\n" +
+		"192.168.162/23 link#16 UCS en1\n"
+	s := r.connect(plan.Subnet)
+	if r.sys.saw("/sbin/route -n delete -net 192.168.160.0/24") {
+		t.Error("shadowed route covering physical gateway")
+	}
+	if !r.sys.saw("/sbin/route -n delete -net 192.168.162.0/23 -interface en1") {
+		t.Error("did not shadow overlapping route on en1")
+	}
+	s.Close()
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.saw("/sbin/route -n add -net 192.168.162.0/23 -interface en1") {
+		t.Error("did not restore shadowed route on undo")
+	}
+}
+
+func TestUndoShadowIdempotencyAndErrors(t *testing.T) {
+	for name, out := range map[string]string{
+		"already exists":      "route: writing to routing socket: File exists",
+		"gone interface":      "route: bad address: en9",
+		"unreachable gateway": "route: writing to routing socket: Network is unreachable",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.sys.fail["/sbin/route -n add -net "] = out
+			op := journal.Op{Kind: "shadow", Args: map[string]string{"dest": "192.168.161.0/24", "gateway": "172.20.10.2"}}
+			if err := r.b.Undo(context.Background(), op); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+	t.Run("real failure surfaces", func(t *testing.T) {
+		r := newRig(t)
+		r.sys.fail["/sbin/route -n add -net "] = "route: permission denied"
+		op := journal.Op{Kind: "shadow", Args: map[string]string{"dest": "192.168.161.0/24", "interface": "en0"}}
+		if err := r.b.Undo(context.Background(), op); err == nil {
+			t.Fatal("permission error swallowed")
+		}
+	})
+	t.Run("malformed shadow ops rejected", func(t *testing.T) {
+		r := newRig(t)
+		for _, op := range []journal.Op{
+			{Kind: "shadow", Args: map[string]string{"dest": "bad", "interface": "en0"}},
+			{Kind: "shadow", Args: map[string]string{"dest": "192.168.161.0/24", "gateway": "bad"}},
+			{Kind: "shadow", Args: map[string]string{"dest": "192.168.161.0/24"}},
+		} {
+			if err := r.b.Undo(context.Background(), op); err == nil {
+				t.Errorf("accepted malformed op %+v", op)
+			}
+		}
+	})
+}
+
+func TestBlockLocalIPv6PolicyAndExemptions(t *testing.T) {
+	t.Run("full mode block installs reject routes and undo removes them idempotently", func(t *testing.T) {
+		r := newRig(t)
+		sp := r.spec(plan.Full)
+		sp.LocalIPv6 = plan.BlockIPv6
+		s, err := r.b.Connect(context.Background(), sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range plan.IPv6BlockPrefixes {
+			if !r.sys.saw("/sbin/route -n add -inet6 " + p.String() + " ::1 -reject") {
+				t.Errorf("missing reject route for %s:\n%s", p, strings.Join(r.sys.commands(), "\n"))
+			}
+		}
+		for _, c := range r.sys.commands() {
+			if strings.Contains(c, "fe80:") && strings.Contains(c, "-reject") {
+				t.Errorf("blocked link-local: %s", c)
+			}
+		}
+		if !slices.Contains(r.kinds(), "block6") {
+			t.Fatalf("block6 not journalled: %v", r.kinds())
+		}
+		s.Close()
+		beforeUndo := len(r.sys.commands())
+		if err := r.undoAll(); err != nil {
+			t.Fatal(err)
+		}
+		undo := r.sys.commands()[beforeUndo:]
+		for _, p := range plan.IPv6BlockPrefixes {
+			if !slices.Contains(undo, "/sbin/route -n delete -inet6 "+p.String()+" ::1") {
+				t.Errorf("undo did not remove %s:\n%s", p, strings.Join(undo, "\n"))
+			}
+		}
+		if err := r.b.Undo(context.Background(), journal.Op{Kind: "block6", Args: map[string]string{"dest": "2000::/3"}}); err != nil {
+			t.Fatalf("idempotent block6 undo failed: %v", err)
+		}
+		for _, bad := range []string{"", "bad", "192.168.0.0/16", "::ffff:192.168.0.1/128"} {
+			if err := r.b.Undo(context.Background(), journal.Op{Kind: "block6", Args: map[string]string{"dest": bad}}); err == nil {
+				t.Errorf("block6 undo accepted non-IPv6 or malformed dest %q", bad)
+			}
+		}
+	})
+
+	t.Run("full mode allow and subnet mode do not install reject routes", func(t *testing.T) {
+		for name, sp := range map[string]struct {
+			mode   plan.Mode
+			policy plan.LocalIPv6
+		}{
+			"full allow":   {plan.Full, plan.AllowIPv6},
+			"subnet block": {plan.Subnet, plan.BlockIPv6},
+		} {
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t)
+				spec := r.spec(sp.mode)
+				spec.LocalIPv6 = sp.policy
+				if _, err := r.b.Connect(context.Background(), spec); err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range r.sys.commands() {
+					if strings.Contains(c, "-reject") {
+						t.Errorf("unexpected reject route: %s", c)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("IPv6 tunnel endpoint is pinned before reject routes", func(t *testing.T) {
+		r := newRig(t)
+		r.endpoint = "[2001:db8:113::1]:51820"
+		r.sys.ndpR = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n"
+		sp := r.spec(plan.Full)
+		sp.LocalIPv6 = plan.BlockIPv6
+		if _, err := r.b.Connect(context.Background(), sp); err != nil {
+			t.Fatal(err)
+		}
+		inOrder(t, r.sys.commands(),
+			"/sbin/route -n add -inet6 2001:db8:113::1/128 fe80::1%en0",
+			"/sbin/route -n add -inet6 2000::/3 ::1 -reject",
+		)
+	})
+
+	t.Run("unpinnable IPv6 tunnel endpoint skips block rather than severing the tunnel", func(t *testing.T) {
+		r := newRig(t)
+		r.endpoint = "[2001:db8:113::1]:51820"
+		r.sys.ndpR = ""
+		sp := r.spec(plan.Full)
+		sp.LocalIPv6 = plan.BlockIPv6
+		if _, err := r.b.Connect(context.Background(), sp); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range r.sys.commands() {
+			if strings.Contains(c, "-reject") {
+				t.Errorf("installed reject route without pinning IPv6 endpoint: %s", c)
+			}
+		}
+	})
+}
+
+func TestBlockLocalIPv6FollowsHomeIPv6AppearingAndDisappearing(t *testing.T) {
+	r := newRig(t)
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.BlockIPv6
+	s, err := r.b.Connect(context.Background(), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.kinds(), "block6") {
+		t.Fatalf("expected initial block6 ops: %v", r.kinds())
+	}
+
+	r.sys.mu.Lock()
+	r.sys.cmds = nil
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	r.sys.mu.Unlock()
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || h.IPv6 == "" {
+		t.Fatalf("health after home IPv6 appeared: %+v", h)
+	}
+	inOrder(t, r.sys.commands(),
+		"/sbin/route -n add -inet6 ::/1 "+lanRouter6,
+		"/sbin/route -n add -inet6 8000::/1 "+lanRouter6,
+		"/sbin/route -n delete -inet6 2000::/3 ::1",
+	)
+	if slices.Contains(r.kinds(), "block6") {
+		t.Fatalf("block6 ops were not completed when home IPv6 appeared: %v", r.kinds())
+	}
+
+	r.sys.mu.Lock()
+	r.sys.cmds = nil
+	r.sys.ifconfig = ""
+	r.sys.ndpR, r.sys.ndpP = "", ""
+	r.sys.mu.Unlock()
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Fatalf("health after home IPv6 disappeared: %+v", h)
+	}
+	inOrder(t, r.sys.commands(),
+		"/sbin/route -n add -inet6 2000::/3 ::1 -reject",
+		"/sbin/route -n delete -inet6 ::/1 "+lanRouter6,
+		"/sbin/route -n delete -inet6 8000::/1 "+lanRouter6,
+	)
+	if !slices.Contains(r.kinds(), "block6") {
+		t.Fatalf("expected block6 ops after home IPv6 disappeared: %v", r.kinds())
+	}
+}
+
+func TestAllowLocalIPv6DoesNotBlockWhenHomeIPv6Disappears(t *testing.T) {
+	r := newRig(t)
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.AllowIPv6
+	s, err := r.b.Connect(context.Background(), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sys.mu.Lock()
+	r.sys.cmds = nil
+	r.sys.ifconfig = ""
+	r.sys.ndpR, r.sys.ndpP = "", ""
+	r.sys.mu.Unlock()
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Fatalf("health: %+v", h)
+	}
+	if !r.sys.saw("/sbin/route -n delete -inet6 ::/1 " + lanRouter6) {
+		t.Fatalf("stale home IPv6 route not deleted:\n%s", strings.Join(r.sys.commands(), "\n"))
+	}
+	for _, c := range r.sys.commands() {
+		if strings.Contains(c, "-reject") {
+			t.Errorf("allow mode installed reject route: %s", c)
+		}
 	}
 }

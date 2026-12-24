@@ -1,5 +1,6 @@
 //! The lanroamd socket API: types, the `Daemon` trait the app depends on, and the real client over the Unix socket or named pipe.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,8 +19,8 @@ pub enum DaemonError {
 impl std::fmt::Display for DaemonError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DaemonError::NotInstalled => write!(f, "the LANRoam service is not installed"),
-            DaemonError::NotRunning => write!(f, "the LANRoam service is not running"),
+            DaemonError::NotInstalled => write!(f, "The LANRoam service is not installed."),
+            DaemonError::NotRunning => write!(f, "The LANRoam service is not running."),
             DaemonError::Denied(m) | DaemonError::Api { message: m, .. } | DaemonError::Io(m) => write!(f, "{m}"),
         }
     }
@@ -36,6 +37,54 @@ pub struct ActiveRoute {
     pub pending: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteMode {
+    #[default]
+    Full,
+    Subnet,
+}
+
+fn deserialize_route_mode<'de, D>(de: D) -> Result<RouteMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(de)?;
+    match s.as_str() {
+        "" | "full" => Ok(RouteMode::Full),
+        "subnet" => Ok(RouteMode::Subnet),
+        other => Err(serde::de::Error::unknown_variant(other, &["full", "subnet"])),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalIPv6 {
+    #[default]
+    Block,
+    Allow,
+}
+
+fn deserialize_local_ipv6<'de, D>(de: D) -> Result<LocalIPv6, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(de)?;
+    match s.as_str() {
+        "" | "block" => Ok(LocalIPv6::Block),
+        "allow" => Ok(LocalIPv6::Allow),
+        other => Err(serde::de::Error::unknown_variant(other, &["block", "allow"])),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoutingUpdate {
+    pub mode: RouteMode,
+    pub routes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_ipv6: Option<LocalIPv6>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct NetworkInfo {
     pub network_id: String,
@@ -49,16 +98,24 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub connected: bool,
     #[serde(default)]
-    pub mode: String,
+    pub degraded: bool,
+    #[serde(default, deserialize_with = "deserialize_route_mode")]
+    pub mode: RouteMode,
     #[serde(default)]
     pub routes: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_local_ipv6")]
+    pub local_ipv6: LocalIPv6,
     #[serde(default)]
     pub revoked: bool,
+    #[serde(default)]
+    pub suspended: bool,
     /// The Device's addresses on the Network's LAN, and the routes the session installed. Empty unless connected.
     #[serde(default)]
     pub lan_ipv4: String,
     #[serde(default)]
     pub lan_ipv6: String,
+    #[serde(default)]
+    pub mac_address: String,
     #[serde(default)]
     pub active_routes: Vec<ActiveRoute>,
     #[serde(default)]
@@ -91,6 +148,10 @@ pub struct Status {
     /// The Admin URL lanroamd talks to.
     #[serde(default)]
     pub server: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub user_email: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -98,6 +159,8 @@ pub struct LogLine {
     pub time: String,
     pub level: String,
     pub msg: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -122,7 +185,6 @@ pub struct CodeLogin {
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
 pub struct SignInPreview {
     pub confirm_id: String,
-    pub network_id: String,
     pub network: String,
     pub account: String,
 }
@@ -132,8 +194,8 @@ pub trait Daemon: Send + Sync {
     fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError>;
     fn down(&self) -> Result<(), DaemonError>;
     fn logout(&self, network: &str) -> Result<(), DaemonError>;
-    /// `mode` is "full" or "subnet"; `routes` only apply in subnet mode.
-    fn set_mode(&self, network: &str, mode: &str, routes: &[String]) -> Result<NetworkInfo, DaemonError>;
+    /// `routes` only apply in Subnet mode.
+    fn set_mode(&self, network: &str, update: &RoutingUpdate) -> Result<NetworkInfo, DaemonError>;
     /// The redacted support bundle, as JSON text.
     fn diag(&self) -> Result<String, DaemonError>;
     fn logs(&self) -> Result<Vec<LogLine>, DaemonError>;
@@ -194,7 +256,7 @@ impl SocketDaemon {
         let message = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
             .and_then(|v| v["error"].as_str().map(String::from))
-            .unwrap_or_else(|| format!("lanroamd: HTTP {status}"));
+            .unwrap_or_else(|| format!("The LANRoam service returned HTTP {status}."));
         Err(if status == 403 {
             DaemonError::Denied(message)
         } else {
@@ -203,22 +265,22 @@ impl SocketDaemon {
     }
 
     fn connect_error(&self, e: std::io::Error) -> DaemonError {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            return DaemonError::Denied("permission denied: join the lanroam group".into());
-        }
-        // Something answered, but not the service: installing would not help.
-        if e.kind() == std::io::ErrorKind::Other {
-            return DaemonError::Io(e.to_string());
-        }
-        if transport::exists(&self.socket) || transport::service_installed() || self.installed_markers.iter().any(|p| p.exists()) {
-            DaemonError::NotRunning
-        } else {
-            DaemonError::NotInstalled
+        match e.kind() {
+            std::io::ErrorKind::PermissionDenied => DaemonError::Denied("Permission denied. Join the lanroam group.".into()),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                if transport::exists(&self.socket) || transport::service_installed() || self.installed_markers.iter().any(|p| p.exists()) {
+                    DaemonError::NotRunning
+                } else {
+                    DaemonError::NotInstalled
+                }
+            }
+            _ => DaemonError::Io(e.to_string()),
         }
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<String>) -> Result<T, DaemonError> {
-        serde_json::from_str(&self.call(method, path, body)?).map_err(|e| DaemonError::Io(format!("bad reply from lanroamd: {e}")))
+        serde_json::from_str(&self.call(method, path, body)?)
+            .map_err(|e| DaemonError::Io(format!("The LANRoam service returned an unreadable reply: {e}.")))
     }
 }
 
@@ -227,7 +289,7 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
 }
 
 fn parse_response(raw: &[u8]) -> Result<(u16, String), DaemonError> {
-    let bad = || DaemonError::Io("bad reply from lanroamd".into());
+    let bad = || DaemonError::Io("The LANRoam service returned an unreadable reply.".into());
     let split = find(raw, b"\r\n\r\n").ok_or_else(bad)?;
     let head = String::from_utf8_lossy(&raw[..split]).to_string();
     let status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(bad)?;
@@ -281,9 +343,12 @@ impl Daemon for SocketDaemon {
     fn logout(&self, network: &str) -> Result<(), DaemonError> {
         self.call("DELETE", &format!("/v1/networks/{}", enc(network)), None).map(|_| ())
     }
-    fn set_mode(&self, network: &str, mode: &str, routes: &[String]) -> Result<NetworkInfo, DaemonError> {
-        let body = serde_json::json!({ "mode": mode, "routes": routes }).to_string();
-        self.json("PUT", &format!("/v1/networks/{}/mode", enc(network)), Some(body))
+    fn set_mode(&self, network: &str, update: &RoutingUpdate) -> Result<NetworkInfo, DaemonError> {
+        self.json(
+            "PUT",
+            &format!("/v1/networks/{}/mode", enc(network)),
+            Some(serde_json::to_string(update).unwrap()),
+        )
     }
     fn diag(&self) -> Result<String, DaemonError> {
         self.call("GET", "/v1/diag", None)
@@ -416,6 +481,24 @@ mod tests {
     }
 
     #[test]
+    fn status_parses_user_identity_state_flags_mac_and_live_latency() {
+        let body = r#"{"version":"1.2.3","user_name":"Jess Smith","user_email":"jess@example.net","networks":[{"network_id":"n1","network":"Home LAN","address":"172.16.208.2","connected":true,"lan_ipv4":"192.168.1.84","mac_address":"02:4c:52:a1:b2:c3","latency_ms":0},{"network_id":"n2","network":"Studio","address":"172.16.208.3","suspended":true,"degraded":true}]}"#;
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let (d, _h, _t) = serve(Box::leak(reply.into_boxed_str()));
+        let st = d.status().unwrap();
+        assert_eq!((st.user_name.as_str(), st.user_email.as_str()), ("Jess Smith", "jess@example.net"));
+        let home = &st.networks[0];
+        assert_eq!(home.address, "172.16.208.2");
+        assert_eq!(home.mac_address, "02:4c:52:a1:b2:c3");
+        assert_eq!(home.latency_ms, Some(0));
+        assert!(!home.suspended && !home.degraded);
+        let studio = &st.networks[1];
+        assert!(studio.suspended);
+        assert!(studio.degraded);
+        assert_eq!(studio.latency_ms, None);
+    }
+
+    #[test]
     fn chunked_replies_are_reassembled() {
         let (d, _h, _t) = serve(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n{\"versio\r\n11\r\nn\":\"9\",\"networks\"\r\n4\r\n:[]}\r\n0\r\n\r\n",
@@ -470,6 +553,72 @@ mod tests {
     }
 
     #[test]
+    fn non_missing_connect_errors_stay_io_errors() {
+        let t = tempdir::Dir::new();
+        let marker = t.0.join("lanroamd.service");
+        std::fs::write(&marker, "").unwrap();
+        let d = SocketDaemon {
+            socket: t.0.join("none"),
+            installed_markers: vec![marker],
+        };
+        assert_eq!(
+            d.connect_error(std::io::Error::other(r"\\.\pipe\lanroam is not served by the LANRoam service")),
+            DaemonError::Io(r"\\.\pipe\lanroam is not served by the LANRoam service".into())
+        );
+        assert_eq!(
+            d.connect_error(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe broken")),
+            DaemonError::Io("pipe broken".into())
+        );
+        assert_eq!(
+            d.connect_error(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out")),
+            DaemonError::Io("timed out".into())
+        );
+        assert_eq!(
+            d.connect_error(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused")),
+            DaemonError::NotRunning
+        );
+        assert_eq!(
+            d.connect_error(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")),
+            DaemonError::Denied("Permission denied. Join the lanroam group.".into())
+        );
+    }
+
+    #[test]
+    fn daemon_error_messages_are_full_sentences() {
+        assert_eq!(DaemonError::NotInstalled.to_string(), "The LANRoam service is not installed.");
+        assert_eq!(DaemonError::NotRunning.to_string(), "The LANRoam service is not running.");
+        let (d, _h, _t) = serve("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(d.status().unwrap_err().to_string(), "The LANRoam service returned HTTP 502.");
+        let (d, _h, _t) = serve("not-http");
+        assert_eq!(
+            d.status().unwrap_err().to_string(),
+            "The LANRoam service returned an unreadable reply."
+        );
+    }
+
+    #[test]
+    fn route_mode_parses_known_values_and_defaults_empty_on_network_info() {
+        assert_eq!(serde_json::from_str::<RouteMode>("\"full\"").unwrap(), RouteMode::Full);
+        assert_eq!(serde_json::from_str::<RouteMode>("\"subnet\"").unwrap(), RouteMode::Subnet);
+        assert!(serde_json::from_str::<RouteMode>("\"bogus\"").is_err());
+        let empty: NetworkInfo = serde_json::from_str(r#"{"network_id":"n1","network":"Home","mode":""}"#).unwrap();
+        assert_eq!(empty.mode, RouteMode::Full);
+        let omitted: NetworkInfo = serde_json::from_str(r#"{"network_id":"n1","network":"Home"}"#).unwrap();
+        assert_eq!(omitted.mode, RouteMode::Full);
+    }
+
+    #[test]
+    fn local_ipv6_parses_known_values_and_defaults_empty_on_network_info() {
+        assert_eq!(serde_json::from_str::<LocalIPv6>("\"block\"").unwrap(), LocalIPv6::Block);
+        assert_eq!(serde_json::from_str::<LocalIPv6>("\"allow\"").unwrap(), LocalIPv6::Allow);
+        assert!(serde_json::from_str::<LocalIPv6>("\"bogus\"").is_err());
+        let empty: NetworkInfo = serde_json::from_str(r#"{"network_id":"n1","network":"Home","local_ipv6":""}"#).unwrap();
+        assert_eq!(empty.local_ipv6, LocalIPv6::Block);
+        let omitted: NetworkInfo = serde_json::from_str(r#"{"network_id":"n1","network":"Home"}"#).unwrap();
+        assert_eq!(omitted.local_ipv6, LocalIPv6::Block);
+    }
+
+    #[test]
     fn logout_escapes_the_network_ref() {
         let (d, h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}\n");
         d.logout("Home LAN/x").unwrap();
@@ -478,24 +627,63 @@ mod tests {
 
     #[test]
     fn set_mode_puts_mode_and_routes() {
-        let body = "{\"network_id\":\"n\",\"network\":\"Home\",\"mode\":\"subnet\",\"routes\":[\"10.0.0.0/8\"]}";
+        let body = "{\"network_id\":\"n\",\"network\":\"Home\",\"mode\":\"subnet\",\"routes\":[\"10.0.0.0/8\"],\"local_ipv6\":\"block\"}";
         let (d, h, _t) = serve(Box::leak(
             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
         ));
-        let n = d.set_mode("Home", "subnet", &["10.0.0.0/8".into()]).unwrap();
+        let n = d
+            .set_mode(
+                "Home",
+                &RoutingUpdate {
+                    mode: RouteMode::Subnet,
+                    routes: vec!["10.0.0.0/8".into()],
+                    local_ipv6: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(n.mode, RouteMode::Subnet);
         assert_eq!(n.routes, ["10.0.0.0/8"]);
+        assert_eq!(n.local_ipv6, LocalIPv6::Block);
         let req = h.join().unwrap();
         assert!(req.starts_with("PUT /v1/networks/Home/mode HTTP/1.1"));
         assert!(req.contains("\"mode\":\"subnet\"") && req.contains("\"routes\":[\"10.0.0.0/8\"]"));
+        assert!(!req.contains("local_ipv6"));
+
+        let body = "{\"network_id\":\"n\",\"network\":\"Home\",\"mode\":\"full\",\"routes\":[],\"local_ipv6\":\"allow\"}";
+        let (d, h, _t) = serve(Box::leak(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
+        ));
+        let n = d
+            .set_mode(
+                "Home",
+                &RoutingUpdate {
+                    mode: RouteMode::Full,
+                    routes: vec![],
+                    local_ipv6: Some(LocalIPv6::Allow),
+                },
+            )
+            .unwrap();
+        assert_eq!(n.mode, RouteMode::Full);
+        assert_eq!(n.local_ipv6, LocalIPv6::Allow);
+        let req = h.join().unwrap();
+        assert!(req.contains("\"local_ipv6\":\"allow\""));
     }
 
     #[test]
     fn logs_and_diag_are_read_from_the_daemon() {
-        let body = "[{\"time\":\"09:12:01\",\"level\":\"info\",\"msg\":\"up\"}]";
+        let body = "[{\"time\":\"09:12:01\",\"level\":\"info\",\"msg\":\"up\"},{\"time\":\"09:12:02\",\"level\":\"warn\",\"msg\":\"session lost\",\"attrs\":{\"network\":\"Home\",\"reason\":\"lease changed\"}}]";
         let (d, h, _t) = serve(Box::leak(
             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
         ));
-        assert_eq!(d.logs().unwrap()[0].msg, "up");
+        let got = d.logs().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].msg, "up");
+        assert!(got[0].attrs.is_empty());
+        assert_eq!(got[1].level, "warn");
+        assert_eq!(got[1].attrs.get("network").map(String::as_str), Some("Home"));
+        assert_eq!(got[1].attrs.get("reason").map(String::as_str), Some("lease changed"));
+        assert!(!serde_json::to_string(&got[0]).unwrap().contains("attrs"));
+        assert!(serde_json::to_string(&got[1]).unwrap().contains("\"attrs\""));
         assert!(h.join().unwrap().starts_with("GET /v1/logs HTTP/1.1"));
         let (d, _h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"os\":\"x\"}\n");
         assert_eq!(d.diag().unwrap().trim(), "{\"os\":\"x\"}");

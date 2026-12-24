@@ -69,9 +69,9 @@ func (s *session) startForwarder(at []netip.AddrPort) Forwarder {
 		}
 	}
 	if errors.Is(err, dnsforward.ErrPortInUse) {
-		s.b.Logf("%v; .local names will not resolve", err)
+		s.b.log().Warn("DNS forwarder port in use; .local names will not resolve", "err", err)
 	} else {
-		s.b.Logf("cannot start the DNS forwarder; .local names will not resolve: %v", err)
+		s.b.log().Warn("cannot start DNS forwarder; .local names will not resolve", "err", err)
 	}
 	return nil
 }
@@ -92,7 +92,7 @@ func (s *session) dnsNetwork() (*dnsforward.Network, error) {
 func (s *session) prefixes() []netip.Prefix {
 	as, err := s.b.System.Addresses(s.adapter.GUID)
 	if err != nil {
-		s.b.Logf("read the adapter's addresses: %v", err)
+		s.b.log().Warn("cannot read adapter addresses", "err", err)
 	}
 	var ps []netip.Prefix
 	for _, a := range as {
@@ -122,7 +122,7 @@ func (s *session) replaceForwarder(f Forwarder) Forwarder {
 	if s.dns.forwarder != f || !s.dns.active {
 		return nil
 	}
-	s.b.Logf("the DNS forwarder stopped: %v", f.Err())
+	s.b.log().Warn("DNS forwarder stopped", "err", f.Err())
 	s.dns.forwarder = nil
 	now := s.b.Now()
 	s.dns.restarts = slices.DeleteFunc(s.dns.restarts, func(t time.Time) bool { return now.Sub(t) > restartWindow })
@@ -132,7 +132,7 @@ func (s *session) replaceForwarder(f Forwarder) Forwarder {
 			return s.dns.forwarder
 		}
 	} else {
-		s.b.Logf("it keeps stopping; .local names will not resolve")
+		s.b.log().Warn("DNS forwarder keeps stopping; .local names will not resolve")
 	}
 	s.routeDNS()
 	return nil
@@ -159,7 +159,7 @@ func (s *session) settleRule() {
 				return
 			}
 			if err := s.writeRule(); err != nil {
-				s.b.Logf("write the DNS rule again: %v", err)
+				s.b.log().Warn("cannot write DNS rule again", "err", err)
 			}
 			s.dns.changes = change
 		})
@@ -173,9 +173,9 @@ func (s *session) routeDNS() {
 		s.settleRule()
 		return
 	}
-	s.b.Logf("send names to the LAN's DNS: %v", err)
+	s.b.log().Warn("cannot send names to LAN DNS", "err", err)
 	if err := s.b.System.UnrouteDNS(); err != nil {
-		s.b.Logf("remove the DNS rule: %v", err)
+		s.b.log().Warn("cannot remove DNS rule", "err", err)
 	}
 }
 
@@ -209,7 +209,7 @@ func (s *session) updateDNS() {
 	}
 	n, err := s.dnsNetwork()
 	if err != nil {
-		s.b.Logf("update the DNS forwarder: %v", err)
+		s.b.log().Warn("cannot update DNS forwarder", "err", err)
 		return
 	}
 	s.dns.forwarder.SetNetwork(n)
@@ -222,7 +222,7 @@ func (s *session) stopDNS() {
 	s.dns.forwarder, s.dns.active = nil, false
 	if active {
 		if err := s.b.System.UnrouteDNS(); err != nil {
-			s.b.Logf("remove the DNS rule: %v", err)
+			s.b.log().Warn("cannot remove DNS rule", "err", err)
 		}
 	}
 	s.dns.mu.Unlock()

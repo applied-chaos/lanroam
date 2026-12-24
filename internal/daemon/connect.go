@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
@@ -66,15 +65,18 @@ func retryTime(base time.Duration, failures int) time.Time {
 }
 
 func routingOf(r state.Device) state.Routing {
+	localIPv6 := cmp.Or(r.Profile.LocalIPv6, plan.BlockIPv6)
 	if r.PendingRouting != nil {
-		return *r.PendingRouting
+		out := *r.PendingRouting
+		out.LocalIPv6 = localIPv6
+		return out
 	}
-	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes}
+	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes, LocalIPv6: localIPv6}
 }
 
 func sameRouting(a, b state.Device) bool {
 	x, y := routingOf(a), routingOf(b)
-	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes)
+	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes) && x.LocalIPv6 == y.LocalIPv6
 }
 
 // uploadPendingRouting sends the Route mode an older Client stored locally, once. Admin keeps a mode someone already
@@ -84,7 +86,7 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 		return r
 	}
 	if r.Profile.RouteMode != plan.Full || len(r.Profile.Routes) > 0 {
-		log.Printf("%s: Admin already has a route mode; using it instead of the local one", r.NetworkName)
+		d.log().Info("using Admin route mode instead of local one", "network", r.NetworkName)
 		r.PendingRouting = nil
 		return r
 	}
@@ -96,7 +98,7 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
 		return r
 	case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests:
-		log.Printf("%s: Admin refused the local route mode (%v); using Admin's", r.NetworkName, err)
+		d.log().Warn("Admin refused local route mode; using Admin's", "network", r.NetworkName, "err", err)
 	default:
 		return r
 	}
@@ -105,7 +107,11 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 }
 
 func errRevoked(r state.Device) error {
-	return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+	return fail(http.StatusForbidden, "this device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+}
+
+func errSuspended() error {
+	return fail(http.StatusForbidden, "Admin has suspended this device, its network or its account")
 }
 
 // pick finds the Device to connect: the named one, or the only one.
@@ -158,15 +164,15 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if d.active != nil {
 		prev := d.active.network
 		if err := d.downLocked(ctx); err != nil {
-			log.Printf("up %s: cannot disconnect the current Network: %v", r.NetworkName, err)
-			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current Network: %w", err)
+			d.log().Error("cannot disconnect current network", "network", r.NetworkName, "err", err)
+			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current network: %w", err)
 		}
 		d.reportCleared(ctx, prev)
 		_ = d.store.ClearLast()
 	}
 	sess, conn, err := d.connectLocked(ctx, r)
 	if err != nil {
-		log.Printf("%s: up failed: %v", r.NetworkName, err)
+		d.log().Error("up failed", "network", r.NetworkName, "err", err)
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
@@ -175,7 +181,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	d.observe(sctx, d.active)
 	d.reportSession(ctx, r)
 	if err := d.store.SetLast(r.NetworkID); err != nil {
-		log.Printf("%s: cannot remember the connected Network: %v", r.NetworkName, err)
+		d.log().Warn("cannot remember connected network", "network", r.NetworkName, "err", err)
 	}
 	go d.supervise(sctx, d.active)
 	return d.info(r), nil
@@ -184,13 +190,20 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 // refreshProfile updates the cached Profile when Admin answers, and carries on with the cache when it can't be reached.
 // Admin saying the Device is gone, suspended or must update is returned.
 func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Device, error) {
-	at, err := d.access(ctx, &r)
+	wasSuspended := r.Suspended
+	at, err := d.accessLocked(ctx, &r)
 	if err != nil {
+		if admin.IsSuspended(err) {
+			return r, errSuspended()
+		}
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
 			return r, errRevoked(r)
 		}
 		if _, ok := admin.IsUpdateRequired(err); ok {
-			return r, d.adminErr(err)
+			return r, d.translateAdminErr(err)
+		}
+		if wasSuspended {
+			return r, errSuspended()
 		}
 		return r, nil
 	}
@@ -200,17 +213,33 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	if err != nil {
 		var ae *admin.Error
 		switch {
-		case errors.As(err, &ae) && ae.Status == http.StatusForbidden:
-			return r, fail(http.StatusForbidden, "Admin has suspended this Device or the account is over its Quota")
+		case admin.IsSuspended(err):
+			r.Suspended, r.Revoked = true, false
+			if serr := d.store.Save(r); serr != nil {
+				return r, serr
+			}
+			return r, errSuspended()
+		case admin.IsUnauthorized(err):
+			r.Revoked, r.Suspended = true, false
+			if serr := d.store.Save(r); serr != nil {
+				return r, serr
+			}
+			return r, errRevoked(r)
 		case errors.As(err, &ae) && ae.Code == "client_update_required":
-			return r, d.adminErr(err)
+			return r, d.translateAdminErr(err)
+		}
+		if wasSuspended {
+			r.Suspended = true
+			_ = d.store.Save(r)
+			return r, errSuspended()
 		}
 		return r, nil
 	}
 	if err := d.rekeyLocked(&r, prof); err != nil {
 		return r, err
 	}
-	r.Profile = toProfile(prof)
+	r.Profile = mergeProfile(r.Profile, prof)
+	r.Suspended, r.Revoked = false, false
 	r = d.uploadPendingRouting(pctx, at, r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
@@ -239,23 +268,23 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	r.Profile.Endpoint = ep
 	conn, err := r.Connection()
 	if err != nil {
-		return nil, conn, fmt.Errorf("invalid Profile from Admin: %w", err)
+		return nil, conn, fmt.Errorf("invalid profile from Admin: %w", err)
 	}
 	progress := func(step string) { d.phase.Store(&connectPhase{r.NetworkID, step}) }
 	progress("starting")
 	defer d.phase.Store(nil)
 	rt := routingOf(r)
 	connect := func(conn state.Connection) (Session, error) {
-		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, Journal: d.journal, Progress: progress})
+		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, Journal: d.journal, Progress: progress})
 	}
 	sess, err := connect(conn)
 	if ctx.Err() == nil && errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
 		// the Bridge may not have the new key: try the previous one once
 		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr == nil {
-			log.Printf("%s: no handshake with the new preshared key; trying the previous one", r.NetworkName)
+			d.log().Warn("no handshake with new preshared key; trying previous one", "network", r.NetworkName)
 			r.PSK.FellBackAt = time.Now().UTC()
 			if serr := d.store.Save(r); serr != nil {
-				log.Printf("%s: cannot save the preshared key fallback: %v", r.NetworkName, serr)
+				d.log().Warn("cannot save preshared key fallback", "network", r.NetworkName, "err", serr)
 			}
 			if conn, err = r.Connection(); err == nil {
 				sess, err = connect(conn)
@@ -321,7 +350,7 @@ func (d *Daemon) restore() {
 	}
 	d.mu.Lock()
 	r, ok, err := d.store.Get(id)
-	if err != nil || !ok || r.Revoked || d.active != nil {
+	if err != nil || !ok || r.Revoked || r.Suspended || d.active != nil {
 		d.mu.Unlock()
 		return
 	}
@@ -357,9 +386,18 @@ func (d *Daemon) downLocked(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []string) (ipc.NetworkInfo, error) {
-	if !m.Valid() {
+func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []string, localIPv6 plan.LocalIPv6) (ipc.NetworkInfo, error) {
+	if localIPv6 != "" && !localIPv6.Valid() {
+		return ipc.NetworkInfo{}, fail(400, "local_ipv6 must be %q or %q", plan.BlockIPv6, plan.AllowIPv6)
+	}
+	if m == "" && localIPv6 == "" {
 		return ipc.NetworkInfo{}, fail(400, "mode must be %q or %q", plan.Full, plan.Subnet)
+	}
+	if m != "" && !m.Valid() {
+		return ipc.NetworkInfo{}, fail(400, "mode must be %q or %q", plan.Full, plan.Subnet)
+	}
+	if m == "" && len(routes) > 0 {
+		return ipc.NetworkInfo{}, fail(400, "mode is required when routes are given")
 	}
 	if m == plan.Full && len(routes) > 0 {
 		return ipc.NetworkInfo{}, fail(400, "routes only apply in %s mode", plan.Subnet)
@@ -384,18 +422,38 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	if r.Revoked {
 		return ipc.NetworkInfo{}, errRevoked(r)
 	}
-	at, err := d.access(ctx, &r)
+	change := changeRouteMode
+	switch {
+	case m == "":
+		change = changeLocalIPv6
+	case localIPv6 != "":
+		change = changeRouting
+	}
+	cur := routingOf(r)
+	if m == "" {
+		m, norm = cur.Mode, cur.Routes
+	}
+	at, err := d.accessLocked(ctx, &r)
 	if err != nil {
-		return ipc.NetworkInfo{}, d.routingErr(r, err)
+		return ipc.NetworkInfo{}, d.routingErr(r, change, err)
 	}
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm})
+	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6})
 	if err != nil {
-		return ipc.NetworkInfo{}, d.routingErr(r, err)
+		if admin.IsSuspended(err) {
+			r.Suspended, r.Revoked = true, false
+			_ = d.store.Save(r)
+		} else if admin.IsUnauthorized(err) {
+			r.Revoked, r.Suspended = true, false
+			_ = d.store.Save(r)
+		}
+		return ipc.NetworkInfo{}, d.routingErr(r, change, err)
 	}
 	r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
+	r.Profile.LocalIPv6 = cmp.Or(got.LocalIPv6, localIPv6, cur.LocalIPv6, plan.BlockIPv6)
 	r.PendingRouting = nil
+	r.Suspended, r.Revoked = false, false
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -407,19 +465,44 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	return d.info(r), nil
 }
 
-func (d *Daemon) routingErr(r state.Device, err error) error {
+type routingChange int
+
+const (
+	changeRouteMode routingChange = iota
+	changeLocalIPv6
+	changeRouting
+)
+
+func (d *Daemon) routingErr(r state.Device, change routingChange, err error) error {
 	var ae *admin.Error
 	switch {
+	case admin.IsSuspended(err):
+		return errSuspended()
 	case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
 		return errRevoked(r)
 	case errors.As(err, &ae) && ae.Code == "client_update_required":
-		return d.adminErr(err)
+		return d.translateAdminErr(err)
 	case errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Description != "":
 		return fail(http.StatusBadRequest, "%s", ae.Description)
 	case errors.As(err, &ae):
-		return fail(http.StatusBadGateway, "Admin refused the route mode change: %s", cmp.Or(ae.Description, ae.Code))
+		msg := cmp.Or(ae.Description, ae.Code)
+		switch change {
+		case changeLocalIPv6:
+			return fail(http.StatusBadGateway, "Admin refused the local IPv6 setting change: %s", msg)
+		case changeRouting:
+			return fail(http.StatusBadGateway, "Admin refused the routing settings change: %s", msg)
+		default:
+			return fail(http.StatusBadGateway, "Admin refused the route mode change: %s", msg)
+		}
 	}
-	return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the route mode was not changed; try again when you are online")
+	switch change {
+	case changeLocalIPv6:
+		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the local IPv6 setting was not changed; try again when you are online")
+	case changeRouting:
+		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the routing settings were not changed; try again when you are online")
+	default:
+		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the route mode was not changed; try again when you are online")
+	}
 }
 
 func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
@@ -527,15 +610,18 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		lost, reason = h.State == SessionLost, h.Reason
 		d.setReconnecting(a.network, h.State != SessionConnected)
 	}
-	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval || d.reportChanged(a.network)
+	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval
 	if !lost && !stale {
+		if d.reportChanged(a.network) && !time.Now().Before(a.retryAt) {
+			d.reportSession(ctx, r)
+		}
 		return false
 	}
 	if time.Now().Before(a.retryAt) {
 		return false
 	}
 	if lost && a.failures == 0 {
-		log.Printf("%s: session lost (%s); rebuilding", r.NetworkName, reason)
+		d.log().Warn("session lost; rebuilding", "network", r.NetworkName, "reason", reason)
 	}
 	routingChanged, refresh := false, true
 	if lost && a.sess != nil {
@@ -549,7 +635,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		fresh, err := d.refreshProfile(ctx, r)
 		a.lastProfile = time.Now()
 		if err != nil {
-			log.Printf("%s: %v", r.NetworkName, err)
+			d.log().Warn("profile refresh failed", "network", r.NetworkName, "err", err)
 		} else {
 			routingChanged = !sameRouting(r, fresh)
 			r = fresh
@@ -561,11 +647,11 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		if err != nil || (conn == a.conn && !routingChanged) {
 			return false
 		}
-		log.Printf("%s: Profile changed; reconnecting", r.NetworkName)
+		d.log().Info("profile changed; reconnecting", "network", r.NetworkName)
 	}
 	changed, moved, err := d.rebuildWatching(ctx, a, r, changes)
 	if err != nil && moved {
-		log.Printf("%s: the network changed while reconnecting; starting again", r.NetworkName)
+		d.log().Info("network changed while reconnecting; starting again", "network", r.NetworkName)
 		a.failures, a.retryAt = 0, time.Time{}
 		d.lastErr.Store(nil)
 		return true
@@ -574,7 +660,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		a.retryAt = retryTime(d.cfg.RetryBase, a.failures)
 		a.failures++
 		d.lastErr.Store(&connectError{network: a.network, msg: err.Error(), next: a.retryAt})
-		log.Printf("%s: reconnect failed: %v; next attempt %s", r.NetworkName, err, a.retryAt.Format(time.TimeOnly))
+		d.log().Error("reconnect failed", "network", r.NetworkName, "err", err, "next_attempt", a.retryAt.Format(time.TimeOnly))
 		return changed
 	}
 	a.failures, a.retryAt = 0, time.Time{}

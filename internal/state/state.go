@@ -38,19 +38,25 @@ type Profile struct {
 
 	RouteMode plan.Mode      `json:"route_mode,omitempty"`
 	Routes    []netip.Prefix `json:"routes,omitempty"`
+	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
+
+	// UserName and UserEmail identify the signed-in User who enrolled this Device.
+	UserName  string `json:"user_name,omitempty"`
+	UserEmail string `json:"user_email,omitempty"`
 }
 
-// Routing is a Route mode with its extra routes.
+// Routing is a Route mode with its extra routes and local IPv6 policy.
 type Routing struct {
-	Mode   plan.Mode      `json:"mode"`
-	Routes []netip.Prefix `json:"routes,omitempty"`
+	Mode      plan.Mode      `json:"mode"`
+	Routes    []netip.Prefix `json:"routes,omitempty"`
+	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 }
 
-// UnmarshalJSON lifts the mode and routes older Clients stored on the Device into PendingRouting, and defaults a
-// Profile without a Route mode to full.
+// UnmarshalJSON lifts the mode and routes older Clients stored on the Device into PendingRouting, and defaults
+// missing Route mode and local IPv6 settings.
 func (d *Device) UnmarshalJSON(b []byte) error {
 	type plain Device
 	v := struct {
@@ -67,6 +73,9 @@ func (d *Device) UnmarshalJSON(b []byte) error {
 	if d.Profile.RouteMode == "" {
 		d.Profile.RouteMode = plan.Full
 	}
+	if d.Profile.LocalIPv6 == "" {
+		d.Profile.LocalIPv6 = plan.BlockIPv6
+	}
 	return nil
 }
 
@@ -82,6 +91,7 @@ type Device struct {
 	PSK            *PSK     `json:"psk,omitempty"`
 	RefreshToken   string   `json:"refresh_token"`
 	Revoked        bool     `json:"revoked,omitempty"`
+	Suspended      bool     `json:"suspended,omitempty"`
 	PendingRouting *Routing `json:"pending_routing,omitempty"`
 	Profile        Profile  `json:"profile"`
 

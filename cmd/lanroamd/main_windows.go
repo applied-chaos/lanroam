@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -110,10 +110,13 @@ func runService(ctx context.Context, ready func()) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
+	defer func() {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+		_ = f.Close()
+	}()
 	err = serve(ctx, f, ready)
 	if err != nil {
-		log.Printf("stopped: %v", err)
+		slog.Error("stopped", "err", err)
 	}
 	return err
 }

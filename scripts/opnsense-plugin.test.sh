@@ -25,10 +25,23 @@ got=$(printf '%s\n' "$out" | sh -c '. /dev/stdin; printf %s "$lanroam_admin_url"
 [ ! -e /tmp/lanroam-pwned ] || { rm -f /tmp/lanroam-pwned; fail "admin_url ran a command"; }
 
 mask=$(sed -n 's|.*<Mask>/\(.*\)/</Mask>.*|\1|p' "$src/opnsense/mvc/app/models/OPNsense/LANRoam/General.xml")
-for tok in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO_-" ""; do
+[ -n "$mask" ] || fail "join_token mask missing"
+for tok in \
+	"lrj_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO_-" \
+	"lrj_0123456789abcdefghijklmnopqrstuvwxyzABCDE_-" \
+	""; do
 	printf '%s\n' "$tok" | grep -Eq "$mask" || fail "mask rejects valid token '$tok'"
 done
-for tok in "x'; reboot; '" "short" "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO_-x"; do
+for tok in \
+	"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO_-" \
+	"lra_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO_-" \
+	"lrj_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM" \
+	"lrj_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO_" \
+	"lrj_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO_-x" \
+	"lrj_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN!_-" \
+	"lrj_" \
+	"x'; reboot; '" \
+	"short"; do
 	! printf '%s\n' "$tok" | grep -Eq "$mask" || fail "mask accepts '$tok'"
 done
 

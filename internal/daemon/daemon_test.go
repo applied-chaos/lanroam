@@ -37,6 +37,7 @@ type fakeOS struct {
 	failOnce error // the next Connect fails with this, then it clears
 	health   daemon.SessionState
 	stayLost bool
+	latency  *time.Duration
 	closed   int
 	connects int
 	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
@@ -90,6 +91,10 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
+	if s.f.latency != nil {
+		d := *s.f.latency
+		h.Latency = &d
+	}
 	if st == daemon.SessionLost {
 		h.Reason = "lease changed"
 	}
@@ -411,6 +416,7 @@ func TestAmbiguousNetworkNameNamesTheAccounts(t *testing.T) {
 	for _, d := range []state.Device{
 		{NetworkID: "net_aaaaaaaa", NetworkName: "Home", DeviceID: "dev_1", Profile: state.Profile{AccountName: "Pat Lee", AccountID: "acc_aaaaaaaa"}},
 		{NetworkID: "net_bbbbbbbb", NetworkName: "Home", DeviceID: "dev_2", Profile: state.Profile{AccountName: "Sam Roe", AccountID: "acc_bbbbbbbb"}},
+		{NetworkID: "net_cccccccc", NetworkName: "Home", DeviceID: "dev_3"},
 	} {
 		if err := e.store().Save(d); err != nil {
 			t.Fatal(err)
@@ -420,7 +426,7 @@ func TestAmbiguousNetworkNameNamesTheAccounts(t *testing.T) {
 	if err == nil {
 		t.Fatal("ambiguous name accepted")
 	}
-	for _, want := range []string{"ambiguous", "Pat Lee", "net_aaaaaaaa", "Sam Roe", "net_bbbbbbbb"} {
+	for _, want := range []string{"ambiguous", "Pat Lee", "net_aaaaaaaa", "Sam Roe", "net_bbbbbbbb", "net_cccccccc in an unknown account"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q: %v", want, err)
 		}
@@ -721,7 +727,7 @@ func TestQuotaRefusalIsOneClearLine(t *testing.T) {
 	e.admin.QuotaFull = true
 	e.admin.Unlock()
 	_, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_q", Name: "box", OS: "linux"})
-	if err == nil || !strings.Contains(err.Error(), "limit of 3 Devices") || strings.Contains(err.Error(), "admin: 403") {
+	if err == nil || !strings.Contains(err.Error(), "Admin refused this device:") || !strings.Contains(err.Error(), "limit of 3 Devices") || strings.Contains(err.Error(), "admin: 403") {
 		t.Fatalf("err %v", err)
 	}
 }
@@ -940,4 +946,201 @@ func TestDiagNamesTheNetworkDriverOnlyWhereThereIsOne(t *testing.T) {
 			t.Errorf("%s: %s", name, b)
 		}
 	}
+}
+
+func TestSuspendedIsDistinctFromRevokedAndRecovers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+
+	e.admin.Lock()
+	e.admin.Suspended = true
+	e.admin.Unlock()
+	if _, err := e.client.Up(ctx, "Home"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "suspend") {
+		t.Fatalf("up while suspended: %v", err)
+	}
+	st, err := e.client.Status(ctx)
+	if err != nil || len(st.Networks) != 1 || !st.Networks[0].Suspended || st.Networks[0].Revoked || st.Networks[0].Connected {
+		t.Fatalf("status while suspended: %+v %v", st, err)
+	}
+
+	e.admin.Lock()
+	e.admin.Suspended = false
+	e.admin.Unlock()
+	n, err := e.client.Up(ctx, "Home")
+	if err != nil || n.Suspended || n.Revoked || !n.Connected {
+		t.Fatalf("up after unsuspending: %+v %v", n, err)
+	}
+}
+
+func TestProfileForbiddenMarksSuspendedNotRevoked(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
+	t.Cleanup(e.admin.Close)
+	e.start(nil)
+	e.login()
+	ctx := context.Background()
+
+	e.admin.Lock()
+	e.admin.ProfileSuspended = true
+	e.admin.Unlock()
+	if _, err := e.client.Refresh(ctx, "Home"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "suspend") {
+		t.Fatalf("refresh while suspended: %v", err)
+	}
+	st, _ := e.client.Status(ctx)
+	if !st.Networks[0].Suspended || st.Networks[0].Revoked {
+		t.Fatalf("expected suspended=true revoked=false, got %+v", st.Networks[0])
+	}
+
+	e.admin.Lock()
+	e.admin.ProfileSuspended = false
+	e.admin.Unlock()
+	n, err := e.client.Refresh(ctx, "Home")
+	if err != nil || n.Suspended || n.Revoked {
+		t.Fatalf("refresh after unsuspending: %+v %v", n, err)
+	}
+
+	e.admin.Lock()
+	e.admin.RejectAll = true
+	e.admin.Unlock()
+	if _, err := e.client.Refresh(ctx, "Home"); err == nil {
+		t.Fatal("expected refresh failure when revoked")
+	}
+	st, _ = e.client.Status(ctx)
+	if !st.Networks[0].Revoked || st.Networks[0].Suspended {
+		t.Fatalf("expected revoked=true suspended=false, got %+v", st.Networks[0])
+	}
+}
+
+func TestSuspendedDeviceCannotConnectOfflineAndCanStillLogout(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+
+	e.admin.Lock()
+	e.admin.Suspended = true
+	e.admin.Unlock()
+	if _, err := e.client.Refresh(ctx, "Home"); err == nil {
+		t.Fatal("expected refresh error")
+	}
+	if err := e.client.Logout(ctx, "Home"); err != nil {
+		t.Fatalf("logout while suspended: %v", err)
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatalf("device kept after logout: %+v", devs)
+	}
+
+	e.admin.Lock()
+	e.admin.Suspended = false
+	e.admin.Unlock()
+	e.login()
+	e.admin.Lock()
+	e.admin.Suspended = true
+	e.admin.Unlock()
+	_, _ = e.client.Refresh(ctx, "Home")
+	e.admin.Close()
+	if _, err := e.client.Up(ctx, "Home"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "suspend") {
+		t.Fatalf("offline up while suspended: %v", err)
+	}
+}
+
+func TestStatusCarriesSignedInUserIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("from profile and updated on refresh", func(t *testing.T) {
+		e := newEnv(t, nil)
+		st, err := e.client.Status(ctx)
+		if err != nil || st.UserName != "" || st.UserEmail != "" {
+			t.Fatalf("signed-out status: %+v %v", st, err)
+		}
+		e.admin.Lock()
+		e.admin.UserName, e.admin.UserEmail = "Pat Lee", "pat@example.com"
+		e.admin.Unlock()
+		e.login()
+
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserName != "Pat Lee" || st.UserEmail != "pat@example.com" {
+			t.Fatalf("status after login: %+v %v", st, err)
+		}
+
+		e.admin.Lock()
+		e.admin.UserName, e.admin.UserEmail = "Patrick Lee", "patrick@example.com"
+		e.admin.Unlock()
+		if _, err := e.client.Refresh(ctx, "Home"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserName != "Patrick Lee" || st.UserEmail != "patrick@example.com" {
+			t.Fatalf("status after refresh: %+v %v", st, err)
+		}
+
+		if err := e.client.Logout(ctx, "Home"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserName != "" || st.UserEmail != "" {
+			t.Fatalf("status after logout: %+v %v", st, err)
+		}
+	})
+
+	t.Run("falls back to device owner email when profile omits user", func(t *testing.T) {
+		e := newEnv(t, nil)
+		e.login()
+		st, err := e.client.Status(ctx)
+		if err != nil || st.UserName != "" || st.UserEmail != "owner@example.com" {
+			t.Fatalf("status: %+v %v", st, err)
+		}
+		if _, err := e.client.Refresh(ctx, "Home"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserEmail != "owner@example.com" {
+			t.Fatalf("email lost after refresh: %+v %v", st, err)
+		}
+	})
+
+	t.Run("does not splice name from a different user across stored devices", func(t *testing.T) {
+		e := newEnv(t, nil)
+		e.login()
+		if err := e.store().Save(state.Device{
+			NetworkID:   "net_other",
+			NetworkName: "Office",
+			DeviceID:    "dev_other",
+			Profile:     state.Profile{UserName: "Alice Other", UserEmail: "alice@example.com"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		st, err := e.client.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.UserEmail == "owner@example.com" && st.UserName != "" {
+			t.Fatalf("spliced different user's name onto owner@example.com: %+v", st)
+		}
+
+		if _, err := e.client.Up(ctx, "Home"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserEmail != "owner@example.com" || st.UserName != "" {
+			t.Fatalf("connected status spliced another user's name: %+v %v", st, err)
+		}
+
+		if err := e.store().Save(state.Device{
+			NetworkID:   "net_same_user",
+			NetworkName: "Lab",
+			DeviceID:    "dev_same_user",
+			Profile:     state.Profile{UserName: "Owner Name", UserEmail: "OWNER@example.com"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserEmail != "owner@example.com" || st.UserName != "Owner Name" {
+			t.Fatalf("did not borrow name from case-insensitive matching email: %+v %v", st, err)
+		}
+	})
 }

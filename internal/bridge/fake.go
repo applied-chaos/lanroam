@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 // Fake is an in-memory Kernel.
@@ -77,7 +79,7 @@ func (f *Fake) Apply(a Action) error {
 	case LinkUp:
 		f.cur.Up = true
 	case CreateVXLAN:
-		f.cur.VXLAN = VXLANState{Exists: true, VNI: VNI, Port: VXLANPort, Local: a.Local, MTU: a.MTU, FDB: map[netip.Addr]bool{}}
+		f.cur.VXLAN = VXLANState{Exists: true, VNI: vxlan.VNI, Port: vxlan.Port, Local: a.Local, MTU: a.MTU, FDB: map[netip.Addr]bool{}}
 	case DeleteVXLAN:
 		f.cur.VXLAN = VXLANState{}
 	case SetVXLANMTU:

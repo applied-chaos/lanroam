@@ -16,6 +16,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/private"
 	"github.com/applied-chaos/lanroam/internal/psk"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 // Interface is the only kernel device the Bridge owns.
@@ -24,15 +25,11 @@ const Interface = "wg0"
 // Fixed VXLAN parameters.
 const (
 	VXLANInterface = "vxlan10"
-	VNI            = 10
-	VXLANPort      = 4789
-	// vxlan over IPv4 adds 50 bytes to the inner Ethernet frame
-	vxlanOverhead = 50
 
 	// RemoteMTU is a Remote bridge link's L2 MTU; its VXLAN packets are fragmented inside WireGuard.
 	RemoteMTU = 1500
 	// Below 576 inner bytes the kernel's bridged-tunnel PMTU check lets full frames through to fragment inside WireGuard.
-	PMTUCheckBypassMTU = 575 + vxlanOverhead
+	PMTUCheckBypassMTU = 575 + vxlan.Overhead
 	ownedPortPrefix    = "lrb"
 )
 
@@ -311,7 +308,7 @@ func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {
 		}
 		vni := p.Link.portVNI()
 		want[vni] = true
-		port := Port{VNI: vni, DstPort: VXLANPort, Local: d.Address().Addr(), Remote: p.Address, Master: cfg.HostBridge,
+		port := Port{VNI: vni, DstPort: vxlan.Port, Local: d.Address().Addr(), Remote: p.Address, Master: cfg.HostBridge,
 			MTU: RemoteMTU, RouteMTU: PMTUCheckBypassMTU, Up: true}
 		got, ok := cur[vni]
 		if ok && got == port {
@@ -338,8 +335,8 @@ func planPorts(cfg Config, d Desired, cur map[int]Port) []Action {
 
 func planVXLAN(cfg Config, d Desired, v VXLANState) []Action {
 	var acts []Action
-	local, mtu := d.Address().Addr(), d.MTU-vxlanOverhead
-	if v.Exists && (v.VNI != VNI || v.Port != VXLANPort || v.Local != local) {
+	local, mtu := d.Address().Addr(), d.MTU-vxlan.Overhead
+	if v.Exists && (v.VNI != vxlan.VNI || v.Port != vxlan.Port || v.Local != local) {
 		acts = append(acts, DeleteVXLAN{})
 		v = VXLANState{}
 	}

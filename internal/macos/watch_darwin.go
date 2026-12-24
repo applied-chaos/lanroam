@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -14,14 +14,13 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
-	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 // Watch reports the physical network now and after each change to it, until ctx ends.
 func Watch(ctx context.Context) <-chan daemon.Underlay {
 	raw, err := routeChanges(ctx)
 	if err != nil {
-		log.Printf("cannot watch for network changes: %v", err)
+		slog.Warn("cannot watch for network changes", "err", err)
 		return nil
 	}
 	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return currentUnderlay(ctx, execRunner{}, interfaceAddrs) })
@@ -49,7 +48,7 @@ func routeChanges(ctx context.Context) (<-chan struct{}, error) {
 			overflowed := errors.Is(err, unix.ENOBUFS)
 			if err != nil && !overflowed {
 				if ctx.Err() == nil {
-					log.Printf("no longer watching for network changes: %v", err)
+					slog.Warn("no longer watching for network changes", "err", err)
 				}
 				return
 			}
@@ -73,7 +72,7 @@ func isChange(msg []byte) bool {
 func currentUnderlay(ctx context.Context, r Runner, addrs func(iface string) []netip.Addr) daemon.Underlay {
 	for _, family := range []string{"inet", "inet6"} {
 		out, _ := r.Run(ctx, "", cmdNetstat, "-rn", "-f", family)
-		for _, ro := range plan.ParseRoutes(out) {
+		for _, ro := range ParseRoutes(out) {
 			// macOS keeps an IPv6 default on every utun, online or not.
 			if ro.Dest.Bits() != 0 || strings.HasPrefix(ro.Interface, "feth") || (family == "inet6" && strings.HasPrefix(ro.Interface, "utun")) {
 				continue

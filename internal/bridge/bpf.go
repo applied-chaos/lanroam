@@ -8,6 +8,15 @@ import (
 	"golang.org/x/net/bpf"
 )
 
+func beaconFilter() []bpf.Instruction {
+	return []bpf.Instruction{
+		bpf.LoadAbsolute{Off: 12, Size: 2},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: beaconEtherType, SkipFalse: 1},
+		bpf.RetConstant{Val: 0xffff},
+		bpf.RetConstant{Val: 0},
+	}
+}
+
 // dhcpServerFilter passes IPv4 UDP source port 67 and IPv6 UDP source port 547 (untagged, no extension headers).
 func dhcpServerFilter() []bpf.Instruction {
 	const drop, accept = 14, 15

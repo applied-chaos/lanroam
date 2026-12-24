@@ -7,7 +7,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"log"
 	"net/http"
 	"net/url"
 	"time"
@@ -128,7 +127,7 @@ func (d *Daemon) redeemCode(ctx context.Context, l *login) (info ipc.NetworkInfo
 	var at string
 	if p.RefreshToken != "" {
 		if at, err = d.refreshPending(ctx, l.adm, &p); err != nil {
-			return info, false, d.adminErr(err)
+			return info, false, d.translateAdminErr(err)
 		}
 	} else {
 		tok, perr := d.pollCode(ctx, l)
@@ -218,7 +217,7 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPre
 		if admin.IsCode(err, "invalid_grant") {
 			return fail(400, "sign-in code expired or already used; sign in again")
 		}
-		return d.enrolErr(err)
+		return d.translateEnrolErr(err)
 	}
 	a := d.adm()
 	p, at, err := d.redeem(ctx, a, pendingKey("pkce:"+in.Code), mapErr, func(string, string) (admin.Token, error) {
@@ -284,7 +283,7 @@ func (d *Daemon) loginConfirm(ctx context.Context, id string) (ipc.NetworkInfo, 
 		d.mu.Lock()
 		d.confirms[id] = a
 		d.mu.Unlock()
-		return ipc.NetworkInfo{}, d.adminErr(err)
+		return ipc.NetworkInfo{}, d.translateAdminErr(err)
 	}
 	return d.storeDevice(ctx, a.a, at, a.p, a.dev, a.prof)
 }
@@ -303,7 +302,7 @@ func (d *Daemon) loginDecline(ctx context.Context, id string) error {
 func (d *Daemon) discard(ctx context.Context, a *awaiting) {
 	if at, err := d.refreshPending(ctx, a.a, &a.p); err == nil {
 		if err := a.a.RevokeDevice(ctx, at); err != nil {
-			log.Printf("enrol: could not revoke the declined Device %s: %v", a.dev.ID, err)
+			d.log().Warn("could not revoke declined device", "device", a.dev.ID, "err", err)
 		}
 	}
 	_ = d.store.DeletePending(a.p.Key)
@@ -354,7 +353,7 @@ func (d *Daemon) redeem(ctx context.Context, a *admin.Client, key string, mapErr
 				return p, "", err
 			}
 		default:
-			return p, "", d.adminErr(rerr)
+			return p, "", d.translateAdminErr(rerr)
 		}
 	}
 	if p.RefreshToken == "" {
@@ -382,20 +381,19 @@ func (d *Daemon) tokenErr(err error) error {
 	case admin.IsCode(err, "invalid_request"):
 		return fail(400, "Admin rejected the enrolment request")
 	}
-	return d.enrolErr(err)
+	return d.translateEnrolErr(err)
 }
 
-// enrolErr gives Quota refusals a clear message and passes the rest through adminErr.
-func (d *Daemon) enrolErr(err error) error {
+func (d *Daemon) translateEnrolErr(err error) error {
 	var ae *admin.Error
 	if errors.As(err, &ae) && (ae.Code == "access_denied" || ae.Code == "quota_exceeded" || ae.Status == http.StatusForbidden) {
 		msg := ae.Description
 		if msg == "" {
 			msg = ae.Code
 		}
-		return fail(http.StatusForbidden, "Admin refused this Device: %s", msg)
+		return fail(http.StatusForbidden, "Admin refused this device: %s", msg)
 	}
-	return d.adminErr(err)
+	return d.translateAdminErr(err)
 }
 
 // refreshPending rotates the refresh token of an enrolment in flight, saving the new one before it is used.
@@ -414,14 +412,14 @@ func (d *Daemon) refreshPending(ctx context.Context, a *admin.Client, p *state.P
 func (d *Daemon) registerDevice(ctx context.Context, a *admin.Client, at string, p state.Pending) (admin.Device, admin.Profile, error) {
 	dev, err := a.RegisterDevice(ctx, at, p.PublicKey, p.KEMPublic)
 	if err != nil {
-		return dev, admin.Profile{}, d.enrolErr(err)
+		return dev, admin.Profile{}, d.translateEnrolErr(err)
 	}
 	prof, err := a.Profile(ctx, at)
 	if err != nil {
-		return dev, prof, d.enrolErr(err)
+		return dev, prof, d.translateEnrolErr(err)
 	}
 	if prof.Network.ID == "" {
-		return dev, prof, errors.New("admin returned a Profile without a network")
+		return dev, prof, errors.New("profile from Admin has no network")
 	}
 	return dev, prof, nil
 }
@@ -438,9 +436,13 @@ func (d *Daemon) finishEnrol(ctx context.Context, a *admin.Client, at string, p 
 
 func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p state.Pending, dev admin.Device, prof admin.Profile) (ipc.NetworkInfo, error) {
 	d.reportLANIP(ctx, a, at, p.PublicKey, "", p.KEMPublic)
+	sp := toProfile(prof)
+	if sp.UserEmail == "" {
+		sp.UserEmail = dev.Owner
+	}
 	rec := state.Device{
 		NetworkID: prof.Network.ID, NetworkName: prof.Network.Name, DeviceID: dev.ID, PrivateKey: p.PrivateKey, PublicKey: p.PublicKey,
-		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: toProfile(prof),
+		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: sp,
 	}
 	d.syncPSK(ctx, a, at, &rec, prof)
 	d.mu.Lock()
@@ -459,7 +461,7 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 		return ipc.NetworkInfo{}, err
 	}
 	if err := d.store.DeletePending(p.Key); err != nil {
-		log.Printf("enrol: removing pending record: %v", err)
+		d.log().Warn("cannot remove pending enrolment record", "err", err)
 	}
 	return d.info(rec), nil
 }
@@ -467,11 +469,11 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 // revokeReplaced removes the Device a new login replaced, so it does not keep counting against the Quota.
 // Best effort, and done before the new Device is saved because it rewrites the old record. Caller holds d.mu.
 func (d *Daemon) revokeReplaced(ctx context.Context, a *admin.Client, old state.Device) {
-	at, err := d.access(ctx, &old)
+	at, err := d.accessLocked(ctx, &old)
 	if err == nil {
 		err = a.RevokeDevice(ctx, at)
 	}
 	if err != nil && !admin.IsUnauthorized(err) && !admin.IsCode(err, "invalid_grant") {
-		log.Printf("enrol: could not revoke the replaced Device %s: %v", old.DeviceID, err)
+		d.log().Warn("could not revoke replaced device", "device", old.DeviceID, "err", err)
 	}
 }

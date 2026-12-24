@@ -4,7 +4,6 @@ package linux
 
 import (
 	"context"
-	"github.com/applied-chaos/lanroam/internal/clock"
 	"net/netip"
 	"sync"
 	"time"
@@ -12,6 +11,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/wgctrl"
 
+	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/clock"
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/dhcp"
 	"github.com/applied-chaos/lanroam/internal/plan"
@@ -19,22 +20,23 @@ import (
 )
 
 const (
-	staleHandshake = 3 * time.Minute
-	renewRetry     = 15 * time.Second
+	renewRetry  = 15 * time.Second
+	pingTimeout = time.Second
 )
 
 type session struct {
-	b    *Backend
-	spec daemon.Spec
-	p    state.Connection
-	nl   *netlink.Handle
-	wg   *wgctrl.Client
+	b      *Backend
+	spec   daemon.Spec
+	p      state.Connection
+	nl     *netlink.Handle
+	wg     *wgctrl.Client
+	pinger bridge.Pinger
 
 	dhcp      *dhcp.Client
 	closeConn func() error
 	physGW    netip.Addr
 	endpoint  netip.Addr
-	v6Router  netip.Addr // the LAN router the IPv6 defaults currently go through
+	v6        *fullIPv6
 	routes    []plan.Route
 
 	ra         *raWatcher // nil unless Subnet mode has IPv6 prefixes
@@ -70,7 +72,7 @@ func (s *session) renewLoop(ctx context.Context) {
 		s.mu.Lock()
 		lease, expires := s.lease, s.expires
 		s.mu.Unlock()
-		if !sleep(ctx, lease.RenewAfter()) {
+		if clock.Sleep(ctx, lease.RenewAfter()) != nil {
 			return
 		}
 		for {
@@ -88,14 +90,12 @@ func (s *session) renewLoop(ctx context.Context) {
 				s.mu.Unlock()
 				return
 			}
-			if !sleep(ctx, renewRetry) {
+			if clock.Sleep(ctx, renewRetry) != nil {
 				return
 			}
 		}
 	}
 }
-
-func sleep(ctx context.Context, d time.Duration) bool { return clock.Sleep(ctx, d) == nil }
 
 // handshakeAge is the time since the Bridge last answered, or -1 if it never has.
 func (s *session) handshakeAge() time.Duration {
@@ -106,7 +106,7 @@ func (s *session) handshakeAge() time.Duration {
 	return time.Since(dev.Peers[0].LastHandshakeTime)
 }
 
-func (s *session) Health(context.Context) daemon.Health {
+func (s *session) Health(ctx context.Context) daemon.Health {
 	s.repin()
 	s.routeIPv6()
 	s.routeSubnet6()
@@ -129,8 +129,13 @@ func (s *session) Health(context.Context) daemon.Health {
 		if !p.LastHandshakeTime.IsZero() {
 			h.HandshakeAge = time.Since(p.LastHandshakeTime)
 		}
-		if p.LastHandshakeTime.IsZero() || h.HandshakeAge > staleHandshake {
+		if p.LastHandshakeTime.IsZero() || h.HandshakeAge > daemon.HandshakeStaleAfter {
 			h.State = daemon.SessionUnderlayDown
+		}
+	}
+	if h.State == daemon.SessionConnected && s.pinger != nil {
+		if rtt, err := s.pinger.Ping(ctx, s.p.Device, s.p.Bridge, pingTimeout); err == nil {
+			h.Latency = &rtt
 		}
 	}
 	return h
@@ -143,9 +148,9 @@ func (s *session) installedRoutes() []plan.Route {
 		rs = append(rs, plan.Route{Dest: netip.PrefixFrom(s.endpoint, s.endpoint.BitLen()), Via: plan.NextHop{Gateway: s.physGW}})
 	}
 	rs = append(rs, s.routes...)
-	if s.v6Router.IsValid() {
+	if s.v6 != nil && s.v6.router.IsValid() {
 		for _, d := range plan.IPv6Default {
-			rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(d.Dest), Via: plan.NextHop{Gateway: s.v6Router}})
+			rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(d.Dest), Via: plan.NextHop{Gateway: s.v6.router}})
 		}
 	}
 	if s.subnetGW.IsValid() {

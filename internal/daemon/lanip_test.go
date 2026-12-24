@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
 
 func (e *env) lanIPs() []string {
@@ -130,4 +131,36 @@ func TestRateLimitedLANIPReportIsRetried(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("limited report never reached Admin: %v", e.lanIPs())
+}
+
+func TestLANIPChangeReportsWithoutRefreshingProfile(t *testing.T) {
+	t.Parallel()
+	var ip atomic.Value
+	ip.Store(netip.MustParseAddr("192.168.1.23"))
+	e := newEnv(t, func(c *daemon.Config) {
+		c.HealthInterval = 5 * time.Millisecond
+		c.ProfileInterval = time.Hour
+		c.LANIP = func(netip.Addr) netip.Addr { return ip.Load().(netip.Addr) }
+	})
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.admin.SwitchNetwork(testadmin.OtherNetworkID, "Office")
+	ip.Store(netip.MustParseAddr("10.0.0.7"))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := e.lanIPs(); got[len(got)-1] == "10.0.0.7" {
+			ns, err := e.client.Networks(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ns) != 1 || ns[0].NetworkID != testadmin.DefaultNetworkID {
+				t.Fatalf("LAN IP change refreshed profile and rekeyed network: %+v", ns)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("not reported: %v", e.lanIPs())
 }

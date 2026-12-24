@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"log"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
@@ -17,17 +16,17 @@ func (d *Daemon) syncPSK(ctx context.Context, a *admin.Client, at string, r *sta
 	if r.KEMPrivate == "" {
 		priv, pub, err := psk.Generate()
 		if err != nil {
-			log.Printf("%s: cannot make an ML-KEM key: %v", r.NetworkName, err)
+			d.log().Warn("cannot generate ML-KEM key", "network", r.NetworkName, "err", err)
 			return
 		}
 		r.KEMPrivate, r.KEMPublic = priv, pub
 		if err := d.store.Save(*r); err != nil {
-			log.Printf("%s: cannot save the ML-KEM key: %v", r.NetworkName, err)
+			d.log().Warn("cannot save ML-KEM key", "network", r.NetworkName, "err", err)
 			r.KEMPrivate, r.KEMPublic = "", ""
 			return
 		}
 		if _, err := a.RegisterDevice(ctx, at, r.PublicKey, r.KEMPublic); err != nil {
-			log.Printf("%s: cannot register the ML-KEM key: %v", r.NetworkName, err)
+			d.log().Warn("cannot register ML-KEM key", "network", r.NetworkName, "err", err)
 			return
 		}
 	}
@@ -36,7 +35,7 @@ func (d *Daemon) syncPSK(ctx context.Context, a *admin.Client, at string, r *sta
 		return
 	}
 	if err := d.rotatePSK(ctx, a, at, r, prof.BridgeKEMPublicKey, now); err != nil {
-		log.Printf("%s: cannot make a new preshared key: %v", r.NetworkName, err)
+		d.log().Warn("cannot make new preshared key", "network", r.NetworkName, "err", err)
 	}
 }
 

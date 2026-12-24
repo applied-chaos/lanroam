@@ -2,6 +2,14 @@ package plan
 
 import "net/netip"
 
+// SystemRoute is one row of the IPv4 routing table.
+type SystemRoute struct {
+	Dest      netip.Prefix
+	Interface string
+	Gateway   netip.Addr // zero for link routes
+	Metric    int
+}
+
 // Shadow returns the existing routes that would take traffic meant for the home LAN: those at or inside lan,
 // except on the tunnel's own interface and any that cover a keep address (the Bridge endpoint or the physical gateway),
 // which the host needs to stay reachable. Callers remove them while connected and restore them after.

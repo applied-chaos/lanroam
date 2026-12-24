@@ -3,6 +3,7 @@ package admin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,6 +76,20 @@ func IsUnauthorized(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
 }
 
+// IsSuspended reports Admin refusing a call because the Device, Network, Membership or Account is Suspended.
+func IsSuspended(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	return e.Status == http.StatusForbidden ||
+		e.Code == "account_suspended" ||
+		e.Code == "device_suspended" ||
+		e.Code == "network_suspended" ||
+		e.Code == "suspended" ||
+		(e.Code == "access_denied" && strings.Contains(strings.ToLower(e.Description), "suspend"))
+}
+
 type DeviceAuthorization struct {
 	DeviceCode              string `json:"device_code"`
 	UserCode                string `json:"user_code"`
@@ -103,6 +118,12 @@ type DeviceRef struct {
 	ID string `json:"id"`
 }
 
+// UserRef names the signed-in User a Profile is for.
+type UserRef struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
 // Profile is the connection profile.
 type Profile struct {
 	Network         NetworkRef `json:"network"`
@@ -118,21 +139,25 @@ type Profile struct {
 	MTU                int    `json:"mtu"`
 	Keepalive          int    `json:"keepalive"`
 
-	// RouteMode and Routes are empty from Admins that predate Route mode.
+	// RouteMode, Routes and LocalIPv6 are empty from Admins that predate them.
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
+	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`
 
 	// Device is absent from Admins that predate it.
 	Device *DeviceRef `json:"device,omitempty"`
+	// User is absent from Admins that predate it.
+	User *UserRef `json:"user,omitempty"`
 }
 
 type Device struct {
 	ID        string `json:"id"`
 	PublicKey string `json:"public_key"`
 	Address   string `json:"address"`
+	Owner     string `json:"owner"`
 }
 
 func (c *Client) do(ctx context.Context, method, path string, bearer string, form url.Values, body any, out any) error {
@@ -185,8 +210,8 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 			Recommended string `json:"recommended_client_version"`
 		}
 		_ = json.Unmarshal(raw, &p)
-		e.Code = cmpOr(p.Error, p.Code)
-		e.Description = cmpOr(p.Description, p.Message)
+		e.Code = cmp.Or(p.Error, p.Code)
+		e.Description = cmp.Or(p.Description, p.Message)
 		e.MinClientVersion, e.RecommendedClientVersion = p.Min, p.Recommended
 		return e
 	}
@@ -194,13 +219,6 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 		return nil
 	}
 	return json.Unmarshal(raw, out)
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 // withMachineID adds machine_id unless empty, which the contract rejects.
@@ -288,10 +306,11 @@ func (c *Client) Profile(ctx context.Context, access string) (Profile, error) {
 	return out, err
 }
 
-// Routing is a Device's Route mode and the extra routes it carries in subnet mode.
+// Routing is a Device's Route mode, extra routes and local IPv6 policy.
 type Routing struct {
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
+	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 }
 
 // SetRouteMode replaces this Device's Route mode and routes (idempotent) and returns what Admin stored.
