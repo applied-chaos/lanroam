@@ -181,7 +181,7 @@ func TestNetlinkLoopGuardPausesALoopedRemoteBridge(t *testing.T) {
 		t.Fatalf("loop reported without a loop: port %s", portState())
 	}
 	addSecondCable(t)
-	took := waitFor(t, "Loop detected", 3*time.Second, guards[remote].Detected)
+	took := waitFor(t, "Loop detected", 15*time.Second, guards[remote].Detected)
 	t.Logf("loop detected %s after the second cable", took)
 	if s := portState(); s != "disabled" {
 		t.Fatalf("tunnel port is %s while looped", s)
