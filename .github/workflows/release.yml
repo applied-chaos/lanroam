@@ -18,6 +18,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: scripts/go-latest.sh go.mod Dockerfile
       # Tag rules: vX.Y.Z on main, vX.Y.Z-rc.N on develop or a release/* branch. Other triggers build 0.0.0-dev.
       - id: tag
         run: |

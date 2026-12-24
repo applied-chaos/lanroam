@@ -33,6 +33,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: scripts/go-latest.sh go.mod Dockerfile
       # vX.Y.Z tags must be on main. Dispatch takes X.Y.Z-rc.N from any branch; a final version is refused.
       - id: tags
         env:
