@@ -15,6 +15,8 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 // Netlink drives kernel WireGuard. It only ever touches the Interface device, VXLANInterface and its own ports.
@@ -350,7 +352,7 @@ func (n *Netlink) applyVXLAN(a Action) (bool, error) {
 	case CreateVXLAN:
 		return true, n.nl.LinkAdd(&netlink.Vxlan{
 			LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: a.MTU},
-			VxlanId:   VNI, Port: VXLANPort, SrcAddr: net.IP(a.Local.AsSlice()), Learning: true,
+			VxlanId:   vxlan.VNI, Port: vxlan.Port, SrcAddr: net.IP(a.Local.AsSlice()), Learning: true,
 		})
 	case DeleteVXLAN, SetVXLANMTU, EnslaveVXLAN, VXLANHairpin, VXLANUp, AddFDB, DelFDB:
 		v, err := n.vxlan()

@@ -17,9 +17,6 @@ import (
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
-// Sessions rekey every 120s while keepalives flow.
-const handshakeStaleAfter = 180 * time.Second
-
 // ipv6Wait is how long Full mode holds IPv6 back for the LAN's router to appear. Without one, IPv6 stays on the local network.
 const ipv6Wait = 5 * time.Second
 
@@ -450,7 +447,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	if !s.v6.router.IsValid() && s.spec.Mode != plan.Full {
 		h.PendingRoutes = s.v6.wanted
 	}
-	if !ok || age > handshakeStaleAfter {
+	if !ok || age > daemon.HandshakeStaleAfter {
 		h.State = daemon.SessionUnderlayDown
 		// After sleep the keys have expired, and nothing else may be sending.
 		if err := s.bind(); err != nil {

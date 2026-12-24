@@ -29,8 +29,6 @@ import (
 const (
 	WGInterface    = "lanroam0"
 	VXLANInterface = "lanroam-vx"
-	// Ethernet 14 + VXLAN 8 + UDP 8 + IPv4 20
-	vxlanOverhead = 50
 )
 
 // Backend implements daemon.OS with kernel WireGuard and vxlan. The zero value uses systemd-resolved when present.
@@ -221,8 +219,8 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 		return nil, err
 	}
 	if err := s.nl.LinkAdd(&netlink.Vxlan{
-		LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: s.p.MTU - vxlanOverhead, HardwareAddr: vxlan.MAC(s.spec.MACSeed)},
-		VxlanId:   bridge.VNI, Port: bridge.VXLANPort,
+		LinkAttrs: netlink.LinkAttrs{Name: VXLANInterface, MTU: s.p.MTU - vxlan.Overhead, HardwareAddr: vxlan.MAC(s.spec.MACSeed)},
+		VxlanId:   vxlan.VNI, Port: vxlan.Port,
 		SrcAddr: s.p.Device.AsSlice(), Group: s.p.Bridge.AsSlice(), VtepDevIndex: wgl.Attrs().Index,
 	}); err != nil {
 		return nil, fmt.Errorf("create %s: %w", VXLANInterface, err)
@@ -300,25 +298,7 @@ func (s *session) shadow(lease dhcp.Lease) error {
 	if err != nil {
 		return err
 	}
-	names := map[int]string{}
-	var existing []plan.SystemRoute
-	for _, r := range rs {
-		if r.Dst == nil || r.Table != unix.RT_TABLE_MAIN {
-			continue
-		}
-		if _, ok := names[r.LinkIndex]; !ok {
-			l, err := s.nl.LinkByIndex(r.LinkIndex)
-			if err != nil {
-				continue
-			}
-			names[r.LinkIndex] = l.Attrs().Name
-		}
-		ro, err := routeOpOf(r, names[r.LinkIndex])
-		if err != nil {
-			continue
-		}
-		existing = append(existing, plan.SystemRoute{Dest: ro.dst, Interface: ro.dev, Gateway: ro.gw})
-	}
+	existing, names := s.systemRoutes(rs)
 	keep := []netip.Addr{s.endpoint}
 	if s.physGW.IsValid() {
 		keep = append(keep, s.physGW)

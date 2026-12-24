@@ -14,6 +14,10 @@ import (
 // ErrNoHandshake is wrapped by Connect when the Bridge never answered the WireGuard handshake.
 var ErrNoHandshake = errors.New("no WireGuard handshake with the bridge")
 
+// HandshakeStaleAfter is how old a WireGuard handshake gets before Health reports the underlay down.
+// Sessions rekey every 120s while keepalives flow.
+const HandshakeStaleAfter = 3 * time.Minute
+
 // OS is the platform backend. Undo must be idempotent: it is retried after a crash.
 type OS interface {
 	// Connect builds the data plane and applies addresses, routes and DNS, recording each system change in spec.Journal before making it.

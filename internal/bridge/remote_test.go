@@ -9,6 +9,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/applied-chaos/lanroam/internal/endpoint"
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 const (
@@ -100,7 +101,7 @@ func bridgeWithRemote(t *testing.T) bridge.Desired {
 }
 
 func wantPort(vni int, local, remote netip.Addr, master string) bridge.Port {
-	return bridge.Port{VNI: vni, DstPort: bridge.VXLANPort, Local: local, Remote: remote, Master: master,
+	return bridge.Port{VNI: vni, DstPort: vxlan.Port, Local: local, Remote: remote, Master: master,
 		MTU: bridge.RemoteMTU, RouteMTU: bridge.PMTUCheckBypassMTU, Up: true}
 }
 
