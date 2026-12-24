@@ -153,7 +153,14 @@ func (s *system) Lease(string) (plan.Lease, bool) {
 
 func (s *system) OnlyDNS(string) (func(), error) {
 	s.edit(func() { s.onlyDNS = true })
-	return func() { s.edit(func() { s.onlyDNS = false }) }, nil
+	return func() {
+		s.edit(func() {
+			s.onlyDNS = false
+			if len(s.addrs[tapGUID]) > 0 && s.lease != nil && len(s.lease.DNS) > 0 {
+				s.t.Error("DNS was released with the LAN's lease still on the adapter")
+			}
+		})
+	}, nil
 }
 
 func (s *system) BlockIPv6(_ string, endpoint netip.Addr) (func(), error) {
@@ -198,11 +205,13 @@ type fakePlane struct {
 	started bool
 	stopped int
 	link    bool
-	bound   []uint32
-	age     time.Duration
-	noShake bool
-	router  netip.Addr
-	err     error
+	// heldAtLink is whether DNS was already held to the adapter when the link came up.
+	heldAtLink bool
+	bound      []uint32
+	age        time.Duration
+	noShake    bool
+	router     netip.Addr
+	err        error
 }
 
 func (p *fakePlane) Start() error { p.started = true; return nil }
@@ -217,6 +226,7 @@ func (p *fakePlane) Stop() {
 // SetLink plays Windows' DHCP client: a lease brings its address and the LAN's own route.
 func (p *fakePlane) SetLink(up bool) error {
 	p.link = up
+	p.heldAtLink = p.sys.onlyDNS
 	if p.sys.lease != nil {
 		l := *p.sys.lease
 		p.sys.edit(func() {
@@ -506,6 +516,47 @@ func TestConnectLogsTheDriverVersion(t *testing.T) {
 		if log := strings.Join(lines, "\n"); !strings.Contains(log, want) {
 			t.Errorf("%q: log lacks %q:\n%s", version, want, log)
 		}
+	}
+}
+
+func TestFullModeHoldsDNSBeforeTheLease(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Full))
+	if !r.plane.heldAtLink {
+		t.Error("the LAN's domain could be looked up on the local network before the block was in")
+	}
+	s.Close()
+	r.undoAll()
+	r.plane.heldAtLink = false
+	r.connect(r.spec(plan.Full)).Close()
+	if !r.plane.heldAtLink {
+		t.Error("a reconnect let the lease in before the block")
+	}
+	if r = newRig(t); r.connect(r.spec(plan.Subnet)) == nil || r.plane.heldAtLink {
+		t.Error("subnet mode blocked DNS")
+	}
+}
+
+func TestFailedConnectReleasesDNS(t *testing.T) {
+	for name, set := range map[string]func(*rig){
+		"no lease":     func(r *rig) { r.sys.lease = nil },
+		"route fails":  func(r *rig) { r.sys.onAdd = func(windows.Route) error { return errors.New("boom") } },
+		"no handshake": func(r *rig) { r.plane.noShake = true },
+	} {
+		r := newRig(t)
+		set(r)
+		if _, err := r.b.Connect(context.Background(), r.spec(plan.Full)); err == nil || r.sys.onlyDNS {
+			t.Errorf("%s: err %v, DNS still blocked %v", name, err, r.sys.onlyDNS)
+		}
+	}
+}
+
+func TestFullModeWithoutLANDNSKeepsLocalDNS(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease.DNS = nil
+	r.connect(r.spec(plan.Full))
+	if r.sys.onlyDNS || r.sys.routed != nil {
+		t.Errorf("DNS blocked %v, rules %v, with no LAN DNS server to use", r.sys.onlyDNS, r.sys.routed)
 	}
 }
 
