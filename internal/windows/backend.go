@@ -111,6 +111,12 @@ func (s *session) establish(ctx context.Context) error {
 	}
 
 	s.spec.Report("getting an address from the home LAN")
+	if s.spec.Mode == plan.Full {
+		// Before the lease: Windows looks for the LAN's domain on every network as soon as it learns its name.
+		if s.unblock, err = s.b.System.OnlyDNS(s.adapter.GUID); err != nil {
+			return fmt.Errorf("keep DNS on the LAN: %w", err)
+		}
+	}
 	if err := s.plane.SetLink(true); err != nil {
 		return err
 	}
@@ -231,14 +237,11 @@ func (s *session) applyLease() error {
 
 func (s *session) applyDNS(d *plan.DNS) error {
 	if d == nil {
+		s.releaseDNS() // the LAN has no DNS to offer, so names stay with the local network
 		return nil
 	}
 	domains := d.Domains
 	if d.Primary {
-		var err error
-		if s.unblock, err = s.b.System.OnlyDNS(s.adapter.GUID); err != nil {
-			return fmt.Errorf("keep DNS on the LAN: %w", err)
-		}
 		// The block alone keeps names in, but Windows then waits 12s for the blocked servers before it believes that a name does not exist.
 		domains = []string{"."}
 	}
@@ -516,8 +519,18 @@ func (s *session) Close() {
 		s.plane.Stop()
 	}
 	if s.unblock != nil {
+		// The lease goes first, or Windows could ask the local network about the LAN's domain.
+		if err := s.b.System.Reset(s.adapter.GUID); err != nil {
+			s.b.Logf("clear the network adapter: %v", err)
+		}
+	}
+	s.releaseDNS()
+	s.releaseIPv6()
+}
+
+func (s *session) releaseDNS() {
+	if s.unblock != nil {
 		s.unblock()
 		s.unblock = nil
 	}
-	s.releaseIPv6()
 }
