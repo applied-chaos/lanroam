@@ -34,10 +34,8 @@ type packet struct {
 	from netip.AddrPort
 }
 
-// askLocal asks the devices on the link for q. It uses one-shot queries from a random port, which responders must answer
-// directly, so it needs no share of port 5353. A device that breaks that rule and answers the group is not found.
-//
-// exists means the name has some record, if not one of q's type.
+// askLocal asks the link's devices for q from a random port, which they must answer directly, so it needs no share of port
+// 5353. One that answers only the group is not found. exists means the name has a record, if not one of q's type.
 func (s *Server) askLocal(ctx context.Context, n *Network, q question) (found []dnsmessage.Resource, exists bool) {
 	ctx, cancel := context.WithTimeout(ctx, mdnsWait)
 	defer cancel()
