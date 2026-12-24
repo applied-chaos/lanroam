@@ -73,6 +73,8 @@ pub struct ViewState {
     pub min_version: String,
     /// Filled in by the shell, which knows the socket path.
     pub socket: String,
+    /// Lets the window word its help for this system.
+    pub os: &'static str,
     pub signed_in: bool,
     pub networks: Vec<NetworkView>,
     pub update: Update,
@@ -190,6 +192,7 @@ impl ViewState {
             version: String::new(),
             min_version: String::new(),
             socket: String::new(),
+            os: std::env::consts::OS,
             signed_in: false,
             networks: vec![],
             update: Update::None,

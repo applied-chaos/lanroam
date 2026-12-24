@@ -188,18 +188,12 @@ func TestPackageInstallUsesPackageManager(t *testing.T) {
 	}
 }
 
-func TestUnwritableDirSuggestsSudo(t *testing.T) {
+func TestUnwritableDirSuggestsElevating(t *testing.T) {
 	d := t.TempDir()
 	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", d)
-	if err := os.Chmod(d, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory modes")
-	}
+	want := makeUnwritable(t, d)
 	err := update.Run(context.Background(), f.opts, f.out)
-	if err == nil || !strings.Contains(err.Error(), "sudo") {
+	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("err=%v", err)
 	}
 }

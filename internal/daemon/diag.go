@@ -18,6 +18,13 @@ type diagBundle struct {
 	Networks []diagNetwork `json:"networks"`
 	Journal  []diagOp      `json:"pending_journal"`
 	Redacted []string      `json:"redacted"`
+	Driver   *diagDriver   `json:"network_driver,omitempty"`
+}
+
+type diagDriver struct {
+	Version string `json:"version,omitempty"`
+	Tested  bool   `json:"tested"`
+	Error   string `json:"error,omitempty"`
 }
 
 type diagNetwork struct {
@@ -42,6 +49,13 @@ func (d *Daemon) diag() (diagBundle, error) {
 	b := diagBundle{
 		Version: d.cfg.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Time: time.Now().UTC(),
 		Redacted: []string{"private keys", "refresh and access tokens", "bridge endpoint address", "journal arguments"},
+	}
+	if r, ok := d.cfg.OS.(DriverReporter); ok {
+		v, tested, err := r.NetworkDriver()
+		b.Driver = &diagDriver{Version: v, Tested: tested}
+		if err != nil {
+			b.Driver.Error = err.Error()
+		}
 	}
 	for _, op := range d.journal.Pending() {
 		b.Journal = append(b.Journal, diagOp{Kind: op.Kind, Network: op.Network})

@@ -22,6 +22,12 @@ type OS interface {
 	Undo(ctx context.Context, op journal.Op) error
 }
 
+// DriverReporter is an OS whose network adapter needs a driver from outside the system, which support needs to know.
+type DriverReporter interface {
+	// NetworkDriver returns the driver's version and whether LANRoam is tested with it.
+	NetworkDriver() (version string, tested bool, err error)
+}
+
 // Spec is what a backend needs to bring one Network up.
 type Spec struct {
 	Network string

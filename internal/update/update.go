@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -269,6 +270,9 @@ func replaceBinaries(dirs map[string]string, tgz []byte) error {
 
 func needRoot(err error) error {
 	if errors.Is(err, os.ErrPermission) {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("%w; run as administrator", err)
+		}
 		return fmt.Errorf("%w; run with sudo", err)
 	}
 	return err

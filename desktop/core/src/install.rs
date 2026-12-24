@@ -108,6 +108,26 @@ pub fn elevate(os: Os, script: &str) -> (&'static str, Vec<String>) {
     }
 }
 
+/// Arguments for the bundled `lanroamd install`, which does on Windows what `script` does elsewhere.
+pub fn windows_args(user_sid: &str) -> Result<String, InstallError> {
+    let digits = user_sid.strip_prefix("S-1-").unwrap_or("");
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Err(InstallError("cannot tell which account to add to the lanroam group".into()));
+    }
+    Ok(format!("install --user {user_sid}"))
+}
+
+/// Turns the result of running `lanroamd install` elevated into a message for the window.
+pub fn windows_outcome(r: std::io::Result<u32>) -> Result<(), String> {
+    const ERROR_CANCELLED: i32 = 1223;
+    match r {
+        Ok(0) => Ok(()),
+        Ok(code) => Err(format!("The install did not finish (code {code}).")),
+        Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED) => Err("The administrator prompt was cancelled.".into()),
+        Err(e) => Err(format!("The install did not finish: {e}")),
+    }
+}
+
 /// Turns the elevation program's exit into a message for the window.
 pub fn outcome(os: Os, code: Option<i32>, stderr: &str) -> Result<(), String> {
     if code == Some(0) {
@@ -319,6 +339,24 @@ mod tests {
             Err("The install did not finish: launchctl: boom".into())
         );
         assert_eq!(outcome(Os::Linux, None, ""), Err("The install did not finish.".into()));
+    }
+
+    #[test]
+    fn windows_install_takes_only_a_sid() {
+        assert_eq!(windows_args("S-1-5-21-1-2-3-1001").unwrap(), "install --user S-1-5-21-1-2-3-1001");
+        for bad in ["", "S-1-", "jess", "S-1-5 --purge", "S-1-5\"x"] {
+            assert!(windows_args(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn windows_outcomes() {
+        assert_eq!(windows_outcome(Ok(0)), Ok(()));
+        assert_eq!(windows_outcome(Ok(1)), Err("The install did not finish (code 1).".into()));
+        assert_eq!(
+            windows_outcome(Err(std::io::Error::from_raw_os_error(1223))),
+            Err("The administrator prompt was cancelled.".into())
+        );
     }
 
     #[test]

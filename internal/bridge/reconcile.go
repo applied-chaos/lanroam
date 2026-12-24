@@ -14,6 +14,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/applied-chaos/lanroam/internal/private"
 	"github.com/applied-chaos/lanroam/internal/psk"
 )
 
@@ -457,7 +458,7 @@ func loadOrCreateSecret(dir, name string, generate func() (string, error)) (stri
 		return "", err
 	}
 	// O_EXCL: never overwrite a key another run just created
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := private.Create(path)
 	if os.IsExist(err) {
 		return loadOrCreateSecret(dir, name, generate)
 	}

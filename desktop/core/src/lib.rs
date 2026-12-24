@@ -7,4 +7,7 @@ pub mod notify;
 pub mod pkce;
 pub mod settings;
 pub mod signin;
+pub mod transport;
 pub mod version;
+#[cfg(windows)]
+pub mod winsys;

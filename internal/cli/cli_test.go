@@ -19,7 +19,9 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/private"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
+	"github.com/applied-chaos/lanroam/internal/testsock"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
@@ -61,14 +63,8 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Not t.TempDir: it holds the test name, which can exceed the socket path limit.
-	sd, err := os.MkdirTemp("", "lr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(sd) })
-	sock := filepath.Join(sd, "s")
-	ln, err := net.Listen("unix", sock)
+	sock := testsock.Path(t)
+	ln, err := daemon.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +131,8 @@ func TestDiagWritesRedactedBundleToFile(t *testing.T) {
 	if !json.Valid(b) || strings.Contains(string(b), "203.0.113.9") {
 		t.Fatalf("bundle: %s", b)
 	}
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
-		t.Fatal(fi.Mode())
+	if err := private.CheckOwn(path); err != nil {
+		t.Fatal(err)
 	}
 }
 
