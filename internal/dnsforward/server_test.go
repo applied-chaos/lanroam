@@ -755,11 +755,14 @@ func TestTooManyQueriesAreDroppedAndServiceRecovers(t *testing.T) {
 	}
 	defer func() { _ = c.Close() }()
 	q := query(t, "example.com.", typeA)
-	for i := 0; s.Stats().Dropped == 0; i++ {
-		if i > 20*maxActive {
+	// Paced, as a full socket buffer loses queries before the server can count them.
+	for deadline := time.Now().Add(5 * time.Second); s.Stats().Dropped == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
 			t.Fatal("no limit on queries under way")
 		}
-		_, _ = c.Write(q)
+		for range 16 {
+			_, _ = c.Write(q)
+		}
 	}
 	if n := len(s.active); n > maxActive {
 		t.Fatalf("%d under way", n)
