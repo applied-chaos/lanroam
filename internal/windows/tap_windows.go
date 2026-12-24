@@ -3,7 +3,7 @@ package windows
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"sync"
 	"time"
@@ -136,7 +136,7 @@ func (t *tapDevice) read(r *tapRequest) error {
 			return err
 		}
 		if first {
-			log.Print("the network adapter is paused; waiting for it")
+			slog.Info("network adapter is paused; waiting for it")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

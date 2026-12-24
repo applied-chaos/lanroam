@@ -2,7 +2,7 @@ package windows
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/netip"
 	"time"
 
@@ -16,7 +16,7 @@ import (
 // New returns the production backend.
 func New() *Backend {
 	return &Backend{
-		System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Now: time.Now, Logf: log.Printf, Forward: forward,
+		System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Now: time.Now, Forward: forward,
 		After: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 	}
 }
@@ -35,14 +35,14 @@ func NewPlane(cfg PlaneConfig) (Plane, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewPlaneOn(cfg, t, conn.NewDefaultBind(), log.Printf)
+	return NewPlaneOn(cfg, t, conn.NewDefaultBind(), nil)
 }
 
 // Watch reports the physical network now and after each change to it, until ctx ends.
 func Watch(ctx context.Context) <-chan daemon.Underlay {
 	raw, err := networkChanges(ctx)
 	if err != nil {
-		log.Printf("cannot watch for network changes: %v", err)
+		slog.Warn("cannot watch for network changes", "err", err)
 		return nil
 	}
 	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return CurrentUnderlay(winSystem{}) })

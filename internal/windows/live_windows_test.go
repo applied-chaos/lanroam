@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -217,7 +218,7 @@ func compareText(a, b string) int {
 func connectLive(t *testing.T, sp daemon.Spec) daemon.Session {
 	t.Helper()
 	b := New()
-	b.Logf = t.Logf
+	b.Log = slog.New(slog.NewTextHandler(os.Stderr, nil))
 	t.Cleanup(func() {
 		for range 2 {
 			if err := sp.Journal.Replay(func(op journal.Op) error { return b.Undo(context.Background(), op) }); err != nil {

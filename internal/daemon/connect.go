@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
@@ -84,7 +83,7 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 		return r
 	}
 	if r.Profile.RouteMode != plan.Full || len(r.Profile.Routes) > 0 {
-		log.Printf("%s: Admin already has a route mode; using it instead of the local one", r.NetworkName)
+		d.log().Info("using Admin route mode instead of local one", "network", r.NetworkName)
 		r.PendingRouting = nil
 		return r
 	}
@@ -96,7 +95,7 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
 		return r
 	case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests:
-		log.Printf("%s: Admin refused the local route mode (%v); using Admin's", r.NetworkName, err)
+		d.log().Warn("Admin refused local route mode; using Admin's", "network", r.NetworkName, "err", err)
 	default:
 		return r
 	}
@@ -158,7 +157,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if d.active != nil {
 		prev := d.active.network
 		if err := d.downLocked(ctx); err != nil {
-			log.Printf("up %s: cannot disconnect the current Network: %v", r.NetworkName, err)
+			d.log().Error("cannot disconnect current Network", "network", r.NetworkName, "err", err)
 			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current Network: %w", err)
 		}
 		d.reportCleared(ctx, prev)
@@ -166,7 +165,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	}
 	sess, conn, err := d.connectLocked(ctx, r)
 	if err != nil {
-		log.Printf("%s: up failed: %v", r.NetworkName, err)
+		d.log().Error("up failed", "network", r.NetworkName, "err", err)
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
@@ -175,7 +174,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	d.observe(sctx, d.active)
 	d.reportSession(ctx, r)
 	if err := d.store.SetLast(r.NetworkID); err != nil {
-		log.Printf("%s: cannot remember the connected Network: %v", r.NetworkName, err)
+		d.log().Warn("cannot remember connected Network", "network", r.NetworkName, "err", err)
 	}
 	go d.supervise(sctx, d.active)
 	return d.info(r), nil
@@ -252,10 +251,10 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	if ctx.Err() == nil && errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {
 		// the Bridge may not have the new key: try the previous one once
 		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr == nil {
-			log.Printf("%s: no handshake with the new preshared key; trying the previous one", r.NetworkName)
+			d.log().Warn("no handshake with new preshared key; trying previous one", "network", r.NetworkName)
 			r.PSK.FellBackAt = time.Now().UTC()
 			if serr := d.store.Save(r); serr != nil {
-				log.Printf("%s: cannot save the preshared key fallback: %v", r.NetworkName, serr)
+				d.log().Warn("cannot save preshared key fallback", "network", r.NetworkName, "err", serr)
 			}
 			if conn, err = r.Connection(); err == nil {
 				sess, err = connect(conn)
@@ -535,7 +534,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		return false
 	}
 	if lost && a.failures == 0 {
-		log.Printf("%s: session lost (%s); rebuilding", r.NetworkName, reason)
+		d.log().Warn("session lost; rebuilding", "network", r.NetworkName, "reason", reason)
 	}
 	routingChanged, refresh := false, true
 	if lost && a.sess != nil {
@@ -549,7 +548,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		fresh, err := d.refreshProfile(ctx, r)
 		a.lastProfile = time.Now()
 		if err != nil {
-			log.Printf("%s: %v", r.NetworkName, err)
+			d.log().Warn("profile refresh failed", "network", r.NetworkName, "err", err)
 		} else {
 			routingChanged = !sameRouting(r, fresh)
 			r = fresh
@@ -561,11 +560,11 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		if err != nil || (conn == a.conn && !routingChanged) {
 			return false
 		}
-		log.Printf("%s: Profile changed; reconnecting", r.NetworkName)
+		d.log().Info("Profile changed; reconnecting", "network", r.NetworkName)
 	}
 	changed, moved, err := d.rebuildWatching(ctx, a, r, changes)
 	if err != nil && moved {
-		log.Printf("%s: the network changed while reconnecting; starting again", r.NetworkName)
+		d.log().Info("network changed while reconnecting; starting again", "network", r.NetworkName)
 		a.failures, a.retryAt = 0, time.Time{}
 		d.lastErr.Store(nil)
 		return true
@@ -574,7 +573,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		a.retryAt = retryTime(d.cfg.RetryBase, a.failures)
 		a.failures++
 		d.lastErr.Store(&connectError{network: a.network, msg: err.Error(), next: a.retryAt})
-		log.Printf("%s: reconnect failed: %v; next attempt %s", r.NetworkName, err, a.retryAt.Format(time.TimeOnly))
+		d.log().Error("reconnect failed", "network", r.NetworkName, "err", err, "next_attempt", a.retryAt.Format(time.TimeOnly))
 		return changed
 	}
 	a.failures, a.retryAt = 0, time.Time{}

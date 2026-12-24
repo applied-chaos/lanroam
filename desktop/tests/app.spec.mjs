@@ -391,6 +391,21 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.getByText("later line")).toBeHidden();
       await expect(page.getByRole("searchbox", { name: "Search logs" })).toHaveValue("reconnect");
     });
+
+    test("renders structured log attributes and filters by level and attribute", async ({ page }) => {
+      const structured = [
+        { time: "09:12:01", level: "warn", msg: "session lost; rebuilding", attrs: { network: "Home", reason: "lease changed" } },
+        { time: "09:12:05", level: "error", msg: "up failed", attrs: { err: "<b>timeout</b>", network: "Studio" } },
+      ];
+      await open(page, state, scheme, { get_logs: structured });
+      await goTo(page, "Diagnostics");
+      await expect(page.getByText('session lost; rebuilding network=Home reason="lease changed"')).toBeVisible();
+      await expect(page.getByText("up failed err=<b>timeout</b> network=Studio")).toBeVisible();
+      await page.getByRole("searchbox", { name: "Search logs" }).fill("lease changed");
+      await expect(page.locator(".ae-log-viewer__line:visible")).toHaveCount(1);
+      await page.getByRole("button", { name: "Warn" }).click();
+      await expect(page.locator(".ae-log-viewer__line:visible")).toHaveCount(0);
+    });
   });
 }
 

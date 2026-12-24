@@ -1,5 +1,6 @@
 //! The lanroamd socket API: types, the `Daemon` trait the app depends on, and the real client over the Unix socket or named pipe.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -98,6 +99,8 @@ pub struct LogLine {
     pub time: String,
     pub level: String,
     pub msg: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -522,11 +525,19 @@ mod tests {
 
     #[test]
     fn logs_and_diag_are_read_from_the_daemon() {
-        let body = "[{\"time\":\"09:12:01\",\"level\":\"info\",\"msg\":\"up\"}]";
+        let body = "[{\"time\":\"09:12:01\",\"level\":\"info\",\"msg\":\"up\"},{\"time\":\"09:12:02\",\"level\":\"warn\",\"msg\":\"session lost\",\"attrs\":{\"network\":\"Home\",\"reason\":\"lease changed\"}}]";
         let (d, h, _t) = serve(Box::leak(
             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
         ));
-        assert_eq!(d.logs().unwrap()[0].msg, "up");
+        let got = d.logs().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].msg, "up");
+        assert!(got[0].attrs.is_empty());
+        assert_eq!(got[1].level, "warn");
+        assert_eq!(got[1].attrs.get("network").map(String::as_str), Some("Home"));
+        assert_eq!(got[1].attrs.get("reason").map(String::as_str), Some("lease changed"));
+        assert!(!serde_json::to_string(&got[0]).unwrap().contains("attrs"));
+        assert!(serde_json::to_string(&got[1]).unwrap().contains("\"attrs\""));
         assert!(h.join().unwrap().starts_with("GET /v1/logs HTTP/1.1"));
         let (d, _h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"os\":\"x\"}\n");
         assert_eq!(d.diag().unwrap().trim(), "{\"os\":\"x\"}");

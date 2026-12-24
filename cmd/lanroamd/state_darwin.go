@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -65,7 +65,7 @@ func migrateStateDir(oldDir, newDir string, requireOwner int) error {
 	if err := removeIfEmpty(oldDir); err != nil {
 		return err
 	}
-	log.Printf("migrated state from %s to %s", oldDir, newDir)
+	slog.Info("migrated state directory", "from", oldDir, "to", newDir)
 	return nil
 }
 
