@@ -6,7 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -201,7 +201,7 @@ func (p *plane) Stop() {
 		case <-done:
 			p.tun.free()
 		case <-time.After(5 * time.Second):
-			log.Print("data plane loops did not exit")
+			slog.Warn("data plane loops did not exit")
 		}
 		_ = unix.Close(p.bpf)
 		p.mu.Lock()
@@ -248,7 +248,7 @@ func (p *plane) frameLoop() {
 			continue
 		}
 		if err != nil {
-			log.Printf("bpf read: %v", err)
+			slog.Error("BPF read failed", "err", err)
 			return
 		}
 		s := p.fd()
@@ -317,7 +317,7 @@ func (p *plane) timerLoop() {
 			return
 		}
 		if _, err := unix.Write(p.fd(), buf[:r.size]); err != nil {
-			log.Printf("WireGuard send: %v", err)
+			slog.Warn("WireGuard send failed", "err", err)
 		}
 	}
 	transmit(p.tun.forceHandshake(buf))

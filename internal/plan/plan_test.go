@@ -82,6 +82,29 @@ func TestParseRoutes(t *testing.T) {
 	}
 }
 
+func TestParseRoutesSkipsClonedARPScopedAndBroadcastEntries(t *testing.T) {
+	const raw = `Internet:
+Destination        Gateway            Flags               Netif Expire
+default            172.20.10.1        UGScg                 en0
+default            192.168.160.1      UGScIg            feth100
+192.168.160/22     link#15            UCS                   en0      !
+192.168.160/22     link#15            UCSI                  en0      !
+192.168.160.1      58:9c:fc:10:27:17  UHLWIir               en0   1143
+192.168.160.30     52:78:7d:d0:45:f8  UHLW                  en0   1162
+192.168.160.255    ff:ff:ff:ff:ff:ff  UHLWb                 en0      !
+192.168.161.0/24   172.20.10.2        UGSc                  en0
+`
+	got := plan.ParseRoutes(raw)
+	want := []plan.SystemRoute{
+		{Dest: pfx("0.0.0.0/0"), Interface: "en0", Gateway: ip("172.20.10.1")},
+		{Dest: pfx("192.168.160.0/22"), Interface: "en0"},
+		{Dest: pfx("192.168.161.0/24"), Interface: "en0", Gateway: ip("172.20.10.2")},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
 func contains(rs []plan.SystemRoute, r plan.SystemRoute) bool {
 	for _, x := range rs {
 		if x == r {

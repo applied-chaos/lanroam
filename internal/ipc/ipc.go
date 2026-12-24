@@ -277,9 +277,10 @@ func (c *Client) SetMode(ctx context.Context, network string, mode plan.Mode, ro
 
 // LogLine is one recent lanroamd log line.
 type LogLine struct {
-	Time  string `json:"time"`
-	Level string `json:"level"`
-	Msg   string `json:"msg"`
+	Time  string            `json:"time"`
+	Level string            `json:"level"`
+	Msg   string            `json:"msg"`
+	Attrs map[string]string `json:"attrs,omitempty"`
 }
 
 // Logs returns the daemon's recent log lines.

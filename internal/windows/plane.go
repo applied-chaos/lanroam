@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -78,7 +79,7 @@ type plane struct {
 	cfg  PlaneConfig
 	port FramePort
 	bind conn.Bind
-	logf func(string, ...any)
+	log  *slog.Logger
 	dev  *device.Device
 
 	events  chan tun.Event
@@ -100,20 +101,23 @@ type router6 struct {
 }
 
 // NewPlaneOn returns a Plane over an open adapter and a UDP bind. It owns port from here on.
-func NewPlaneOn(cfg PlaneConfig, port FramePort, bind conn.Bind, logf func(string, ...any)) (Plane, error) {
+func NewPlaneOn(cfg PlaneConfig, port FramePort, bind conn.Bind, log *slog.Logger) (Plane, error) {
 	if !cfg.Local.Is4() || !cfg.Remote.Is4() {
 		_ = port.Close()
 		return nil, errors.New("the VXLAN tunnel addresses must be IPv4")
 	}
+	if log == nil {
+		log = slog.Default()
+	}
 	return &plane{
-		cfg: cfg, port: port, bind: bind, logf: logf,
+		cfg: cfg, port: port, bind: bind, log: log,
 		events: make(chan tun.Event, 1), out: make(chan packet, queueDepth), done: make(chan struct{}),
 		free: sync.Pool{New: func() any { b := make([]byte, frameRoom); return &b }},
 	}, nil
 }
 
 func (p *plane) Start() error {
-	p.dev = device.NewDevice((*innerTun)(p), p.bind, &device.Logger{Verbosef: device.DiscardLogf, Errorf: func(f string, a ...any) { p.logf("wireguard: "+f, a...) }})
+	p.dev = device.NewDevice((*innerTun)(p), p.bind, &device.Logger{Verbosef: device.DiscardLogf, Errorf: func(f string, a ...any) { p.log.Error("wireguard", "detail", fmt.Sprintf(f, a...)) }})
 	if err := p.dev.IpcSet(fmt.Sprintf(
 		"private_key=%s\nreplace_peers=true\npublic_key=%s\npreshared_key=%s\nendpoint=%s\nallowed_ip=%s/32\npersistent_keepalive_interval=%d\n",
 		hex.EncodeToString(p.cfg.PrivateKey[:]), hex.EncodeToString(p.cfg.PeerPublicKey[:]), hex.EncodeToString(p.cfg.PresharedKey[:]),
@@ -162,7 +166,7 @@ func (p *plane) Rebind(ifIndex uint32) error {
 	}
 	// The Bridge learns our new address from the next packet; a handshake also renews keys that expired in sleep.
 	if err := p.handshake(); err != nil {
-		p.logf("WireGuard handshake: %v", err)
+		p.log.Warn("WireGuard handshake initiation failed", "err", err)
 	}
 	return nil
 }
@@ -210,7 +214,7 @@ func (p *plane) readFrames() {
 		default:
 		}
 		if err != nil {
-			p.logf("read from the network adapter: %v", err)
+			p.log.Error("read from network adapter failed", "err", err)
 			p.failure.Store(&err)
 			return
 		}

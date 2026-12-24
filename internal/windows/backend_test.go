@@ -1,9 +1,12 @@
 package windows_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -335,7 +338,7 @@ func newRig(t *testing.T) *rig {
 		NewPlane: func(c windows.PlaneConfig) (windows.Plane, error) { r.plane.cfg = c; return r.plane, nil },
 		Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Now:      func() time.Time { return r.now },
-		Logf:     t.Logf,
+		Log:      slog.New(slog.DiscardHandler),
 		After:    func(_ time.Duration, f func()) { r.mu.Lock(); defer r.mu.Unlock(); r.later = append(r.later, f) },
 		Forward: func(at []netip.AddrPort, n *dnsforward.Network) (windows.Forwarder, error) {
 			r.mu.Lock()
@@ -584,15 +587,23 @@ func TestConnectFailures(t *testing.T) {
 
 func TestConnectLogsTheDriverVersion(t *testing.T) {
 	for version, want := range map[string]string{
-		"9.27.0.0": "driver 9.27.0.0 mtu", "9.24.7.601": "driver 9.24.7.601 (LANRoam is tested with 9.27.0.0) mtu", "": "driver of unknown version mtu",
+		"9.27.0.0": "9.27.0.0", "9.24.7.601": "9.24.7.601 (LANRoam is tested with 9.27.0.0)", "": "of unknown version",
 	} {
 		r := newRig(t)
 		r.sys.adapter.Driver = version
-		var lines []string
-		r.b.Logf = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+		var buf bytes.Buffer
+		r.b.Log = slog.New(slog.NewJSONHandler(&buf, nil))
 		r.connect(r.spec(plan.Subnet))
-		if log := strings.Join(lines, "\n"); !strings.Contains(log, want) {
-			t.Errorf("%q: log lacks %q:\n%s", version, want, log)
+		var matched bool
+		for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+			var rec map[string]any
+			if json.Unmarshal([]byte(line), &rec) == nil && rec["driver"] == want {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("%q: log lacks driver %q:\n%s", version, want, buf.String())
 		}
 	}
 }

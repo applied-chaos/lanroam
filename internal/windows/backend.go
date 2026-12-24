@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -32,7 +33,14 @@ type Backend struct {
 	After func(d time.Duration, f func())
 	// Forward starts the DNS forwarder that Full mode sends every name to.
 	Forward func([]netip.AddrPort, *dnsforward.Network) (Forwarder, error)
-	Logf    func(string, ...any)
+	Log     *slog.Logger
+}
+
+func (b *Backend) log() *slog.Logger {
+	if b.Log != nil {
+		return b.Log
+	}
+	return slog.Default()
 }
 
 // Forwarder is a running dnsforward.Server.
@@ -118,7 +126,7 @@ func (s *session) establish(ctx context.Context) error {
 	if err := s.bind(); err != nil {
 		return err
 	}
-	s.b.Logf("adapter %q driver %s mtu %d, endpoint %s", s.adapter.Name, describeDriver(s.adapter.Driver), c.MTU-vxlan.Overhead, c.Endpoint)
+	s.b.log().Info("adapter configured", "adapter", s.adapter.Name, "driver", describeDriver(s.adapter.Driver), "mtu", c.MTU-vxlan.Overhead, "endpoint", c.Endpoint)
 	s.spec.Report("waiting for the WireGuard handshake")
 	if err := s.waitFor(ctx, 10*time.Second, func() bool { _, ok := s.plane.HandshakeAge(); return ok }); err != nil {
 		return fmt.Errorf("%w within 10s: %w", daemon.ErrNoHandshake, err)
@@ -140,7 +148,7 @@ func (s *session) establish(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("no DHCP lease from the LAN within 30s: %w", err)
 	}
-	s.b.Logf("lease %s router %s", s.lease.Address, s.lease.Router)
+	s.b.log().Info("DHCP lease acquired", "address", s.lease.Address, "router", s.lease.Router)
 
 	s.spec.Report("setting up routes and DNS")
 	if err := s.holdIPv6(); err != nil {
@@ -192,7 +200,7 @@ func (s *session) followIPv6() error {
 		if s.b.Now().Before(s.v6.until) {
 			return nil
 		}
-		s.b.Logf("no IPv6 router on the LAN; IPv6 internet stays on the local network")
+		s.b.log().Info("no IPv6 router on LAN; IPv6 internet stays on local network")
 	}
 	s.releaseIPv6()
 	return nil
@@ -342,23 +350,23 @@ func (s *session) repin(table []Route) {
 	}
 	moved := !path.same(s.path)
 	if moved {
-		s.b.Logf("the route to the Bridge moved from %s to %s", s.path.Gateway, path.Gateway)
+		s.b.log().Info("route to Bridge moved", "from", s.path.Gateway, "to", path.Gateway)
 	}
 	if s.pinned && (moved || !slices.ContainsFunc(table, path.same)) {
 		if moved {
 			if err := s.b.System.DeleteRoute(s.path); err != nil {
-				s.b.Logf("remove the old route to the Bridge: %v", err)
+				s.b.log().Warn("cannot remove old route to Bridge", "err", err)
 			}
 		}
 		if err := s.addRoute(path); err != nil {
-			s.b.Logf("route to the Bridge: %v", err)
+			s.b.log().Warn("cannot add route to Bridge", "err", err)
 			return
 		}
 	}
 	s.path = path
 	if moved {
 		if err := s.bind(); err != nil {
-			s.b.Logf("rebind the WireGuard socket: %v", err)
+			s.b.log().Warn("cannot rebind WireGuard socket", "err", err)
 		}
 	}
 }
@@ -411,7 +419,7 @@ func (s *session) route6() error {
 			}
 		}
 	}
-	s.b.Logf("IPv6 router %s -> %s", s.v6.router, router)
+	s.b.log().Info("IPv6 router changed", "from", s.v6.router, "to", router)
 	s.v6.router = router
 	return nil
 }
@@ -424,7 +432,7 @@ func (s *session) Health(context.Context) daemon.Health {
 	h.HandshakeAge = age
 	table, err := s.b.System.Routes()
 	if err != nil {
-		s.b.Logf("read the routing table: %v", err)
+		s.b.log().Warn("cannot read routing table", "err", err)
 	} else {
 		s.repin(table)
 	}
@@ -433,7 +441,7 @@ func (s *session) Health(context.Context) daemon.Health {
 		return h
 	}
 	if err := s.followIPv6(); err != nil {
-		s.b.Logf("IPv6 routes: %v", err)
+		s.b.log().Warn("cannot update IPv6 routes", "err", err)
 	}
 	s.updateDNS()
 	h.IPv6, h.Routes = s.v6.addr, s.installedRoutes()
@@ -444,7 +452,7 @@ func (s *session) Health(context.Context) daemon.Health {
 		h.State = daemon.SessionUnderlayDown
 		// After sleep the keys have expired, and nothing else may be sending.
 		if err := s.bind(); err != nil {
-			s.b.Logf("restart the WireGuard handshake: %v", err)
+			s.b.log().Warn("cannot restart WireGuard handshake", "err", err)
 		}
 	}
 	return h
@@ -517,7 +525,7 @@ func (s *session) Close() {
 	if s.unblock != nil {
 		// The lease goes first, or Windows could ask the local network about the LAN's domain.
 		if err := s.b.System.Reset(s.adapter.GUID); err != nil {
-			s.b.Logf("clear the network adapter: %v", err)
+			s.b.log().Warn("cannot clear network adapter", "err", err)
 		}
 	}
 	s.releaseDNS()

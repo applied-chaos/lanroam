@@ -61,9 +61,18 @@ function daemonMissing(s) {
       true,
     );
   }
+  if (s.daemon === "not_running") {
+    return centre(
+      card(
+        `<h1>Service not running</h1>${failed || `<p class="ae-help">The service is installed but stopped. Repair it here.</p>`}${installBtn(failed ? "Try again" : "Repair service", "refresh")}${checkBtn}`,
+      ),
+      "",
+      true,
+    );
+  }
   return centre(
     card(
-      `<h1>Service not running</h1>${failed || `<p class="ae-help">The service is installed but stopped. Repair it here.</p>`}${installBtn(failed ? "Try again" : "Repair service", "refresh")}${checkBtn}`,
+      `<h1>Service error</h1>${alert(s.daemon_message || "Could not reach the LANRoam service.")}<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`,
     ),
     "",
     true,
@@ -250,8 +259,13 @@ function settingsPage(s) {
   return shell(s, `${header("Settings", "Changes apply straight away.")}${routing}${start}${updates}${advanced}`);
 }
 
+const formatAttr = ([k, v]) => `${k}=${v === "" || /[\s"=]/.test(v) ? JSON.stringify(v) : v}`;
+const logMsg = (l) => {
+  const attrs = l.attrs ? Object.entries(l.attrs).map(formatAttr).join(" ") : "";
+  return attrs ? `${l.msg} ${attrs}` : l.msg;
+};
 const logLine = (l, i) =>
-  `<div class="ae-log-viewer__line" data-level="${esc(l.level)}" data-n="${i + 1}"><span class="ae-log-viewer__time">${esc(l.time)}</span><span class="ae-log-viewer__level">${esc(l.level)}</span><span class="ae-log-viewer__src">lanroamd</span><span class="ae-log-viewer__msg">${esc(l.msg)}</span></div>`;
+  `<div class="ae-log-viewer__line" data-level="${esc(l.level)}" data-n="${i + 1}"><span class="ae-log-viewer__time">${esc(l.time)}</span><span class="ae-log-viewer__level">${esc(l.level)}</span><span class="ae-log-viewer__src">lanroamd</span><span class="ae-log-viewer__msg">${esc(logMsg(l))}</span></div>`;
 
 function diagnostics(s) {
   const ui = logUi ?? { levels: LEVELS, q: "", wrap: true };

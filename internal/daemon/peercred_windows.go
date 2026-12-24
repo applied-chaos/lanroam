@@ -3,7 +3,7 @@ package daemon
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"os/user"
 	"runtime"
@@ -121,7 +121,7 @@ func SystemIsMember(c Cred, group string) bool {
 func memberOf(c Cred, gid string, lookup func(sid string) ([]string, error)) bool {
 	gids, err := lookup(c.SID)
 	if err != nil {
-		log.Printf("cannot look up the groups of %s, using its sign-in token: %v", c.SID, err)
+		slog.Warn("cannot look up user groups; using sign-in token", "sid", c.SID, "err", err)
 		gids = c.Groups
 	}
 	return slices.Contains(gids, gid)
