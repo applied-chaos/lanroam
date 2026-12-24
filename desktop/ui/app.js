@@ -16,9 +16,13 @@ let logs = [];
 let notice = "";
 let serverError = "";
 let checked = "";
+let routingNetId = "";
 const LEVELS = ["debug", "info", "warn", "error"];
 
-const current = (s) => s.networks.find((n) => n.state === "connected") ?? s.networks[0];
+const current = (s) =>
+  s.networks.find((n) => n.id === routingNetId) ??
+  s.networks.find((n) => n.state === "connected") ??
+  s.networks[0];
 const when = (sec) => new Date(sec * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const note = (m) =>
   m ? `<div class="ae-alert ae-alert--success" role="status">${icon("circle-check").replace("ae-i ", "ae-i ae-alert__icon ")}<div class="ae-alert__body"><p>${esc(m)}</p></div></div>` : "";
@@ -202,8 +206,8 @@ function networks(s) {
   return shell(s, body);
 }
 
-const route = (c) =>
-  `<li><div class="ae-list__item"><span class="ae-list__body"><code>${esc(c)}</code></span><span class="ae-list__trail"><button class="ae-btn ae-btn--quiet ae-btn--sm ae-btn--icon" type="button" data-act="remove-route" data-id="${esc(c)}" aria-label="Remove ${esc(c)}"><i class="ae-i ae-i-trash" aria-hidden="true"></i></button></span></div></li>`;
+const route = (c, netId) =>
+  `<li><div class="ae-list__item"><span class="ae-list__body"><code>${esc(c)}</code></span><span class="ae-list__trail"><button class="ae-btn ae-btn--quiet ae-btn--sm ae-btn--icon" type="button" data-act="remove-route" data-id="${esc(c)}" data-network-id="${esc(netId)}" aria-label="Remove ${esc(c)}"><i class="ae-i ae-i-trash" aria-hidden="true"></i></button></span></div></li>`;
 
 const toggle = (key, label, on, help = "") =>
   `<label class="ae-switch ae-switch--spread"><input type="checkbox" role="switch" data-setting="${key}"${on ? " checked" : ""}><span class="ae-switch__text">${label}${help ? `<span class="ae-help">${help}</span>` : ""}</span></label>`;
@@ -219,18 +223,26 @@ function settingsPage(s) {
   const st = settings;
   const subnet = n?.mode === "subnet";
   const off = !n || !subnet ? " disabled" : "";
-  const mode = (v, label) => `<label><input type="radio" name="mode" value="${v}"${n?.mode === v || (!n && v === "full") ? " checked" : ""}${n ? "" : " disabled"}> ${label}</label>`;
+  const netAttr = n ? ` data-network-id="${esc(n.id)}"` : "";
+  const byAccount = s.networks.some((x) => x.account_id !== s.networks[0].account_id);
+  const netLabel = (x) => (byAccount && x.account ? `${x.name} (${x.account})` : x.name);
+  const picker =
+    s.networks.length > 1
+      ? `<div class="ae-field"><label class="ae-label" for="routing-network">Network</label><select class="ae-select" id="routing-network" name="routing-network">${s.networks.map((x) => `<option value="${esc(x.id)}"${x.id === n?.id ? " selected" : ""}>${esc(netLabel(x))}</option>`).join("")}</select></div>`
+      : "";
+  const mode = (v, label) => `<label><input type="radio" name="mode" value="${v}"${netAttr}${n?.mode === v || (!n && v === "full") ? " checked" : ""}${n ? "" : " disabled"}> ${label}</label>`;
   const routes = n?.routes ?? [];
   const routing = `<section class="ae-card" aria-labelledby="c-routing">
   <header class="ae-card__header"><h2 class="ae-card__title" id="c-routing">Routing</h2></header>
   <div class="ae-card__body ae-stack">
     ${alert(error)}
+    ${picker}
     <div class="ae-field"><span class="ae-label" id="mode-l">Routing mode</span>
       <div class="ae-segmented" role="radiogroup" aria-labelledby="mode-l">${mode("full", "Full")}${mode("subnet", "Subnet")}</div>
       <span class="ae-help">${n ? "Full sends all traffic through the network. Subnet sends only the network's LAN and your extra routes." : "Join a network to change its routing."}</span></div>
     <div class="ae-field"><label class="ae-label" for="route">Extra routes</label>
-      ${routes.length ? `<ul class="ae-list" aria-label="Extra routes">${routes.map(route).join("")}</ul>` : ""}
-      <form class="ae-input-group" id="add-route"><input class="ae-input ae-input--mono" id="route" name="route" placeholder="192.168.50.0/24" required aria-describedby="route-h"${off}><button class="ae-btn ae-btn--ghost" type="submit"${off}>Add route</button></form>
+      ${routes.length ? `<ul class="ae-list" aria-label="Extra routes">${routes.map((c) => route(c, n.id)).join("")}</ul>` : ""}
+      <form class="ae-input-group" id="add-route"${netAttr}><input class="ae-input ae-input--mono" id="route" name="route" placeholder="192.168.50.0/24" required aria-describedby="route-h"${off}><button class="ae-btn ae-btn--ghost" type="submit"${off}>Add route</button></form>
       <span class="ae-help" id="route-h">${n && !subnet ? "Switch to Subnet mode to add routes." : "Used in Subnet mode, as an IPv4 or IPv6 CIDR."}</span></div>
   </div>
 </section>`;
@@ -315,7 +327,10 @@ function render() {
 async function refresh() {
   state = await call("get_state");
   const want = await call("take_page");
-  if (want) page = want;
+  if (want) {
+    page = want;
+    routingNetId = "";
+  }
   if (state.daemon === "ok" && page === "settings") settings = await call("get_settings");
   if (state.daemon === "ok" && page === "diagnostics") logs = await call("get_logs");
   render();
@@ -328,12 +343,14 @@ async function act(name, id, fn) {
     if (name === "refresh") return await refresh();
     if (name === "page") {
       page = id;
-      notice = checked = "";
+      notice = checked = routingNetId = "";
       return await refresh();
     }
-    if (name === "set-mode") await call("set_mode", { mode: id.mode, routes: id.routes });
-    else if (name === "remove-route") await call("set_mode", { mode: "subnet", routes: current(state).routes.filter((r) => r !== id) });
-    else if (name === "check-update") {
+    if (name === "set-mode") await call("set_mode", { network_id: id.network_id, mode: id.mode, routes: id.routes });
+    else if (name === "remove-route") {
+      const net = state.networks.find((n) => n.id === id.network_id);
+      if (net) await call("set_mode", { network_id: net.id, mode: "subnet", routes: net.routes.filter((r) => r !== id.route) });
+    } else if (name === "check-update") {
       const v = await call("check_update");
       checked = v ? "An update is available." : "";
     } else if (name === "export-diag") notice = `Saved to ${await call("export_diag")}`;
@@ -353,8 +370,13 @@ async function act(name, id, fn) {
 
 root.addEventListener("change", (e) => {
   const el = e.target;
-  if (el.name === "mode") act("set-mode", { mode: el.value, routes: [] });
-  else if (el.dataset.setting) {
+  if (el.name === "routing-network") {
+    routingNetId = el.value;
+    error = "";
+    render();
+  } else if (el.name === "mode" && el.dataset.networkId) {
+    act("set-mode", { network_id: el.dataset.networkId, mode: el.value, routes: [] });
+  } else if (el.dataset.setting) {
     const cmd = el.dataset.setting === "launch" ? "set_launch_at_login" : "set_auto_update";
     act("noop", null, () => call(cmd, { enabled: el.checked }));
   }
@@ -375,7 +397,8 @@ root.addEventListener("submit", async (e) => {
   if (e.target.id !== "add-route") return;
   e.preventDefault();
   const v = e.target.route.value.trim();
-  if (v) act("set-mode", { mode: "subnet", routes: [...current(state).routes, v] });
+  const net = state.networks.find((n) => n.id === e.target.dataset.networkId);
+  if (v && net) act("set-mode", { network_id: net.id, mode: "subnet", routes: [...net.routes, v] });
 });
 
 root.addEventListener("click", (e) => {
@@ -383,7 +406,8 @@ root.addEventListener("click", (e) => {
   if (!el || el.disabled) return;
   e.preventDefault();
   if (el.closest("[popover]")) el.closest("[popover]").hidePopover();
-  act(el.dataset.act, el.dataset.id);
+  const payload = el.dataset.act === "remove-route" ? { network_id: el.dataset.networkId, route: el.dataset.id } : el.dataset.id;
+  act(el.dataset.act, payload);
 });
 
 refresh().catch((e) => (root.textContent = String(e)));

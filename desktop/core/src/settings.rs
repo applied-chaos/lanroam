@@ -1,6 +1,9 @@
 //! App preferences kept in a small JSON file. Launch at login lives in the OS, not here.
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Duration;
+
+pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -47,6 +50,27 @@ impl Settings {
         }
         std::fs::write(path, serde_json::to_string_pretty(self).unwrap())
     }
+
+    /// True when automatic update checks are enabled and none ran within the last 24 hours.
+    pub fn update_check_due(&self, now_secs: u64) -> bool {
+        self.auto_update_check
+            && match self.last_checked {
+                None => true,
+                Some(last) => now_secs.saturating_sub(last) >= UPDATE_CHECK_INTERVAL_SECS,
+            }
+    }
+
+    /// Time remaining from `now_secs` until the next automatic check is due, or `None` when disabled.
+    pub fn next_update_check_delay(&self, now_secs: u64) -> Option<Duration> {
+        if !self.auto_update_check {
+            return None;
+        }
+        let remaining = match self.last_checked {
+            None => 0,
+            Some(last) => UPDATE_CHECK_INTERVAL_SECS.saturating_sub(now_secs.saturating_sub(last)),
+        };
+        Some(Duration::from_secs(remaining))
+    }
 }
 
 #[cfg(test)]
@@ -72,5 +96,40 @@ mod tests {
         std::fs::write(&path, "{}").unwrap();
         assert!(Settings::load(&path).auto_update_check);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn daily_update_check_respects_toggle_and_24h_interval() {
+        let day = UPDATE_CHECK_INTERVAL_SECS;
+        assert_eq!(day, 86_400);
+
+        let never = Settings::default();
+        assert!(never.update_check_due(1_000));
+        assert_eq!(never.next_update_check_delay(1_000), Some(std::time::Duration::ZERO));
+
+        let disabled = Settings {
+            auto_update_check: false,
+            last_checked: None,
+            ..Default::default()
+        };
+        assert!(!disabled.update_check_due(1_000));
+        assert_eq!(disabled.next_update_check_delay(1_000), None);
+
+        let recent = Settings {
+            auto_update_check: true,
+            last_checked: Some(10_000),
+            ..Default::default()
+        };
+        assert!(!recent.update_check_due(10_000 + day - 1));
+        assert_eq!(
+            recent.next_update_check_delay(10_000 + day - 1),
+            Some(std::time::Duration::from_secs(1))
+        );
+        assert!(recent.update_check_due(10_000 + day));
+        assert_eq!(recent.next_update_check_delay(10_000 + day), Some(std::time::Duration::ZERO));
+
+        // A clock stepped backwards should not trigger an immediate check or underflow.
+        assert!(!recent.update_check_due(9_000));
+        assert_eq!(recent.next_update_check_delay(9_000), Some(std::time::Duration::from_secs(day)));
     }
 }

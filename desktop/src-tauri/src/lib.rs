@@ -21,6 +21,7 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const SIGN_IN_WINDOW: Duration = Duration::from_secs(5 * 60);
+const UPDATE_CHECK_POLL: Duration = Duration::from_secs(60 * 60);
 /// Passed by the login item so a background start shows no window or Dock icon.
 const HIDDEN_ARG: &str = "--hidden";
 const RELEASES_URL: &str = "https://github.com/applied-chaos/lanroam/releases/latest";
@@ -45,8 +46,10 @@ enum Phase {
 struct Shared {
     phase: Phase,
     session_signed_in: bool,
-    /// The person chose Disconnect since the last notification check.
+    /// The person chose Disconnect or switched Networks since the last notification check.
     user_disconnect: bool,
+    /// Last connected Network ID reported by the daemon, used to tell a Network switch from a no-op reconnect.
+    last_connected: Option<String>,
     /// Version of an app update the updater found.
     app_update: Option<String>,
     /// Page the tray asked the window to show.
@@ -64,6 +67,8 @@ struct AppState {
     app_version: OnceLock<String>,
     /// Redraws the tray now instead of at its next poll.
     wake: Sender<()>,
+    /// Wakes the background update checker when automatic checks are turned on.
+    update_wake: Sender<()>,
 }
 
 fn now() -> u64 {
@@ -92,6 +97,9 @@ impl AppState {
                 .with_app_version(self.app_version.get().map_or("", String::as_str))
                 .with_pending(&pending)
         };
+        if v.daemon == model::DaemonState::Ok {
+            self.shared.lock().unwrap().last_connected = v.connected().map(|n| n.id.clone());
+        }
         let cached = self.settings.lock().unwrap().admin_url.clone();
         if v.admin_url.is_empty() {
             v.admin_url = cached.unwrap_or_else(|| install::admin_url(std::env::var("LANROAM_SERVER").ok().as_deref()));
@@ -114,10 +122,30 @@ impl AppState {
                 self.0.wake();
             }
         }
-        self.shared.lock().unwrap().pending.begin(network);
+        {
+            let mut s = self.shared.lock().unwrap();
+            if s.last_connected.as_deref() != Some(network) {
+                s.user_disconnect = true;
+            }
+            s.pending.begin(network);
+        }
         self.wake();
         let _done = Done(self, network);
         self.daemon.up(network).map(|_| ())
+    }
+
+    fn notifications(&self, prev: &ViewState, next: &ViewState) -> Vec<notify::Note> {
+        let user = {
+            let mut sh = self.shared.lock().unwrap();
+            let flag = sh.user_disconnect;
+            let prev_id = prev.connected().map(|n| n.id.as_str());
+            let next_id = next.connected().map(|n| n.id.as_str());
+            if next_id.is_none() || next_id != prev_id {
+                sh.user_disconnect = false;
+            }
+            flag
+        };
+        notify::changes(prev, next, user)
     }
 
     fn down(&self) -> Result<(), DaemonError> {
@@ -152,15 +180,27 @@ fn open(app: &AppHandle, url: &str) {
     let _ = app.opener().open_url(url, None::<&str>);
 }
 
-fn start_sign_in(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
-    if matches!(st.shared.lock().unwrap().phase, Phase::Waiting { .. }) {
-        return Ok(());
+fn begin_sign_in(st: &Arc<AppState>, open_url: impl FnOnce(&str)) -> Result<(), String> {
+    let stale_confirm = {
+        let mut s = st.shared.lock().unwrap();
+        match &s.phase {
+            Phase::Waiting { .. } => return Ok(()),
+            Phase::Confirm { confirm_id, .. } => {
+                let id = confirm_id.clone();
+                s.phase = Phase::Idle;
+                Some(id)
+            }
+            Phase::Idle | Phase::Failed(_) => None,
+        }
+    };
+    if let Some(id) = stale_confirm {
+        let _ = st.daemon.login_decline(&id);
     }
     let host = gethostname::gethostname().to_string_lossy().into_owned();
     let pending = signin::begin(st.daemon.as_ref(), &host, os_name()).map_err(|e| e.to_string())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let deadline = Instant::now() + SIGN_IN_WINDOW;
-    open(app, &pending.url);
+    open_url(&pending.url);
     st.shared.lock().unwrap().phase = Phase::Waiting {
         url: pending.url.clone(),
         deadline,
@@ -181,6 +221,10 @@ fn start_sign_in(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
         };
     });
     Ok(())
+}
+
+fn start_sign_in(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
+    begin_sign_in(st, |url| open(app, url))
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -358,22 +402,18 @@ async fn disconnect(st: State<'_, Arc<AppState>>) -> Result<(), String> {
     blocking(move || st.down().map_err(daemon_err)).await
 }
 
-fn current_network(st: &AppState) -> Result<String, String> {
-    let v = st.view();
-    v.connected()
-        .or(v.networks.first())
-        .map(|n| n.id.clone())
-        .ok_or_else(|| "no network to change".to_string())
+fn set_network_mode(st: &AppState, network_id: &str, mode: &str, routes: &[String]) -> Result<(), String> {
+    let id = network_id.trim();
+    if id.is_empty() {
+        return Err("Network is required.".into());
+    }
+    st.daemon.set_mode(id, mode, routes).map(|_| ()).map_err(daemon_err)
 }
 
-#[tauri::command]
-async fn set_mode(mode: String, routes: Vec<String>, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+#[tauri::command(rename_all = "snake_case")]
+async fn set_mode(network_id: String, mode: String, routes: Vec<String>, st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || {
-        let id = current_network(&st)?;
-        st.daemon.set_mode(&id, &mode, &routes).map(|_| ()).map_err(daemon_err)
-    })
-    .await
+    blocking(move || set_network_mode(&st, &network_id, &mode, &routes)).await
 }
 
 #[derive(Serialize)]
@@ -412,23 +452,61 @@ fn set_launch_at_login(enabled: bool, app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn set_auto_update(enabled: bool, st: State<'_, Arc<AppState>>) -> Result<(), String> {
-    st.save_settings(|s| s.auto_update_check = enabled)
+    st.save_settings(|s| s.auto_update_check = enabled)?;
+    if enabled {
+        let _ = st.update_wake.send(());
+    }
+    Ok(())
+}
+
+fn record_update_check(st: &AppState, found: Option<String>, checked_at: u64) {
+    st.shared.lock().unwrap().app_update = found;
+    let _ = st.save_settings(|s| s.last_checked = Some(checked_at));
 }
 
 /// The Tauri updater can replace a macOS app bundle. Linux installs come from deb and rpm packages, so
 /// there Admin's "update available" flag stands in and installing opens the releases page.
-async fn find_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
-    let found = if cfg!(target_os = "macos") {
+async fn check_for_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
+    if cfg!(target_os = "macos") {
         let u = updater(app, st).await?.check().await.map_err(|e| e.to_string())?;
-        u.map(|u| u.version)
+        Ok(u.map(|u| u.version))
     } else {
         let st = st.clone();
         let v = blocking(move || st.view()).await;
-        (v.update != model::Update::None).then(|| "newer".to_string())
-    };
-    st.shared.lock().unwrap().app_update = found.clone();
-    let _ = st.save_settings(|s| s.last_checked = Some(now()));
+        if v.daemon != model::DaemonState::Ok {
+            return Err(DaemonError::NotRunning.to_string());
+        }
+        Ok((v.update != model::Update::None).then(|| "newer".to_string()))
+    }
+}
+
+async fn find_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
+    let found = check_for_update(app, st).await?;
+    record_update_check(st, found.clone(), now());
     Ok(found)
+}
+
+fn step_auto_update_check(st: &AppState, now_secs: u64, check: impl FnOnce() -> Result<Option<String>, String>) -> Duration {
+    let settings = st.settings.lock().unwrap().clone();
+    if !settings.update_check_due(now_secs) {
+        return settings
+            .next_update_check_delay(now_secs)
+            .map_or(UPDATE_CHECK_POLL, |d| d.min(UPDATE_CHECK_POLL));
+    }
+    match check() {
+        Ok(found) => record_update_check(st, found, now_secs),
+        Err(e) => eprintln!("auto update check: {e}"),
+    }
+    UPDATE_CHECK_POLL
+}
+
+fn start_auto_update_checks(app: &AppHandle, st: &Arc<AppState>, woken: Receiver<()>) {
+    let (app, st) = (app.clone(), st.clone());
+    std::thread::spawn(move || loop {
+        let wait = step_auto_update_check(&st, now(), || tauri::async_runtime::block_on(check_for_update(&app, &st)));
+        let _ = woken.recv_timeout(wait);
+        while woken.try_recv().is_ok() {}
+    });
 }
 
 #[tauri::command]
@@ -720,6 +798,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 pub fn run() {
     let daemon = SocketDaemon::system();
     let (wake, woken): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
+    let (update_wake, update_woken): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
     let state = Arc::new(AppState {
         socket: daemon.socket.to_string_lossy().into_owned(),
         daemon: Arc::new(daemon),
@@ -727,6 +806,7 @@ pub fn run() {
             phase: Phase::Idle,
             session_signed_in: false,
             user_disconnect: false,
+            last_connected: None,
             app_update: None,
             want_page: None,
             pending: Pending::default(),
@@ -736,6 +816,7 @@ pub fn run() {
         settings_path: OnceLock::new(),
         app_version: OnceLock::new(),
         wake,
+        update_wake,
     });
     let builder = tauri::Builder::default();
     // Windows starts a new process for each lanroam: link; this hands it to the running app. It must come first.
@@ -790,6 +871,7 @@ pub fn run() {
             }
             let _ = state.app_version.set(handle.package_info().version.to_string());
             upgrade_service_after_update(&handle, &state);
+            start_auto_update_checks(&handle, &state, update_woken);
             if std::env::args().any(|a| a == HIDDEN_ARG) {
                 set_dock(&handle, false);
             } else {
@@ -844,15 +926,7 @@ pub fn run() {
                     let _ = woken.recv_timeout(shown_icon.poll_interval());
                     while woken.try_recv().is_ok() {}
                     let view = st.view();
-                    let user = {
-                        let mut sh = st.shared.lock().unwrap();
-                        let flag = sh.user_disconnect;
-                        if view.connected().is_none() {
-                            sh.user_disconnect = false;
-                        }
-                        flag
-                    };
-                    for n in notify::changes(&prev, &view, user) {
+                    for n in st.notifications(&prev, &view) {
                         let mut b = h2.notification().builder().title(n.title);
                         if let Some(body) = n.body {
                             b = b.body(body);
@@ -886,4 +960,371 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("run LANRoam");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lanroam_core::daemon::{AuthorizeRequest, CodeLogin, NetworkInfo, SignInPreview, Status};
+    use lanroam_core::settings::UPDATE_CHECK_INTERVAL_SECS;
+
+    #[derive(Default)]
+    struct FakeDaemon {
+        status: Mutex<Status>,
+        set_mode_calls: Mutex<Vec<(String, String, Vec<String>)>>,
+        declined: Mutex<Vec<String>>,
+        authorized: Mutex<Vec<AuthorizeRequest>>,
+        authorize_err: Mutex<Option<DaemonError>>,
+        /// Optional rendezvous called inside `up` right after disconnecting the old Network and before connecting the new one.
+        on_up_mid: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl FakeDaemon {
+        fn with_networks(networks: Vec<NetworkInfo>) -> Arc<Self> {
+            Arc::new(Self {
+                status: Mutex::new(Status {
+                    version: "1.0.2".into(),
+                    networks,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        }
+
+        fn set_connected(&self, id: Option<&str>) {
+            let mut st = self.status.lock().unwrap();
+            for n in &mut st.networks {
+                n.connected = Some(n.network_id.as_str()) == id;
+            }
+        }
+    }
+
+    impl Daemon for FakeDaemon {
+        fn status(&self) -> Result<Status, DaemonError> {
+            Ok(self.status.lock().unwrap().clone())
+        }
+        fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError> {
+            let already = self
+                .status
+                .lock()
+                .unwrap()
+                .networks
+                .iter()
+                .any(|n| n.network_id == network && n.connected);
+            if !already {
+                self.set_connected(None);
+                if let Some(hook) = self.on_up_mid.lock().unwrap().take() {
+                    hook();
+                }
+                self.set_connected(Some(network));
+            }
+            let st = self.status.lock().unwrap();
+            st.networks
+                .iter()
+                .find(|n| n.network_id == network)
+                .cloned()
+                .ok_or_else(|| DaemonError::Api {
+                    status: 404,
+                    message: "not found".into(),
+                })
+        }
+        fn down(&self) -> Result<(), DaemonError> {
+            self.set_connected(None);
+            Ok(())
+        }
+        fn logout(&self, _: &str) -> Result<(), DaemonError> {
+            Ok(())
+        }
+        fn set_mode(&self, network: &str, mode: &str, routes: &[String]) -> Result<NetworkInfo, DaemonError> {
+            self.set_mode_calls
+                .lock()
+                .unwrap()
+                .push((network.into(), mode.into(), routes.to_vec()));
+            Ok(NetworkInfo {
+                network_id: network.into(),
+                mode: mode.into(),
+                routes: routes.to_vec(),
+                ..Default::default()
+            })
+        }
+        fn diag(&self) -> Result<String, DaemonError> {
+            Ok("{}".into())
+        }
+        fn logs(&self) -> Result<Vec<LogLine>, DaemonError> {
+            Ok(vec![])
+        }
+        fn authorize(&self, req: &AuthorizeRequest) -> Result<String, DaemonError> {
+            if let Some(err) = self.authorize_err.lock().unwrap().clone() {
+                return Err(err);
+            }
+            self.authorized.lock().unwrap().push(req.clone());
+            Ok("https://admin.example/oauth/authorize?x=1".into())
+        }
+        fn login_code(&self, _: &CodeLogin) -> Result<SignInPreview, DaemonError> {
+            unimplemented!()
+        }
+        fn login_confirm(&self, _: &str) -> Result<NetworkInfo, DaemonError> {
+            unimplemented!()
+        }
+        fn login_decline(&self, confirm_id: &str) -> Result<(), DaemonError> {
+            self.declined.lock().unwrap().push(confirm_id.into());
+            Ok(())
+        }
+        fn set_server(&self, _: &str) -> Result<(), DaemonError> {
+            Ok(())
+        }
+    }
+
+    fn test_state(daemon: Arc<FakeDaemon>) -> Arc<AppState> {
+        let (wake, _woken) = std::sync::mpsc::channel();
+        let (update_wake, _update_woken) = std::sync::mpsc::channel();
+        Arc::new(AppState {
+            daemon,
+            socket: "/tmp/test.sock".into(),
+            shared: Mutex::new(Shared {
+                phase: Phase::Idle,
+                session_signed_in: false,
+                user_disconnect: false,
+                last_connected: None,
+                app_update: None,
+                want_page: None,
+                pending: Pending::default(),
+            }),
+            installer: Mutex::new(Installer(InstallView::Idle)),
+            settings: Mutex::new(Settings::default()),
+            settings_path: OnceLock::new(),
+            app_version: OnceLock::new(),
+            wake,
+            update_wake,
+        })
+    }
+
+    #[test]
+    fn daily_auto_update_check_runs_when_due_and_skips_when_disabled_or_recent() {
+        let st = test_state(FakeDaemon::with_networks(vec![]));
+        let mut ran = 0;
+
+        st.settings.lock().unwrap().auto_update_check = false;
+        let wait = step_auto_update_check(&st, 1_000, || {
+            ran += 1;
+            Ok(Some("1.2.0".into()))
+        });
+        assert_eq!(ran, 0);
+        assert_eq!(wait, UPDATE_CHECK_POLL);
+
+        st.settings.lock().unwrap().auto_update_check = true;
+        let wait = step_auto_update_check(&st, 1_000, || {
+            ran += 1;
+            Ok(Some("1.2.0".into()))
+        });
+        assert_eq!(ran, 1);
+        assert_eq!(wait, UPDATE_CHECK_POLL);
+        assert_eq!(st.settings.lock().unwrap().last_checked, Some(1_000));
+        assert_eq!(st.shared.lock().unwrap().app_update.as_deref(), Some("1.2.0"));
+
+        let wait = step_auto_update_check(&st, 1_000 + UPDATE_CHECK_INTERVAL_SECS - 30, || {
+            ran += 1;
+            Ok(None)
+        });
+        assert_eq!(ran, 1);
+        assert_eq!(wait, Duration::from_secs(30));
+
+        let wait = step_auto_update_check(&st, 1_000 + UPDATE_CHECK_INTERVAL_SECS, || {
+            ran += 1;
+            Err("offline".into())
+        });
+        assert_eq!(ran, 2);
+        assert_eq!(wait, UPDATE_CHECK_POLL);
+        assert_eq!(st.settings.lock().unwrap().last_checked, Some(1_000));
+        assert_eq!(st.shared.lock().unwrap().app_update.as_deref(), Some("1.2.0"));
+
+        step_auto_update_check(&st, 1_000 + UPDATE_CHECK_INTERVAL_SECS + 60, || {
+            ran += 1;
+            Ok(None)
+        });
+        assert_eq!(ran, 3);
+        assert_eq!(
+            st.settings.lock().unwrap().last_checked,
+            Some(1_000 + UPDATE_CHECK_INTERVAL_SECS + 60)
+        );
+        assert_eq!(st.shared.lock().unwrap().app_update, None);
+    }
+
+    fn net_info(id: &str, name: &str, connected: bool, lan_ipv4: &str) -> NetworkInfo {
+        NetworkInfo {
+            network_id: id.into(),
+            network: name.into(),
+            connected,
+            lan_ipv4: lan_ipv4.into(),
+            mode: "full".into(),
+            ..Default::default()
+        }
+    }
+
+    fn note_titles(notes: Vec<notify::Note>) -> Vec<String> {
+        notes.into_iter().map(|n| n.title).collect()
+    }
+
+    #[test]
+    fn switching_networks_with_intermediate_disconnect_does_not_alert_connection_lost() {
+        let daemon = FakeDaemon::with_networks(vec![
+            net_info("a", "Home LAN", true, "192.168.1.84"),
+            net_info("b", "Office", false, "10.0.2.15"),
+        ]);
+        let (mid_tx, mid_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        *daemon.on_up_mid.lock().unwrap() = Some(Box::new(move || {
+            mid_tx.send(()).unwrap();
+            resume_rx.recv().unwrap();
+        }));
+        let st = test_state(daemon.clone());
+        let prev = st.view();
+
+        let st_bg = st.clone();
+        let handle = std::thread::spawn(move || st_bg.up("b").unwrap());
+        mid_rx.recv().unwrap();
+
+        let mid = st.view();
+        assert_eq!(note_titles(st.notifications(&prev, &mid)), ["Disconnected from Home LAN"]);
+
+        resume_tx.send(()).unwrap();
+        handle.join().unwrap();
+
+        let after = st.view();
+        assert_eq!(note_titles(st.notifications(&mid, &after)), ["Connected to Office"]);
+
+        daemon.set_connected(None);
+        let lost = st.view();
+        assert_eq!(note_titles(st.notifications(&after, &lost)), ["Connection to Office lost"]);
+    }
+
+    #[test]
+    fn switching_networks_without_intermediate_poll_emits_connected_and_clears_deliberate_flag() {
+        let daemon = FakeDaemon::with_networks(vec![
+            net_info("a", "Home LAN", true, "192.168.1.84"),
+            net_info("b", "Office", false, "10.0.2.15"),
+        ]);
+        let st = test_state(daemon.clone());
+        let prev = st.view();
+
+        st.up("b").unwrap();
+        let after = st.view();
+        assert_eq!(note_titles(st.notifications(&prev, &after)), ["Connected to Office"]);
+
+        daemon.set_connected(None);
+        let lost = st.view();
+        assert_eq!(note_titles(st.notifications(&after, &lost)), ["Connection to Office lost"]);
+    }
+
+    #[test]
+    fn clicking_the_already_connected_network_does_not_mask_a_later_connection_loss() {
+        let daemon = FakeDaemon::with_networks(vec![net_info("a", "Home LAN", true, "192.168.1.84")]);
+        let st = test_state(daemon.clone());
+        let prev = st.view();
+
+        st.up("a").unwrap();
+        let same = st.view();
+        assert!(st.notifications(&prev, &same).is_empty());
+
+        daemon.set_connected(None);
+        let lost = st.view();
+        assert_eq!(note_titles(st.notifications(&same, &lost)), ["Connection to Home LAN lost"]);
+    }
+
+    #[test]
+    fn set_mode_uses_explicit_network_id_regardless_of_active_connection() {
+        let daemon = FakeDaemon::with_networks(vec![
+            net_info("a", "Home LAN", true, "192.168.1.84"),
+            net_info("b", "Office", false, ""),
+        ]);
+        let st = test_state(daemon.clone());
+
+        set_network_mode(&st, "b", "subnet", &["10.20.0.0/16".into()]).unwrap();
+        assert_eq!(
+            *daemon.set_mode_calls.lock().unwrap(),
+            vec![("b".into(), "subnet".into(), vec!["10.20.0.0/16".into()])]
+        );
+
+        assert!(set_network_mode(&st, "  ", "full", &[]).is_err());
+        assert_eq!(daemon.set_mode_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn restarting_sign_in_during_confirm_declines_the_pending_device() {
+        let daemon = FakeDaemon::with_networks(vec![]);
+        let st = test_state(daemon.clone());
+        st.shared.lock().unwrap().phase = Phase::Confirm {
+            confirm_id: "cf_old".into(),
+            network: "Home LAN".into(),
+            account: "Pat".into(),
+        };
+
+        let mut opened = String::new();
+        begin_sign_in(&st, |u| opened = u.into()).unwrap();
+
+        assert_eq!(*daemon.declined.lock().unwrap(), vec!["cf_old"]);
+        assert_eq!(daemon.authorized.lock().unwrap().len(), 1);
+        assert_eq!(opened, "https://admin.example/oauth/authorize?x=1");
+        assert!(matches!(st.shared.lock().unwrap().phase, Phase::Waiting { .. }));
+
+        begin_sign_in(&st, |_| panic!("must not reopen browser")).unwrap();
+        assert_eq!(daemon.authorized.lock().unwrap().len(), 1);
+
+        if let Phase::Waiting { cancel, .. } = &st.shared.lock().unwrap().phase {
+            cancel.store(true, Ordering::Relaxed);
+        };
+    }
+
+    #[test]
+    fn set_mode_command_accepts_snake_case_network_id() {
+        let daemon = FakeDaemon::with_networks(vec![
+            net_info("a", "Home LAN", true, "192.168.1.84"),
+            net_info("b", "Office", false, ""),
+        ]);
+        let st = test_state(daemon.clone());
+        let app = tauri::test::mock_builder()
+            .manage(st)
+            .invoke_handler(tauri::generate_handler![set_mode])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let url = webview.url().unwrap();
+        tauri::test::assert_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "set_mode".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url,
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({
+                    "network_id": "b",
+                    "mode": "subnet",
+                    "routes": ["10.20.0.0/16"],
+                })),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+            Ok(()),
+        );
+        assert_eq!(
+            *daemon.set_mode_calls.lock().unwrap(),
+            vec![("b".into(), "subnet".into(), vec!["10.20.0.0/16".into()])]
+        );
+    }
+
+    #[test]
+    fn restarting_sign_in_during_confirm_still_declines_even_if_authorize_fails() {
+        let daemon = FakeDaemon::with_networks(vec![]);
+        *daemon.authorize_err.lock().unwrap() = Some(DaemonError::NotRunning);
+        let st = test_state(daemon.clone());
+        st.shared.lock().unwrap().phase = Phase::Confirm {
+            confirm_id: "cf_orphan".into(),
+            network: "Home LAN".into(),
+            account: "Pat".into(),
+        };
+
+        assert!(begin_sign_in(&st, |_| panic!("must not open browser")).is_err());
+        assert_eq!(*daemon.declined.lock().unwrap(), vec!["cf_orphan"]);
+        assert!(matches!(st.shared.lock().unwrap().phase, Phase::Idle));
+    }
 }
