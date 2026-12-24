@@ -45,6 +45,7 @@ type system struct {
 	held6   netip.Addr // the one IPv6 address still allowed while the rest is blocked
 	log     []string
 	t       *testing.T
+	crashIn int // the change to crash after, 0 for never
 	onAdd   func(windows.Route) error
 }
 
@@ -107,6 +108,7 @@ func show(r windows.Route) string {
 }
 
 func (s *system) AddRoute(r windows.Route) error {
+	defer s.changed()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.onAdd != nil {
@@ -122,6 +124,7 @@ func (s *system) AddRoute(r windows.Route) error {
 }
 
 func (s *system) DeleteRoute(r windows.Route) error {
+	defer s.changed()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.log = append(s.log, "delete "+show(r))
@@ -160,7 +163,19 @@ func (s *system) BlockIPv6(_ string, endpoint netip.Addr) (func(), error) {
 
 func (s *system) RouteDNS(domains []string, servers []netip.Addr) error {
 	s.edit(func() { s.routed = []string{fmt.Sprint(domains, " -> ", servers)} })
+	s.changed()
 	return nil
+}
+
+// crash is what changed panics with to play a process that ends right after one of its changes.
+type crash struct{}
+
+func (s *system) changed() {
+	if s.crashIn > 0 {
+		if s.crashIn--; s.crashIn == 0 {
+			panic(crash{})
+		}
+	}
 }
 
 func (s *system) UnrouteDNS() error { s.edit(func() { s.routed = nil }); return nil }
@@ -361,6 +376,40 @@ func TestUndoRestoresTheTable(t *testing.T) {
 		}
 		if got := r.sys.table[len(r.sys.table)-1].Metric; got != 7 {
 			t.Errorf("shadowed route restored with metric %d", got)
+		}
+	}
+}
+
+func TestUndoAfterACrashAtAnyChange(t *testing.T) {
+	inside := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")}
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		for n := 1; ; n++ {
+			r := newRig(t)
+			r.sys.table = append(r.sys.table, inside)
+			before := r.sys.routes()
+			r.sys.crashIn = n
+			crashed := func() (crashed bool) {
+				defer func() {
+					if _, ok := recover().(crash); ok {
+						crashed = true
+					}
+				}()
+				r.connect(r.spec(mode, "10.20.0.0/16"))
+				return false
+			}()
+			if !crashed {
+				if n < 4 {
+					t.Fatalf("%s: only %d changes, so this proves little", mode, n-1)
+				}
+				t.Logf("%s: crashed after each of %d changes", mode, n-1)
+				break
+			}
+			r.sys.crashIn = 0
+			r.sys.onlyDNS = false // Windows ends the block with the process
+			r.undoAll()
+			if got := r.sys.routes(); !slices.Equal(got, before) || r.sys.routed != nil {
+				t.Errorf("%s, crash after change %d: table %v, want %v; DNS rules %v", mode, n, got, before, r.sys.routed)
+			}
 		}
 	}
 }
