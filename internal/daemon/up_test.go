@@ -448,3 +448,74 @@ func TestAdminChangingTheModeRebuildsTheSession(t *testing.T) {
 	}
 	t.Fatal("session was not rebuilt with Admin's mode")
 }
+
+func TestLocalIPv6FromProfileAndSetViaIPC(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+
+	n, err := e.client.Up(ctx, "Home")
+	if err != nil || n.LocalIPv6 != plan.BlockIPv6 || e.os.specs[0].LocalIPv6 != plan.BlockIPv6 {
+		t.Fatalf("default local_ipv6: %+v %v specs=%+v", n, err, e.os.specs)
+	}
+
+	if _, err := e.client.SetRouting(ctx, "Home", ipc.ModeRequest{LocalIPv6: plan.LocalIPv6("bogus")}); err == nil {
+		t.Fatal("accepted invalid local_ipv6")
+	}
+
+	n, err = e.client.SetLocalIPv6(ctx, "Home", plan.AllowIPv6)
+	if err != nil || n.Mode != plan.Full || n.LocalIPv6 != plan.AllowIPv6 {
+		t.Fatalf("set allow: %+v %v", n, err)
+	}
+	if len(e.os.specs) != 2 || e.os.specs[1].LocalIPv6 != plan.AllowIPv6 || e.admin.LocalIPv6 != "allow" {
+		t.Fatalf("specs=%+v admin=%q", e.os.specs, e.admin.LocalIPv6)
+	}
+
+	n, err = e.client.SetMode(ctx, "Home", plan.Subnet, netip.MustParsePrefix("10.20.0.0/16"))
+	if err != nil || n.Mode != plan.Subnet || n.LocalIPv6 != plan.AllowIPv6 {
+		t.Fatalf("switch to subnet: %+v %v", n, err)
+	}
+	n, err = e.client.SetMode(ctx, "Home", plan.Full)
+	if err != nil || n.Mode != plan.Full || n.LocalIPv6 != plan.AllowIPv6 {
+		t.Fatalf("switch back to full: %+v %v", n, err)
+	}
+	if e.os.specs[len(e.os.specs)-1].LocalIPv6 != plan.AllowIPv6 {
+		t.Fatalf("last spec lost local_ipv6: %+v", e.os.specs[len(e.os.specs)-1])
+	}
+}
+
+func TestSetLocalIPv6RefusesOfflineAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	e.admin.Close()
+	if _, err := e.client.SetLocalIPv6(context.Background(), "Home", plan.AllowIPv6); err == nil || !strings.Contains(err.Error(), "cannot reach Admin") {
+		t.Fatalf("offline set local_ipv6: %v", err)
+	}
+	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
+	if dev.Profile.LocalIPv6 != plan.BlockIPv6 {
+		t.Fatalf("stored %q", dev.Profile.LocalIPv6)
+	}
+}
+
+func TestAdminChangingLocalIPv6RebuildsTheSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval, c.ProfileInterval = 5*time.Millisecond, 5*time.Millisecond })
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.admin.SetLocalIPv6("allow")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		e.os.mu.Lock()
+		rebuilt := len(e.os.specs) >= 2 && e.os.specs[1].LocalIPv6 == plan.AllowIPv6
+		e.os.mu.Unlock()
+		if rebuilt {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("session was not rebuilt with Admin's local_ipv6")
+}

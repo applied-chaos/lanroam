@@ -160,9 +160,21 @@ func (s *session) establish(ctx context.Context) error {
 	return s.followIPv6()
 }
 
-// holdIPv6 stops IPv6 leaving by the physical network in Full mode until the LAN's router advertises, which is after connect.
+func (s *session) blockLocalIPv6() bool {
+	return s.spec.Mode == plan.Full && s.spec.LocalIPv6 != plan.AllowIPv6
+}
+
+// holdIPv6 blocks local IPv6 in Full mode: steadily when LocalIPv6 is block, or briefly until the LAN router appears when allow.
 func (s *session) holdIPv6() error {
 	if s.spec.Mode != plan.Full {
+		return nil
+	}
+	if s.blockLocalIPv6() {
+		release, err := s.b.System.BlockIPv6(s.adapter.GUID, s.endpoint)
+		if err != nil {
+			return fmt.Errorf("block local IPv6: %w", err)
+		}
+		s.v6.release = release
 		return nil
 	}
 	table, err := s.b.System.Routes()
@@ -187,22 +199,34 @@ func (s *session) releaseIPv6() {
 	}
 }
 
-// followIPv6 brings the IPv6 address and routes up to date with the LAN's router.
+// followIPv6 brings the IPv6 address, routes and local IPv6 block up to date with the LAN's router.
 func (s *session) followIPv6() error {
 	s.v6.addr = s.address6()
-	if err := s.route6(); err != nil {
+	router := s.desiredRouter6()
+	if s.blockLocalIPv6() && !router.IsValid() && s.v6.release == nil {
+		release, err := s.b.System.BlockIPv6(s.adapter.GUID, s.endpoint)
+		if err != nil {
+			return fmt.Errorf("block local IPv6: %w", err)
+		}
+		s.v6.release = release
+	}
+	if err := s.route6(router); err != nil {
 		return err
 	}
 	if s.v6.release == nil {
 		return nil
 	}
-	if !s.v6.router.IsValid() {
-		if s.b.Now().Before(s.v6.until) {
-			return nil
-		}
-		s.b.log().Info("no IPv6 router on LAN; IPv6 internet stays on local network")
+	if s.v6.router.IsValid() {
+		s.releaseIPv6()
+		return nil
 	}
-	s.releaseIPv6()
+	if s.blockLocalIPv6() {
+		return nil
+	}
+	if !s.b.Now().Before(s.v6.until) {
+		s.b.log().Info("no IPv6 router on LAN; IPv6 internet stays on local network")
+		s.releaseIPv6()
+	}
 	return nil
 }
 
@@ -388,16 +412,23 @@ func (s *session) address6() string {
 	return local
 }
 
-// route6 sends the wanted IPv6 prefixes through the LAN's IPv6 router, following it when it changes and withdrawing
-// them when it goes. Full mode waits for a public address: without one the LAN has no IPv6 internet to offer.
-func (s *session) route6() error {
+func (s *session) desiredRouter6() netip.Addr {
 	if len(s.v6.wanted) == 0 {
-		return nil
+		return netip.Addr{}
 	}
 	router, ok := s.plane.Router6()
 	public, err := netip.ParseAddr(s.v6.addr)
 	if !ok || err != nil || (s.spec.Mode == plan.Full && public.IsPrivate()) {
-		router = netip.Addr{}
+		return netip.Addr{}
+	}
+	return router
+}
+
+// route6 sends the wanted IPv6 prefixes through the LAN's IPv6 router, following it when it changes and withdrawing
+// them when it goes. Full mode waits for a public address: without one the LAN has no IPv6 internet to offer.
+func (s *session) route6(router netip.Addr) error {
+	if len(s.v6.wanted) == 0 {
+		return nil
 	}
 	if router == s.v6.router {
 		return nil

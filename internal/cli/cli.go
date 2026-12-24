@@ -41,8 +41,10 @@ const usage = `usage: lanroam <command>
   status [--json]        daemon and network state
   up [NETWORK]           connect a network (one at a time)
   down                   disconnect
-  set mode NETWORK full|subnet [--routes CIDR,...]
+  set mode NETWORK full|subnet [--routes CIDR,...] [--local-ipv6 block|allow]
                          send all traffic (full) or only the LAN (subnet)
+  set local-ipv6 NETWORK block|allow
+                         block or allow local IPv6 in full mode when the home LAN has none
   logout NETWORK         forget and revoke the device for a network
   diag [-o FILE]         write a redacted support bundle
   update [--rc]          install the latest stable release (--rc: newest release candidate)
@@ -90,40 +92,25 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			fmt.Fprintln(stdout, "Disconnected")
 		}
 	case "set":
-		if len(args) < 4 || args[1] != "mode" {
+		if len(args) < 4 {
 			fmt.Fprint(stderr, usage)
 			return 2
 		}
-		fs, parse := flags("set mode", args[4:])
-		routes := fs.String("routes", "", "extra IPv4 or IPv6 CIDRs through the network, comma separated (subnet mode)")
-		if err = parse(); err != nil {
-			break
-		}
-		var rs []netip.Prefix
-		if *routes != "" {
-			for _, r := range strings.Split(*routes, ",") {
-				p, perr := netip.ParsePrefix(strings.TrimSpace(r))
-				if perr != nil {
-					err = fmt.Errorf("--routes: %q is not an IPv4 or IPv6 CIDR", r)
-					break
-				}
-				rs = append(rs, p)
+		switch args[1] {
+		case "mode":
+			err = setMode(ctx, c, args[2:], stdout)
+		case "local-ipv6":
+			if len(args) != 4 {
+				fmt.Fprint(stderr, usage)
+				return 2
 			}
-			if err != nil {
-				break
+			var n ipc.NetworkInfo
+			if n, err = c.SetLocalIPv6(ctx, args[2], plan.LocalIPv6(args[3])); err == nil {
+				fmt.Fprintf(stdout, "%s local IPv6 is set to %s\n", n.Network, n.LocalIPv6)
 			}
-		}
-		var n ipc.NetworkInfo
-		if n, err = c.SetMode(ctx, args[2], plan.Mode(args[3]), rs...); err == nil {
-			fmt.Fprintf(stdout, "%s is in %s mode", n.Network, n.Mode)
-			if len(n.Routes) > 0 {
-				ss := make([]string, len(n.Routes))
-				for i, r := range n.Routes {
-					ss[i] = r.String()
-				}
-				fmt.Fprintf(stdout, " (%s)", strings.Join(ss, ", "))
-			}
-			fmt.Fprintln(stdout)
+		default:
+			fmt.Fprint(stderr, usage)
+			return 2
 		}
 	case "diag":
 		err = diag(ctx, c, args[1:], stdout)
@@ -161,6 +148,42 @@ func flags(name string, args []string) (*flag.FlagSet, func() error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	return fs, func() error { return fs.Parse(args) }
+}
+
+func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
+	fs, parse := flags("set mode", args[2:])
+	routes := fs.String("routes", "", "extra IPv4 or IPv6 CIDRs through the network, comma separated (subnet mode)")
+	localIPv6 := fs.String("local-ipv6", "", "local IPv6 in full mode when the home LAN has none: block or allow")
+	if err := parse(); err != nil {
+		return err
+	}
+	var rs []string
+	if *routes != "" {
+		for _, r := range strings.Split(*routes, ",") {
+			p, err := netip.ParsePrefix(strings.TrimSpace(r))
+			if err != nil {
+				return fmt.Errorf("--routes: %q is not an IPv4 or IPv6 CIDR", r)
+			}
+			rs = append(rs, p.String())
+		}
+	}
+	n, err := c.SetRouting(ctx, args[0], ipc.ModeRequest{Mode: plan.Mode(args[1]), Routes: rs, LocalIPv6: plan.LocalIPv6(*localIPv6)})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s is in %s mode", n.Network, n.Mode)
+	if len(n.Routes) > 0 {
+		ss := make([]string, len(n.Routes))
+		for i, r := range n.Routes {
+			ss[i] = r.String()
+		}
+		fmt.Fprintf(out, " (%s)", strings.Join(ss, ", "))
+	}
+	if *localIPv6 != "" && n.LocalIPv6 != "" {
+		fmt.Fprintf(out, " (local IPv6: %s)", n.LocalIPv6)
+	}
+	fmt.Fprintln(out)
+	return nil
 }
 
 func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env Env) error {
@@ -251,7 +274,7 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 	if byAccount {
 		fmt.Fprint(tw, "ACCOUNT\t")
 	}
-	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE")
+	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE\tLOCAL IPV6")
 	for i, n := range ns {
 		if byAccount {
 			acct := n.Account
@@ -282,7 +305,11 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		if addr == "" {
 			addr = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", n.Network, addr, s, n.Mode)
+		v6 := "-"
+		if n.Mode == plan.Full && n.LocalIPv6 != "" {
+			v6 = string(n.LocalIPv6)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", n.Network, addr, s, n.Mode, v6)
 	}
 	return tw.Flush()
 }

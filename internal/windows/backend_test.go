@@ -168,8 +168,16 @@ func (s *system) OnlyDNS(string) (func(), error) {
 }
 
 func (s *system) BlockIPv6(_ string, endpoint netip.Addr) (func(), error) {
-	s.edit(func() { s.held6 = endpoint })
-	return func() { s.edit(func() { s.held6 = netip.Addr{} }) }, nil
+	s.edit(func() {
+		s.held6 = endpoint
+		s.log = append(s.log, "block6 "+endpoint.String())
+	})
+	return func() {
+		s.edit(func() {
+			s.held6 = netip.Addr{}
+			s.log = append(s.log, "unblock6")
+		})
+	}, nil
 }
 
 func (s *system) RouteDNS(domains []string, servers []netip.Addr) error {
@@ -898,6 +906,11 @@ func TestFullModeIPv6FollowsTheRouter(t *testing.T) {
 
 func TestFullModeHoldsIPv6UntilTheRouterAppears(t *testing.T) {
 	physical6 := windows.Route{Dest: pfx("::/0"), Iface: ethGUID, Gateway: addr("fe80::99")}
+	allowSpec := func(r *rig, mode plan.Mode) daemon.Spec {
+		sp := r.spec(mode)
+		sp.LocalIPv6 = plan.AllowIPv6
+		return sp
+	}
 	for name, tc := range map[string]struct {
 		mode   plan.Mode
 		native bool
@@ -917,7 +930,7 @@ func TestFullModeHoldsIPv6UntilTheRouterAppears(t *testing.T) {
 				routedWhileOpen = routedWhileOpen || !r.sys.held6.IsValid()
 				return nil
 			}
-			s := r.connect(r.spec(tc.mode))
+			s := r.connect(allowSpec(r, tc.mode))
 			if r.sys.held6.IsValid() != tc.held || (tc.held && routedWhileOpen) {
 				t.Fatalf("held %v, routes added before it %v", r.sys.held6, routedWhileOpen)
 			}
@@ -940,18 +953,80 @@ func TestFullModeHoldsIPv6UntilTheRouterAppears(t *testing.T) {
 	}
 	r := newRig(t)
 	r.sys.table = append(r.sys.table, physical6)
-	s := r.connect(r.spec(plan.Full))
+	s := r.connect(allowSpec(r, plan.Full))
 	r.now = r.now.Add(6 * time.Second)
 	s.Health(context.Background())
 	if r.sys.held6.IsValid() {
-		t.Error("a LAN without IPv6 kept it blocked")
+		t.Error("allow mode kept local IPv6 blocked")
 	}
 	r = newRig(t)
 	r.sys.table = append(r.sys.table, physical6)
-	r.connect(r.spec(plan.Full)).Close()
+	r.connect(allowSpec(r, plan.Full)).Close()
 	if r.sys.held6.IsValid() {
 		t.Error("closing left IPv6 blocked")
 	}
+}
+
+func TestFullModeBlockLocalIPv6SteadyStateAndTransitions(t *testing.T) {
+	r := newRig(t)
+	r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("::/0"), Iface: ethGUID, Gateway: addr("fe80::99")})
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.BlockIPv6
+	sp.Conn.Endpoint = netip.MustParseAddrPort("[2001:db8:113::1]:51820")
+
+	s := r.connect(sp)
+	if r.sys.held6 != addr("2001:db8:113::1") {
+		t.Fatalf("expected steady-state block exempting IPv6 endpoint, got %v", r.sys.held6)
+	}
+	r.now = r.now.Add(10 * time.Minute)
+	s.Health(context.Background())
+	if r.sys.held6 != addr("2001:db8:113::1") {
+		t.Fatalf("block dropped after wait without home LAN IPv6: %v", r.sys.held6)
+	}
+
+	r.plane.router = addr("fe80::1")
+	r.sys.edit(func() {
+		r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("2001:db8::9/64"), Preferred: true})
+	})
+	s.Health(context.Background())
+	if r.sys.held6.IsValid() || !r.has("::/1 {TAP} fe80::1") || !r.has("8000::/1 {TAP} fe80::1") {
+		t.Fatalf("home LAN IPv6 did not replace block: held=%v routes=%v", r.sys.held6, r.sys.routes())
+	}
+
+	r.plane.router = netip.Addr{}
+	r.sys.edit(func() { r.sys.log = nil })
+	s.Health(context.Background())
+	if r.sys.held6 != addr("2001:db8:113::1") || r.has("::/1 {TAP} fe80::1") {
+		t.Fatalf("block did not re-engage when home LAN IPv6 disappeared: held=%v routes=%v", r.sys.held6, r.sys.routes())
+	}
+	if bi, di := slices.Index(r.sys.log, "block6 2001:db8:113::1"), slices.Index(r.sys.log, "delete ::/1 {TAP} fe80::1"); bi < 0 || di < 0 || bi > di {
+		t.Fatalf("block must engage before removing home routes: %v", r.sys.log)
+	}
+
+	s.Close()
+	if r.sys.held6.IsValid() {
+		t.Fatal("closing left local IPv6 blocked")
+	}
+
+	// Block engages even without a physical IPv6 route at connect so later physical IPv6 cannot leak.
+	r = newRig(t)
+	sp = r.spec(plan.Full)
+	sp.LocalIPv6 = plan.BlockIPv6
+	s = r.connect(sp)
+	if !r.sys.held6.IsValid() {
+		t.Fatal("block did not engage without a physical IPv6 route at connect")
+	}
+	s.Close()
+
+	r = newRig(t)
+	r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("::/0"), Iface: ethGUID, Gateway: addr("fe80::99")})
+	sp = r.spec(plan.Subnet)
+	sp.LocalIPv6 = plan.BlockIPv6
+	s = r.connect(sp)
+	if r.sys.held6.IsValid() {
+		t.Fatal("subnet mode blocked local IPv6")
+	}
+	s.Close()
 }
 
 func TestSubnetIPv6RoutesWaitForARouter(t *testing.T) {

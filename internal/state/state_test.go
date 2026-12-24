@@ -18,7 +18,7 @@ func TestSaveLoadAndRootOnlyModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", MACSeed: "d1", PrivateKey: "priv", RefreshToken: "rt", Profile: Profile{RouteMode: "full"}, PendingRouting: &Routing{Mode: "subnet", Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}}
+	d := Device{NetworkID: "n1", NetworkName: "Home", DeviceID: "d1", MACSeed: "d1", PrivateKey: "priv", RefreshToken: "rt", Profile: Profile{RouteMode: "full", LocalIPv6: "block"}, PendingRouting: &Routing{Mode: "subnet", Routes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}}
 	if err := s.Save(d); err != nil {
 		t.Fatal(err)
 	}
@@ -151,10 +151,10 @@ func TestOlderDeviceFilesBecomePendingRouting(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"network_id":"n1","mode":"subnet","routes":["10.0.0.0/8"],"profile":{}}`), &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.PendingRouting == nil || d.PendingRouting.Mode != "subnet" || len(d.PendingRouting.Routes) != 1 || d.Profile.RouteMode != "full" {
+	if d.PendingRouting == nil || d.PendingRouting.Mode != "subnet" || len(d.PendingRouting.Routes) != 1 || d.Profile.RouteMode != "full" || d.Profile.LocalIPv6 != "block" {
 		t.Fatalf("%+v", d)
 	}
-	if err := json.Unmarshal([]byte(`{"network_id":"n1","profile":{}}`), &d); err != nil || d.Profile.RouteMode != "full" {
+	if err := json.Unmarshal([]byte(`{"network_id":"n1","profile":{"local_ipv6":"allow"}}`), &d); err != nil || d.Profile.RouteMode != "full" || d.Profile.LocalIPv6 != "allow" {
 		t.Fatalf("%+v %v", d, err)
 	}
 }

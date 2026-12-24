@@ -57,7 +57,7 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 	if pinger == nil {
 		pinger = &bridge.ICMPPinger{}
 	}
-	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg, pinger: pinger}
+	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg, pinger: pinger, v6: newFullIPv6(spec.Mode, spec.LocalIPv6)}
 	if err := s.setup(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -162,7 +162,7 @@ func (s *session) systemRoutes(rs []netlink.Route) ([]plan.SystemRoute, map[int]
 	names := map[int]string{}
 	var out []plan.SystemRoute
 	for _, r := range rs {
-		if r.Table != unix.RT_TABLE_MAIN {
+		if r.Table != unix.RT_TABLE_MAIN || (r.Type != 0 && r.Type != unix.RTN_UNICAST) {
 			continue
 		}
 		if _, ok := names[r.LinkIndex]; !ok {

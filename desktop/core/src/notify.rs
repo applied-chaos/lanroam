@@ -58,6 +58,7 @@ mod tests {
             state: if connected { NetState::Connected } else { NetState::Offline },
             mode: "full".into(),
             routes: vec![],
+            local_ipv6: "block".into(),
             lan_ipv4: "192.168.1.84".into(),
             lan_ipv6: String::new(),
             active_routes: vec![],

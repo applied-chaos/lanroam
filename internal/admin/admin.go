@@ -138,9 +138,10 @@ type Profile struct {
 	MTU                int    `json:"mtu"`
 	Keepalive          int    `json:"keepalive"`
 
-	// RouteMode and Routes are empty from Admins that predate Route mode.
+	// RouteMode, Routes and LocalIPv6 are empty from Admins that predate them.
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
+	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`
@@ -311,10 +312,11 @@ func (c *Client) Profile(ctx context.Context, access string) (Profile, error) {
 	return out, err
 }
 
-// Routing is a Device's Route mode and the extra routes it carries in subnet mode.
+// Routing is a Device's Route mode, extra routes and local IPv6 policy.
 type Routing struct {
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
+	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 }
 
 // SetRouteMode replaces this Device's Route mode and routes (idempotent) and returns what Admin stored.

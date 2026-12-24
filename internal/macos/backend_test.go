@@ -128,7 +128,7 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n get -inet6"):
 		for _, r := range s.table {
-			if strings.HasPrefix(r, "v6 ") {
+			if strings.HasPrefix(r, "v6 ") && strings.Contains(r, "%feth100") {
 				return "interface: feth100", nil
 			}
 		}
@@ -136,7 +136,20 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 	case strings.HasPrefix(cmd, "/sbin/route -n get "):
 		return s.routeGet, nil
 	case strings.HasPrefix(cmd, "/sbin/route -n add -inet6"):
-		s.table = append(s.table, "v6 "+args[4])
+		s.table = append(s.table, "v6 "+args[3]+" "+args[4])
+	case strings.HasPrefix(cmd, "/sbin/route -n delete -inet6"):
+		want := "v6 " + args[3] + " " + args[4]
+		removed := false
+		s.table = slices.DeleteFunc(s.table, func(r string) bool {
+			if r == want {
+				removed = true
+				return true
+			}
+			return false
+		})
+		if !removed {
+			return "route: writing to routing socket: not in table", errors.New("exit status 1")
+		}
 	case strings.HasPrefix(cmd, "/sbin/ifconfig ") && args[len(args)-1] == "destroy":
 		if strings.Contains(cmd, "gone") {
 			return "ifconfig: interface gone does not exist", errors.New("exit status 1")
@@ -894,4 +907,174 @@ func TestUndoShadowIdempotencyAndErrors(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestBlockLocalIPv6PolicyAndExemptions(t *testing.T) {
+	t.Run("full mode block installs reject routes and undo removes them idempotently", func(t *testing.T) {
+		r := newRig(t)
+		sp := r.spec(plan.Full)
+		sp.LocalIPv6 = plan.BlockIPv6
+		s, err := r.b.Connect(context.Background(), sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range plan.IPv6BlockPrefixes {
+			if !r.sys.saw("/sbin/route -n add -inet6 " + p.String() + " ::1 -reject") {
+				t.Errorf("missing reject route for %s:\n%s", p, strings.Join(r.sys.commands(), "\n"))
+			}
+		}
+		for _, c := range r.sys.commands() {
+			if strings.Contains(c, "fe80:") && strings.Contains(c, "-reject") {
+				t.Errorf("blocked link-local: %s", c)
+			}
+		}
+		if !slices.Contains(r.kinds(), "block6") {
+			t.Fatalf("block6 not journalled: %v", r.kinds())
+		}
+		s.Close()
+		beforeUndo := len(r.sys.commands())
+		if err := r.undoAll(); err != nil {
+			t.Fatal(err)
+		}
+		undo := r.sys.commands()[beforeUndo:]
+		for _, p := range plan.IPv6BlockPrefixes {
+			if !slices.Contains(undo, "/sbin/route -n delete -inet6 "+p.String()+" ::1") {
+				t.Errorf("undo did not remove %s:\n%s", p, strings.Join(undo, "\n"))
+			}
+		}
+		// Replaying undo when routes are already gone must succeed.
+		if err := r.b.Undo(context.Background(), journal.Op{Kind: "block6", Args: map[string]string{"dest": "2000::/3"}}); err != nil {
+			t.Fatalf("idempotent block6 undo failed: %v", err)
+		}
+	})
+
+	t.Run("full mode allow and subnet mode do not install reject routes", func(t *testing.T) {
+		for name, sp := range map[string]struct {
+			mode   plan.Mode
+			policy plan.LocalIPv6
+		}{
+			"full allow":   {plan.Full, plan.AllowIPv6},
+			"subnet block": {plan.Subnet, plan.BlockIPv6},
+		} {
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t)
+				spec := r.spec(sp.mode)
+				spec.LocalIPv6 = sp.policy
+				if _, err := r.b.Connect(context.Background(), spec); err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range r.sys.commands() {
+					if strings.Contains(c, "-reject") {
+						t.Errorf("unexpected reject route: %s", c)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("IPv6 tunnel endpoint is pinned before reject routes", func(t *testing.T) {
+		r := newRig(t)
+		r.endpoint = "[2001:db8:113::1]:51820"
+		r.sys.ndpR = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n"
+		sp := r.spec(plan.Full)
+		sp.LocalIPv6 = plan.BlockIPv6
+		if _, err := r.b.Connect(context.Background(), sp); err != nil {
+			t.Fatal(err)
+		}
+		inOrder(t, r.sys.commands(),
+			"/sbin/route -n add -inet6 2001:db8:113::1/128 fe80::1%en0",
+			"/sbin/route -n add -inet6 2000::/3 ::1 -reject",
+		)
+	})
+
+	t.Run("unpinnable IPv6 tunnel endpoint skips block rather than severing the tunnel", func(t *testing.T) {
+		r := newRig(t)
+		r.endpoint = "[2001:db8:113::1]:51820"
+		r.sys.ndpR = ""
+		sp := r.spec(plan.Full)
+		sp.LocalIPv6 = plan.BlockIPv6
+		if _, err := r.b.Connect(context.Background(), sp); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range r.sys.commands() {
+			if strings.Contains(c, "-reject") {
+				t.Errorf("installed reject route without pinning IPv6 endpoint: %s", c)
+			}
+		}
+	})
+}
+
+func TestBlockLocalIPv6FollowsHomeIPv6AppearingAndDisappearing(t *testing.T) {
+	r := newRig(t)
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.BlockIPv6
+	s, err := r.b.Connect(context.Background(), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.kinds(), "block6") {
+		t.Fatalf("expected initial block6 ops: %v", r.kinds())
+	}
+
+	r.sys.mu.Lock()
+	r.sys.cmds = nil
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	r.sys.mu.Unlock()
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || h.IPv6 == "" {
+		t.Fatalf("health after home IPv6 appeared: %+v", h)
+	}
+	inOrder(t, r.sys.commands(),
+		"/sbin/route -n add -inet6 ::/1 "+lanRouter6,
+		"/sbin/route -n add -inet6 8000::/1 "+lanRouter6,
+		"/sbin/route -n delete -inet6 2000::/3 ::1",
+	)
+	if slices.Contains(r.kinds(), "block6") {
+		t.Fatalf("block6 ops were not completed when home IPv6 appeared: %v", r.kinds())
+	}
+
+	r.sys.mu.Lock()
+	r.sys.cmds = nil
+	r.sys.ifconfig = ""
+	r.sys.ndpR, r.sys.ndpP = "", ""
+	r.sys.mu.Unlock()
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Fatalf("health after home IPv6 disappeared: %+v", h)
+	}
+	inOrder(t, r.sys.commands(),
+		"/sbin/route -n add -inet6 2000::/3 ::1 -reject",
+		"/sbin/route -n delete -inet6 ::/1 "+lanRouter6,
+		"/sbin/route -n delete -inet6 8000::/1 "+lanRouter6,
+	)
+	if !slices.Contains(r.kinds(), "block6") {
+		t.Fatalf("expected block6 ops after home IPv6 disappeared: %v", r.kinds())
+	}
+}
+
+func TestAllowLocalIPv6DoesNotBlockWhenHomeIPv6Disappears(t *testing.T) {
+	r := newRig(t)
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.AllowIPv6
+	s, err := r.b.Connect(context.Background(), sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sys.mu.Lock()
+	r.sys.cmds = nil
+	r.sys.ifconfig = ""
+	r.sys.ndpR, r.sys.ndpP = "", ""
+	r.sys.mu.Unlock()
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Fatalf("health: %+v", h)
+	}
+	if !r.sys.saw("/sbin/route -n delete -inet6 ::/1 " + lanRouter6) {
+		t.Fatalf("stale home IPv6 route not deleted:\n%s", strings.Join(r.sys.commands(), "\n"))
+	}
+	for _, c := range r.sys.commands() {
+		if strings.Contains(c, "-reject") {
+			t.Errorf("allow mode installed reject route: %s", c)
+		}
+	}
 }

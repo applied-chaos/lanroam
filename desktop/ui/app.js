@@ -240,6 +240,10 @@ function settingsPage(s) {
       ? `<div class="ae-field"><label class="ae-label" for="routing-network">Network</label><select class="ae-select" id="routing-network" name="routing-network">${s.networks.map((x) => `<option value="${esc(x.id)}"${x.id === n?.id ? " selected" : ""}>${esc(netLabel(x))}</option>`).join("")}</select></div>`
       : "";
   const mode = (v, label) => `<label><input type="radio" name="mode" value="${v}"${netAttr}${n?.mode === v || (!n && v === "full") ? " checked" : ""}${n ? "" : " disabled"}> ${label}</label>`;
+  const blockIPv6 =
+    n && !subnet
+      ? `<label class="ae-switch ae-switch--spread"><input type="checkbox" role="switch" name="ipv6-block"${netAttr}${n.local_ipv6 !== "allow" ? " checked" : ""}><span class="ae-switch__text">Block local IPv6<span class="ae-help">When ${esc(n.name)} has none.</span></span></label>`
+      : "";
   const routes = n?.routes ?? [];
   const routing = `<section class="ae-card" aria-labelledby="c-routing">
   <header class="ae-card__header"><h2 class="ae-card__title" id="c-routing">Routing</h2></header>
@@ -249,6 +253,7 @@ function settingsPage(s) {
     <div class="ae-field"><span class="ae-label" id="mode-l">Routing mode</span>
       <div class="ae-segmented" role="radiogroup" aria-labelledby="mode-l">${mode("full", "Full")}${mode("subnet", "Subnet")}</div>
       <span class="ae-help">${n ? "Full sends all traffic through the network. Subnet sends only the network's LAN and your extra routes." : "Join a network to change its routing."}</span></div>
+    ${blockIPv6}
     <div class="ae-field"><label class="ae-label" for="route">Extra routes</label>
       ${routes.length ? `<ul class="ae-list" aria-label="Extra routes">${routes.map((c) => route(c, n.id)).join("")}</ul>` : ""}
       <form class="ae-input-group" id="add-route"${netAttr}><input class="ae-input ae-input--mono" id="route" name="route" placeholder="192.168.50.0/24" required aria-describedby="route-h"${off}><button class="ae-btn ae-btn--ghost" type="submit"${off}>Add route</button></form>
@@ -360,8 +365,11 @@ async function act(name, id, fn) {
       notice = checked = routingNetId = "";
       return await refresh();
     }
-    if (name === "set-mode") await call("set_mode", { network_id: id.network_id, mode: id.mode, routes: id.routes });
-    else if (name === "remove-route") {
+    if (name === "set-mode") {
+      const payload = { network_id: id.network_id, mode: id.mode, routes: id.routes };
+      if (id.local_ipv6 != null) payload.local_ipv6 = id.local_ipv6;
+      await call("set_mode", payload);
+    } else if (name === "remove-route") {
       const net = state.networks.find((n) => n.id === id.network_id);
       if (net) await call("set_mode", { network_id: net.id, mode: "subnet", routes: net.routes.filter((r) => r !== id.route) });
     } else if (name === "check-update") {
@@ -390,6 +398,8 @@ root.addEventListener("change", (e) => {
     render();
   } else if (el.name === "mode" && el.dataset.networkId) {
     act("set-mode", { network_id: el.dataset.networkId, mode: el.value, routes: [] });
+  } else if (el.name === "ipv6-block" && el.dataset.networkId) {
+    act("set-mode", { network_id: el.dataset.networkId, mode: "full", routes: [], local_ipv6: el.checked ? "block" : "allow" });
   } else if (el.dataset.setting) {
     const cmd = el.dataset.setting === "launch" ? "set_launch_at_login" : "set_auto_update";
     act("noop", null, () => call(cmd, { enabled: el.checked }));

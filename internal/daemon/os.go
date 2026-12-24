@@ -32,11 +32,12 @@ type DriverReporter interface {
 type Spec struct {
 	Network string
 	// MACSeed keeps the bridged MAC, and so the LAN's DHCP lease, stable for the Device.
-	MACSeed string
-	Conn    state.Connection
-	Mode    plan.Mode
-	Routes  []netip.Prefix
-	Journal *journal.Journal
+	MACSeed   string
+	Conn      state.Connection
+	Mode      plan.Mode
+	Routes    []netip.Prefix
+	LocalIPv6 plan.LocalIPv6
+	Journal   *journal.Journal
 	// Progress, when set, is told which step of the connect is running, in words for a person.
 	Progress func(step string)
 }

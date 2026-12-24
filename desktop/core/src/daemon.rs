@@ -54,6 +54,8 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub routes: Vec<String>,
     #[serde(default)]
+    pub local_ipv6: String,
+    #[serde(default)]
     pub revoked: bool,
     /// The Device's addresses on the Network's LAN, and the routes the session installed. Empty unless connected.
     #[serde(default)]
@@ -135,8 +137,8 @@ pub trait Daemon: Send + Sync {
     fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError>;
     fn down(&self) -> Result<(), DaemonError>;
     fn logout(&self, network: &str) -> Result<(), DaemonError>;
-    /// `mode` is "full" or "subnet"; `routes` only apply in subnet mode.
-    fn set_mode(&self, network: &str, mode: &str, routes: &[String]) -> Result<NetworkInfo, DaemonError>;
+    /// `mode` is "full" or "subnet"; `routes` only apply in subnet mode. `local_ipv6` is "block" or "allow".
+    fn set_mode(&self, network: &str, mode: &str, routes: &[String], local_ipv6: Option<&str>) -> Result<NetworkInfo, DaemonError>;
     /// The redacted support bundle, as JSON text.
     fn diag(&self) -> Result<String, DaemonError>;
     fn logs(&self) -> Result<Vec<LogLine>, DaemonError>;
@@ -284,9 +286,12 @@ impl Daemon for SocketDaemon {
     fn logout(&self, network: &str) -> Result<(), DaemonError> {
         self.call("DELETE", &format!("/v1/networks/{}", enc(network)), None).map(|_| ())
     }
-    fn set_mode(&self, network: &str, mode: &str, routes: &[String]) -> Result<NetworkInfo, DaemonError> {
-        let body = serde_json::json!({ "mode": mode, "routes": routes }).to_string();
-        self.json("PUT", &format!("/v1/networks/{}/mode", enc(network)), Some(body))
+    fn set_mode(&self, network: &str, mode: &str, routes: &[String], local_ipv6: Option<&str>) -> Result<NetworkInfo, DaemonError> {
+        let mut body = serde_json::json!({ "mode": mode, "routes": routes });
+        if let Some(v) = local_ipv6 {
+            body["local_ipv6"] = serde_json::Value::String(v.into());
+        }
+        self.json("PUT", &format!("/v1/networks/{}/mode", enc(network)), Some(body.to_string()))
     }
     fn diag(&self) -> Result<String, DaemonError> {
         self.call("GET", "/v1/diag", None)
@@ -512,15 +517,26 @@ mod tests {
 
     #[test]
     fn set_mode_puts_mode_and_routes() {
-        let body = "{\"network_id\":\"n\",\"network\":\"Home\",\"mode\":\"subnet\",\"routes\":[\"10.0.0.0/8\"]}";
+        let body = "{\"network_id\":\"n\",\"network\":\"Home\",\"mode\":\"subnet\",\"routes\":[\"10.0.0.0/8\"],\"local_ipv6\":\"block\"}";
         let (d, h, _t) = serve(Box::leak(
             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
         ));
-        let n = d.set_mode("Home", "subnet", &["10.0.0.0/8".into()]).unwrap();
+        let n = d.set_mode("Home", "subnet", &["10.0.0.0/8".into()], None).unwrap();
         assert_eq!(n.routes, ["10.0.0.0/8"]);
+        assert_eq!(n.local_ipv6, "block");
         let req = h.join().unwrap();
         assert!(req.starts_with("PUT /v1/networks/Home/mode HTTP/1.1"));
         assert!(req.contains("\"mode\":\"subnet\"") && req.contains("\"routes\":[\"10.0.0.0/8\"]"));
+        assert!(!req.contains("local_ipv6"));
+
+        let body = "{\"network_id\":\"n\",\"network\":\"Home\",\"mode\":\"full\",\"routes\":[],\"local_ipv6\":\"allow\"}";
+        let (d, h, _t) = serve(Box::leak(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
+        ));
+        let n = d.set_mode("Home", "full", &[], Some("allow")).unwrap();
+        assert_eq!(n.local_ipv6, "allow");
+        let req = h.join().unwrap();
+        assert!(req.contains("\"local_ipv6\":\"allow\""));
     }
 
     #[test]
