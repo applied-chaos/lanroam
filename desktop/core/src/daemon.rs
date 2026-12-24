@@ -203,17 +203,17 @@ impl SocketDaemon {
     }
 
     fn connect_error(&self, e: std::io::Error) -> DaemonError {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            return DaemonError::Denied("permission denied: join the lanroam group".into());
-        }
-        // Something answered, but not the service: installing would not help.
-        if e.kind() == std::io::ErrorKind::Other {
-            return DaemonError::Io(e.to_string());
-        }
-        if transport::exists(&self.socket) || transport::service_installed() || self.installed_markers.iter().any(|p| p.exists()) {
-            DaemonError::NotRunning
-        } else {
-            DaemonError::NotInstalled
+        match e.kind() {
+            std::io::ErrorKind::PermissionDenied => DaemonError::Denied("permission denied: join the lanroam group".into()),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                if transport::exists(&self.socket) || transport::service_installed() || self.installed_markers.iter().any(|p| p.exists()) {
+                    DaemonError::NotRunning
+                } else {
+                    DaemonError::NotInstalled
+                }
+            }
+            // Something answered, or connect failed unexpectedly: installing would not help.
+            _ => DaemonError::Io(e.to_string()),
         }
     }
 
@@ -467,6 +467,37 @@ mod tests {
         assert_eq!(d.status().unwrap_err(), DaemonError::NotInstalled);
         std::fs::write(&marker, "").unwrap();
         assert_eq!(d.status().unwrap_err(), DaemonError::NotRunning);
+    }
+
+    #[test]
+    fn non_missing_connect_errors_stay_io_errors() {
+        let t = tempdir::Dir::new();
+        let marker = t.0.join("lanroamd.service");
+        std::fs::write(&marker, "").unwrap();
+        let d = SocketDaemon {
+            socket: t.0.join("none"),
+            installed_markers: vec![marker],
+        };
+        assert_eq!(
+            d.connect_error(std::io::Error::other(r"\\.\pipe\lanroam is not served by the LANRoam service")),
+            DaemonError::Io(r"\\.\pipe\lanroam is not served by the LANRoam service".into())
+        );
+        assert_eq!(
+            d.connect_error(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe broken")),
+            DaemonError::Io("pipe broken".into())
+        );
+        assert_eq!(
+            d.connect_error(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out")),
+            DaemonError::Io("timed out".into())
+        );
+        assert_eq!(
+            d.connect_error(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused")),
+            DaemonError::NotRunning
+        );
+        assert_eq!(
+            d.connect_error(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")),
+            DaemonError::Denied("permission denied: join the lanroam group".into())
+        );
     }
 
     #[test]
