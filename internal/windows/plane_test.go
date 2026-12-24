@@ -2,6 +2,7 @@ package windows_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -267,6 +268,27 @@ func TestPlaneAnswersTheBridgesPing(t *testing.T) {
 	got := recv(t, br.tun.Inbound)
 	if got[9] != 1 || got[20] != 0 || !bytes.Equal(got[12:16], local.AsSlice()) {
 		t.Fatalf("reply % x", got)
+	}
+}
+
+func TestPlanePingsTheBridge(t *testing.T) {
+	pl, _, br := startPlane(t)
+	go func() {
+		req := recv(t, br.tun.Inbound)
+		if reply := vxlan.EchoReply(req, local, remote); reply != nil {
+			br.tun.Outbound <- reply
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	rtt, err := pl.Ping(ctx)
+	if err != nil || rtt < 0 || rtt > time.Second {
+		t.Fatalf("ping rtt=%v err=%v", rtt, err)
+	}
+	tctx, tcancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer tcancel()
+	if _, err := pl.Ping(tctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded without reply, got %v", err)
 	}
 }
 

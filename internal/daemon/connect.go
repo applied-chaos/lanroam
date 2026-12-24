@@ -108,6 +108,10 @@ func errRevoked(r state.Device) error {
 	return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
 }
 
+func errSuspended() error {
+	return fail(http.StatusForbidden, "Admin has suspended this device, its network or its account")
+}
+
 // pick finds the Device to connect: the named one, or the only one.
 func (d *Daemon) pick(ref string) (state.Device, error) {
 	if ref != "" {
@@ -184,13 +188,20 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 // refreshProfile updates the cached Profile when Admin answers, and carries on with the cache when it can't be reached.
 // Admin saying the Device is gone, suspended or must update is returned.
 func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Device, error) {
+	wasSuspended := r.Suspended
 	at, err := d.access(ctx, &r)
 	if err != nil {
+		if admin.IsSuspended(err) {
+			return r, errSuspended()
+		}
 		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
 			return r, errRevoked(r)
 		}
 		if _, ok := admin.IsUpdateRequired(err); ok {
 			return r, d.adminErr(err)
+		}
+		if wasSuspended {
+			return r, errSuspended()
 		}
 		return r, nil
 	}
@@ -200,17 +211,33 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	if err != nil {
 		var ae *admin.Error
 		switch {
-		case errors.As(err, &ae) && ae.Status == http.StatusForbidden:
-			return r, fail(http.StatusForbidden, "Admin has suspended this Device or the account is over its Quota")
+		case admin.IsSuspended(err):
+			r.Suspended, r.Revoked = true, false
+			if serr := d.store.Save(r); serr != nil {
+				return r, serr
+			}
+			return r, errSuspended()
+		case admin.IsUnauthorized(err):
+			r.Revoked, r.Suspended = true, false
+			if serr := d.store.Save(r); serr != nil {
+				return r, serr
+			}
+			return r, errRevoked(r)
 		case errors.As(err, &ae) && ae.Code == "client_update_required":
 			return r, d.adminErr(err)
+		}
+		if wasSuspended {
+			r.Suspended = true
+			_ = d.store.Save(r)
+			return r, errSuspended()
 		}
 		return r, nil
 	}
 	if err := d.rekeyLocked(&r, prof); err != nil {
 		return r, err
 	}
-	r.Profile = toProfile(prof)
+	r.Profile = mergeProfile(r.Profile, prof)
+	r.Suspended, r.Revoked = false, false
 	r = d.uploadPendingRouting(pctx, at, r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
@@ -321,7 +348,7 @@ func (d *Daemon) restore() {
 	}
 	d.mu.Lock()
 	r, ok, err := d.store.Get(id)
-	if err != nil || !ok || r.Revoked || d.active != nil {
+	if err != nil || !ok || r.Revoked || r.Suspended || d.active != nil {
 		d.mu.Unlock()
 		return
 	}
@@ -392,10 +419,18 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	defer cancel()
 	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm})
 	if err != nil {
+		if admin.IsSuspended(err) {
+			r.Suspended, r.Revoked = true, false
+			_ = d.store.Save(r)
+		} else if admin.IsUnauthorized(err) {
+			r.Revoked, r.Suspended = true, false
+			_ = d.store.Save(r)
+		}
 		return ipc.NetworkInfo{}, d.routingErr(r, err)
 	}
 	r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
 	r.PendingRouting = nil
+	r.Suspended, r.Revoked = false, false
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -410,6 +445,8 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 func (d *Daemon) routingErr(r state.Device, err error) error {
 	var ae *admin.Error
 	switch {
+	case admin.IsSuspended(err):
+		return errSuspended()
 	case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
 		return errRevoked(r)
 	case errors.As(err, &ae) && ae.Code == "client_update_required":

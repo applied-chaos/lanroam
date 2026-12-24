@@ -80,7 +80,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 		}
 		var n ipc.NetworkInfo
 		if n, err = c.Up(ctx, argAt(args, 1)); err == nil {
-			fmt.Fprintf(stdout, "Connected to %s (%s, %s mode)\n", n.Network, n.Address, n.Mode)
+			if n.LANIPv4 != "" {
+				fmt.Fprintf(stdout, "Connected to %s (%s, %s mode)\n", n.Network, n.LANIPv4, n.Mode)
+			} else {
+				fmt.Fprintf(stdout, "Connected to %s (%s mode)\n", n.Network, n.Mode)
+			}
 		}
 	case "down":
 		if err = c.Down(ctx); err == nil {
@@ -188,7 +192,7 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Logged in to %s (%s)\n", n.Network, n.Address)
+		fmt.Fprintf(out, "Logged in to %s\n", n.Network)
 		return nil
 	}
 	st, err := c.LoginStart(ctx, ipc.LoginRequest{Name: *name, OS: env.OS})
@@ -201,7 +205,7 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Logged in to %s (%s)\n", n.Network, n.Address)
+	fmt.Fprintf(out, "Logged in to %s\n", n.Network)
 	return nil
 }
 
@@ -264,6 +268,8 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		switch {
 		case n.Revoked:
 			s = "revoked"
+		case n.Suspended:
+			s = "suspended"
 		case n.ConnectPhase != "":
 			s = "connecting: " + n.ConnectPhase
 		case n.Reconnecting:

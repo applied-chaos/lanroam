@@ -37,6 +37,7 @@ type fakeOS struct {
 	failOnce error // the next Connect fails with this, then it clears
 	health   daemon.SessionState
 	stayLost bool
+	latency  *time.Duration
 	closed   int
 	connects int
 	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
@@ -90,6 +91,10 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
+	if s.f.latency != nil {
+		d := *s.f.latency
+		h.Latency = &d
+	}
 	if st == daemon.SessionLost {
 		h.Reason = "lease changed"
 	}
@@ -940,4 +945,162 @@ func TestDiagNamesTheNetworkDriverOnlyWhereThereIsOne(t *testing.T) {
 			t.Errorf("%s: %s", name, b)
 		}
 	}
+}
+
+func TestSuspendedIsDistinctFromRevokedAndRecovers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+
+	e.admin.Lock()
+	e.admin.Suspended = true
+	e.admin.Unlock()
+	if _, err := e.client.Up(ctx, "Home"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "suspend") {
+		t.Fatalf("up while suspended: %v", err)
+	}
+	st, err := e.client.Status(ctx)
+	if err != nil || len(st.Networks) != 1 || !st.Networks[0].Suspended || st.Networks[0].Revoked || st.Networks[0].Connected {
+		t.Fatalf("status while suspended: %+v %v", st, err)
+	}
+
+	// Clearing suspension lets the same Device connect again without re-enrolling.
+	e.admin.Lock()
+	e.admin.Suspended = false
+	e.admin.Unlock()
+	n, err := e.client.Up(ctx, "Home")
+	if err != nil || n.Suspended || n.Revoked || !n.Connected {
+		t.Fatalf("up after unsuspending: %+v %v", n, err)
+	}
+}
+
+func TestProfileForbiddenMarksSuspendedNotRevoked(t *testing.T) {
+	t.Parallel()
+	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
+	t.Cleanup(e.admin.Close)
+	e.start(nil)
+	e.login()
+	ctx := context.Background()
+
+	e.admin.Lock()
+	e.admin.ProfileSuspended = true
+	e.admin.Unlock()
+	if _, err := e.client.Refresh(ctx, "Home"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "suspend") {
+		t.Fatalf("refresh while suspended: %v", err)
+	}
+	st, _ := e.client.Status(ctx)
+	if !st.Networks[0].Suspended || st.Networks[0].Revoked {
+		t.Fatalf("expected suspended=true revoked=false, got %+v", st.Networks[0])
+	}
+
+	e.admin.Lock()
+	e.admin.ProfileSuspended = false
+	e.admin.Unlock()
+	n, err := e.client.Refresh(ctx, "Home")
+	if err != nil || n.Suspended || n.Revoked {
+		t.Fatalf("refresh after unsuspending: %+v %v", n, err)
+	}
+
+	// Revocation (401) sets Revoked without Suspended.
+	e.admin.Lock()
+	e.admin.RejectAll = true
+	e.admin.Unlock()
+	if _, err := e.client.Refresh(ctx, "Home"); err == nil {
+		t.Fatal("expected refresh failure when revoked")
+	}
+	st, _ = e.client.Status(ctx)
+	if !st.Networks[0].Revoked || st.Networks[0].Suspended {
+		t.Fatalf("expected revoked=true suspended=false, got %+v", st.Networks[0])
+	}
+}
+
+func TestSuspendedDeviceCannotConnectOfflineAndCanStillLogout(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	ctx := context.Background()
+
+	e.admin.Lock()
+	e.admin.Suspended = true
+	e.admin.Unlock()
+	if _, err := e.client.Refresh(ctx, "Home"); err == nil {
+		t.Fatal("expected refresh error")
+	}
+	if err := e.client.Logout(ctx, "Home"); err != nil {
+		t.Fatalf("logout while suspended: %v", err)
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatalf("device kept after logout: %+v", devs)
+	}
+
+	// Re-enrol, suspend, then take Admin offline: Up must refuse instead of using the cached Profile.
+	e.admin.Lock()
+	e.admin.Suspended = false
+	e.admin.Unlock()
+	e.login()
+	e.admin.Lock()
+	e.admin.Suspended = true
+	e.admin.Unlock()
+	_, _ = e.client.Refresh(ctx, "Home")
+	e.admin.Close()
+	if _, err := e.client.Up(ctx, "Home"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "suspend") {
+		t.Fatalf("offline up while suspended: %v", err)
+	}
+}
+
+func TestStatusCarriesSignedInUserIdentity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("from profile and updated on refresh", func(t *testing.T) {
+		e := newEnv(t, nil)
+		st, err := e.client.Status(ctx)
+		if err != nil || st.UserName != "" || st.UserEmail != "" {
+			t.Fatalf("signed-out status: %+v %v", st, err)
+		}
+		e.admin.Lock()
+		e.admin.UserName, e.admin.UserEmail = "Pat Lee", "pat@example.com"
+		e.admin.Unlock()
+		e.login()
+
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserName != "Pat Lee" || st.UserEmail != "pat@example.com" {
+			t.Fatalf("status after login: %+v %v", st, err)
+		}
+
+		e.admin.Lock()
+		e.admin.UserName, e.admin.UserEmail = "Patrick Lee", "patrick@example.com"
+		e.admin.Unlock()
+		if _, err := e.client.Refresh(ctx, "Home"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserName != "Patrick Lee" || st.UserEmail != "patrick@example.com" {
+			t.Fatalf("status after refresh: %+v %v", st, err)
+		}
+
+		if err := e.client.Logout(ctx, "Home"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserName != "" || st.UserEmail != "" {
+			t.Fatalf("status after logout: %+v %v", st, err)
+		}
+	})
+
+	t.Run("falls back to device owner email when profile omits user", func(t *testing.T) {
+		e := newEnv(t, nil)
+		e.login()
+		st, err := e.client.Status(ctx)
+		if err != nil || st.UserName != "" || st.UserEmail != "owner@example.com" {
+			t.Fatalf("status: %+v %v", st, err)
+		}
+		if _, err := e.client.Refresh(ctx, "Home"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserEmail != "owner@example.com" {
+			t.Fatalf("email lost after refresh: %+v %v", st, err)
+		}
+	})
 }

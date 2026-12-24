@@ -573,6 +573,11 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	if s.v6.subnetGW == "" {
 		h.PendingRoutes = s.v6.prefixes
 	}
+	pctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if rtt, err := s.plane.Ping(pctx); err == nil {
+		h.Latency = &rtt
+	}
 	return h
 }
 

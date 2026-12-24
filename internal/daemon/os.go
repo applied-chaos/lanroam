@@ -79,4 +79,5 @@ type Health struct {
 	RxBytes       uint64
 	TxBytes       uint64
 	HandshakeAge  time.Duration
+	Latency       *time.Duration
 }

@@ -75,6 +75,20 @@ func IsUnauthorized(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
 }
 
+// IsSuspended reports Admin refusing a call because the Device, Network, Membership or Account is Suspended.
+func IsSuspended(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	return e.Status == http.StatusForbidden ||
+		e.Code == "account_suspended" ||
+		e.Code == "device_suspended" ||
+		e.Code == "network_suspended" ||
+		e.Code == "suspended" ||
+		(e.Code == "access_denied" && strings.Contains(strings.ToLower(e.Description), "suspend"))
+}
+
 type DeviceAuthorization struct {
 	DeviceCode              string `json:"device_code"`
 	UserCode                string `json:"user_code"`
@@ -103,6 +117,12 @@ type DeviceRef struct {
 	ID string `json:"id"`
 }
 
+// UserRef names the signed-in User a Profile is for.
+type UserRef struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
 // Profile is the connection profile.
 type Profile struct {
 	Network         NetworkRef `json:"network"`
@@ -127,12 +147,15 @@ type Profile struct {
 
 	// Device is absent from Admins that predate it.
 	Device *DeviceRef `json:"device,omitempty"`
+	// User is absent from Admins that predate it.
+	User *UserRef `json:"user,omitempty"`
 }
 
 type Device struct {
 	ID        string `json:"id"`
 	PublicKey string `json:"public_key"`
 	Address   string `json:"address"`
+	Owner     string `json:"owner"`
 }
 
 func (c *Client) do(ctx context.Context, method, path string, bearer string, form url.Values, body any, out any) error {

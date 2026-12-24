@@ -19,35 +19,38 @@ const enrolmentGrant = "urn:lanroam:params:oauth:grant-type:enrolment_token"
 // Admin records what the Client did and lets tests decide when a code is approved.
 type Admin struct {
 	*httptest.Server
-	mu            sync.Mutex
-	Approved      bool
-	Denied        bool
-	SlowOnce      bool
-	Polls         int
-	Revoked       []string    // access tokens that deleted their Device
-	Registers     []string    // public keys registered
-	Refreshes     []string    // refresh tokens presented
-	RejectAll     bool        // every refresh and revoke gets 401
-	FailRegister  int         // the next n device registrations get 409
-	QuotaFull     bool        // device registration gets 403 quota_exceeded
-	LanIPs        []string    // lan_ip of each accepted report
-	NetworkIPs    [][2]string // network_ipv4 and network_ipv6 of each accepted report
-	MACs          []string    // mac of each accepted report
-	NotRegistered int         // the next n lan-ip reports get 409 not_registered
-	LanIPLimited  int         // the next n lan-ip reports get 429 with Retry-After: 1
-	issued        int
-	live          map[string]string // live refresh token -> sign-in
-	retired       map[string]string // rotated refresh token -> sign-in
-	dead          map[string]bool   // sign-ins revoked by reuse of a rotated token
-	tokens        map[string]int    // Enrolment token to redemptions left
-	enrolled      []url.Values
-	codes         []url.Values
+	mu               sync.Mutex
+	Approved         bool
+	Denied           bool
+	SlowOnce         bool
+	Polls            int
+	Revoked          []string    // access tokens that deleted their Device
+	Registers        []string    // public keys registered
+	Refreshes        []string    // refresh tokens presented
+	RejectAll        bool        // every refresh and revoke gets 401
+	Suspended        bool        // refresh gets 400 access_denied (suspended); profile/route-mode/delete get 403
+	ProfileSuspended bool        // profile gets 403 device_suspended while refresh still succeeds
+	FailRegister     int         // the next n device registrations get 409
+	QuotaFull        bool        // device registration gets 403 quota_exceeded
+	LanIPs           []string    // lan_ip of each accepted report
+	NetworkIPs       [][2]string // network_ipv4 and network_ipv6 of each accepted report
+	MACs             []string    // mac of each accepted report
+	NotRegistered    int         // the next n lan-ip reports get 409 not_registered
+	LanIPLimited     int         // the next n lan-ip reports get 429 with Retry-After: 1
+	issued           int
+	live             map[string]string // live refresh token -> sign-in
+	retired          map[string]string // rotated refresh token -> sign-in
+	dead             map[string]bool   // sign-ins revoked by reuse of a rotated token
+	tokens           map[string]int    // Enrolment token to redemptions left
+	enrolled         []url.Values
+	codes            []url.Values
 
 	// CodeNonce is echoed by the authorization_code grant; CodeError, when set, fails it with that OAuth error.
 	CodeNonce, CodeError string
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
 	NetworkID, NetworkName, AccountID, AccountName string
+	UserName, UserEmail                            string
 	Endpoint, BridgeKey, DeviceAddr, BridgeAddr    string
 	// DeviceID is the Device the Profile names.
 	DeviceID string
@@ -86,7 +89,8 @@ func New() *Admin { return NewWith(nil) }
 func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	a := &Admin{
 		NetworkID: DefaultNetworkID, DeviceID: DefaultDeviceID, NetworkName: "Home", AccountID: DefaultAccountID, AccountName: "Pat Lee",
-		live: map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
+		UserEmail: "owner@example.com",
+		live:      map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
 		RouteMode: "full", Routes: []string{},
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
@@ -126,6 +130,10 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			signin, ok := a.live[old]
 			if rs, reused := a.retired[old]; reused {
 				a.dead[rs] = true // reuse of a rotated token revokes the whole sign-in
+			}
+			if a.Suspended {
+				a.json(w, 400, map[string]string{"error": "access_denied", "error_description": "This account is suspended."})
+				return
 			}
 			if a.RejectAll || !ok || a.dead[signin] {
 				a.json(w, 401, map[string]string{"error": "invalid_grant"})
@@ -208,8 +216,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.KEMKeys = append(a.KEMKeys, in.KEMPublicKey)
 			a.PSKCiphertext = "" // a new Device key voids the stored ciphertext
 		}
+		owner := a.UserEmail
 		a.mu.Unlock()
-		a.json(w, 200, map[string]any{"id": DefaultDeviceID, "name": "laptop", "owner": "owner@example.com", "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr, "route_mode": "full", "routes": []string{}})
+		a.json(w, 200, map[string]any{"id": DefaultDeviceID, "name": "laptop", "owner": owner, "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr, "route_mode": "full", "routes": []string{}})
 	}))
 	mux.HandleFunc("PUT /api/v1/client/lan-ip", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -287,6 +296,10 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		if a.Suspended {
+			a.json(w, 403, map[string]string{"code": "account_suspended", "message": "This account is suspended."})
+			return
+		}
 		if in.RouteMode == "full" && len(in.Routes) > 0 {
 			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "Routes only apply in subnet mode."})
 			return
@@ -299,6 +312,10 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		if a.Suspended || a.ProfileSuspended {
+			a.json(w, 403, map[string]string{"code": "device_suspended", "message": "This device is suspended."})
+			return
+		}
 		p := map[string]any{
 			"network":      map[string]string{"id": a.NetworkID, "name": a.NetworkName},
 			"account_id":   a.AccountID,
@@ -313,6 +330,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 				p["psk"] = a.PSKCiphertext
 			}
 		}
+		if a.UserName != "" {
+			p["user"] = map[string]string{"name": a.UserName, "email": a.UserEmail}
+		}
 		if a.MinClient != "" {
 			p["min_client_version"] = a.MinClient
 		}
@@ -326,6 +346,10 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		defer a.mu.Unlock()
 		if a.RejectAll {
 			a.json(w, 401, map[string]string{"code": "unauthorized"})
+			return
+		}
+		if a.Suspended {
+			a.json(w, 403, map[string]string{"code": "account_suspended", "message": "This account is suspended."})
 			return
 		}
 		a.Revoked = append(a.Revoked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))

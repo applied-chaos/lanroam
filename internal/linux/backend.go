@@ -39,6 +39,7 @@ type Backend struct {
 	DNS          DNSMode       // how to apply DNS; default auto
 	ResolvConf   string        // default /etc/resolv.conf
 	LeaseTimeout time.Duration // default 30s
+	Pinger       bridge.Pinger // nil uses bridge.ICMPPinger
 }
 
 // Connect brings the tunnel, DHCP lease, routes and DNS up. Every change is journalled before it is made.
@@ -52,7 +53,11 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 		nl.Close()
 		return nil, err
 	}
-	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg}
+	pinger := b.Pinger
+	if pinger == nil {
+		pinger = &bridge.ICMPPinger{}
+	}
+	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg, pinger: pinger}
 	if err := s.setup(ctx); err != nil {
 		s.Close()
 		return nil, err
