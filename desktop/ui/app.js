@@ -120,8 +120,19 @@ const clock = (iso) => {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 };
 
+const BLOCKED_STATES = new Set(["disabled", "suspended", "revoked"]);
+const NET_STATUS = {
+  connected: { cls: "online", label: "Connected" },
+  connecting: { cls: "degraded", label: "Connecting" },
+  disabled: { cls: "unknown", label: "Disabled", hint: "Enable this device in Admin to connect." },
+  suspended: { cls: "degraded", label: "Suspended", hint: "Suspended by Admin. Check your account or plan in Admin." },
+  revoked: { cls: "down", label: "Revoked", hint: "This device was revoked. Sign out and join again to reconnect." },
+  offline: { cls: "down", label: "Offline" },
+};
+const netStatus = (n) =>
+  n.state === "offline" && n.degraded ? { cls: "degraded", label: "Degraded", hint: "Cleanup pending from an earlier connection." } : NET_STATUS[n.state] ?? NET_STATUS.offline;
+
 const meta = (n) => {
-  if (n.state === "disabled") return `<span class="ae-status ae-status--unknown">Disabled</span>${sep}<span>Enable this device in Admin to connect.</span>`;
   if (n.state === "connecting") {
     return `<span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span><span>Connecting${n.connect_phase ? `: ${esc(n.connect_phase)}` : ""}</span>`;
   }
@@ -130,7 +141,14 @@ const meta = (n) => {
       .filter(Boolean)
       .join(sep);
   }
-  return `<span class="ae-status ae-status--down">Offline</span>`;
+  const st = netStatus(n);
+  return [
+    `<span class="ae-status ae-status--${st.cls}">${st.label}</span>`,
+    st.hint && `<span>${st.hint}</span>`,
+    n.degraded && n.state !== "offline" && `<span>Cleanup pending from an earlier connection.</span>`,
+  ]
+    .filter(Boolean)
+    .join(sep);
 };
 
 const attempt = (n) => {
@@ -142,7 +160,7 @@ const attempt = (n) => {
 const connectBtn = (n) =>
   n.state === "connecting"
     ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" disabled>Connecting…</button>`
-    : `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" ${n.state === "disabled" || state.update === "required" ? "disabled" : ""} data-act="${n.state === "connected" ? "disconnect" : "connect"}" data-id="${esc(n.id)}">${n.state === "connected" ? "Disconnect" : "Connect"}</button>`;
+    : `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" ${BLOCKED_STATES.has(n.state) || state.update === "required" ? "disabled" : ""} data-act="${n.state === "connected" ? "disconnect" : "connect"}" data-id="${esc(n.id)}">${n.state === "connected" ? "Disconnect" : "Connect"}</button>`;
 
 const networkRow = (n) =>
   `<li><div class="ae-list__item ae-list__item--tall"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta net-meta"${n.state === "connecting" ? ` role="status"` : ""}>${meta(n)}</span>${attempt(n)}</span><span class="ae-list__trail">${connectBtn(n)}</span></div></li>`;
@@ -152,6 +170,25 @@ const PAGES = [
   ["settings", "Settings", "settings"],
   ["diagnostics", "Diagnostics", "terminal-2"],
 ];
+
+const initials = (name, email) => {
+  const parts = name ? name.trim().split(/\s+/).filter(Boolean) : (email || "").split("@")[0].split(/[._\-\s]+/).filter(Boolean);
+  if (!parts.length) return "";
+  const first = [...parts[0]][0] ?? "";
+  const last = parts.length > 1 ? [...parts.at(-1)][0] ?? "" : "";
+  return (first + last).toUpperCase();
+};
+
+const sidebarUser = (s) => {
+  const name = (s.user_name || "").trim();
+  const email = (s.user_email || "").trim();
+  const primary = name || email;
+  const ini = primary ? initials(name, email) : "";
+  const avatar = ini ? `<span class="ae-avatar ae-avatar--sm" aria-hidden="true">${esc(ini)}</span>` : "";
+  const metaText = name && email ? `<span class="ae-sidebar__user-meta">${esc(email)}</span>` : "";
+  const label = primary ? `${primary}, account menu` : "Account menu";
+  return `<button class="ae-sidebar__user" type="button" popovertarget="um" aria-haspopup="menu" aria-label="${esc(label)}">${avatar}<span class="ae-sidebar__user-text"><span class="ae-sidebar__user-name">${esc(primary || "Account")}</span>${metaText}</span>${icon("selector").replace("ae-i ", "ae-i ae-sidebar__chevron ")}</button>`;
+};
 
 function shell(s, body) {
   const links = PAGES.map(
@@ -163,7 +200,7 @@ function shell(s, body) {
     <div class="ae-sidebar__top"><span class="ae-sidebar__brand">${LOGO.replaceAll("SIZE", 28)}<span class="ae-sidebar__brand-name">LANRoam</span></span></div>
     <div class="ae-sidebar__body"><ul class="ae-sidebar__list">${links}</ul></div>
     <div class="ae-sidebar__footer">
-      <button class="ae-sidebar__user" type="button" popovertarget="um" aria-haspopup="menu" aria-label="Account menu"><span class="ae-sidebar__user-text"><span class="ae-sidebar__user-name">Account</span></span>${icon("selector").replace("ae-i ", "ae-i ae-sidebar__chevron ")}</button>
+      ${sidebarUser(s)}
       <div class="ae-menu ae-popover--top" id="um" popover role="menu" aria-label="Account"><button class="ae-menu__item" role="menuitem" type="button" data-act="sign-out">${icon("logout").replace("ae-i ", "ae-i ae-menu__icon ")}Sign out</button></div>
     </div>
   </nav>
@@ -194,7 +231,7 @@ const connection = (n) => {
   const routes = n.active_routes?.length
     ? `<div><dt>Routes</dt><dd>${n.active_routes.map((r) => `<code>${esc(r.dest)} ${r.pending ? "pending: no IPv6 router on the home LAN yet" : `via ${/[.:]/.test(r.via) ? "" : "interface "}${esc(r.via)}`}</code>`).join("<br>")}</dd></div>`
     : "";
-  return `<section class="ae-card" aria-labelledby="conn-${esc(n.id)}"><header class="ae-card__header"><h2 class="ae-card__title" id="conn-${esc(n.id)}">${esc(n.name)} connection</h2></header><div class="ae-card__body"><dl class="ae-dl ae-dl--cols">${addrRow("LAN IPv4", n.lan_ipv4)}${addrRow("LAN IPv6", n.lan_ipv6)}${routes}</dl></div></section>`;
+  return `<section class="ae-card" aria-labelledby="conn-${esc(n.id)}"><header class="ae-card__header"><h2 class="ae-card__title" id="conn-${esc(n.id)}">${esc(n.name)} connection</h2></header><div class="ae-card__body"><dl class="ae-dl ae-dl--cols">${addrRow("LAN IPv4", n.lan_ipv4)}${addrRow("LAN IPv6", n.lan_ipv6)}${addrRow("MAC address", n.mac_address)}${routes}</dl></div></section>`;
 };
 
 const networkList = (nets) => {
@@ -279,15 +316,26 @@ const logMsg = (l) => {
 const logLine = (l, i) =>
   `<div class="ae-log-viewer__line" data-level="${esc(l.level)}" data-n="${i + 1}"><span class="ae-log-viewer__time">${esc(l.time)}</span><span class="ae-log-viewer__level">${esc(l.level)}</span><span class="ae-log-viewer__src">lanroamd</span><span class="ae-log-viewer__msg">${esc(logMsg(l))}</span></div>`;
 
+const diagMeta = (n) => {
+  const parts = [];
+  if (n.state === "connecting") parts.push(`Connecting${n.connect_phase ? `: ${n.connect_phase}` : ""}`);
+  else if (n.lan_ipv4 || n.lan_ipv6) parts.push(`LAN ${n.lan_ipv4 || n.lan_ipv6}`);
+  else if (n.degraded) parts.push("Cleanup pending");
+  else if (n.state !== "connected") parts.push("Not connected");
+  if (n.mac_address) parts.push(`MAC ${n.mac_address}`);
+  if (n.address) parts.push(`WireGuard ${n.address}`);
+  return parts.map(esc).join(" · ");
+};
+
 function diagnostics(s) {
   const ui = logUi ?? { levels: LEVELS, q: "", wrap: true };
   const chips = LEVELS.map((l) => `<button class="ae-log-viewer__chip" type="button" data-level="${l}" data-ae-log-level="${l}" aria-pressed="${ui.levels.includes(l)}">${l[0].toUpperCase()}${l.slice(1)}</button>`).join("");
   const rows = [
     `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">Daemon</span><span class="ae-list__meta">lanroamd ${esc(s.version)} · ${esc(s.socket)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--online">Running</span></span></div></li>`,
-    ...s.networks.map(
-      (n) =>
-        `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta">${n.state === "connecting" ? `Connecting${n.connect_phase ? `: ${esc(n.connect_phase)}` : ""}` : n.lan_ipv4 ? `LAN ${esc(n.lan_ipv4)}` : "Not connected"}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--${n.state === "connected" ? "online" : n.state === "connecting" ? "degraded" : n.state === "disabled" ? "unknown" : "down"}">${n.state === "connected" ? "Connected" : n.state === "connecting" ? "Connecting" : n.state === "disabled" ? "Disabled" : "Offline"}</span></span></div></li>`,
-    ),
+    ...s.networks.map((n) => {
+      const st = netStatus(n);
+      return `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta">${diagMeta(n)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--${st.cls}">${st.label}</span></span></div></li>`;
+    }),
   ].join("");
   const log = `<div class="ae-log-viewer" data-ae-log-viewer${ui.wrap ? ` data-wrap="true"` : ""} style="--ae-log-height:340px" role="region" aria-label="Log viewer">
   <div class="ae-log-viewer__bar"><div class="ae-log-viewer__filters" role="group" aria-label="Levels">${chips}</div>
