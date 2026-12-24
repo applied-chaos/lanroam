@@ -83,6 +83,22 @@ func TestUpRekeysToTheProfileIDsAndKeepsTheMACSeed(t *testing.T) {
 	e.mustOnlyDevice(newNet)
 }
 
+// A slow Admin lets the daemon connect from its cached Profile first, so connected alone is not enough.
+func (e *env) waitRekeyed() {
+	e.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ns, _ := e.client.Networks(context.Background())
+		if len(ns) == 1 && ns[0].NetworkID == newNet && ns[0].Connected {
+			return
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("never rekeyed and reconnected: %+v", ns)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestRestoreAfterRestartRekeysAndReconnectsUnderTheNewID(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
@@ -92,11 +108,7 @@ func TestRestoreAfterRestartRekeysAndReconnectsUnderTheNewID(t *testing.T) {
 	}
 	e.renameInAdmin()
 	e.start(func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
-	e.waitConnected(true)
-	ns, _ := e.client.Networks(context.Background())
-	if ns[0].NetworkID != newNet {
-		t.Fatalf("%+v", ns)
-	}
+	e.waitRekeyed()
 	e.mustOnlyDevice(newNet)
 	e.os.mu.Lock()
 	last := e.os.specs[len(e.os.specs)-1]
@@ -122,17 +134,7 @@ func TestRekeyWhileConnectedRebuildsUnderTheNewID(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.renameInAdmin()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		ns, _ := e.client.Networks(context.Background())
-		if len(ns) == 1 && ns[0].NetworkID == newNet && ns[0].Connected {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("never rekeyed and reconnected: %+v", ns)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	e.waitRekeyed()
 	for _, op := range e.d.Journal().Pending() {
 		if op.Network != newNet {
 			t.Fatalf("journal %+v", e.d.Journal().Pending())
