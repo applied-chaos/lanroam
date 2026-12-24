@@ -107,14 +107,15 @@ func startGuards(t *testing.T, nss map[string]netns.NsHandle, remoteGuard bool) 
 	return guards
 }
 
-func runGuard(t *testing.T, ns netns.NsHandle, role bridge.Role, key wgtypes.Key, d bridge.Desired) *bridge.LoopGuard {
+func runGuard(t *testing.T, ns netns.NsHandle, role bridge.Role, key wgtypes.Key, d bridge.Desired) (g *bridge.LoopGuard, stop func()) {
 	t.Helper()
-	g := bridge.NewLoopGuard("br0", key, slog.New(slog.NewTextHandler(os.Stderr, nil)).With("role", role))
+	g = bridge.NewLoopGuard("br0", key, slog.New(slog.NewTextHandler(os.Stderr, nil)).With("role", role))
 	g.SetRole(role)
 	g.SetPeers(d)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	t.Cleanup(func() { cancel(); <-done })
+	stop = func() { cancel(); <-done }
+	t.Cleanup(stop)
 	go func() {
 		defer close(done)
 		within(t, ns, func() {
@@ -123,7 +124,7 @@ func runGuard(t *testing.T, ns netns.NsHandle, role bridge.Role, key wgtypes.Key
 			}
 		})
 	}()
-	return g
+	return g, stop
 }
 
 func bridgePortState(t *testing.T, ns, port string) string {

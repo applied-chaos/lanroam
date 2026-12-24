@@ -92,6 +92,9 @@ func (p *packetLoopIO) view() (loopView, error) {
 		case a.MasterIndex != hb.Attrs().Index:
 		case l.Type() == "vxlan" && strings.HasPrefix(a.Name, ownedPortPrefix):
 			v.tunnels = append(v.tunnels, tunnelPort{name: a.Name, index: a.Index, vni: l.(*netlink.Vxlan).VxlanId})
+			if a.Statistics != nil {
+				v.received += a.Statistics.RxPackets
+			}
 		default:
 			v.lan[a.Index] = true
 			if a.OperState == netlink.OperUp || a.OperState == netlink.OperUnknown {

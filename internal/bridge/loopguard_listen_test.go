@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -16,18 +17,23 @@ const (
 
 // listenLAN is a host bridge on a fake clock. It records when the tunnel port opened and closed.
 type listenLAN struct {
-	mu      sync.Mutex
-	start   time.Time
-	v       loopView
-	frames  []loopFrame
-	opened  []time.Duration
-	closed  []time.Duration
-	forward *bool
+	mu                 sync.Mutex
+	start              time.Time
+	v                  loopView
+	frames             []loopFrame
+	opened             []time.Duration
+	closed             []time.Duration
+	forward            *bool
+	failView, failOpen int
 }
 
 func (l *listenLAN) view() (loopView, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.failView > 0 {
+		l.failView--
+		return loopView{}, errors.New("netlink: try again")
+	}
 	v := l.v
 	v.lan = map[int]bool{}
 	for _, i := range l.v.up {
@@ -54,6 +60,10 @@ func (l *listenLAN) recv(buf []byte) (int, int, error) {
 func (l *listenLAN) setPortState(_ tunnelPort, forwarding bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if forwarding && l.failOpen > 0 {
+		l.failOpen--
+		return errors.New("netlink: try again")
+	}
 	if l.forward != nil && *l.forward == forwarding {
 		return nil
 	}
@@ -73,6 +83,12 @@ func (l *listenLAN) history() (opened, closed []time.Duration) {
 	return slices.Clone(l.opened), slices.Clone(l.closed)
 }
 
+func (l *listenLAN) with(f func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f()
+}
+
 func (l *listenLAN) isOpen() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -84,6 +100,9 @@ func (l *listenLAN) hear(ifindex int, from *LoopGuard) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.frames = append(l.frames, loopFrame{ifindex, f})
+	if ifindex == tunnelIndex {
+		l.v.received++
+	}
 }
 
 // onListenLAN runs guard as role on a fake clock; the far end's beacons arrive while farEnd is true.
@@ -95,7 +114,9 @@ func onListenLAN(t *testing.T, role Role, v loopView, script func(l *listenLAN, 
 		if role == RoleBridge {
 			guard, far = home, remote
 		}
-		guard.SetRole(role)
+		if role != "" {
+			guard.SetRole(role)
+		}
 		v.tunnels = []tunnelPort{{name: PortName(testVNI), index: tunnelIndex, vni: testVNI}}
 		v.up = []int{lanIndex}
 		l := &listenLAN{start: time.Now(), v: v}
@@ -183,30 +204,124 @@ func TestRemoteBridgeListensAgainWhenALANPortComesUp(t *testing.T) {
 	})
 }
 
-func TestRemoteBridgeListensAgainWhenTheTunnelComesBack(t *testing.T) {
+func TestRemoteBridgeStaysClosedUntilTheTunnelIsUp(t *testing.T) {
+	onListenLAN(t, RoleRemoteBridge, loopView{}, func(l *listenLAN, g *LoopGuard, farEnd func(bool)) {
+		time.Sleep(time.Minute)
+		if opened, _ := l.history(); len(opened) != 0 {
+			t.Fatalf("opened at %v before the tunnel was up", opened)
+		}
+		farEnd(true)
+		for range 40 {
+			time.Sleep(BeaconInterval)
+			l.hear(lanIndex, g)
+		}
+		if opened, _ := l.history(); len(opened) != 0 || !g.Detected() {
+			t.Fatalf("opened at %v, loop detected %v", opened, g.Detected())
+		}
+	})
+}
+
+func TestRemoteBridgeClosesWhileTheTunnelIsDown(t *testing.T) {
 	onListenLAN(t, RoleRemoteBridge, loopView{}, func(l *listenLAN, _ *LoopGuard, farEnd func(bool)) {
 		farEnd(true)
 		time.Sleep(4 * time.Second)
 		farEnd(false)
-		time.Sleep(6 * time.Second)
+		time.Sleep(5 * time.Second)
+		if !l.isOpen() {
+			t.Fatal("closed after 5s of silence: a Bridge that restarts would cut the remote LAN off")
+		}
+		time.Sleep(15 * time.Second)
+		if l.isOpen() {
+			t.Fatal("open although the tunnel has been down for 20s")
+		}
+		back := time.Since(l.start)
 		farEnd(true)
 		time.Sleep(3 * time.Second)
-		opened, closed := l.history()
-		if len(opened) != 2 || len(closed) != 2 {
-			t.Fatalf("opened at %v, closed at %v", opened, closed)
+		opened, _ := l.history()
+		if len(opened) != 2 {
+			t.Fatalf("opened at %v", opened)
 		}
-		between(t, "closed", closed[1]-10*time.Second, 0, 300*time.Millisecond)
+		between(t, "reopened", opened[1]-back, time.Second, 1600*time.Millisecond)
+	})
+}
+
+func TestRemoteBridgeStaysClosedWhenTheTunnelDropsDuringALoop(t *testing.T) {
+	onListenLAN(t, RoleRemoteBridge, loopView{}, func(l *listenLAN, g *LoopGuard, farEnd func(bool)) {
+		farEnd(true)
+		for range 12 {
+			time.Sleep(BeaconInterval)
+			l.hear(lanIndex, g)
+		}
+		farEnd(false)
+		time.Sleep(20 * time.Second)
+		if opened, _ := l.history(); len(opened) != 0 || g.Detected() {
+			t.Fatalf("opened at %v, loop detected %v", opened, g.Detected())
+		}
 	})
 }
 
 func TestRemoteBridgeForwardsAnywayWhenTheFarEndSendsNoBeacons(t *testing.T) {
-	onListenLAN(t, RoleRemoteBridge, loopView{}, func(l *listenLAN, _ *LoopGuard, _ func(bool)) {
+	onListenLAN(t, RoleRemoteBridge, loopView{}, func(l *listenLAN, _ *LoopGuard, farEnd func(bool)) {
+		time.Sleep(5 * time.Second)
+		l.with(func() { l.v.received += 3 })
 		time.Sleep(15 * time.Second)
 		opened, _ := l.history()
 		if len(opened) != 1 {
 			t.Fatalf("opened at %v", opened)
 		}
-		between(t, "opened", opened[0], 10*time.Second, 10500*time.Millisecond)
+		between(t, "opened", opened[0]-5*time.Second, 10*time.Second, 10600*time.Millisecond)
+		farEnd(true)
+		time.Sleep(3 * time.Second)
+		if opened, closed := l.history(); len(opened) != 2 || len(closed) != 2 {
+			t.Fatalf("no check once the far end sends beacons: opened at %v, closed at %v", opened, closed)
+		}
+	})
+}
+
+func TestARecreatedTunnelPortWaitsForTheFarEndAgain(t *testing.T) {
+	onListenLAN(t, RoleRemoteBridge, loopView{}, func(l *listenLAN, _ *LoopGuard, farEnd func(bool)) {
+		farEnd(true)
+		time.Sleep(4 * time.Second)
+		farEnd(false)
+		l.with(func() {
+			l.v.tunnels = []tunnelPort{{name: PortName(testVNI), index: tunnelIndex + 1, vni: testVNI}}
+			l.forward = nil
+		})
+		time.Sleep(5 * time.Second)
+		if l.isOpen() {
+			t.Fatal("the new port opened before the far end was heard on it")
+		}
+	})
+}
+
+func TestLoopGuardLeavesPortsAloneUntilItKnowsItsRole(t *testing.T) {
+	onListenLAN(t, "", loopView{}, func(l *listenLAN, g *LoopGuard, farEnd func(bool)) {
+		farEnd(true)
+		time.Sleep(5 * time.Second)
+		if opened, closed := l.history(); len(opened)+len(closed) != 0 {
+			t.Fatalf("opened at %v, closed at %v before the role was known", opened, closed)
+		}
+		g.SetRole(RoleBridge)
+		time.Sleep(time.Second)
+		if !l.isOpen() {
+			t.Fatal("a Bridge's port stayed closed")
+		}
+	})
+}
+
+func TestOneFailedReadOrOpenDoesNotCutTheTunnel(t *testing.T) {
+	onListenLAN(t, RoleRemoteBridge, loopView{}, func(l *listenLAN, _ *LoopGuard, farEnd func(bool)) {
+		l.with(func() { l.failOpen = 1 })
+		farEnd(true)
+		time.Sleep(4 * time.Second)
+		if !l.isOpen() {
+			t.Fatal("a failed open was not tried again")
+		}
+		l.with(func() { l.failView = 1 })
+		time.Sleep(3 * time.Second)
+		if _, closed := l.history(); len(closed) != 1 {
+			t.Fatalf("closed at %v after one failed read", closed)
+		}
 	})
 }
 
