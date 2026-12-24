@@ -315,6 +315,8 @@ jobs:
   windows:
     needs: check
     runs-on: windows-latest
+    # As for darwin: the signing secrets live here.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -336,6 +338,7 @@ jobs:
           keep() { if [ -n "${!1}" ]; then echo "::add-mask::${!1}"; printf '%s<<EOF\n%s\nEOF\n' "$1" "${!1}" >> "$GITHUB_ENV"; fi; }
           keep WINDOWS_CERTIFICATE
           keep WINDOWS_CERTIFICATE_PASSWORD
+          [ -n "$WINDOWS_CERTIFICATE" ] || echo "::notice::WINDOWS_CERTIFICATE is not set, so the Windows installer is unsigned"
       - name: Build
         shell: bash
         run: scripts/desktop-build.sh windows amd64 "${{ needs.check.outputs.version }}"

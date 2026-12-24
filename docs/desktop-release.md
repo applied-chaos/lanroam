@@ -17,7 +17,7 @@ The app is unprivileged. Its Install button (shown when the service is missing, 
 
 The macOS app, the disk image and the `lanroam` and `lanroamd` binaries (in the app and in the darwin tarballs) are signed with a Developer ID certificate and the hardened runtime, then notarised by Apple. The app and the disk image carry the stapled ticket, so they open offline; a bare binary cannot, so macOS looks its ticket up online. `scripts/macos-sign.sh` signs the binaries and notarises the tarball contents and the disk image; Tauri signs and notarises the app.
 
-The secrets live in the `release` environment. It admits only `v*` tags and needs a reviewer's approval, so the `darwin` job waits for that on each tag. A tag build in this repository fails if an Apple secret is missing. Forks and manual runs build unsigned.
+The secrets live in the `release` environment. It admits only `v*` tags and needs a reviewer's approval, so the `darwin` and `windows` jobs wait for that on each tag. A tag build in this repository fails if an Apple secret is missing. Forks and manual runs build unsigned.
 
 | Secret | Used for |
 | --- | --- |
