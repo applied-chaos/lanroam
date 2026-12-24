@@ -292,7 +292,32 @@ type rig struct {
 	j     *journal.Journal
 	now   time.Time
 	fwd   *forwarder
-	noFwd error // why the forwarder cannot start
+	noFwd error            // why the forwarder cannot start
+	at    []netip.AddrPort // where it was last asked to start
+	mu    sync.Mutex
+	later []func()
+}
+
+// settle runs what the backend put off.
+func (r *rig) settle() {
+	r.mu.Lock()
+	fs := r.later
+	r.later = nil
+	r.mu.Unlock()
+	for _, f := range fs {
+		f()
+	}
+}
+
+func (r *rig) forwarder() *forwarder { r.mu.Lock(); defer r.mu.Unlock(); return r.fwd }
+
+func (r *rig) eventually(what string, ok func() bool) {
+	r.t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			r.t.Fatalf("no %s; rules %v", what, r.sys.rules())
+		}
+	}
 }
 
 func newRig(t *testing.T) *rig {
@@ -311,7 +336,11 @@ func newRig(t *testing.T) *rig {
 		Sleep:    func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Now:      func() time.Time { return r.now },
 		Logf:     t.Logf,
-		Forward: func(_ []netip.AddrPort, n *dnsforward.Network) (windows.Forwarder, error) {
+		After:    func(_ time.Duration, f func()) { r.mu.Lock(); defer r.mu.Unlock(); r.later = append(r.later, f) },
+		Forward: func(at []netip.AddrPort, n *dnsforward.Network) (windows.Forwarder, error) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.at = at
 			if r.noFwd != nil {
 				return nil, r.noFwd
 			}
@@ -639,12 +668,11 @@ func TestNamesGoStraightToTheLANWithoutAForwarder(t *testing.T) {
 
 	r = newRig(t)
 	s = r.connect(r.spec(plan.Full))
+	r.mu.Lock()
+	r.noFwd = errors.New("no luck")
+	r.mu.Unlock()
 	r.fwd.stop(errors.New("socket broke"))
-	for end := time.Now().Add(5 * time.Second); !slices.Equal(r.sys.rules(), []string{straight}); time.Sleep(time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("rules after the forwarder stopped %v", r.sys.rules())
-		}
-	}
+	r.eventually("direct rule", func() bool { return slices.Equal(r.sys.rules(), []string{straight}) })
 	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
 		t.Errorf("health %+v", h)
 	}
@@ -652,6 +680,50 @@ func TestNamesGoStraightToTheLANWithoutAForwarder(t *testing.T) {
 	r.undoAll()
 	if got := r.sys.rules(); got != nil {
 		t.Errorf("rules after undo %v", got)
+	}
+}
+
+func TestStoppedForwarderStartsAgainInPlace(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Full))
+	for i := range 3 {
+		old := r.forwarder()
+		old.stop(errors.New("socket broke"))
+		r.eventually("new forwarder", func() bool { return r.forwarder() != old })
+		if got := r.sys.rules(); !slices.Equal(got, []string{"[.] -> [127.83.0.1]"}) || !slices.Equal(r.at, []netip.AddrPort{old.Addr()}) {
+			t.Errorf("restart %d at %v, rules %v", i+1, r.at, got)
+		}
+	}
+	last := r.forwarder()
+	last.stop(errors.New("socket broke"))
+	r.eventually("direct rule", func() bool { return slices.Equal(r.sys.rules(), []string{straight}) })
+	if r.forwarder() != last {
+		t.Error("restarted a forwarder that keeps stopping")
+	}
+	s.Close()
+	r.settle()
+	if got := r.sys.rules(); got != nil {
+		t.Errorf("a late repeat brought back the rules %v", got)
+	}
+}
+
+func TestRuleChangesAreRepeated(t *testing.T) {
+	r := newRig(t)
+	r.noFwd = dnsforward.ErrPortInUse
+	s := r.connect(r.spec(plan.Full))
+	r.sys.edit(func() { r.sys.routed = []string{"lost"} })
+	r.settle()
+	if got := r.sys.rules(); !slices.Equal(got, []string{straight}) {
+		t.Errorf("rules %v", got)
+	}
+	r.mu.Lock()
+	r.later = nil
+	r.mu.Unlock()
+	r.sys.edit(func() { l := *r.sys.lease; l.DNS = []netip.Addr{addr("192.168.160.2")}; r.sys.lease = &l })
+	s.Health(context.Background())
+	r.settle()
+	if got := r.sys.rules(); !slices.Equal(got, []string{"[.] -> [192.168.160.2]"}) {
+		t.Errorf("an older change was repeated over a newer one: %v", got)
 	}
 }
 

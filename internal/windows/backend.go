@@ -28,6 +28,8 @@ type Backend struct {
 	NewPlane func(PlaneConfig) (Plane, error)
 	Sleep    func(context.Context, time.Duration) error
 	Now      func() time.Time
+	// After runs f once d has passed.
+	After func(d time.Duration, f func())
 	// Forward starts the DNS forwarder that Full mode sends every name to.
 	Forward func([]netip.AddrPort, *dnsforward.Network) (Forwarder, error)
 	Logf    func(string, ...any)

@@ -551,8 +551,19 @@ func TestForwarderLive(t *testing.T) {
 		if took, _, err := lookup(t, unknown("local")); err == nil || took > 2*time.Second {
 			t.Errorf("a .local name nobody has took %s: %v", took, err)
 		}
-		f := s.(*session).dns.forwarder
-		f.Close()
+		current := func() Forwarder {
+			d := &s.(*session).dns
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.forwarder
+		}
+		for range maxRestarts {
+			old := current()
+			old.Close()
+			within(t, 5*time.Second, "restart", func() bool { return current() != old && current() != nil })
+			works(t)
+		}
+		current().Close()
 		start := time.Now()
 		within(t, 5*time.Second, "names without the forwarder", func() bool { _, err := net.LookupHost("github.com"); return err == nil })
 		t.Logf("names back %s after the forwarder stopped", time.Since(start).Round(time.Millisecond))

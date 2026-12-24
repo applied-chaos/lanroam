@@ -15,7 +15,10 @@ import (
 
 // New returns the production backend.
 func New() *Backend {
-	return &Backend{System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Now: time.Now, Logf: log.Printf, Forward: forward}
+	return &Backend{
+		System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Now: time.Now, Logf: log.Printf, Forward: forward,
+		After: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+	}
 }
 
 func forward(at []netip.AddrPort, n *dnsforward.Network) (Forwarder, error) {
