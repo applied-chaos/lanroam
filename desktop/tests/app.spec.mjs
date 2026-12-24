@@ -253,10 +253,11 @@ for (const scheme of ["light", "dark"]) {
       await open(page, withNet(), scheme, { get_settings: prefs });
       await goTo(page, "Settings");
       await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+      await expect(page.getByLabel("Network")).toHaveCount(0);
       await expect(page.getByRole("textbox", { name: "Extra routes" })).toBeDisabled();
       await expect(page.getByText("Switch to Subnet mode to add routes.")).toBeVisible();
       await page.getByRole("radio", { name: "Subnet" }).click();
-      expect(await calls(page)).toEqual([["set_mode", { mode: "subnet", routes: [] }]]);
+      expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "subnet", routes: [] }]]);
     });
 
     test("subnet routes are listed, added and removed", async ({ page }) => {
@@ -268,8 +269,44 @@ for (const scheme of ["light", "dark"]) {
       await page.getByRole("button", { name: "Add route" }).click();
       await page.getByRole("button", { name: "Remove 10.20.0.0/16" }).click();
       expect(await calls(page)).toEqual([
-        ["set_mode", { mode: "subnet", routes: ["10.20.0.0/16", "172.16.5.0/24", "192.168.50.0/24"] }],
-        ["set_mode", { mode: "subnet", routes: ["172.16.5.0/24"] }],
+        ["set_mode", { network_id: "a", mode: "subnet", routes: ["10.20.0.0/16", "172.16.5.0/24", "192.168.50.0/24"] }],
+        ["set_mode", { network_id: "a", mode: "subnet", routes: ["172.16.5.0/24"] }],
+      ]);
+    });
+
+    test("multiple networks let you pick which network to configure routing for", async ({ page }) => {
+      const office = { ...home, id: "b", name: "Office", state: "offline", mode: "subnet", routes: ["10.9.0.0/16"], lan_ipv4: "", lan_ipv6: "", active_routes: [], latency_ms: null };
+      await open(page, { ...base, networks: [home, office] }, scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      const picker = page.getByLabel("Network");
+      await expect(picker).toHaveValue("a");
+      await expect(page.getByRole("radio", { name: "Full" })).toBeChecked();
+
+      await picker.selectOption("b");
+      await expect(picker).toHaveValue("b");
+      await expect(page.getByRole("radio", { name: "Subnet" })).toBeChecked();
+      await expect(page.getByText("10.9.0.0/16")).toBeVisible();
+
+      await page.getByRole("textbox", { name: "Extra routes" }).fill("10.10.0.0/16");
+      await page.getByRole("button", { name: "Add route" }).click();
+      await page.getByRole("button", { name: "Remove 10.9.0.0/16" }).click();
+      await page.getByRole("radio", { name: "Full" }).click();
+
+      expect(await calls(page)).toEqual([
+        ["set_mode", { network_id: "b", mode: "subnet", routes: ["10.9.0.0/16", "10.10.0.0/16"] }],
+        ["set_mode", { network_id: "b", mode: "subnet", routes: [] }],
+        ["set_mode", { network_id: "b", mode: "full", routes: [] }],
+      ]);
+    });
+
+    test("routing picker distinguishes networks from different accounts", async ({ page }) => {
+      const a = { ...home, id: "a", name: "Home LAN", account_id: "acc_1", account: "Smith household" };
+      const b = { ...home, id: "b", name: "Home LAN", state: "offline", account_id: "acc_2", account: "Studio Collective" };
+      await open(page, { ...base, networks: [a, b] }, scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      await expect(page.getByLabel("Network").locator("option")).toHaveText([
+        "Home LAN (Smith household)",
+        "Home LAN (Studio Collective)",
       ]);
     });
 
