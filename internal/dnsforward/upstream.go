@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,8 +16,12 @@ import (
 )
 
 const (
-	serverWait = 1500 * time.Millisecond
+	serverWait = 1500 * time.Millisecond // for each attempt
 	totalWait  = 6 * time.Second
+	// A lost packet is common enough on Wi-Fi that one attempt is not enough, and most homes have only one server.
+	minAttempts = 3
+	firstResend = 400 * time.Millisecond
+	nextResend  = 600 * time.Millisecond
 )
 
 var (
@@ -30,15 +35,14 @@ var (
 func (s *Server) forward(ctx context.Context, n *Network, query []byte, q question, tcp bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, totalWait)
 	defer cancel()
-	ask := s.askUDP
-	if tcp {
-		ask = s.askTCP
+	if !tcp {
+		return s.forwardUDP(ctx, n, query, q)
 	}
 	var refusal []byte
 	first := int(n.good.Load())
 	for i := range n.Servers {
 		k := (first + i) % len(n.Servers)
-		answer, err := ask(ctx, n.Servers[k], query, q)
+		answer, err := s.askTCP(ctx, n.Servers[k], query, q)
 		if ctx.Err() != nil {
 			break
 		}
@@ -53,6 +57,76 @@ func (s *Server) forward(ctx context.Context, n *Network, query []byte, q questi
 		}
 		if refusal == nil {
 			refusal = answer
+		}
+	}
+	if refusal != nil {
+		return refusal, nil
+	}
+	return nil, errNoServer
+}
+
+// forwardUDP repeats the query at growing intervals, to each server in turn, and takes an answer to any attempt. A server
+// that fails or refuses makes way for the next at once.
+func (s *Server) forwardUDP(ctx context.Context, n *Network, query []byte, q question) ([]byte, error) {
+	type result struct {
+		server int
+		answer []byte
+		err    error
+	}
+	attempts := max(minAttempts, 2*len(n.Servers))
+	results := make(chan result, attempts) // so that attempts still running at the end can finish
+	refused := make([]bool, len(n.Servers))
+	next, sent, pending := int(n.good.Load()), 0, 0
+	var resend <-chan time.Time
+	try := func() {
+		resend = nil
+		if sent == attempts {
+			return
+		}
+		for range n.Servers {
+			k := next % len(n.Servers)
+			next++
+			if refused[k] {
+				continue
+			}
+			sent++
+			pending++
+			go func() {
+				a, err := s.askUDP(ctx, n.Servers[k], query, q)
+				results <- result{k, a, err}
+			}()
+			resend = time.After(nextResend)
+			if sent == 1 {
+				resend = time.After(firstResend)
+			}
+			return
+		}
+	}
+	var refusal []byte
+	for try(); pending > 0; {
+		select {
+		case <-resend:
+			try()
+		case r := <-results:
+			pending--
+			if r.err != nil {
+				s.stats.serverFailures.Add(1)
+				try()
+				continue
+			}
+			switch rcode(r.answer) {
+			case dnsmessage.RCodeSuccess, dnsmessage.RCodeNameError:
+				n.good.Store(int32(r.server))
+				return r.answer, nil
+			}
+			if refusal == nil {
+				refusal = r.answer
+			}
+			refused[r.server] = true
+			if !slices.Contains(refused, false) {
+				return refusal, nil
+			}
+			try()
 		}
 	}
 	if refusal != nil {

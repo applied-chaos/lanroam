@@ -402,6 +402,63 @@ func TestLiesAreIgnoredAndTheRealAnswerStillAccepted(t *testing.T) {
 	}
 }
 
+func TestALostQueryIsSentAgainWithAFreshIDAndPort(t *testing.T) {
+	t.Parallel()
+	for lost := range 3 {
+		var n atomic.Int32
+		up := newUpstream(t, func(q []byte, _ bool) [][]byte {
+			if int(n.Add(1)) <= lost {
+				return nil
+			}
+			return [][]byte{respond(q, success)}
+		})
+		s := run(t, &Network{Servers: servers(up)}, nil)
+		begin := time.Now()
+		if m := lookup(t, s, "udp", "example.com.", typeA); m.RCode != success {
+			t.Errorf("%d lost: %v", lost, m.RCode)
+		}
+		if d, most := time.Since(begin), []time.Duration{300, 900, 1500}[lost]*time.Millisecond; d > most {
+			t.Errorf("%d lost: took %v", lost, d)
+		}
+		up.mu.Lock()
+		ids := map[string]bool{}
+		for _, q := range up.seen {
+			ids[string(q[:2])] = true
+		}
+		if len(up.seen) != lost+1 || len(ids) != lost+1 || len(up.ports) != lost+1 {
+			t.Errorf("%d lost: %d queries with %d IDs from %d ports", lost, len(up.seen), len(ids), len(up.ports))
+		}
+		up.mu.Unlock()
+	}
+}
+
+func TestALateAnswerToTheFirstAttemptCounts(t *testing.T) {
+	t.Parallel()
+	var n atomic.Int32
+	up := newUpstream(t, func(q []byte, _ bool) [][]byte {
+		if n.Add(1) > 1 {
+			return nil
+		}
+		time.Sleep(700 * time.Millisecond)
+		return [][]byte{respond(q, success)}
+	})
+	s := run(t, &Network{Servers: servers(up)}, nil)
+	if m := lookup(t, s, "udp", "example.com.", typeA); m.RCode != success || up.count() != 2 {
+		t.Fatalf("%v after %d attempts", m.RCode, up.count())
+	}
+}
+
+func TestADeadServerFailsWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	up := newUpstream(t, silent)
+	s := run(t, &Network{Servers: servers(up)}, nil)
+	begin := time.Now()
+	m := lookup(t, s, "udp", "example.com.", typeA)
+	if d := time.Since(begin); m.RCode != servFail || d > 3*time.Second || up.count() != 3 {
+		t.Fatalf("%v after %v and %d attempts", m.RCode, d, up.count())
+	}
+}
+
 func TestReplacedServersAreUsedAtOnce(t *testing.T) {
 	t.Parallel()
 	old, next := newUpstream(t, echo(success)), newUpstream(t, echo(notFound))
@@ -439,7 +496,7 @@ func TestLocalNamesAreAskedOfDevicesOnly(t *testing.T) {
 		for _, network := range []string{"udp", "tcp"} {
 			begin := time.Now()
 			m := lookup(t, s, network, tc.name, tc.typ)
-			if d := time.Since(begin); d >= time.Second {
+			if d := time.Since(begin); tc.code == success && d >= time.Second || d >= mdnsWait+500*time.Millisecond {
 				t.Errorf("%s %v took %v", tc.name, tc.typ, d)
 			}
 			if m.RCode != tc.code || len(m.Answers) != tc.answers {
@@ -454,6 +511,74 @@ func TestLocalNamesAreAskedOfDevicesOnly(t *testing.T) {
 	}
 	if up.count() != 0 {
 		t.Errorf("the DNS server saw %d .local queries", up.count())
+	}
+}
+
+// reply answers a device query for name with r, whatever the type asked.
+func reply(t testing.TB, q []byte, r dnsmessage.Resource) [][]byte {
+	return [][]byte{pack(t, binary.BigEndian.Uint16(q), r)}
+}
+
+func TestSlowAndMissedDevicesAreStillFound(t *testing.T) {
+	t.Parallel()
+	isA := func(q []byte) bool { qu, err := parseQuestion(q); return err == nil && qu.qtype == typeA }
+	for name, answer := range map[string]func(q []byte, nth int) [][]byte{
+		"answers late": func(q []byte, nth int) [][]byte {
+			if nth > 1 {
+				return nil
+			}
+			time.Sleep(1200 * time.Millisecond)
+			return reply(t, q, record("tv.local.", a4(4)))
+		},
+		"misses two rounds": func(q []byte, nth int) [][]byte {
+			if nth <= 2 {
+				return nil
+			}
+			return reply(t, q, record("tv.local.", a4(4)))
+		},
+	} {
+		var n atomic.Int32
+		s := run(t, &Network{}, newUpstream(t, func(q []byte, _ bool) [][]byte {
+			if !isA(q) {
+				return nil
+			}
+			return answer(q, int(n.Add(1)))
+		}))
+		if m := lookup(t, s, "udp", "tv.local.", typeA); m.RCode != success || len(m.Answers) != 1 {
+			t.Errorf("%s: %v %v", name, m.RCode, m.Answers)
+		}
+	}
+}
+
+func TestAMissedAddressIsAskedForAgainWhenTheOtherKindArrives(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	s := run(t, &Network{}, newUpstream(t, func(q []byte, _ bool) [][]byte {
+		qu, err := parseQuestion(q)
+		switch {
+		case err != nil:
+			return nil
+		case qu.qtype == typeAAAA:
+			return reply(t, q, record("nas.local.", &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 1, 0xd, 0xb8, 15: 7}}))
+		case qu.qtype == typeA && asked.Add(1) > 1:
+			return reply(t, q, record("nas.local.", a4(3)))
+		}
+		return nil
+	}))
+	if m := lookup(t, s, "udp", "nas.local.", typeA); len(m.Answers) != 1 {
+		t.Fatalf("%v %v", m.RCode, m.Answers)
+	}
+}
+
+func TestDevicesThatAnswerAtOnceAreNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	s := run(t, &Network{}, newDevices(t, record("tv.local.", a4(4))))
+	for _, typ := range []dnsmessage.Type{typeA, typeAAAA} {
+		begin := time.Now()
+		m := lookup(t, s, "udp", "tv.local.", typ)
+		if d := time.Since(begin); m.RCode != success || d > 350*time.Millisecond {
+			t.Errorf("%v: %v after %v", typ, m.RCode, d)
+		}
 	}
 }
 

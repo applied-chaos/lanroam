@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	mdnsWait   = 800 * time.Millisecond // how long nobody answering means there is no such name
-	mdnsResend = 250 * time.Millisecond
+	mdnsWait   = 2 * time.Second        // how long nobody answering means there is no such name
 	mdnsSettle = 100 * time.Millisecond // for more answers after the first
+	// mdnsMissed is long enough for the first repeat to bring an IPv4 address when only an IPv6 one has arrived.
+	mdnsMissed = 400 * time.Millisecond
 	// mdnsTTL is short because we do not hear of changes after answering.
 	mdnsTTL     = 60
 	maxRecords  = 64
@@ -26,6 +27,9 @@ const (
 	// cacheFlush is the class bit with which a responder says its answer replaces older ones.
 	cacheFlush = 1 << 15
 )
+
+// mdnsGaps are the waits before each repeat of an unanswered question.
+var mdnsGaps = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 750 * time.Millisecond}
 
 var mdnsGroups = []netip.AddrPort{netip.MustParseAddrPort("224.0.0.251:5353"), netip.MustParseAddrPort("[ff02::fb]:5353")}
 
@@ -82,8 +86,8 @@ func (s *Server) askLocal(ctx context.Context, n *Network, q question) (found []
 		}
 	}
 	send()
-	resend := time.NewTicker(mdnsResend)
-	defer resend.Stop()
+	gaps := mdnsGaps
+	resend := time.After(gaps[0])
 	var settled <-chan time.Time
 	seen := map[string]bool{}
 	for {
@@ -92,9 +96,13 @@ func (s *Server) askLocal(ctx context.Context, n *Network, q question) (found []
 			return found, exists
 		case <-settled:
 			return found, exists
-		case <-resend.C:
-			if !exists {
+		case <-resend:
+			if !exists || (q.qtype == dnsmessage.TypeA && len(found) == 0) {
 				send()
+			}
+			resend = nil
+			if gaps = gaps[1:]; len(gaps) > 0 {
+				resend = time.After(gaps[0])
 			}
 		case p := <-packets:
 			if p.from.Port() != s.groups[0].Port() || !n.Link.sent(p.from.Addr()) {
@@ -106,13 +114,19 @@ func (s *Server) askLocal(ctx context.Context, n *Network, q question) (found []
 				s.stats.badAnswers.Add(1)
 				continue
 			}
+			first := len(found) == 0
 			for _, r := range rs {
 				if k := r.Body.GoString(); !seen[k] && len(found) < maxRecords {
 					seen[k] = true
 					found = append(found, r)
 				}
 			}
-			if some && settled == nil {
+			switch {
+			case first && len(found) > 0:
+				settled = time.After(mdnsSettle)
+			case some && settled == nil && q.qtype == dnsmessage.TypeA:
+				settled = time.After(mdnsMissed)
+			case some && settled == nil:
 				settled = time.After(mdnsSettle)
 			}
 			exists = exists || some
