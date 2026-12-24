@@ -17,13 +17,14 @@ The app is unprivileged. Its Install button (shown when the service is missing, 
 
 The macOS app, the disk image and the `lanroam` and `lanroamd` binaries (in the app and in the darwin tarballs) are signed with a Developer ID certificate and the hardened runtime, then notarised by Apple. The app and the disk image carry the stapled ticket, so they open offline; a bare binary cannot, so macOS looks its ticket up online. `scripts/macos-sign.sh` signs the binaries and notarises the tarball contents and the disk image; Tauri signs and notarises the app.
 
-The secrets live in the `release` environment. It admits only `v*` tags and needs a reviewer's approval, so the `darwin` and `windows` jobs wait for that on each tag. A tag build in this repository fails if an Apple secret is missing. Forks and manual runs build unsigned.
+The secrets live in the `release` environment. It admits only `v*` tags and needs a reviewer's approval, so the `darwin`, `windows` and `release` jobs wait for that on each tag. A tag build in this repository fails if an Apple secret or `MINISIGN_SECRET_KEY` is missing. Forks and manual runs build unsigned.
 
 | Secret | Used for |
 | --- | --- |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Signs the macOS update tarball. The matching public key is in `desktop/src-tauri/tauri.conf.json`. Without it no `latest.json` is published and the app cannot self-update. |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | Developer ID signing of the app, disk image and binaries (certificate and private key as base64 `.p12`; the identity is `Developer ID Application: NAME (TEAMID)`). |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarisation (an app-specific password). |
+| `MINISIGN_SECRET_KEY` | Signs `SHA256SUMS` as `SHA256SUMS.minisig` for `lanroam update` and the install scripts. The matching public key is pinned in `internal/update`. |
 
 Windows files are unsigned until `WINDOWS_CERTIFICATE` (a base64 `.pfx`) and `WINDOWS_CERTIFICATE_PASSWORD` are set. `scripts/windows-sign.ps1` then signs the app, both binaries, the installer and the uninstaller; a cloud signing service would replace that one script.
 

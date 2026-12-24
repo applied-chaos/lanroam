@@ -30,6 +30,7 @@ const DefaultBaseURL = "https://github.com/applied-chaos/lanroam"
 const (
 	maxAsset = 256 << 20
 	maxSums  = 1 << 20
+	maxSig   = 64 << 10
 	maxFile  = 128 << 20 // per binary in the tarball
 )
 
@@ -38,9 +39,10 @@ var (
 	client = &http.Client{Timeout: 5 * time.Minute}
 )
 
-// Options are the machine and release facts Run needs; tests replace Exec, Has and BaseURL.
+// Options are the machine and release facts Run needs; tests replace Exec, Has, BaseURL and PublicKey.
 type Options struct {
 	BaseURL    string
+	PublicKey  string // minisign public key (base64); empty uses DefaultPublicKey
 	Current    string
 	GOOS       string
 	GOARCH     string
@@ -69,6 +71,13 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 	dl := o.BaseURL + "/releases/download/" + tag + "/"
 	sums, err := fetch(ctx, dl+"SHA256SUMS", maxSums)
 	if err != nil {
+		return err
+	}
+	sig, err := fetch(ctx, dl+"SHA256SUMS.minisig", maxSig)
+	if err != nil {
+		return fmt.Errorf("release signature: %w; nothing installed", err)
+	}
+	if err := verifyMinisign(cmp.Or(o.PublicKey, DefaultPublicKey), sums, sig); err != nil {
 		return err
 	}
 	asset, install := o.pick(version.Bare(tag))
