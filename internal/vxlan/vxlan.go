@@ -107,3 +107,36 @@ func EchoReply(p []byte, bridge, local netip.Addr) []byte {
 	binary.BigEndian.PutUint16(r[10:], checksum(r[:ipv4Len]))
 	return r
 }
+
+// EchoRequest builds an IPv4 ICMP echo request from src to dst with the given identifier and sequence number.
+func EchoRequest(src, dst netip.Addr, id, seq uint16) []byte {
+	p := make([]byte, ipv4Len+8)
+	p[0] = 0x45
+	binary.BigEndian.PutUint16(p[2:], uint16(len(p)))
+	p[6], p[8], p[9] = 0x40, 64, 1
+	s, d := src.As4(), dst.As4()
+	copy(p[12:], s[:])
+	copy(p[16:], d[:])
+	binary.BigEndian.PutUint16(p[10:], checksum(p[:ipv4Len]))
+	p[ipv4Len] = 8
+	binary.BigEndian.PutUint16(p[ipv4Len+4:], id)
+	binary.BigEndian.PutUint16(p[ipv4Len+6:], seq)
+	binary.BigEndian.PutUint16(p[ipv4Len+2:], checksum(p[ipv4Len:]))
+	return p
+}
+
+// EchoReplySeq returns the sequence number if p is an IPv4 ICMP echo reply from src to dst matching id.
+func EchoReplySeq(p []byte, src, dst netip.Addr, id uint16) (uint16, bool) {
+	if len(p) < ipv4Len+8 || p[0]>>4 != 4 {
+		return 0, false
+	}
+	ihl := int(p[0]&0x0f) * 4
+	total := int(binary.BigEndian.Uint16(p[2:]))
+	s, d := src.As4(), dst.As4()
+	if ihl < ipv4Len || total > len(p) || total < ihl+8 || p[9] != 1 || p[6]&0x3f != 0 || p[7] != 0 ||
+		[4]byte(p[12:16]) != s || [4]byte(p[16:20]) != d || p[ihl] != 0 || p[ihl+1] != 0 ||
+		binary.BigEndian.Uint16(p[ihl+4:]) != id {
+		return 0, false
+	}
+	return binary.BigEndian.Uint16(p[ihl+6:]), true
+}

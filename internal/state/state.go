@@ -41,6 +41,10 @@ type Profile struct {
 
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
+
+	// UserName and UserEmail identify the signed-in User who enrolled this Device.
+	UserName  string `json:"user_name,omitempty"`
+	UserEmail string `json:"user_email,omitempty"`
 }
 
 // Routing is a Route mode with its extra routes.
@@ -82,6 +86,7 @@ type Device struct {
 	PSK            *PSK     `json:"psk,omitempty"`
 	RefreshToken   string   `json:"refresh_token"`
 	Revoked        bool     `json:"revoked,omitempty"`
+	Suspended      bool     `json:"suspended,omitempty"`
 	PendingRouting *Routing `json:"pending_routing,omitempty"`
 	Profile        Profile  `json:"profile"`
 

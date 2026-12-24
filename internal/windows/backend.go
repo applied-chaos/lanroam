@@ -112,7 +112,7 @@ func (s *session) establish(ctx context.Context) error {
 	}
 	var ok bool
 	if s.path, ok = s.physicalPath(table); !ok {
-		return fmt.Errorf("no route to the Bridge endpoint %s", s.endpoint)
+		return fmt.Errorf("no route to the bridge endpoint %s", s.endpoint)
 	}
 	if s.plane, err = s.b.NewPlane(PlaneConfig{
 		Adapter: s.adapter.GUID, Endpoint: c.Endpoint, Local: c.Device, Remote: c.Bridge,
@@ -424,8 +424,10 @@ func (s *session) route6() error {
 	return nil
 }
 
+const pingTimeout = time.Second
+
 // Health checks the session and repairs what it can: it re-pins the endpoint and rebinds the socket after a network change.
-func (s *session) Health(context.Context) daemon.Health {
+func (s *session) Health(ctx context.Context) daemon.Health {
 	h := daemon.Health{State: daemon.SessionConnected, Lease: s.lease.Address.String()}
 	h.RxBytes, h.TxBytes = s.plane.Stats()
 	age, ok := s.plane.HandshakeAge()
@@ -454,6 +456,12 @@ func (s *session) Health(context.Context) daemon.Health {
 		if err := s.bind(); err != nil {
 			s.b.log().Warn("cannot restart WireGuard handshake", "err", err)
 		}
+		return h
+	}
+	pctx, cancel := context.WithTimeout(ctx, pingTimeout)
+	defer cancel()
+	if rtt, err := s.plane.Ping(pctx); err == nil {
+		h.Latency = &rtt
 	}
 	return h
 }

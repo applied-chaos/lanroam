@@ -392,7 +392,7 @@ func (d *Daemon) enrolErr(err error) error {
 		if msg == "" {
 			msg = ae.Code
 		}
-		return fail(http.StatusForbidden, "Admin refused this Device: %s", msg)
+		return fail(http.StatusForbidden, "Admin refused this device: %s", msg)
 	}
 	return d.adminErr(err)
 }
@@ -420,7 +420,7 @@ func (d *Daemon) registerDevice(ctx context.Context, a *admin.Client, at string,
 		return dev, prof, d.enrolErr(err)
 	}
 	if prof.Network.ID == "" {
-		return dev, prof, errors.New("admin returned a Profile without a network")
+		return dev, prof, errors.New("profile from Admin has no network")
 	}
 	return dev, prof, nil
 }
@@ -437,9 +437,13 @@ func (d *Daemon) finishEnrol(ctx context.Context, a *admin.Client, at string, p 
 
 func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p state.Pending, dev admin.Device, prof admin.Profile) (ipc.NetworkInfo, error) {
 	d.reportLANIP(ctx, a, at, p.PublicKey, "", p.KEMPublic)
+	sp := toProfile(prof)
+	if sp.UserEmail == "" {
+		sp.UserEmail = dev.Owner
+	}
 	rec := state.Device{
 		NetworkID: prof.Network.ID, NetworkName: prof.Network.Name, DeviceID: dev.ID, PrivateKey: p.PrivateKey, PublicKey: p.PublicKey,
-		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: toProfile(prof),
+		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: sp,
 	}
 	d.syncPSK(ctx, a, at, &rec, prof)
 	d.mu.Lock()

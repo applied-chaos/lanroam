@@ -39,6 +39,7 @@ type Backend struct {
 	DNS          DNSMode       // how to apply DNS; default auto
 	ResolvConf   string        // default /etc/resolv.conf
 	LeaseTimeout time.Duration // default 30s
+	Pinger       bridge.Pinger // nil uses bridge.ICMPPinger
 }
 
 // Connect brings the tunnel, DHCP lease, routes and DNS up. Every change is journalled before it is made.
@@ -52,7 +53,11 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 		nl.Close()
 		return nil, err
 	}
-	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg}
+	pinger := b.Pinger
+	if pinger == nil {
+		pinger = &bridge.ICMPPinger{}
+	}
+	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg, pinger: pinger}
 	if err := s.setup(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -99,7 +104,7 @@ func (s *session) pinEndpoint() error {
 	ep := s.p.Endpoint.Addr().AsSlice()
 	rs, err := s.nl.RouteGet(ep)
 	if err != nil || len(rs) == 0 {
-		return fmt.Errorf("no route to the Bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
+		return fmt.Errorf("no route to the bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
 	}
 	s.endpoint = s.p.Endpoint.Addr()
 	return s.installPin(rs[0])
@@ -251,9 +256,9 @@ func (s *session) acquire(ctx context.Context, vx netlink.Link) (dhcp.Lease, err
 	lease, err := s.dhcp.Acquire(actx)
 	if err != nil {
 		if s.handshakeAge() < 0 {
-			return lease, fmt.Errorf("%w at %s: check the endpoint is reachable and the Bridge is online", daemon.ErrNoHandshake, s.p.Endpoint)
+			return lease, fmt.Errorf("%w at %s: check the endpoint is reachable and the bridge is online", daemon.ErrNoHandshake, s.p.Endpoint)
 		}
-		return lease, fmt.Errorf("the Bridge answered but the home LAN gave no DHCP lease: %w", err)
+		return lease, fmt.Errorf("the bridge answered but the home LAN gave no DHCP lease: %w", err)
 	}
 	return lease, nil
 }

@@ -4,7 +4,6 @@ package linux
 
 import (
 	"context"
-	"github.com/applied-chaos/lanroam/internal/clock"
 	"net/netip"
 	"sync"
 	"time"
@@ -12,6 +11,8 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/wgctrl"
 
+	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/clock"
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/dhcp"
 	"github.com/applied-chaos/lanroam/internal/plan"
@@ -21,14 +22,16 @@ import (
 const (
 	staleHandshake = 3 * time.Minute
 	renewRetry     = 15 * time.Second
+	pingTimeout    = time.Second
 )
 
 type session struct {
-	b    *Backend
-	spec daemon.Spec
-	p    state.Connection
-	nl   *netlink.Handle
-	wg   *wgctrl.Client
+	b      *Backend
+	spec   daemon.Spec
+	p      state.Connection
+	nl     *netlink.Handle
+	wg     *wgctrl.Client
+	pinger bridge.Pinger
 
 	dhcp      *dhcp.Client
 	closeConn func() error
@@ -106,7 +109,7 @@ func (s *session) handshakeAge() time.Duration {
 	return time.Since(dev.Peers[0].LastHandshakeTime)
 }
 
-func (s *session) Health(context.Context) daemon.Health {
+func (s *session) Health(ctx context.Context) daemon.Health {
 	s.repin()
 	s.routeIPv6()
 	s.routeSubnet6()
@@ -131,6 +134,11 @@ func (s *session) Health(context.Context) daemon.Health {
 		}
 		if p.LastHandshakeTime.IsZero() || h.HandshakeAge > staleHandshake {
 			h.State = daemon.SessionUnderlayDown
+		}
+	}
+	if h.State == daemon.SessionConnected && s.pinger != nil {
+		if rtt, err := s.pinger.Ping(ctx, s.p.Device, s.p.Bridge, pingTimeout); err == nil {
+			h.Latency = &rtt
 		}
 	}
 	return h

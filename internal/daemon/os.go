@@ -12,7 +12,7 @@ import (
 )
 
 // ErrNoHandshake is wrapped by Connect when the Bridge never answered the WireGuard handshake.
-var ErrNoHandshake = errors.New("no WireGuard handshake with the Bridge")
+var ErrNoHandshake = errors.New("no WireGuard handshake with the bridge")
 
 // OS is the platform backend. Undo must be idempotent: it is retried after a crash.
 type OS interface {
@@ -79,4 +79,5 @@ type Health struct {
 	RxBytes       uint64
 	TxBytes       uint64
 	HandshakeAge  time.Duration
+	Latency       *time.Duration
 }

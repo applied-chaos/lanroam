@@ -2,6 +2,8 @@ package windows_test
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdh"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -15,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/curve25519"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/tuntest"
@@ -99,11 +100,11 @@ func newBridge(t *testing.T, peer, psk state.Key) *bridge {
 
 func public(t *testing.T, k state.Key) (p state.Key) {
 	t.Helper()
-	b, err := curve25519.X25519(k[:], curve25519.Basepoint)
+	priv, err := ecdh.X25519().NewPrivateKey(k[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	copy(p[:], b)
+	copy(p[:], priv.PublicKey().Bytes())
 	return p
 }
 
@@ -268,6 +269,27 @@ func TestPlaneAnswersTheBridgesPing(t *testing.T) {
 	got := recv(t, br.tun.Inbound)
 	if got[9] != 1 || got[20] != 0 || !bytes.Equal(got[12:16], local.AsSlice()) {
 		t.Fatalf("reply % x", got)
+	}
+}
+
+func TestPlanePingsTheBridge(t *testing.T) {
+	pl, _, br := startPlane(t)
+	go func() {
+		req := recv(t, br.tun.Inbound)
+		if reply := vxlan.EchoReply(req, local, remote); reply != nil {
+			br.tun.Outbound <- reply
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	rtt, err := pl.Ping(ctx)
+	if err != nil || rtt < 0 || rtt > time.Second {
+		t.Fatalf("ping rtt=%v err=%v", rtt, err)
+	}
+	tctx, tcancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer tcancel()
+	if _, err := pl.Ping(tctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded without reply, got %v", err)
 	}
 }
 

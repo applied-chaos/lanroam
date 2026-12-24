@@ -2,6 +2,7 @@
 package macos
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"time"
@@ -33,4 +34,6 @@ type Plane interface {
 	HandshakeAge() (time.Duration, bool)
 	// Stats are frame bytes delivered to the feth (rx) and sent to the Bridge (tx).
 	Stats() (rx, tx uint64)
+	// Ping sends one ICMP echo to the Bridge's VTEP address through WireGuard and returns the round-trip time.
+	Ping(ctx context.Context) (time.Duration, error)
 }

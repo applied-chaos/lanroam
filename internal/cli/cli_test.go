@@ -25,19 +25,23 @@ import (
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
-type noopOS struct{}
-
-func (noopOS) Undo(context.Context, journal.Op) error { return nil }
-
-func (noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
-	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
-	return noopSession{}, err
+type noopOS struct {
+	lease string
 }
 
-type noopSession struct{}
+func (*noopOS) Undo(context.Context, journal.Op) error { return nil }
 
-func (noopSession) Health(context.Context) daemon.Health {
-	return daemon.Health{State: daemon.SessionConnected, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
+func (o *noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
+	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
+	return noopSession{lease: o.lease}, err
+}
+
+type noopSession struct {
+	lease string
+}
+
+func (s noopSession) Health(context.Context) daemon.Health {
+	return daemon.Health{State: daemon.SessionConnected, Lease: s.lease, IPv6: "2001:db8:1::57", Routes: []plan.Route{
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
@@ -48,14 +52,16 @@ type rig struct {
 	t     *testing.T
 	sock  string
 	admin *testadmin.Admin
+	os    *noopOS
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	a := testadmin.NewWith(testadmin.Contract(t))
 	t.Cleanup(a.Close)
+	os := &noopOS{lease: "192.168.161.50"}
 	d, err := daemon.New(context.Background(), daemon.Config{
-		StateDir: t.TempDir(), AdminURL: a.URL, OS: noopOS{}, Version: "9.9.9",
+		StateDir: t.TempDir(), AdminURL: a.URL, OS: os, Version: "9.9.9",
 		Cred:    func(net.Conn) (daemon.Cred, error) { return daemon.Cred{}, nil },
 		Allowed: func(daemon.Cred) bool { return true },
 		Sleep:   func(context.Context, time.Duration) error { a.Approve(); return nil },
@@ -72,7 +78,7 @@ func newRig(t *testing.T) *rig {
 	done := make(chan struct{})
 	go func() { _ = d.Serve(ctx, ln); close(done) }()
 	t.Cleanup(func() { cancel(); <-done; _ = d.Journal().Close() })
-	return &rig{t: t, sock: sock, admin: a}
+	return &rig{t: t, sock: sock, admin: a, os: os}
 }
 
 func (r *rig) run(args ...string) (code int, stdout, stderr string) {
@@ -141,8 +147,20 @@ func TestErrorsExitNonZero(t *testing.T) {
 	if code, _, errs := r.run("logout", "nope"); code != 1 || !strings.Contains(errs, "no such network") {
 		t.Fatalf("%d %s", code, errs)
 	}
-	if code, _, _ := r.run("bogus"); code != 2 {
+	if code, _, errs := r.run("bogus"); code != 2 {
 		t.Fatal(code)
+	} else {
+		for _, want := range []string{
+			"an enrolment token",
+			"list this machine's devices",
+			"daemon and network state",
+			"connect a network",
+			"revoke the device for a network",
+		} {
+			if !strings.Contains(errs, want) {
+				t.Errorf("usage lacks %q:\n%s", want, errs)
+			}
+		}
 	}
 	if code, out, _ := r.run("version"); code != 0 || out == "" {
 		t.Fatal(code)
@@ -263,7 +281,7 @@ func TestLoginTokenIsHeadless(t *testing.T) {
 	r := newRig(t)
 	r.admin.AddToken("lre_abc", 1)
 	code, out, errs := r.run("login", "--token", "lre_abc")
-	if code != 0 || !strings.Contains(out, "Logged in to Home (100.96.0.2)") {
+	if code != 0 || !strings.Contains(out, "Logged in to Home\n") || strings.Contains(out, "100.96.0.2") {
 		t.Fatalf("login %d\n%s\n%s", code, out, errs)
 	}
 	if strings.Contains(out, "Open ") || strings.Contains(out, "lre_abc") {
@@ -291,5 +309,35 @@ func TestLoginTokenFromStdinOrEnv(t *testing.T) {
 		if code, out, errs := r.runEnv(env, args...); code != 0 || !strings.Contains(out, "Logged in to Home") {
 			t.Fatalf("login %d\n%s\n%s", code, out, errs)
 		}
+	}
+}
+
+func TestPlainUpAndLoginHideWireGuardAddressWhileJSONPreservesIt(t *testing.T) {
+	r := newRig(t)
+
+	code, out, errs := r.run("login")
+	if code != 0 || !strings.Contains(out, "Logged in to Home\n") || strings.Contains(out, "100.96.0.2") {
+		t.Fatalf("login %d\n%s\n%s", code, out, errs)
+	}
+
+	code, out, errs = r.run("up")
+	if code != 0 || out != "Connected to Home (192.168.161.50, full mode)\n" || strings.Contains(out, "100.96.0.2") {
+		t.Fatalf("up with LAN IPv4: %d %q %q", code, out, errs)
+	}
+
+	_, jsonStatus, _ := r.run("status", "--json")
+	if !strings.Contains(jsonStatus, `"address": "100.96.0.2"`) {
+		t.Fatalf("status --json missing WireGuard address:\n%s", jsonStatus)
+	}
+	_, jsonNets, _ := r.run("networks", "--json")
+	if !strings.Contains(jsonNets, `"address": "100.96.0.2"`) {
+		t.Fatalf("networks --json missing WireGuard address:\n%s", jsonNets)
+	}
+
+	r.run("down")
+	r.os.lease = ""
+	code, out, errs = r.run("up")
+	if code != 0 || out != "Connected to Home (full mode)\n" || strings.Contains(out, "100.96.0.2") {
+		t.Fatalf("up without LAN IPv4: %d %q %q", code, out, errs)
 	}
 }

@@ -117,3 +117,37 @@ func TestEchoReply(t *testing.T) {
 		t.Fatal("replied to an echo reply")
 	}
 }
+
+func TestEchoRequestAndReplyMatch(t *testing.T) {
+	req := vxlan.EchoRequest(local, bridge, 0x4c52, 7)
+	if len(req) != 28 || req[9] != 1 || req[20] != 8 || req[21] != 0 {
+		t.Fatalf("bad request %x", req)
+	}
+	if checksum(req[:20]) != 0 || checksum(req[20:]) != 0 {
+		t.Fatalf("bad checksum %x", req)
+	}
+	reply := vxlan.EchoReply(req, local, bridge)
+	if reply == nil {
+		t.Fatal("bridge did not reply to request")
+	}
+	if seq, ok := vxlan.EchoReplySeq(reply, bridge, local, 0x4c52); !ok || seq != 7 {
+		t.Fatalf("got seq=%d ok=%v, want 7 true", seq, ok)
+	}
+	if _, ok := vxlan.EchoReplySeq(reply, bridge, local, 0x9999); ok {
+		t.Fatal("matched wrong id")
+	}
+	if _, ok := vxlan.EchoReplySeq(reply, local, bridge, 0x4c52); ok {
+		t.Fatal("matched wrong addresses")
+	}
+	if _, ok := vxlan.EchoReplySeq(req, local, bridge, 0x4c52); ok {
+		t.Fatal("matched echo request as reply")
+	}
+	frag := bytes.Clone(reply)
+	frag[6] = 0x20
+	if _, ok := vxlan.EchoReplySeq(frag, bridge, local, 0x4c52); ok {
+		t.Fatal("matched fragmented reply")
+	}
+	if _, ok := vxlan.EchoReplySeq(reply[:10], bridge, local, 0x4c52); ok {
+		t.Fatal("matched truncated reply")
+	}
+}

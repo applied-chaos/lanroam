@@ -161,6 +161,8 @@ type fakePlane struct {
 	age        time.Duration
 	handshook  bool
 	rx, tx     uint64
+	rtt        time.Duration
+	pingErr    error
 	startErr   error
 }
 
@@ -185,6 +187,14 @@ func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
 	return p.age, p.handshook
 }
 func (p *fakePlane) Stats() (uint64, uint64) { p.mu.Lock(); defer p.mu.Unlock(); return p.rx, p.tx }
+func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pingErr != nil {
+		return 0, p.pingErr
+	}
+	return p.rtt, nil
+}
 
 type rig struct {
 	t     *testing.T
@@ -506,16 +516,21 @@ func TestHealth(t *testing.T) {
 	t.Run("stats and stale handshake", func(t *testing.T) {
 		r := newRig(t)
 		s := r.connect(plan.Full)
-		r.plane.rx, r.plane.tx = 10, 20
-		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.RxBytes != 10 || h.TxBytes != 20 {
+		r.plane.rx, r.plane.tx, r.plane.rtt = 10, 20, 12*time.Millisecond
+		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.RxBytes != 10 || h.TxBytes != 20 || h.Latency == nil || *h.Latency != 12*time.Millisecond {
 			t.Fatalf("%+v", h)
 		}
+		r.plane.pingErr = context.DeadlineExceeded
+		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.Latency != nil {
+			t.Fatalf("expected nil latency on ping error: %+v", h)
+		}
+		r.plane.pingErr = nil
 		r.plane.age = 181 * time.Second
-		if h := s.Health(ctx); h.State != daemon.SessionUnderlayDown {
+		if h := s.Health(ctx); h.State != daemon.SessionUnderlayDown || h.Latency != nil {
 			t.Fatalf("%+v", h)
 		}
 		r.plane.age = time.Second
-		if h := s.Health(ctx); h.State != daemon.SessionConnected {
+		if h := s.Health(ctx); h.State != daemon.SessionConnected || h.Latency == nil || *h.Latency != 12*time.Millisecond {
 			t.Fatalf("did not recover: %+v", h)
 		}
 	})
