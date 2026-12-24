@@ -11,6 +11,10 @@ dk=(docker)
 name=owrt-check-$$
 work=$(mktemp -d)
 cleanup() {
+	if [ $? != 0 ]; then
+		"${dk[@]}" exec "$name" logread -e lanroam >&2 || true
+		"${dk[@]}" logs "$name-admin" >&2 || true
+	fi
 	"${dk[@]}" rm -f "$name" "$name-admin" >/dev/null 2>&1 || true
 	rm -rf "$work"
 }
@@ -58,6 +62,7 @@ ip link set br-lan up 2>/dev/null || { ip link add br-lan type bridge; ip link s
 '
 
 "${dk[@]}" create --name "$name-admin" --network "container:$name" python:3-alpine python /a.py >/dev/null
+# It listens on every address: 127.0.0.1 goes away for a moment while OpenWRT boots.
 cat > "$work/a.py" <<'PY'
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
@@ -67,7 +72,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'{"credential":"stub"}')
     def do_GET(self):
         self.send_response(404); self.end_headers()
-http.server.HTTPServer(("127.0.0.1", 8080), H).serve_forever()
+http.server.HTTPServer(("", 8080), H).serve_forever()
 PY
 "${dk[@]}" cp "$work/a.py" "$name-admin:/a.py"
 "${dk[@]}" start "$name-admin" >/dev/null
@@ -75,8 +80,15 @@ sleep 2
 
 x '
 /etc/init.d/lanroam start
-uci set lanroam.main.admin_url=http://127.0.0.1:8080
 uci set lanroam.main.join_token=checktoken
+uci set lanroam.main.admin_url=http://127.0.0.1:9
+uci commit lanroam
+# A Bridge that cannot reach Admin must still restart at once.
+begin=$(date +%s)
+/etc/init.d/lanroam restart 2>/dev/null || true
+/etc/init.d/lanroam restart 2>/dev/null || true
+[ $(($(date +%s) - begin)) -lt 15 ]
+uci set lanroam.main.admin_url=http://127.0.0.1:8080
 uci commit lanroam
 /etc/init.d/lanroam restart 2>/dev/null || true
 for _ in $(seq 20); do [ -s /etc/lanroam/credential ] && break; sleep 1; done
