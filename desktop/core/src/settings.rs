@@ -62,7 +62,7 @@ mod tests {
         let s = Settings {
             auto_update_check: false,
             last_checked: Some(7),
-            admin_url: Some("https://admin.lanroam.dev".into()),
+            admin_url: Some("https://admin.example.net".into()),
             service_upgrade_tried: Some("1.2.3".into()),
         };
         s.save(&path).unwrap();

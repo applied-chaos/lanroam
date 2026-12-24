@@ -331,9 +331,9 @@ for (const scheme of ["light", "dark"]) {
       await goTo(page, "Settings");
       const field = page.getByLabel("Admin server");
       await expect(field).toHaveValue("https://admin.example.net");
-      await field.fill("https://admin.lanroam.dev");
+      await field.fill("https://staging.example.net");
       await page.getByRole("button", { name: "Save" }).click();
-      expect(await calls(page)).toContainEqual(["set_admin_server", { url: "https://admin.lanroam.dev" }]);
+      expect(await calls(page)).toContainEqual(["set_admin_server", { url: "https://staging.example.net" }]);
       await page.evaluate(() => (window.__fail = "sign out of your networks before changing the Admin server"));
       await page.getByRole("button", { name: "Save" }).click();
       await expect(page.getByRole("alert")).toContainText("sign out of your networks");

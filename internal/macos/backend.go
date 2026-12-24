@@ -90,6 +90,7 @@ type opKind string
 const (
 	opFeth   opKind = "feth"   // name
 	opRoute  opKind = "route"  // dest, and gateway or interface
+	opShadow opKind = "shadow" // a removed route to restore
 	opRoute6 opKind = "route6" // dest, gateway
 	opDNS    opKind = "dns"    // key
 	opDHCP   opKind = "dhcp"   // interface
@@ -144,9 +145,9 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		u.name, err = need(a, "key")
 	case opDHCP:
 		u.name, err = need(a, "interface")
-	case opRoute:
+	case opRoute, opShadow:
 		if u.dest, err = netip.ParsePrefix(a["dest"]); err != nil {
-			return u, fmt.Errorf("journal route dest %q: %w", a["dest"], err)
+			return u, fmt.Errorf("journal %s dest %q: %w", u.kind, a["dest"], err)
 		}
 		if gw := a["gateway"]; gw != "" {
 			u.hop.gateway, err = netip.ParseAddr(gw)
@@ -178,6 +179,8 @@ func (u undoOp) command() command {
 		return command{name: cmdIfconfig, args: []string{u.name, "destroy"}}
 	case opRoute:
 		return command{name: cmdRoute, args: append([]string{"-n", "delete", "-net", u.dest.String()}, u.hop.args()...)}
+	case opShadow:
+		return command{name: cmdRoute, args: append([]string{"-n", "add", "-net", u.dest.String()}, u.hop.args()...)}
 	case opRoute6:
 		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest6, u.gw6}}
 	case opDNS:
@@ -193,6 +196,7 @@ func (u undoOp) command() command {
 var goneText = map[opKind][]string{
 	opFeth: {"does not exist"}, opDHCP: {"does not exist"}, opDNS: {"No such key"},
 	opRoute: {"not in table", "bad address"}, opRoute6: {"not in table", "bad address"},
+	opShadow: {"File exists", "bad address", "Network is unreachable"},
 }
 
 // Undo reverses one journalled change. Changes that are already gone are not errors, so replay can be retried.
@@ -323,7 +327,8 @@ func (s *session) establish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	gateway := plan.PhysicalGateway(plan.ParseRoutes(out))
+	table := plan.ParseRoutes(out)
+	gateway := plan.PhysicalGateway(table)
 	p, err := plan.Make(plan.Input{
 		Mode: s.spec.Mode, Routes: s.spec.Routes, Lease: s.lease, HostInterface: hostIface,
 		Endpoints: []netip.Addr{s.cfg.Endpoint.Addr()}, PhysicalGateway: gateway,
@@ -337,6 +342,9 @@ func (s *session) establish(ctx context.Context) error {
 		}
 	}
 	s.pins = p.Pins
+	if err := s.shadow(ctx, table, gateway); err != nil {
+		return err
+	}
 	for _, r := range p.Routes {
 		if err := s.addRoute(ctx, r); err != nil {
 			return err
@@ -375,6 +383,32 @@ func (s *session) currentLease(ctx context.Context) (plan.Lease, bool) {
 		return plan.Lease{}, false
 	}
 	return plan.ParseLease(out)
+}
+
+// shadow removes routes that would pull home LAN traffic onto the physical network.
+func (s *session) shadow(ctx context.Context, table []plan.SystemRoute, gateway netip.Addr) error {
+	keep := []netip.Addr{s.cfg.Endpoint.Addr()}
+	if gateway.IsValid() {
+		keep = append(keep, gateway)
+	}
+	for _, sh := range plan.Shadow(s.lease.Subnet, hostIface, keep, table) {
+		if sh.Interface == "lo0" {
+			continue
+		}
+		h := hop{gateway: sh.Gateway}
+		args := map[string]string{"dest": sh.Dest.String()}
+		if sh.Gateway.IsValid() {
+			args["gateway"] = sh.Gateway.String()
+		} else {
+			args["interface"] = sh.Interface
+			h.iface = sh.Interface
+		}
+		op := journal.Op{Kind: string(opShadow), Args: args}
+		if err := s.apply(ctx, op, command{name: cmdRoute, args: append([]string{"-n", "delete", "-net", args["dest"]}, h.args()...)}); err != nil {
+			return fmt.Errorf("shadow %s: %w", sh.Dest, err)
+		}
+	}
+	return nil
 }
 
 func (s *session) addRoute(ctx context.Context, r plan.Route) error {
