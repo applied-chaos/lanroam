@@ -3,17 +3,30 @@ package windows
 import (
 	"context"
 	"log"
+	"net/netip"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 
 	"github.com/applied-chaos/lanroam/internal/clock"
 	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/dnsforward"
 )
 
 // New returns the production backend.
 func New() *Backend {
-	return &Backend{System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Now: time.Now, Logf: log.Printf}
+	return &Backend{
+		System: winSystem{}, NewPlane: NewPlane, Sleep: clock.Sleep, Now: time.Now, Logf: log.Printf, Forward: forward,
+		After: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+	}
+}
+
+func forward(at []netip.AddrPort, n *dnsforward.Network) (Forwarder, error) {
+	s, err := dnsforward.Start(at, n)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // NewPlane opens the TAP adapter; Start runs the loops.

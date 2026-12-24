@@ -300,7 +300,8 @@ func (t *innerTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	n := 0
 	for pk, ok := first, true; ok; {
 		sizes[n] = copy(bufs[n][offset:], pk.buf[:pk.n])
-		t.free.Put(&pk.buf)
+		buf := pk.buf // the pool must not point at pk, which the next packet goes into
+		t.free.Put(&buf)
 		if n++; n == len(bufs) {
 			break
 		}

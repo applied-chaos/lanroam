@@ -48,7 +48,14 @@ func (p *port) Read(b []byte) (int, error) {
 		return 0, os.ErrClosed
 	}
 }
-func (p *port) Write(b []byte) (int, error) { p.out <- bytes.Clone(b); return len(b), nil }
+func (p *port) Write(b []byte) (int, error) {
+	select {
+	case p.out <- bytes.Clone(b):
+		return len(b), nil
+	case <-p.closed:
+		return 0, os.ErrClosed
+	}
+}
 func (p *port) SetLink(up bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -174,6 +181,83 @@ func TestPlaneCarriesFramesBothWays(t *testing.T) {
 		t.Fatalf("the adapter got %d bytes from %s", len(f), net.HardwareAddr(f[6:12]))
 	}
 	eventually(t, "counters", func() bool { rx, tx := pl.Stats(); return rx == uint64(len(down)) && tx == uint64(len(up)) })
+}
+
+// numbered is a frame whose whole body repeats its number, so that damage shows.
+func numbered(dst, src net.HardwareAddr, i int) []byte {
+	return frame(dst, src, 0x0800, bytes.Repeat([]byte{byte(i), byte(i >> 8)}, 600))
+}
+
+// checkBurst reads total numbered frames. Some may be lost or overtaken on the way, but none damaged or repeated.
+func checkBurst(total int, next func() ([]byte, bool)) (overtaken int, err error) {
+	seen := map[int]bool{}
+	last := -1
+	for len(seen) < total {
+		f, ok := next()
+		if !ok {
+			break
+		}
+		if len(f) != 14+1200 || !bytes.Equal(f[14:], bytes.Repeat(f[14:16], 600)) {
+			return overtaken, fmt.Errorf("a frame after %d arrived damaged", last)
+		}
+		i := int(f[14]) | int(f[15])<<8
+		if seen[i] {
+			return overtaken, fmt.Errorf("frame %d arrived twice, the second time after frame %d", i, last)
+		}
+		seen[i] = true
+		if i < last {
+			overtaken++
+		}
+		last = i
+	}
+	if len(seen) < total/2 {
+		return overtaken, fmt.Errorf("only %d of %d frames arrived", len(seen), total)
+	}
+	return overtaken, nil
+}
+
+func TestPlaneKeepsBurstsIntactBothWays(t *testing.T) {
+	_, pt, br := startPlane(t)
+	const total = 5000
+	take := func(ch <-chan []byte) ([]byte, bool) {
+		select {
+		case b := <-ch:
+			return b, true
+		case <-time.After(300 * time.Millisecond): // the system may drop the last of them
+			return nil, false
+		}
+	}
+	go func() {
+		for i := range total {
+			pt.in <- numbered(lanMAC, ourMAC, i)
+		}
+	}()
+	go func() {
+		for i := range total {
+			br.tun.Outbound <- encap(numbered(ourMAC, lanMAC, i))
+		}
+	}()
+	down := make(chan error, 1)
+	go func() {
+		n, err := checkBurst(total, func() ([]byte, bool) { return take(pt.out) })
+		t.Logf("from the Bridge: %d overtaken", n)
+		down <- err
+	}()
+	n, err := checkBurst(total, func() ([]byte, bool) {
+		p, ok := take(br.tun.Inbound)
+		if !ok {
+			return nil, false
+		}
+		f, _ := vxlan.InnerFrame(p, local, lanMAC)
+		return f, true
+	})
+	t.Logf("to the Bridge: %d overtaken", n)
+	if err != nil {
+		t.Errorf("to the Bridge: %v", err)
+	}
+	if err := <-down; err != nil {
+		t.Errorf("from the Bridge: %v", err)
+	}
 }
 
 func TestPlaneAnswersTheBridgesPing(t *testing.T) {
