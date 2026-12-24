@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +17,53 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/blake2b"
+
 	"github.com/applied-chaos/lanroam/internal/update"
 )
+
+type testSigner struct {
+	keyID [8]byte
+	priv  ed25519.PrivateKey
+	pub   string
+}
+
+func newTestSigner(t *testing.T) testSigner {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, 0, 42)
+	raw = append(raw, 'E', 'd')
+	raw = append(raw, id[:]...)
+	raw = append(raw, pub...)
+	return testSigner{keyID: id, priv: priv, pub: base64.StdEncoding.EncodeToString(raw)}
+}
+
+func (s testSigner) sign(msg []byte) string {
+	digest := blake2b.Sum512(msg)
+	sig := ed25519.Sign(s.priv, digest[:])
+	sigBin := make([]byte, 0, 74)
+	sigBin = append(sigBin, 'E', 'D')
+	sigBin = append(sigBin, s.keyID[:]...)
+	sigBin = append(sigBin, sig...)
+
+	comment := "file:SHA256SUMS"
+	globalMsg := append(append([]byte(nil), sig...), comment...)
+	globalSig := ed25519.Sign(s.priv, globalMsg)
+
+	return strings.Join([]string{
+		"untrusted comment: signature from minisign secret key",
+		base64.StdEncoding.EncodeToString(sigBin),
+		"trusted comment: " + comment,
+		base64.StdEncoding.EncodeToString(globalSig),
+	}, "\n") + "\n"
+}
 
 func tarball(t *testing.T, files map[string]string) []byte {
 	t.Helper()
@@ -34,13 +82,17 @@ func tarball(t *testing.T, files map[string]string) []byte {
 }
 
 type release struct {
-	tag    string
-	assets map[string][]byte
-	sums   string   // override; empty means computed
-	feed   []string // tags in releases.atom, newest first
+	tag      string
+	assets   map[string][]byte
+	sums     string   // override; empty means computed
+	sig      *string  // override; nil means signed with the fixture key
+	unsigned bool     // omit SHA256SUMS.minisig completely
+	feed     []string // tags in releases.atom, newest first
 }
 
-func (r release) serve(t *testing.T) string {
+func ptr(s string) *string { return &s }
+
+func (r release) serve(t *testing.T, signer testSigner) (string, *bool) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, req *http.Request) {
@@ -59,19 +111,32 @@ func (r release) serve(t *testing.T) string {
 		}
 	}
 	mux.HandleFunc("/releases/download/"+r.tag+"/SHA256SUMS", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(sums)) })
+	if !r.unsigned {
+		sig := signer.sign([]byte(sums))
+		if r.sig != nil {
+			sig = *r.sig
+		}
+		mux.HandleFunc("/releases/download/"+r.tag+"/SHA256SUMS.minisig", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(sig)) })
+	}
+	fetched := false
 	for n, b := range r.assets {
-		mux.HandleFunc("/releases/download/"+r.tag+"/"+n, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(b) })
+		mux.HandleFunc("/releases/download/"+r.tag+"/"+n, func(w http.ResponseWriter, _ *http.Request) {
+			fetched = true
+			_, _ = w.Write(b)
+		})
 	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv.URL
+	return srv.URL, &fetched
 }
 
 type fixture struct {
-	dir  string
-	opts update.Options
-	out  *bytes.Buffer
-	ran  *[]string
+	dir          string
+	opts         update.Options
+	out          *bytes.Buffer
+	ran          *[]string
+	assetFetched *bool
+	signer       testSigner
 }
 
 func setup(t *testing.T, current string, r release, goos, exeDir string) fixture {
@@ -85,9 +150,11 @@ func setup(t *testing.T, current string, r release, goos, exeDir string) fixture
 			t.Fatal(err)
 		}
 	}
+	signer := newTestSigner(t)
+	url, fetched := r.serve(t, signer)
 	var ran []string
-	return fixture{dir: dir, out: &bytes.Buffer{}, ran: &ran, opts: update.Options{
-		BaseURL: r.serve(t), Current: current, GOOS: goos, GOARCH: "amd64",
+	return fixture{dir: dir, out: &bytes.Buffer{}, ran: &ran, assetFetched: fetched, signer: signer, opts: update.Options{
+		BaseURL: url, PublicKey: signer.pub, Current: current, GOOS: goos, GOARCH: "amd64",
 		Exe: filepath.Join(dir, "lanroam"), PackageDir: "/nonexistent-pkgdir/",
 		Exec: func(name string, args ...string) error {
 			ran = append(ran, name+" "+strings.Join(args, " "))
@@ -282,5 +349,130 @@ func TestPrereleaseOptInKeepsNewerStable(t *testing.T) {
 	}
 	if f.read(t, "lanroam") != "new-lanroam" {
 		t.Fatal("opt-in did not pick the stable that supersedes the rc")
+	}
+}
+
+func TestUnsignedReleaseRefused(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux"), unsigned: true}, "linux", "")
+	err := update.Run(context.Background(), f.opts, f.out)
+	if err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("err=%v", err)
+	}
+	if *f.assetFetched || f.read(t, "lanroam") != "old-lanroam" || len(*f.ran) != 0 {
+		t.Fatalf("fetched=%v lanroam=%q ran=%v", *f.assetFetched, f.read(t, "lanroam"), *f.ran)
+	}
+}
+
+func TestTamperedSumsRefused(t *testing.T) {
+	signer := newTestSigner(t)
+	assets := tgz(t, "linux")
+	// Sign a different SHA256SUMS, then serve regenerated checksums for the tampered asset.
+	oldSig := signer.sign([]byte(strings.Repeat("1", 64) + "  lanroam_1.3.0_linux_amd64.tar.gz\n"))
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: assets, sig: ptr(oldSig)}, "linux", "")
+	f.opts.PublicKey = signer.pub
+	err := update.Run(context.Background(), f.opts, f.out)
+	if err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("err=%v", err)
+	}
+	if *f.assetFetched || f.read(t, "lanroam") != "old-lanroam" || len(*f.ran) != 0 {
+		t.Fatalf("fetched=%v lanroam=%q ran=%v", *f.assetFetched, f.read(t, "lanroam"), *f.ran)
+	}
+}
+
+func TestWrongKeyAndDefaultPinnedKeyEnforced(t *testing.T) {
+	for name, pub := range map[string]string{
+		"other key":   newTestSigner(t).pub,
+		"default key": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+			f.opts.PublicKey = pub
+			err := update.Run(context.Background(), f.opts, f.out)
+			if err == nil || !strings.Contains(err.Error(), "key ID mismatch") {
+				t.Fatalf("err=%v", err)
+			}
+			if *f.assetFetched || f.read(t, "lanroam") != "old-lanroam" || len(*f.ran) != 0 {
+				t.Fatal("changed despite wrong signing key")
+			}
+		})
+	}
+}
+
+func TestTamperedTrustedCommentRefused(t *testing.T) {
+	signer := newTestSigner(t)
+	assets := tgz(t, "linux")
+	var sums string
+	for n, b := range assets {
+		h := sha256.Sum256(b)
+		sums += hex.EncodeToString(h[:]) + "  " + n + "\n"
+	}
+	tampered := strings.Replace(signer.sign([]byte(sums)), "trusted comment: file:SHA256SUMS", "trusted comment: file:evil", 1)
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: assets, sums: sums, sig: ptr(tampered)}, "linux", "")
+	f.opts.PublicKey = signer.pub
+	err := update.Run(context.Background(), f.opts, f.out)
+	if err == nil || !strings.Contains(err.Error(), "trusted comment") {
+		t.Fatalf("err=%v", err)
+	}
+	if *f.assetFetched || f.read(t, "lanroam") != "old-lanroam" {
+		t.Fatal("changed despite tampered trusted comment")
+	}
+}
+
+func TestCorruptSignaturesRefused(t *testing.T) {
+	badAlg := make([]byte, 74)
+	badAlg[0], badAlg[1] = 'X', 'X'
+	cases := map[string]string{
+		"empty":           "",
+		"truncated":       "untrusted comment: x\nAAAA\n",
+		"extra line":      "untrusted comment: x\nAAAA\ntrusted comment: y\nAAAA\nextra\n",
+		"bad prefix":      "wrong: x\nAAAA\ntrusted comment: y\nAAAA\n",
+		"bad sig base64":  "untrusted comment: x\n!!!\ntrusted comment: y\nAAAA\n",
+		"bad alg":         "untrusted comment: x\n" + base64.StdEncoding.EncodeToString(badAlg) + "\ntrusted comment: y\n" + base64.StdEncoding.EncodeToString(make([]byte, 64)) + "\n",
+		"bad comment hdr": "untrusted comment: x\n" + base64.StdEncoding.EncodeToString(make([]byte, 74)) + "\nwrong: y\nAAAA\n",
+		"oversized":       strings.Repeat("a", 128<<10),
+	}
+	for name, sig := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux"), sig: ptr(sig)}, "linux", "")
+			if err := update.Run(context.Background(), f.opts, f.out); err == nil {
+				t.Fatal("accepted corrupt signature")
+			}
+			if *f.assetFetched || f.read(t, "lanroam") != "old-lanroam" || len(*f.ran) != 0 {
+				t.Fatal("changed despite corrupt signature")
+			}
+		})
+	}
+}
+
+func TestRealMinisignVectorsAccepted(t *testing.T) {
+	// Independent test vectors produced by the minisign CLI (prehashed ED and legacy Ed).
+	const (
+		pub  = "RWRczUpBGpTi4UD3rIV+h7LI09OsY7HkXwOU7jx+M01Urj+DL+1kvQBv"
+		sums = "e0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n"
+	)
+	vectors := map[string]string{
+		"prehashed": "untrusted comment: signature from minisign secret key\n" +
+			"RURczUpBGpTi4YCygG405KWvtRNnP3UgnsUIphpbM6dWmps8teZBzVj2MOZGJkxdDOzAT7culecGVjII+nhUdOlxDIMXFXqwNgM=\n" +
+			"trusted comment: file:SHA256SUMS\n" +
+			"WnYjfhK0sXLFFWepGsrgKajMh71eSnR/Wh1xcQe+O0/hj+mtpa1XNxV8KgEu9bzTFY1zzJEp2mxT0lfBEow8DA==\n",
+		"legacy": "untrusted comment: signature from minisign secret key\n" +
+			"RWRczUpBGpTi4T/C5lJFQBtZi1qVkIh42A/mRvt3+MqWY6ID/p3nncdHa3kVsp+lRmvnWB9JnMEQbQpCFR+ORaFsJR/BV9y35w4=\n" +
+			"trusted comment: file:SHA256SUMS\n" +
+			"s6VdjSY3qD0FyQmilYpgho9h8LjZG3TjPzJWOJcRMP/LlQRX+W8R1xJRkzipWROGjSRrQ161EsF6MRIpA5LABQ==\n",
+	}
+	for name, sig := range vectors {
+		t.Run(name, func(t *testing.T) {
+			r := release{tag: "v1.3.0", assets: map[string][]byte{"lanroam_1.3.0_amd64.deb": []byte("pkg")}, sums: sums, sig: ptr(sig)}
+			f := setup(t, "1.2.3", r, "linux", "")
+			f.opts.PublicKey = pub
+			f.opts.PackageDir = f.dir
+			f.opts.Has = func(n string) bool { return n == "dpkg" }
+			if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+				t.Fatal(err)
+			}
+			if len(*f.ran) != 1 || !strings.HasPrefix((*f.ran)[0], "dpkg -i ") {
+				t.Fatalf("ran=%v", *f.ran)
+			}
+		})
 	}
 }
