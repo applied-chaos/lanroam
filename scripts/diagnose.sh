@@ -57,7 +57,7 @@ collect_darwin() {
   run launchctl print system/com.lanroam.lanroamd
   run pgrep -lf lanroamd
   run ls -l /Library/LaunchDaemons/com.lanroam.lanroamd.plist
-  run ls -l /var/lib/lanroam
+  run ls -l "/Library/Application Support/LANRoam"
   tail_file /var/log/lanroamd.log
 }
 
