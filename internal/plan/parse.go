@@ -57,12 +57,12 @@ type SystemRoute struct {
 	Metric    int
 }
 
-// ParseRoutes reads `netstat -rn -f inet`, which abbreviates networks ("192.168.175", "128.0/1").
+// ParseRoutes reads `netstat -rn -f inet`, skipping cloned, ARP, interface-scoped and broadcast entries.
 func ParseRoutes(out string) []SystemRoute {
 	var rs []SystemRoute
 	for _, line := range strings.Split(out, "\n") {
 		cols := strings.Fields(line)
-		if len(cols) < 4 {
+		if len(cols) < 4 || strings.ContainsAny(cols[2], "WLIb") {
 			continue
 		}
 		dest, ok := parseDest(cols[0])

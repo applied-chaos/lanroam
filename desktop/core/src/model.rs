@@ -612,8 +612,8 @@ mod tests {
     #[test]
     fn view_carries_the_admin_server_the_daemon_reports() {
         let mut s = st(vec![], false).unwrap();
-        s.server = "https://admin.lanroam.dev".into();
-        assert_eq!(view(Ok(s)).admin_url, "https://admin.lanroam.dev");
+        s.server = "https://admin.example.net".into();
+        assert_eq!(view(Ok(s)).admin_url, "https://admin.example.net");
     }
 
     #[test]
