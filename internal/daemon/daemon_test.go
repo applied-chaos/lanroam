@@ -337,7 +337,9 @@ func TestRealPeerCredentialsAreReadFromTheSocket(t *testing.T) {
 func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "state"), 0o700)
+	if err := private.Dir(filepath.Join(dir, "state")); err != nil {
+		t.Fatal(err)
+	}
 	j, _ := journal.Open(filepath.Join(dir, "state", "journal"))
 	_, _ = j.Record(journal.Op{Kind: "iface", Network: testadmin.DefaultNetworkID})
 	_, _ = j.Record(journal.Op{Kind: "route", Network: testadmin.DefaultNetworkID})

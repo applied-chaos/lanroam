@@ -11,6 +11,7 @@ Var LanroamOutput
 Var LanroamUser
 Var LanroamFile
 Var LanroamTries
+Var LanroamKeepShortcuts ; 1 during an upgrade, which leaves shortcuts as the user has them
 Var LanroamStopped ; 1 while an upgrade has the old service stopped
 
 !macro LanroamError TEXT
@@ -50,6 +51,51 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
   ${EndIf}
 !macroend
 
+; Tauri tries once and ignores a failure, which happens when Explorer or a virus scanner has the shortcut open.
+; Only shortcuts that open our app are touched.
+!macro LanroamRemoveShortcut FILE
+  StrCpy $LanroamTries 0
+  ${DoWhile} ${FileExists} "${FILE}"
+    !insertmacro IsShortcutTarget "${FILE}" "$INSTDIR\${MAINBINARYNAME}.exe"
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
+      Delete "${FILE}"
+    ${EndIf}
+    IntOp $LanroamTries $LanroamTries + 1
+    ${If} $ShortcutTargetMatches <> 1
+    ${AndIf} $LanroamTries > 3
+      ${ExitDo} ; another program's, or unreadable
+    ${EndIf}
+    ${If} $LanroamTries > 25
+      ${If} $ShortcutTargetMatches = 1
+        !insertmacro LanroamError "${FILE} is in use and could not be deleted. You can delete it yourself."
+      ${EndIf}
+      ${ExitDo}
+    ${EndIf}
+    ${If} ${FileExists} "${FILE}"
+      Sleep 200
+    ${EndIf}
+  ${Loop}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    SetShellVarContext current
+    !insertmacro LanroamRemoveShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
+    !insertmacro LanroamRemoveShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    SetShellVarContext all
+    !insertmacro LanroamRemoveShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
+    !insertmacro LanroamRemoveShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+  ${EndIf}
+!macroend
+
+; The built-in Administrator account owns what it creates, and lanroamd trusts only the Administrators group.
+!macro LanroamOwn FILE ARGS
+  nsExec::ExecToStack '"$SYSDIR\icacls.exe" "${FILE}" /setowner *S-1-5-32-544 /Q ${ARGS}'
+  Pop $LanroamExit
+  Pop $LanroamOutput
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ${If} ${IsNativeARM64}
     !insertmacro LanroamError "LANRoam's network driver does not run on Windows for ARM."
@@ -60,6 +106,12 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
     !insertmacro LanroamError "LANRoam needs a newer version of Windows."
     SetErrorLevel 1
     Abort
+  ${EndIf}
+  ReadRegStr $LanroamOutput SHCTX "${UNINSTKEY}" "UninstallString"
+  ${If} $LanroamOutput != ""
+  ${AndIf} $NoShortcutMode <> 1
+    StrCpy $LanroamKeepShortcuts 1
+    StrCpy $NoShortcutMode 1
   ${EndIf}
   ; Before stopping the service, so that cancelling here leaves it running.
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
@@ -84,6 +136,15 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
 !macro NSIS_HOOK_POSTINSTALL
   DetailPrint "Installing the LANRoam service and network adapter..."
   StrCpy $LanroamStopped 0
+  ${If} $LanroamKeepShortcuts = 1
+    StrCpy $NoShortcutMode 0 ; the finish page may still add one when asked
+  ${EndIf}
+  !insertmacro LanroamOwn "$INSTDIR" ""
+  !insertmacro LanroamOwn "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  !insertmacro LanroamOwn "$INSTDIR\uninstall.exe" ""
+  !insertmacro LanroamOwn "$INSTDIR\install" "/T"
+  !insertmacro LanroamOwn "$INSTDIR\cli" "/T"
+  !insertmacro LanroamOwn "$INSTDIR\licences" "/T"
   ClearErrors
   ${GetOptions} $InstallerArgs "/LANROAMUSER=" $LanroamUser
   ${If} ${Errors}
@@ -107,6 +168,9 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
 
 ; A top-level place after Tauri's own macros, which the function needs.
 !macro NSIS_HOOK_PREFINISHPAGE
+  ; Otherwise each upgrade would offer to bring back a desktop shortcut the user deleted.
+  !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+
   ; Tauri suggests removing the old version before an upgrade. That would remove our adapter, and Windows would make the
   ; home network a new, public one, so suggest the second choice instead: upgrading in place.
   Function LanroamGuiInit

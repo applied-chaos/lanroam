@@ -13,9 +13,11 @@ func TestDirIsPrivateRepeatableAndTightensALooseOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	loosen(t, loose)
-	if err := os.WriteFile(filepath.Join(loose, "kept"), nil, 0o600); err != nil {
+	f, err := Create(filepath.Join(loose, "kept"))
+	if err != nil {
 		t.Fatal(err)
 	}
+	_ = f.Close()
 	if err := Check(loose); err == nil {
 		t.Fatal("the check passes a loose folder")
 	}

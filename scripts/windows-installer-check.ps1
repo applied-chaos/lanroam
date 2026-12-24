@@ -12,6 +12,7 @@ function Test-That([string]$what, [bool]$ok, $detail = '') {
 }
 function Invoke-Setup([string]$exe, [string[]]$arguments) {
   $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+  $null = $p.Handle # or ExitCode is empty
   if (-not $p.WaitForExit(300000)) { $p.Kill(); return 'timeout' }
   $p.ExitCode
 }
@@ -22,39 +23,63 @@ function Invoke-Uninstall([string[]]$arguments) {
 }
 function Get-DaemonState { "$((Get-Service lanroamd -ErrorAction SilentlyContinue).Status)" }
 function Get-DaemonId { (Get-CimInstance Win32_Service -Filter "Name='lanroamd'").ProcessId }
+# Callers need @(): a function's single result does not stay an array.
 function Get-Adapter { @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'ROOT\LANROAM\*') }
 # What Windows knows the network by: a new ID would turn a private home network into a new public one.
 function Get-AdapterId { "$((Get-NetAdapter -IncludeHidden | Where-Object PnPDeviceID -like 'ROOT\LANROAM\*').InterfaceGuid)" }
 function Test-OnPath { ([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') -contains "$dir\cli" }
+$places = @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))
+function Get-Target([string]$file) { (New-Object -ComObject WScript.Shell).CreateShortcut($file).TargetPath }
+function New-Link([string]$file, [string]$target) { $l = (New-Object -ComObject WScript.Shell).CreateShortcut($file); $l.TargetPath = $target; $l.Save() }
+# Shortcuts to our app, wherever they are and whatever they are called.
+function Get-OurLinks { @($places | ForEach-Object { Get-ChildItem $_ -Filter *.lnk -ErrorAction SilentlyContinue } | Where-Object { (Get-Target $_.FullName) -like '*\lanroam-desktop.exe' } | ForEach-Object FullName) }
+function Test-Code([string]$what, $code) {
+  Test-That $what ($code -in 0, 3010) "exit code $code"
+  if ($code -eq 3010) { 'NOTE  exit code 3010: Windows must restart to finish installing the network adapter' }
+}
 function Test-Installed([string]$when) {
   Test-That "$when, the service runs" ((Get-DaemonState) -eq 'Running') (Get-DaemonState)
-  $a = Get-Adapter; Test-That "$when, there is one working adapter" ($a.Count -eq 1 -and $a[0].Status -eq 'OK') "$($a.Count) $($a.Status)"
+  $a = @(Get-Adapter); Test-That "$when, there is one working adapter" ($a.Count -eq 1 -and $a[0].Status -eq 'OK') "$($a.Count) $($a.Status)"
   Test-That "$when, lanroam is on PATH once" (@(([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') -eq "$dir\cli").Count -eq 1)
   $o = & $cli status 2>&1 | ForEach-Object { "$_" }; Test-That "$when, the service answers lanroam" ($LASTEXITCODE -eq 0) "$o"
 }
 function Test-Removed([string]$when) {
-  Test-That "$when, the service, adapter, files and PATH entry are gone" (-not (Get-DaemonState) -and (Get-Adapter).Count -eq 0 -and -not (Test-Path $dir) -and -not (Test-OnPath)) `
-    "service=$(Get-DaemonState) adapters=$((Get-Adapter).Count) files=$(Test-Path $dir) path=$(Test-OnPath)"
+  Test-That "$when, the service, adapter, files and PATH entry are gone" (-not (Get-DaemonState) -and @(Get-Adapter).Count -eq 0 -and -not (Test-Path $dir) -and -not (Test-OnPath)) `
+    "service=$(Get-DaemonState) adapters=$(@(Get-Adapter).Count) files=$(Test-Path $dir) path=$(Test-OnPath)"
   Test-That "$when, lanroam: links are unregistered" (-not (Test-Path $link))
+  $left = @(Get-OurLinks); Test-That "$when, no shortcut to the app is left" ($left.Count -eq 0) (($left | ForEach-Object { "$_ -> $(Get-Target $_)" }) -join '; ')
 }
 
 if (Get-DaemonState) { throw 'LANRoam is already installed here.' }
 foreach ($p in $dir, $data) { if (Test-Path $p) { throw "$p already exists." } }
-if ((Get-Adapter).Count) { throw 'A LANRoam network adapter already exists.' }
+if (@(Get-Adapter).Count) { throw 'A LANRoam network adapter already exists.' }
+
+# Someone else's shortcut with our name must survive everything below.
+$foreign = Join-Path $places[2] 'LANRoam.lnk'
+if (Test-Path $foreign) { throw "$foreign already exists." }
+New-Link $foreign "$env:WINDIR\notepad.exe"
 
 $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User"
-Test-That 'silent install succeeds' ($code -in 0, 3010) "exit code $code"
+Test-Code 'silent install succeeds' $code
 Test-Installed 'after installing'
 Test-That 'the app, driver and licences are there' (@("$dir\lanroam-desktop.exe", "$dir\install\driver\tap0901.sys", "$dir\licences\LANRoam.txt", "$dir\licences\tap-windows6\COPYRIGHT.GPL", "$dir\licences\tap-windows6\SOURCE.txt" | Where-Object { -not (Test-Path $_) }).Count -eq 0)
 Test-That "$User is in the lanroam group" (@(Get-LocalGroupMember lanroam | Where-Object { ($_.Name -split '\\')[-1] -eq ($User -split '\\')[-1] }).Count -eq 1)
 Test-That 'lanroam: links open the app' ((Get-Item $link -ErrorAction SilentlyContinue).GetValue('') -eq "`"$dir\lanroam-desktop.exe`" `"%1`"")
+Test-That 'the desktop and Start menu have a shortcut for everyone' (@(Get-OurLinks).Count -eq 2 -and (Test-Path "$($places[0])\LANRoam.lnk") -and (Test-Path "$($places[1])\LANRoam.lnk")) ((Get-OurLinks) -join '; ')
+$owners = @($dir, "$dir\install", $daemon, $cli, "$dir\install\driver\tap0901.sys" | ForEach-Object { (Get-Acl $_).GetOwner([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)
+Test-That 'the files belong to Administrators, not to one account' ($owners.Count -eq 1 -and $owners[0] -eq 'S-1-5-32-544') "$owners"
 
+# The user deletes the desktop shortcut and makes one of their own in their Start menu.
+Remove-Item "$($places[0])\LANRoam.lnk"; New-Link "$($places[3])\LANRoam.lnk" "$dir\lanroam-desktop.exe"
+icacls $cli /setowner $User /Q | Out-Null # as an install by the built-in Administrator would leave it
 Set-Content "$data\state\kept" 'x'; $before = Get-DaemonId; $adapter = Get-AdapterId
 $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User"
-Test-That 'silent install over a running service succeeds' ($code -in 0, 3010) "exit code $code"
+Test-Code 'silent install over a running service succeeds' $code
 Test-Installed 'after upgrading'
 Test-That 'the service was replaced and its state kept' ((Get-DaemonId) -ne $before -and (Test-Path "$data\state\kept"))
 Test-That 'the upgrade kept the same adapter' ($adapter -and (Get-AdapterId) -eq $adapter) "$adapter, now $(Get-AdapterId)"
+Test-That 'the upgrade corrected the owner of an old file' ((Get-Acl $cli).GetOwner([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544')
+Test-That 'the upgrade did not bring back the deleted desktop shortcut' (-not (Test-Path "$($places[0])\LANRoam.lnk") -and (Test-Path "$($places[1])\LANRoam.lnk"))
 
 $held = [IO.File]::Open($cli, 'Open', 'Read', 'None')
 try { $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User" } finally { $held.Close() }
@@ -68,11 +93,20 @@ Test-Removed 'after uninstalling'
 Test-That 'state is kept by default' (Test-Path "$data\state\kept")
 
 $code = Invoke-Setup $Installer '/S', "/LANROAMUSER=$User"
-Test-That 'installing again succeeds' ($code -in 0, 3010) "exit code $code"
+Test-Code 'installing again succeeds' $code
 Test-That 'the kept state is still used' (Test-Path "$data\state\kept")
-Invoke-Uninstall '/S', '/DELETEAPPDATA'
+# Explorer or a virus scanner can have the shortcut open just as it should go.
+$held = [IO.File]::Open("$($places[0])\LANRoam.lnk", 'Open', 'Read', 'ReadWrite')
+Start-Process -FilePath "$dir\uninstall.exe" -ArgumentList '/S', '/DELETEAPPDATA'
+for ($i = 0; $i -lt 240 -and (Test-Path "$dir\uninstall.exe"); $i++) { Start-Sleep -Milliseconds 250 }
+Start-Sleep 2
+Test-That 'the held shortcut really blocked its removal' (Test-Path "$($places[0])\LANRoam.lnk")
+$held.Close()
+for ($i = 0; $i -lt 40 -and @(Get-OurLinks).Count; $i++) { Start-Sleep -Milliseconds 250 }
 Test-Removed 'after uninstalling with /DELETEAPPDATA'
 Test-That 'state and group are gone' (-not (Test-Path $data) -and -not (Get-LocalGroup lanroam -ErrorAction SilentlyContinue))
+Test-That 'another program''s shortcut called LANRoam was left alone' ((Test-Path $foreign) -and (Get-Target $foreign) -like '*\notepad.exe')
+Remove-Item $foreign -ErrorAction SilentlyContinue
 
 if ($script:failed) { "$($script:failed) checks failed"; if (Test-Path "$data\logs") { Get-Content "$data\logs\lanroamd.log" -Tail 30 }; exit 1 }
 'All checks passed.'

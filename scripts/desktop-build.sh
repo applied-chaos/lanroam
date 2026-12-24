@@ -44,21 +44,19 @@ else
   cp packaging/macos/com.lanroam.lanroamd.plist "$bin/"
 fi
 cd "$root/desktop"
-cfg=$(jq -nc --arg v "$ver" --arg bin "$bin" --arg os "$os" --argjson u "$([ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && echo true || echo false)" \
-  '{version: $v, bundle: ({createUpdaterArtifacts: $u} + (if $os == "darwin" then {resources: ([("lanroam", "lanroamd", "com.lanroam.lanroamd.plist")] | map({key: ($bin + "/" + .), value: ("install/" + .)}) | from_entries)} else {} end))}')
 if [ "$os" = windows ]; then
-  w=$(cygpath -m "$root")
-  cfg=$(jq -nc --arg v "$ver" --arg root "$w" --argjson sign "$([ -n "${WINDOWS_CERTIFICATE:-}" ] && echo true || echo false)" '
-    ($root + "/dist/desktop-bin/") as $bin |
-    {version: $v, bundle: {
-      resources: ({
-        ($bin + "lanroamd.exe"): "install/lanroamd.exe",
-        ($bin + "lanroam.exe"): "cli/lanroam.exe",
-        ($root + "/LICENSE"): "licences/LANRoam.txt"
-      } + (["OemVista.inf", "tap0901.sys", "tap0901.cat"] | map({key: ($bin + "driver/" + .), value: ("install/driver/" + .)}) | from_entries)
-        + (["COPYING", "COPYRIGHT.GPL", "COPYRIGHT.MIT", "SOURCE.txt"] | map({key: ($bin + "licences/" + .), value: ("licences/tap-windows6/" + .)}) | from_entries)),
-      windows: (if $sign then {signCommand: {cmd: "powershell", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ($root + "/scripts/windows-sign.ps1"), "%1"]}} else {} end)
-    }}')
+  # Node is needed anyway, and jq is not on every PC.
+  cfg=$(VER=$ver ROOT=$(cygpath -m "$root") node -e '
+    const { VER, ROOT, WINDOWS_CERTIFICATE } = process.env, bin = ROOT + "/dist/desktop-bin/";
+    const resources = { [bin + "lanroamd.exe"]: "install/lanroamd.exe", [bin + "lanroam.exe"]: "cli/lanroam.exe", [ROOT + "/LICENSE"]: "licences/LANRoam.txt" };
+    for (const f of ["OemVista.inf", "tap0901.sys", "tap0901.cat"]) resources[bin + "driver/" + f] = "install/driver/" + f;
+    for (const f of ["COPYING", "COPYRIGHT.GPL", "COPYRIGHT.MIT", "SOURCE.txt"]) resources[bin + "licences/" + f] = "licences/tap-windows6/" + f;
+    const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT + "/scripts/windows-sign.ps1", "%1"];
+    const windows = WINDOWS_CERTIFICATE ? { signCommand: { cmd: "powershell", args } } : {};
+    console.log(JSON.stringify({ version: VER, bundle: { resources, windows } }));')
+else
+  cfg=$(jq -nc --arg v "$ver" --arg bin "$bin" --arg os "$os" --argjson u "$([ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && echo true || echo false)" \
+    '{version: $v, bundle: ({createUpdaterArtifacts: $u} + (if $os == "darwin" then {resources: ([("lanroam", "lanroamd", "com.lanroam.lanroamd.plist")] | map({key: ($bin + "/" + .), value: ("install/" + .)}) | from_entries)} else {} end))}')
 fi
 npm ci
 if [ "$os" = windows ]; then
