@@ -88,12 +88,11 @@ func TestMigrateStateDirMovesLegacyStateAndIsIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Real macOS installs already keep lanroamd under bin/ inside the state directory.
-	binPath := filepath.Join(newDir, "bin", "lanroamd")
-	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
+	existingDaemonBin := filepath.Join(newDir, "bin", "lanroamd")
+	if err := os.MkdirAll(filepath.Dir(existingDaemonBin), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(binPath, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(existingDaemonBin, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -122,11 +121,10 @@ func TestMigrateStateDirMovesLegacyStateAndIsIdempotent(t *testing.T) {
 			t.Errorf("%s permissions: %v", rel, err)
 		}
 	}
-	if got, err := os.ReadFile(binPath); err != nil || string(got) != "binary" {
+	if got, err := os.ReadFile(existingDaemonBin); err != nil || string(got) != "binary" {
 		t.Fatalf("bin/lanroamd disturbed: %q %v", got, err)
 	}
 
-	// Second call after oldDir is gone must be an idempotent no-op.
 	if err := migrateStateDir(oldDir, newDir, uid); err != nil {
 		t.Fatalf("second migration failed: %v", err)
 	}

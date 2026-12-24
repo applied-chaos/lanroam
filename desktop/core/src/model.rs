@@ -1,5 +1,5 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
-use crate::daemon::{ActiveRoute, DaemonError, NetworkInfo, RouteMode, Status};
+use crate::daemon::{ActiveRoute, DaemonError, LocalIPv6, NetworkInfo, RouteMode, Status};
 use crate::install::InstallView;
 use serde::Serialize;
 use std::time::Duration;
@@ -57,7 +57,7 @@ pub struct NetworkView {
     pub degraded: bool,
     pub mode: RouteMode,
     pub routes: Vec<String>,
-    pub local_ipv6: String,
+    pub local_ipv6: LocalIPv6,
     pub address: String,
     pub lan_ipv4: String,
     pub lan_ipv6: String,
@@ -131,11 +131,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         degraded: n.degraded,
         mode: n.mode,
         routes: n.routes.clone(),
-        local_ipv6: if n.local_ipv6.is_empty() {
-            "block".into()
-        } else {
-            n.local_ipv6.clone()
-        },
+        local_ipv6: n.local_ipv6,
         address: n.address.clone(),
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
@@ -888,10 +884,12 @@ mod tests {
     #[test]
     fn local_ipv6_defaults_to_block_and_passes_through_to_view() {
         let mut allowed = net("b", "Office", false);
-        allowed.local_ipv6 = "allow".into();
+        allowed.local_ipv6 = LocalIPv6::Allow;
         let v = view(st(vec![net("a", "Home", false), allowed], false));
-        assert_eq!(v.networks[0].local_ipv6, "block");
-        assert_eq!(v.networks[1].local_ipv6, "allow");
+        assert_eq!(v.networks[0].local_ipv6, LocalIPv6::Block);
+        assert_eq!(v.networks[1].local_ipv6, LocalIPv6::Allow);
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["local_ipv6"], "block");
+        assert_eq!(serde_json::to_value(&v.networks[1]).unwrap()["local_ipv6"], "allow");
     }
 
     #[test]

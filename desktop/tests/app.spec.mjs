@@ -75,6 +75,16 @@ for (const scheme of ["light", "dark"]) {
       expect(await calls(page)).toEqual([["install_service", {}]]);
     });
 
+    test("an install requiring a reboot shows an info notice and Check again instead of a failure alert", async ({ page }) => {
+      const install = { phase: "reboot_required", message: "Restart Windows to finish installing the service." };
+      await open(page, { ...base, os: "windows", daemon: "not_installed", signed_in: false, install }, scheme);
+      await expect(page.locator(".ae-alert--info")).toContainText("Restart Windows to finish installing the service.");
+      await expect(page.locator(".ae-alert--danger")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Check again" }).click();
+      expect(await calls(page)).toEqual([]);
+    });
+
     test("service not running can be repaired", async ({ page }) => {
       await open(page, { ...base, daemon: "not_running", signed_in: false }, scheme);
       await page.getByRole("button", { name: "Repair service" }).click();

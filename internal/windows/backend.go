@@ -161,7 +161,6 @@ func (s *session) blockLocalIPv6() bool {
 	return s.spec.Mode == plan.Full && s.spec.LocalIPv6 != plan.AllowIPv6
 }
 
-// holdIPv6 blocks local IPv6 in Full mode: steadily when LocalIPv6 is block, or briefly until the LAN router appears when allow.
 func (s *session) holdIPv6() error {
 	if s.spec.Mode != plan.Full {
 		return nil
@@ -196,7 +195,6 @@ func (s *session) releaseIPv6() {
 	}
 }
 
-// followIPv6 brings the IPv6 address, routes and local IPv6 block up to date with the LAN's router.
 func (s *session) followIPv6() error {
 	s.v6.addr = s.address6()
 	router := s.desiredRouter6()
@@ -371,16 +369,16 @@ func (s *session) repin(table []Route) {
 	}
 	moved := !path.same(s.path)
 	if moved {
-		s.b.log().Info("route to Bridge moved", "from", s.path.Gateway, "to", path.Gateway)
+		s.b.log().Info("route to bridge moved", "from", s.path.Gateway, "to", path.Gateway)
 	}
 	if s.pinned && (moved || !slices.ContainsFunc(table, path.same)) {
 		if moved {
 			if err := s.b.System.DeleteRoute(s.path); err != nil {
-				s.b.log().Warn("cannot remove old route to Bridge", "err", err)
+				s.b.log().Warn("cannot remove old route to bridge", "err", err)
 			}
 		}
 		if err := s.addRoute(path); err != nil {
-			s.b.log().Warn("cannot add route to Bridge", "err", err)
+			s.b.log().Warn("cannot add route to bridge", "err", err)
 			return
 		}
 	}
@@ -421,8 +419,6 @@ func (s *session) desiredRouter6() netip.Addr {
 	return router
 }
 
-// route6 sends the wanted IPv6 prefixes through the LAN's IPv6 router, following it when it changes and withdrawing
-// them when it goes. Full mode waits for a public address: without one the LAN has no IPv6 internet to offer.
 func (s *session) route6(router netip.Addr) error {
 	if len(s.v6.wanted) == 0 {
 		return nil

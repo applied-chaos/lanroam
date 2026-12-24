@@ -128,8 +128,11 @@ mod tests {
         assert!(recent.update_check_due(10_000 + day));
         assert_eq!(recent.next_update_check_delay(10_000 + day), Some(std::time::Duration::ZERO));
 
-        // A clock stepped backwards should not trigger an immediate check or underflow.
-        assert!(!recent.update_check_due(9_000));
-        assert_eq!(recent.next_update_check_delay(9_000), Some(std::time::Duration::from_secs(day)));
+        let earlier_clock = 9_000;
+        assert!(!recent.update_check_due(earlier_clock));
+        assert_eq!(
+            recent.next_update_check_delay(earlier_clock),
+            Some(std::time::Duration::from_secs(day))
+        );
     }
 }

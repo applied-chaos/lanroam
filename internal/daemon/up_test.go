@@ -490,13 +490,54 @@ func TestSetLocalIPv6RefusesOfflineAndChangesNothing(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	e.admin.Close()
-	if _, err := e.client.SetLocalIPv6(context.Background(), "Home", plan.AllowIPv6); err == nil || !strings.Contains(err.Error(), "cannot reach Admin") {
+	if _, err := e.client.SetLocalIPv6(context.Background(), "Home", plan.AllowIPv6); err == nil || !strings.Contains(err.Error(), "local IPv6 setting was not changed") || strings.Contains(err.Error(), "route mode") {
 		t.Fatalf("offline set local_ipv6: %v", err)
 	}
 	dev, _, _ := e.store().Get(testadmin.DefaultNetworkID)
 	if dev.Profile.LocalIPv6 != plan.BlockIPv6 {
 		t.Fatalf("stored %q", dev.Profile.LocalIPv6)
 	}
+}
+
+func TestRoutingErrorsMatchWhatChanged(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("refused by Admin", func(t *testing.T) {
+		e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
+		t.Cleanup(e.admin.Close)
+		e.start(nil)
+		e.login()
+		e.admin.Lock()
+		e.admin.NoRouteMode = true
+		e.admin.Unlock()
+
+		if _, err := e.client.SetMode(ctx, "Home", plan.Subnet); err == nil || !strings.Contains(err.Error(), "Admin refused the route mode change") {
+			t.Fatalf("route mode refused: %v", err)
+		}
+		if _, err := e.client.SetLocalIPv6(ctx, "Home", plan.AllowIPv6); err == nil || !strings.Contains(err.Error(), "Admin refused the local IPv6 setting change") || strings.Contains(err.Error(), "route mode") {
+			t.Fatalf("local_ipv6 refused: %v", err)
+		}
+		if _, err := e.client.SetRouting(ctx, "Home", ipc.ModeRequest{Mode: plan.Full, LocalIPv6: plan.AllowIPv6}); err == nil || !strings.Contains(err.Error(), "Admin refused the routing settings change") {
+			t.Fatalf("combined routing refused: %v", err)
+		}
+	})
+
+	t.Run("offline", func(t *testing.T) {
+		e := newEnv(t, nil)
+		e.login()
+		e.admin.Close()
+
+		if _, err := e.client.SetMode(ctx, "Home", plan.Subnet); err == nil || !strings.Contains(err.Error(), "route mode was not changed") {
+			t.Fatalf("route mode offline: %v", err)
+		}
+		if _, err := e.client.SetLocalIPv6(ctx, "Home", plan.AllowIPv6); err == nil || !strings.Contains(err.Error(), "local IPv6 setting was not changed") {
+			t.Fatalf("local_ipv6 offline: %v", err)
+		}
+		if _, err := e.client.SetRouting(ctx, "Home", ipc.ModeRequest{Mode: plan.Full, LocalIPv6: plan.AllowIPv6}); err == nil || !strings.Contains(err.Error(), "routing settings were not changed") {
+			t.Fatalf("combined routing offline: %v", err)
+		}
+	})
 }
 
 func TestAdminChangingLocalIPv6RebuildsTheSession(t *testing.T) {

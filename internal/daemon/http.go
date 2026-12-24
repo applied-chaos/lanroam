@@ -35,8 +35,7 @@ func reply(w http.ResponseWriter, v any, err error) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// confirmID reads the confirm_id of a sign-in decision, answering 400 itself when it is missing.
-func confirmID(w http.ResponseWriter, r *http.Request) (string, bool) {
+func requireConfirmID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var in ipc.SignInDecision
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ConfirmID == "" {
 		reply(w, nil, fail(400, "confirm_id is required"))
@@ -85,7 +84,7 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, out, err)
 	})
 	mux.HandleFunc("POST /v1/login/confirm", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := confirmID(w, r)
+		id, ok := requireConfirmID(w, r)
 		if !ok {
 			return
 		}
@@ -93,7 +92,7 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, out, err)
 	})
 	mux.HandleFunc("POST /v1/login/decline", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := confirmID(w, r)
+		id, ok := requireConfirmID(w, r)
 		if !ok {
 			return
 		}

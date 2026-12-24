@@ -21,7 +21,6 @@ func TestLogRingRecordsStructuredLevelsAndEvictsOldest(t *testing.T) {
 	r := daemon.NewLogRing(3)
 	l := slog.New(r)
 	l.Debug("connecting")
-	// An info message containing "failed" and "error" must stay info: no string scraping.
 	l.Info("previous error cleared; reconnect failed count reset", "network", "Home")
 	l.Warn("handshake slow", "age", 2*time.Minute)
 	l.Error("tunnel dropped", "err", errors.New("timeout"))
@@ -93,7 +92,6 @@ func TestLogRingHandlesGroupsAttrsAndTimestamps(t *testing.T) {
 			t.Fatalf("attr %q = %q, want %q", k, got[0].Attrs[k], v)
 		}
 	}
-	// Mutating the returned copy must not affect the ring.
 	got[0].Attrs["service"] = "mutated"
 	if r.Lines()[0].Attrs["service"] != "lanroamd" {
 		t.Fatal("returned attrs shared with ring")

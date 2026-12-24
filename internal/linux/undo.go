@@ -24,10 +24,10 @@ import (
 type opKind string
 
 const (
-	opLink       opKind = "link"       // name, type
-	opRoute      opKind = "route"      // an added route to delete
-	opShadow     opKind = "shadow"     // a removed route to restore
-	opBlock6     opKind = kindBlock6   // an unreachable IPv6 block route to delete
+	opLink       opKind = "link"   // name, type
+	opRoute      opKind = "route"  // an added route to delete
+	opShadow     opKind = "shadow" // a removed route to restore
+	opBlock6     opKind = kindBlock6
 	opResolvConf opKind = "resolvconf" // path, backup, existed
 )
 

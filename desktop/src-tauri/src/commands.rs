@@ -1,6 +1,5 @@
-//! Tauri IPC commands invoked by the desktop UI.
 use crate::{blocking, daemon_err, install, now, open, os_name, start_sign_in, updater, AppState, Phase};
-use lanroam_core::daemon::{LogLine, RouteMode};
+use lanroam_core::daemon::{LocalIPv6, LogLine, RouteMode, RoutingUpdate};
 use lanroam_core::model::{Page, ViewState};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
@@ -105,12 +104,12 @@ pub(crate) async fn disconnect(st: State<'_, Arc<AppState>>) -> Result<(), Strin
     blocking(move || st.down().map_err(daemon_err)).await
 }
 
-fn set_network_mode(st: &AppState, network_id: &str, mode: RouteMode, routes: &[String], local_ipv6: Option<&str>) -> Result<(), String> {
+fn set_network_mode(st: &AppState, network_id: &str, update: &RoutingUpdate) -> Result<(), String> {
     let id = network_id.trim();
     if id.is_empty() {
         return Err("Network is required.".into());
     }
-    st.daemon.set_mode(id, mode, routes, local_ipv6).map(|_| ()).map_err(daemon_err)
+    st.daemon.set_mode(id, update).map(|_| ()).map_err(daemon_err)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -118,11 +117,12 @@ pub(crate) async fn set_mode(
     network_id: String,
     mode: RouteMode,
     routes: Vec<String>,
-    local_ipv6: Option<String>,
+    local_ipv6: Option<LocalIPv6>,
     st: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || set_network_mode(&st, &network_id, mode, &routes, local_ipv6.as_deref())).await
+    let update = RoutingUpdate { mode, routes, local_ipv6 };
+    blocking(move || set_network_mode(&st, &network_id, &update)).await
 }
 
 #[derive(Serialize)]
@@ -193,7 +193,6 @@ pub(crate) async fn get_logs(st: State<'_, Arc<AppState>>) -> Result<Vec<LogLine
     blocking(move || st.daemon.logs().map_err(daemon_err)).await
 }
 
-/// Writes the daemon's redacted support bundle and its recent log lines to Downloads and returns the path.
 #[tauri::command]
 pub(crate) async fn export_diag(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<String, String> {
     let st = st.inner().clone();
@@ -268,17 +267,33 @@ mod tests {
         ]);
         let st = test_state(daemon.clone());
 
-        set_network_mode(&st, "b", RouteMode::Subnet, &["10.20.0.0/16".into()], None).unwrap();
-        set_network_mode(&st, "a", RouteMode::Full, &[], Some("allow")).unwrap();
+        let subnet = RoutingUpdate {
+            mode: RouteMode::Subnet,
+            routes: vec!["10.20.0.0/16".into()],
+            local_ipv6: None,
+        };
+        let allow6 = RoutingUpdate {
+            mode: RouteMode::Full,
+            routes: vec![],
+            local_ipv6: Some(LocalIPv6::Allow),
+        };
+        set_network_mode(&st, "b", &subnet).unwrap();
+        set_network_mode(&st, "a", &allow6).unwrap();
         assert_eq!(
             *daemon.set_mode_calls.lock().unwrap(),
-            vec![
-                ("b".into(), RouteMode::Subnet, vec!["10.20.0.0/16".into()], None),
-                ("a".into(), RouteMode::Full, vec![], Some("allow".into())),
-            ]
+            vec![("b".into(), subnet), ("a".into(), allow6)]
         );
 
-        assert!(set_network_mode(&st, "  ", RouteMode::Full, &[], None).is_err());
+        assert!(set_network_mode(
+            &st,
+            "  ",
+            &RoutingUpdate {
+                mode: RouteMode::Full,
+                routes: vec![],
+                local_ipv6: None,
+            },
+        )
+        .is_err());
         assert_eq!(daemon.set_mode_calls.lock().unwrap().len(), 2);
     }
 
@@ -334,8 +349,22 @@ mod tests {
         assert_eq!(
             *daemon.set_mode_calls.lock().unwrap(),
             vec![
-                ("b".into(), RouteMode::Subnet, vec!["10.20.0.0/16".into()], None),
-                ("a".into(), RouteMode::Full, vec![], Some("allow".into())),
+                (
+                    "b".into(),
+                    RoutingUpdate {
+                        mode: RouteMode::Subnet,
+                        routes: vec!["10.20.0.0/16".into()],
+                        local_ipv6: None,
+                    }
+                ),
+                (
+                    "a".into(),
+                    RoutingUpdate {
+                        mode: RouteMode::Full,
+                        routes: vec![],
+                        local_ipv6: Some(LocalIPv6::Allow),
+                    }
+                ),
             ]
         );
     }

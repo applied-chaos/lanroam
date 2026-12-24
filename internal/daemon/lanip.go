@@ -108,9 +108,9 @@ func (d *Daemon) reportSession(ctx context.Context, r state.Device) {
 	if !d.reportChanged(r.NetworkID) {
 		return
 	}
-	at, err := d.access(ctx, &r)
+	at, err := d.accessLocked(ctx, &r)
 	if err != nil {
-		d.log().Warn("cannot report Network addresses", "network", r.NetworkName, "err", err)
+		d.log().Warn("cannot report network addresses", "network", r.NetworkName, "err", err)
 		return
 	}
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)

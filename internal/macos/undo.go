@@ -10,27 +10,25 @@ import (
 	"github.com/applied-chaos/lanroam/internal/journal"
 )
 
-// opKind is a journal op kind; each has the Args that undo it.
 type opKind string
 
 const (
-	opFeth   opKind = "feth"   // name
-	opRoute  opKind = "route"  // dest, and gateway or interface
-	opShadow opKind = "shadow" // a removed route to restore
-	opRoute6 opKind = "route6" // dest, gateway
-	opBlock6 opKind = "block6" // dest
-	opDNS    opKind = "dns"    // key
-	opDHCP   opKind = "dhcp"   // interface
+	opFeth   opKind = "feth"
+	opRoute  opKind = "route"
+	opShadow opKind = "shadow"
+	opRoute6 opKind = "route6"
+	opBlock6 opKind = "block6"
+	opDNS    opKind = "dns"
+	opDHCP   opKind = "dhcp"
 )
 
-// undoOp is a journal op parsed and validated, ready to turn into a command.
 type undoOp struct {
 	kind  opKind
-	name  string       // feth, dhcp interface or dns key
-	dest  netip.Prefix // route
-	dest6 string       // route6
-	gw6   string       // route6 gateway, an address that may carry a zone
-	hop   hop          // route, route6 gateway
+	name  string
+	dest  netip.Prefix
+	dest6 string
+	gw6   string
+	hop   hop
 }
 
 func decodeOp(op journal.Op) (undoOp, error) {
@@ -60,10 +58,11 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		u.dest6 = a["dest"]
 		u.gw6, err = need(a, "gateway")
 	case opBlock6:
-		if _, err = netip.ParsePrefix(a["dest"]); err != nil {
-			return u, fmt.Errorf("journal block6 dest %q: %w", a["dest"], err)
+		p, perr := netip.ParsePrefix(a["dest"])
+		if perr != nil || !p.Addr().Is6() || p.Addr().Is4In6() {
+			return u, fmt.Errorf("journal block6 dest %q: must be an IPv6 prefix", a["dest"])
 		}
-		u.dest6 = a["dest"]
+		u.dest = p
 	default:
 		err = fmt.Errorf("unknown journal op %q", op.Kind)
 	}
@@ -88,7 +87,7 @@ func (u undoOp) command() command {
 	case opRoute6:
 		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest6, u.gw6}}
 	case opBlock6:
-		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest6, "::1"}}
+		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest.String(), "::1"}}
 	case opDNS:
 		return command{name: cmdScutil, stdin: "remove " + u.name + "\n"}
 	case opDHCP:

@@ -57,6 +57,34 @@ where
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalIPv6 {
+    #[default]
+    Block,
+    Allow,
+}
+
+fn deserialize_local_ipv6<'de, D>(de: D) -> Result<LocalIPv6, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(de)?;
+    match s.as_str() {
+        "" | "block" => Ok(LocalIPv6::Block),
+        "allow" => Ok(LocalIPv6::Allow),
+        other => Err(serde::de::Error::unknown_variant(other, &["block", "allow"])),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoutingUpdate {
+    pub mode: RouteMode,
+    pub routes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_ipv6: Option<LocalIPv6>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct NetworkInfo {
     pub network_id: String,
@@ -75,8 +103,8 @@ pub struct NetworkInfo {
     pub mode: RouteMode,
     #[serde(default)]
     pub routes: Vec<String>,
-    #[serde(default)]
-    pub local_ipv6: String,
+    #[serde(default, deserialize_with = "deserialize_local_ipv6")]
+    pub local_ipv6: LocalIPv6,
     #[serde(default)]
     pub revoked: bool,
     #[serde(default)]
@@ -166,8 +194,8 @@ pub trait Daemon: Send + Sync {
     fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError>;
     fn down(&self) -> Result<(), DaemonError>;
     fn logout(&self, network: &str) -> Result<(), DaemonError>;
-    /// `routes` only apply in Subnet mode. `local_ipv6` is "block" or "allow".
-    fn set_mode(&self, network: &str, mode: RouteMode, routes: &[String], local_ipv6: Option<&str>) -> Result<NetworkInfo, DaemonError>;
+    /// `routes` only apply in Subnet mode.
+    fn set_mode(&self, network: &str, update: &RoutingUpdate) -> Result<NetworkInfo, DaemonError>;
     /// The redacted support bundle, as JSON text.
     fn diag(&self) -> Result<String, DaemonError>;
     fn logs(&self) -> Result<Vec<LogLine>, DaemonError>;
@@ -246,7 +274,6 @@ impl SocketDaemon {
                     DaemonError::NotInstalled
                 }
             }
-            // Something answered, or connect failed unexpectedly: installing would not help.
             _ => DaemonError::Io(e.to_string()),
         }
     }
@@ -316,12 +343,12 @@ impl Daemon for SocketDaemon {
     fn logout(&self, network: &str) -> Result<(), DaemonError> {
         self.call("DELETE", &format!("/v1/networks/{}", enc(network)), None).map(|_| ())
     }
-    fn set_mode(&self, network: &str, mode: RouteMode, routes: &[String], local_ipv6: Option<&str>) -> Result<NetworkInfo, DaemonError> {
-        let mut body = serde_json::json!({ "mode": mode, "routes": routes });
-        if let Some(v) = local_ipv6 {
-            body["local_ipv6"] = serde_json::Value::String(v.into());
-        }
-        self.json("PUT", &format!("/v1/networks/{}/mode", enc(network)), Some(body.to_string()))
+    fn set_mode(&self, network: &str, update: &RoutingUpdate) -> Result<NetworkInfo, DaemonError> {
+        self.json(
+            "PUT",
+            &format!("/v1/networks/{}/mode", enc(network)),
+            Some(serde_json::to_string(update).unwrap()),
+        )
     }
     fn diag(&self) -> Result<String, DaemonError> {
         self.call("GET", "/v1/diag", None)
@@ -581,6 +608,17 @@ mod tests {
     }
 
     #[test]
+    fn local_ipv6_parses_known_values_and_defaults_empty_on_network_info() {
+        assert_eq!(serde_json::from_str::<LocalIPv6>("\"block\"").unwrap(), LocalIPv6::Block);
+        assert_eq!(serde_json::from_str::<LocalIPv6>("\"allow\"").unwrap(), LocalIPv6::Allow);
+        assert!(serde_json::from_str::<LocalIPv6>("\"bogus\"").is_err());
+        let empty: NetworkInfo = serde_json::from_str(r#"{"network_id":"n1","network":"Home","local_ipv6":""}"#).unwrap();
+        assert_eq!(empty.local_ipv6, LocalIPv6::Block);
+        let omitted: NetworkInfo = serde_json::from_str(r#"{"network_id":"n1","network":"Home"}"#).unwrap();
+        assert_eq!(omitted.local_ipv6, LocalIPv6::Block);
+    }
+
+    #[test]
     fn logout_escapes_the_network_ref() {
         let (d, h, _t) = serve("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}\n");
         d.logout("Home LAN/x").unwrap();
@@ -593,10 +631,19 @@ mod tests {
         let (d, h, _t) = serve(Box::leak(
             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
         ));
-        let n = d.set_mode("Home", RouteMode::Subnet, &["10.0.0.0/8".into()], None).unwrap();
+        let n = d
+            .set_mode(
+                "Home",
+                &RoutingUpdate {
+                    mode: RouteMode::Subnet,
+                    routes: vec!["10.0.0.0/8".into()],
+                    local_ipv6: None,
+                },
+            )
+            .unwrap();
         assert_eq!(n.mode, RouteMode::Subnet);
         assert_eq!(n.routes, ["10.0.0.0/8"]);
-        assert_eq!(n.local_ipv6, "block");
+        assert_eq!(n.local_ipv6, LocalIPv6::Block);
         let req = h.join().unwrap();
         assert!(req.starts_with("PUT /v1/networks/Home/mode HTTP/1.1"));
         assert!(req.contains("\"mode\":\"subnet\"") && req.contains("\"routes\":[\"10.0.0.0/8\"]"));
@@ -606,9 +653,18 @@ mod tests {
         let (d, h, _t) = serve(Box::leak(
             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_boxed_str(),
         ));
-        let n = d.set_mode("Home", RouteMode::Full, &[], Some("allow")).unwrap();
+        let n = d
+            .set_mode(
+                "Home",
+                &RoutingUpdate {
+                    mode: RouteMode::Full,
+                    routes: vec![],
+                    local_ipv6: Some(LocalIPv6::Allow),
+                },
+            )
+            .unwrap();
         assert_eq!(n.mode, RouteMode::Full);
-        assert_eq!(n.local_ipv6, "allow");
+        assert_eq!(n.local_ipv6, LocalIPv6::Allow);
         let req = h.join().unwrap();
         assert!(req.contains("\"local_ipv6\":\"allow\""));
     }

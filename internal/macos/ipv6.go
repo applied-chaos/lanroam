@@ -19,7 +19,7 @@ func (s *session) installBlock6(ctx context.Context) error {
 	if !s.blockLocalIPv6() || len(s.v6.blockIDs) == len(plan.IPv6BlockPrefixes) {
 		return nil
 	}
-	if s.cfg.Endpoint.Addr().Is6() && s.v6.pinGW == "" {
+	if s.cfg.Endpoint.Addr().Is6() && s.v6.pinnedRouter == "" {
 		rs, _ := s.tool(ctx, cmdNdp, "-rn")
 		if err := s.pinEndpoint6(ctx, rs); err != nil {
 			s.b.log().Warn("cannot pin IPv6 bridge endpoint; skipping local IPv6 block", "err", err)
@@ -62,12 +62,12 @@ func (s *session) removeDefault6(ctx context.Context) {
 		return
 	}
 	for _, r := range plan.IPv6Default {
-		_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", r.Dest, s.v6.router)
+		_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", r.Dest, s.v6.defaultRouter)
 	}
 	for _, id := range s.v6.routeIDs {
 		_ = s.spec.Journal.Complete(id)
 	}
-	s.v6.routes, s.v6.router, s.v6.routeIDs = false, "", nil
+	s.v6.routes, s.v6.defaultRouter, s.v6.routeIDs = false, "", nil
 }
 
 func (s *session) establishIPv6(ctx context.Context) error {
@@ -81,7 +81,7 @@ func (s *session) establishIPv6(ctx context.Context) error {
 	var routeErr error
 	err := s.waitFor(ctx, 10, func() bool {
 		var done bool
-		done, routeErr = s.routeIPv6(ctx)
+		done, routeErr = s.routeGlobalIPv6(ctx)
 		return done || routeErr != nil
 	})
 	if routeErr != nil {
@@ -113,8 +113,6 @@ func (s *session) lanRouter6(ctx context.Context, addr string) (string, string) 
 	return "", rs
 }
 
-// routeSubnet6 sends the Subnet-mode IPv6 prefixes through the LAN's IPv6 router, following it when it changes and
-// withdrawing them when ndp stops listing it.
 func (s *session) routeSubnet6(ctx context.Context) error {
 	if len(s.v6.prefixes) == 0 {
 		return nil
@@ -128,18 +126,18 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 	if addr != "" {
 		router, rs = s.lanRouter6(ctx, addr)
 	}
-	if router == s.v6.subnetGW {
+	if router == s.v6.subnetRouter {
 		return nil
 	}
-	if ep := s.cfg.Endpoint.Addr(); router != "" && s.v6.pinGW == "" && slices.ContainsFunc(s.v6.prefixes, func(p netip.Prefix) bool { return p.Contains(ep) }) {
+	if ep := s.cfg.Endpoint.Addr(); router != "" && s.v6.pinnedRouter == "" && slices.ContainsFunc(s.v6.prefixes, func(p netip.Prefix) bool { return p.Contains(ep) }) {
 		if err := s.pinEndpoint6(ctx, rs); err != nil {
 			s.b.log().Warn("IPv6 routes waiting", "err", err)
 			return nil
 		}
 	}
 	for _, p := range s.v6.prefixes {
-		if s.v6.subnetGW != "" {
-			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", p.String(), s.v6.subnetGW)
+		if s.v6.subnetRouter != "" {
+			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", p.String(), s.v6.subnetRouter)
 		}
 		if router == "" {
 			continue
@@ -150,16 +148,15 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 		}
 	}
 	if router == "" {
-		s.b.log().Info("IPv6 router gone; IPv6 routes pending", "router", s.v6.subnetGW)
+		s.b.log().Info("IPv6 router gone; IPv6 routes pending", "router", s.v6.subnetRouter)
 	} else {
 		s.b.log().Info("IPv6 routes installed", "router", router)
 	}
-	s.v6.subnetGW = router
+	s.v6.subnetRouter = router
 	return nil
 }
 
-// routeIPv6 reports whether a public address was found, installing the IPv6 default in Full mode when its router is known.
-func (s *session) routeIPv6(ctx context.Context) (bool, error) {
+func (s *session) routeGlobalIPv6(ctx context.Context) (bool, error) {
 	out, _ := s.tool(ctx, cmdIfconfig, hostIface)
 	addr := GlobalIPv6(out)
 	if addr == "" {
@@ -172,8 +169,8 @@ func (s *session) routeIPv6(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if s.spec.Mode == plan.Full {
-		if !s.v6.routes || s.v6.router != router {
-			if s.v6.pinGW == "" {
+		if !s.v6.routes || s.v6.defaultRouter != router {
+			if s.v6.pinnedRouter == "" {
 				if err := s.pinEndpoint6(ctx, rs); err != nil {
 					s.b.log().Warn("IPv6 internet stays on local network", "err", err)
 					return true, nil
@@ -191,18 +188,17 @@ func (s *session) routeIPv6(ctx context.Context) (bool, error) {
 				}
 				ids = append(ids, id)
 			}
-			s.v6.routes, s.v6.router, s.v6.routeIDs = true, router, ids
+			s.v6.routes, s.v6.defaultRouter, s.v6.routeIDs = true, router, ids
 		}
 		s.removeBlock6(ctx)
 	}
 	return true, nil
 }
 
-// syncIPv6 keeps Full-mode IPv6 defaults and local IPv6 blocking aligned as home LAN IPv6 appears or disappears.
 func (s *session) syncIPv6(ctx context.Context) {
 	if s.spec.Mode != plan.Full {
 		if GlobalIPv6("inet6 "+s.v6.addr) == "" {
-			_, _ = s.routeIPv6(ctx)
+			_, _ = s.routeGlobalIPv6(ctx)
 		}
 		return
 	}
@@ -210,7 +206,7 @@ func (s *session) syncIPv6(ctx context.Context) {
 	addr := GlobalIPv6(out)
 	if addr != "" {
 		if router, _ := s.lanRouter6(ctx, addr); router != "" {
-			_, _ = s.routeIPv6(ctx)
+			_, _ = s.routeGlobalIPv6(ctx)
 			return
 		}
 		s.v6.addr = addr
@@ -222,7 +218,6 @@ func (s *session) syncIPv6(ctx context.Context) {
 	s.removeDefault6(ctx)
 }
 
-// pinEndpoint6 keeps an IPv6 Bridge endpoint on the physical network, which the IPv6 default routes would otherwise swallow.
 func (s *session) pinEndpoint6(ctx context.Context, routers string) error {
 	ep := s.cfg.Endpoint.Addr()
 	if !ep.Is6() || ep.IsLoopback() || ep.IsLinkLocalUnicast() {
@@ -237,22 +232,21 @@ func (s *session) pinEndpoint6(ctx context.Context, routers string) error {
 	if err := s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", dest, gw}}); err != nil {
 		return err
 	}
-	s.v6.pinGW = gw
+	s.v6.pinnedRouter = gw
 	return nil
 }
 
-// repin6 moves the IPv6 endpoint pin when the physical IPv6 router changes.
 func (s *session) repin6(ctx context.Context) {
-	if s.v6.pinGW == "" {
+	if s.v6.pinnedRouter == "" {
 		return
 	}
 	routers, _ := s.tool(ctx, cmdNdp, "-rn")
 	gw := PhysicalRouter(routers)
-	if gw == "" || gw == s.v6.pinGW {
+	if gw == "" || gw == s.v6.pinnedRouter {
 		return
 	}
-	s.b.log().Info("physical IPv6 router changed; re-pinning", "from", s.v6.pinGW, "to", gw)
-	_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", netip.PrefixFrom(s.cfg.Endpoint.Addr(), 128).String(), s.v6.pinGW)
-	s.v6.pinGW = ""
+	s.b.log().Info("physical IPv6 router changed; re-pinning", "from", s.v6.pinnedRouter, "to", gw)
+	_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", netip.PrefixFrom(s.cfg.Endpoint.Addr(), 128).String(), s.v6.pinnedRouter)
+	s.v6.pinnedRouter = ""
 	_ = s.pinEndpoint6(ctx, routers)
 }

@@ -1,6 +1,5 @@
-//! Bundled service installation, repair and post-update service upgrades.
 use crate::AppState;
-use lanroam_core::install as core_install;
+use lanroam_core::install::{self as core_install, InstallOutcome};
 #[cfg(not(windows))]
 use lanroam_core::install::{Os, Plan};
 use lanroam_core::model;
@@ -15,51 +14,69 @@ const DAEMON_EXE: &str = "lanroamd.exe";
 const DAEMON_EXE: &str = "lanroamd";
 
 #[cfg(windows)]
-fn elevated_install(bundle: Option<PathBuf>) -> Result<(), String> {
-    let exe = bundle.ok_or("This build does not include the service.")?.join(DAEMON_EXE);
-    let exe = exe.to_str().ok_or("The app path is not valid text.")?;
-    let user = lanroam_core::winsys::current_user().map_err(|e| e.to_string())?;
-    let args = core_install::windows_args(&user).map_err(|e| e.to_string())?;
+fn elevated_install(bundle: Option<PathBuf>) -> InstallOutcome {
+    let Some(bundle) = bundle else {
+        return InstallOutcome::Failed("This build does not include the service.".into());
+    };
+    let exe = bundle.join(DAEMON_EXE);
+    let Some(exe) = exe.to_str() else {
+        return InstallOutcome::Failed("The app path is not valid text.".into());
+    };
+    let user = match lanroam_core::winsys::current_user() {
+        Ok(u) => u,
+        Err(e) => return InstallOutcome::Failed(e.to_string()),
+    };
+    let args = match core_install::windows_args(&user) {
+        Ok(a) => a,
+        Err(e) => return InstallOutcome::Failed(e.to_string()),
+    };
     core_install::windows_outcome(lanroam_core::winsys::run_elevated(exe, &args))
 }
 
 #[cfg(not(windows))]
-fn elevated_install(bundle: Option<PathBuf>) -> Result<(), String> {
+fn elevated_install(bundle: Option<PathBuf>) -> InstallOutcome {
     const OS: Os = if cfg!(target_os = "macos") { Os::MacOs } else { Os::Linux };
-    let user = std::process::Command::new("id").arg("-un").output().map_err(|e| e.to_string())?;
-    let user = String::from_utf8_lossy(&user.stdout).trim().to_string();
-    let script = core_install::script(&Plan {
+    let user = match std::process::Command::new("id").arg("-un").output() {
+        Ok(u) => String::from_utf8_lossy(&u.stdout).trim().to_string(),
+        Err(e) => return InstallOutcome::Failed(e.to_string()),
+    };
+    let script = match core_install::script(&Plan {
         os: OS,
         bundle: bundle.as_deref(),
         user: &user,
-    })
-    .map_err(|e| e.to_string())?;
+    }) {
+        Ok(s) => s,
+        Err(e) => return InstallOutcome::Failed(e.to_string()),
+    };
     let (prog, args) = core_install::elevate(OS, &script);
-    let out = std::process::Command::new(prog)
-        .args(args)
-        .output()
-        .map_err(|e| format!("Could not run {prog}: {}.", e.to_string().trim_end_matches('.')))?;
+    let out = match std::process::Command::new(prog).args(args).output() {
+        Ok(o) => o,
+        Err(e) => return InstallOutcome::Failed(format!("Could not run {prog}: {}.", e.to_string().trim_end_matches('.'))),
+    };
     core_install::outcome(OS, out.status.code(), &String::from_utf8_lossy(&out.stderr))
 }
 
-fn run_install(st: &AppState, bundle: Option<PathBuf>) -> Result<(), String> {
-    elevated_install(bundle)?;
+fn run_install(st: &AppState, bundle: Option<PathBuf>) -> InstallOutcome {
+    match elevated_install(bundle) {
+        InstallOutcome::Done => {}
+        other => return other,
+    }
     // Keep the progress view up until the new daemon answers, so the window does not flash "not running".
     let mut v = st.view();
     for _ in 0..30 {
         if !matches!(v.daemon, model::DaemonState::NotInstalled | model::DaemonState::NotRunning) && !v.service_outdated {
-            return Ok(());
+            return InstallOutcome::Done;
         }
         std::thread::sleep(Duration::from_millis(500));
         v = st.view();
     }
     if v.service_outdated {
-        return Err(format!(
+        return InstallOutcome::Failed(format!(
             "The service still reports version {}. Check again, or see Diagnostics.",
             v.version
         ));
     }
-    Err("The service was installed but did not start. Check again, or see Diagnostics.".into())
+    InstallOutcome::Failed("The service was installed but did not start. Check again, or see Diagnostics.".into())
 }
 
 pub(crate) fn start_install(app: &AppHandle, st: &Arc<AppState>) {

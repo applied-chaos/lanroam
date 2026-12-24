@@ -1008,7 +1008,6 @@ func TestFullModeBlockLocalIPv6SteadyStateAndTransitions(t *testing.T) {
 		t.Fatal("closing left local IPv6 blocked")
 	}
 
-	// Block engages even without a physical IPv6 route at connect so later physical IPv6 cannot leak.
 	r = newRig(t)
 	sp = r.spec(plan.Full)
 	sp.LocalIPv6 = plan.BlockIPv6

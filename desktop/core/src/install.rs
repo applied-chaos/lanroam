@@ -117,36 +117,43 @@ pub fn windows_args(user_sid: &str) -> Result<String, InstallError> {
     Ok(format!("install --user {user_sid}"))
 }
 
-/// Turns the result of running `lanroamd install` elevated into a message for the window.
-pub fn windows_outcome(r: std::io::Result<u32>) -> Result<(), String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallOutcome {
+    Done,
+    RebootRequired(String),
+    Failed(String),
+}
+
+/// Turns the result of running `lanroamd install` elevated into an install outcome for the window.
+pub fn windows_outcome(r: std::io::Result<u32>) -> InstallOutcome {
     const ERROR_CANCELLED: i32 = 1223;
     const ERROR_SUCCESS_REBOOT_REQUIRED: u32 = 3010;
     match r {
-        Ok(0) => Ok(()),
-        Ok(ERROR_SUCCESS_REBOOT_REQUIRED) => Err("Restart Windows to finish installing the service.".into()),
-        Ok(code) => Err(format!("The install did not finish (code {code}).")),
-        Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED) => Err("The administrator prompt was cancelled.".into()),
-        Err(e) => Err(format!("The install did not finish: {}.", e.to_string().trim_end_matches('.'))),
+        Ok(0) => InstallOutcome::Done,
+        Ok(ERROR_SUCCESS_REBOOT_REQUIRED) => InstallOutcome::RebootRequired("Restart Windows to finish installing the service.".into()),
+        Ok(code) => InstallOutcome::Failed(format!("The install did not finish (code {code}).")),
+        Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED) => InstallOutcome::Failed("The administrator prompt was cancelled.".into()),
+        Err(e) => InstallOutcome::Failed(format!("The install did not finish: {}.", e.to_string().trim_end_matches('.'))),
     }
 }
 
-/// Turns the elevation program's exit into a message for the window.
-pub fn outcome(os: Os, code: Option<i32>, stderr: &str) -> Result<(), String> {
+/// Turns the elevation program's exit into an install outcome for the window.
+pub fn outcome(os: Os, code: Option<i32>, stderr: &str) -> InstallOutcome {
     if code == Some(0) {
-        return Ok(());
+        return InstallOutcome::Done;
     }
     let cancelled = match os {
         Os::MacOs => stderr.contains("(-128)"),
         Os::Linux => code == Some(126),
     };
     if cancelled {
-        return Err("The administrator prompt was cancelled.".into());
+        return InstallOutcome::Failed("The administrator prompt was cancelled.".into());
     }
     if os == Os::Linux && code == Some(127) {
-        return Err("The administrator password was not accepted.".into());
+        return InstallOutcome::Failed("The administrator password was not accepted.".into());
     }
     let detail = stderr.trim().lines().last().unwrap_or("");
-    Err(if detail.is_empty() {
+    InstallOutcome::Failed(if detail.is_empty() {
         "The install did not finish.".into()
     } else {
         format!("The install did not finish: {}.", detail.trim_end_matches('.'))
@@ -177,6 +184,7 @@ pub fn auto_upgrade(outdated: bool, app_version: &str, tried: Option<&str>) -> b
 pub enum InstallView {
     Idle,
     Installing,
+    RebootRequired { message: String },
     Failed { message: String },
 }
 
@@ -193,10 +201,11 @@ impl Installer {
         true
     }
 
-    pub fn finish(&mut self, r: Result<(), String>) {
+    pub fn finish(&mut self, r: InstallOutcome) {
         self.0 = match r {
-            Ok(()) => InstallView::Idle,
-            Err(message) => InstallView::Failed { message },
+            InstallOutcome::Done => InstallView::Idle,
+            InstallOutcome::RebootRequired(message) => InstallView::RebootRequired { message },
+            InstallOutcome::Failed(message) => InstallView::Failed { message },
         };
     }
 }
@@ -323,24 +332,27 @@ mod tests {
 
     #[test]
     fn outcomes() {
-        assert_eq!(outcome(Os::MacOs, Some(0), ""), Ok(()));
+        assert_eq!(outcome(Os::MacOs, Some(0), ""), InstallOutcome::Done);
         assert_eq!(
             outcome(Os::MacOs, Some(1), "execution error: User canceled. (-128)"),
-            Err("The administrator prompt was cancelled.".into())
+            InstallOutcome::Failed("The administrator prompt was cancelled.".into())
         );
         assert_eq!(
             outcome(Os::Linux, Some(126), ""),
-            Err("The administrator prompt was cancelled.".into())
+            InstallOutcome::Failed("The administrator prompt was cancelled.".into())
         );
         assert_eq!(
             outcome(Os::Linux, Some(127), ""),
-            Err("The administrator password was not accepted.".into())
+            InstallOutcome::Failed("The administrator password was not accepted.".into())
         );
         assert_eq!(
             outcome(Os::MacOs, Some(1), "x\nlaunchctl: boom\n"),
-            Err("The install did not finish: launchctl: boom.".into())
+            InstallOutcome::Failed("The install did not finish: launchctl: boom.".into())
         );
-        assert_eq!(outcome(Os::Linux, None, ""), Err("The install did not finish.".into()));
+        assert_eq!(
+            outcome(Os::Linux, None, ""),
+            InstallOutcome::Failed("The install did not finish.".into())
+        );
         assert_eq!(
             script(&mac(Path::new("/x"), "")).unwrap_err().to_string(),
             "Cannot tell which account to add to the lanroam group."
@@ -361,7 +373,7 @@ mod tests {
         );
         assert_eq!(
             windows_outcome(Err(std::io::Error::other("access denied"))),
-            Err("The install did not finish: access denied.".into())
+            InstallOutcome::Failed("The install did not finish: access denied.".into())
         );
     }
 
@@ -375,15 +387,18 @@ mod tests {
 
     #[test]
     fn windows_outcomes() {
-        assert_eq!(windows_outcome(Ok(0)), Ok(()));
+        assert_eq!(windows_outcome(Ok(0)), InstallOutcome::Done);
         assert_eq!(
             windows_outcome(Ok(3010)),
-            Err("Restart Windows to finish installing the service.".into())
+            InstallOutcome::RebootRequired("Restart Windows to finish installing the service.".into())
         );
-        assert_eq!(windows_outcome(Ok(1)), Err("The install did not finish (code 1).".into()));
+        assert_eq!(
+            windows_outcome(Ok(1)),
+            InstallOutcome::Failed("The install did not finish (code 1).".into())
+        );
         assert_eq!(
             windows_outcome(Err(std::io::Error::from_raw_os_error(1223))),
-            Err("The administrator prompt was cancelled.".into())
+            InstallOutcome::Failed("The administrator prompt was cancelled.".into())
         );
     }
 
@@ -405,14 +420,25 @@ mod tests {
     }
 
     #[test]
-    fn installer_allows_one_run_and_reports_failure() {
+    fn installer_allows_one_run_and_reports_outcomes() {
         let mut i = Installer(InstallView::Idle);
         assert!(i.begin());
         assert!(!i.begin());
-        i.finish(Err("no".into()));
+        i.finish(InstallOutcome::Failed("no".into()));
         assert_eq!(i.0, InstallView::Failed { message: "no".into() });
         assert!(i.begin());
-        i.finish(Ok(()));
+        i.finish(InstallOutcome::RebootRequired(
+            "Restart Windows to finish installing the service.".into(),
+        ));
+        assert_eq!(
+            serde_json::to_value(&i.0).unwrap(),
+            serde_json::json!({
+                "phase": "reboot_required",
+                "message": "Restart Windows to finish installing the service.",
+            })
+        );
+        assert!(i.begin());
+        i.finish(InstallOutcome::Done);
         assert_eq!(i.0, InstallView::Idle);
     }
 }

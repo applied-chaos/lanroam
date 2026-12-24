@@ -43,8 +43,7 @@ pub(crate) enum Phase {
 pub(crate) struct Shared {
     pub(crate) phase: Phase,
     pub(crate) session_signed_in: bool,
-    /// The person chose Disconnect or switched Networks since the last notification check.
-    pub(crate) user_disconnect: bool,
+    pub(crate) suppress_next_disconnect_notice: bool,
     /// Version of an app update the updater found.
     pub(crate) app_update: Option<String>,
     /// Page the tray asked the window to show.
@@ -62,7 +61,6 @@ pub(crate) struct AppState {
     pub(crate) app_version: OnceLock<String>,
     /// Redraws the tray now instead of at its next poll.
     pub(crate) wake: Sender<()>,
-    /// Wakes the background update checker when automatic checks are turned on.
     pub(crate) update_wake: Sender<()>,
 }
 
@@ -121,31 +119,45 @@ impl AppState {
                 self.0.wake();
             }
         }
-        let switching = self
+        let prev_connected = self
             .daemon
             .status()
             .ok()
-            .is_some_and(|st| st.networks.iter().any(|n| n.connected && n.network_id != network));
+            .and_then(|st| st.networks.into_iter().find(|n| n.connected && n.network_id != network))
+            .map(|n| n.network_id);
         {
             let mut s = self.shared.lock().unwrap();
-            if switching {
-                s.user_disconnect = true;
+            if prev_connected.is_some() {
+                s.suppress_next_disconnect_notice = true;
             }
             s.pending.begin(network);
         }
         self.wake();
         let _done = Done(self, network);
-        self.daemon.up(network).map(|_| ())
+        let res = self.daemon.up(network).map(|_| ());
+        if res.is_err() {
+            if let Some(prev_id) = prev_connected {
+                let still_connected = self
+                    .daemon
+                    .status()
+                    .ok()
+                    .is_some_and(|st| st.networks.iter().any(|n| n.connected && n.network_id == prev_id));
+                if still_connected {
+                    self.shared.lock().unwrap().suppress_next_disconnect_notice = false;
+                }
+            }
+        }
+        res
     }
 
     pub(crate) fn notifications(&self, prev: &ViewState, next: &ViewState) -> Vec<notify::Note> {
         let user = {
             let mut sh = self.shared.lock().unwrap();
-            let flag = sh.user_disconnect;
+            let flag = sh.suppress_next_disconnect_notice;
             let prev_id = prev.connected().map(|n| n.id.as_str());
             let next_id = next.connected().map(|n| n.id.as_str());
             if next_id.is_none() || next_id != prev_id {
-                sh.user_disconnect = false;
+                sh.suppress_next_disconnect_notice = false;
             }
             flag
         };
@@ -155,7 +167,7 @@ impl AppState {
     pub(crate) fn down(&self) -> Result<(), DaemonError> {
         {
             let mut s = self.shared.lock().unwrap();
-            s.user_disconnect = true;
+            s.suppress_next_disconnect_notice = true;
             s.pending.clear();
         }
         let r = self.daemon.down();
@@ -289,7 +301,7 @@ pub fn run() {
         shared: Mutex::new(Shared {
             phase: Phase::Idle,
             session_signed_in: false,
-            user_disconnect: false,
+            suppress_next_disconnect_notice: false,
             app_update: None,
             want_page: None,
             pending: PendingConnects::default(),
@@ -389,10 +401,12 @@ pub fn run() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use lanroam_core::daemon::{AuthorizeRequest, CodeLogin, LogLine, NetworkInfo, RouteMode, SignInPreview, Status};
+    use lanroam_core::daemon::{
+        AuthorizeRequest, CodeLogin, LocalIPv6, LogLine, NetworkInfo, RouteMode, RoutingUpdate, SignInPreview, Status,
+    };
     use std::sync::atomic::Ordering;
 
-    pub(crate) type SetModeCall = (String, RouteMode, Vec<String>, Option<String>);
+    pub(crate) type SetModeCall = (String, RoutingUpdate);
 
     #[derive(Default)]
     pub(crate) struct FakeDaemon {
@@ -401,8 +415,8 @@ pub(crate) mod tests {
         pub(crate) declined: Mutex<Vec<String>>,
         pub(crate) authorized: Mutex<Vec<AuthorizeRequest>>,
         pub(crate) authorize_err: Mutex<Option<DaemonError>>,
-        /// Optional rendezvous called inside `up` right after disconnecting the old Network and before connecting the new one.
-        pub(crate) on_up_mid: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        pub(crate) up_err: Mutex<Option<DaemonError>>,
+        pub(crate) on_switch_after_disconnect: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl FakeDaemon {
@@ -430,6 +444,9 @@ pub(crate) mod tests {
             Ok(self.status.lock().unwrap().clone())
         }
         fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError> {
+            if let Some(err) = self.up_err.lock().unwrap().take() {
+                return Err(err);
+            }
             let already = self
                 .status
                 .lock()
@@ -439,7 +456,7 @@ pub(crate) mod tests {
                 .any(|n| n.network_id == network && n.connected);
             if !already {
                 self.set_connected(None);
-                if let Some(hook) = self.on_up_mid.lock().unwrap().take() {
+                if let Some(hook) = self.on_switch_after_disconnect.lock().unwrap().take() {
                     hook();
                 }
                 self.set_connected(Some(network));
@@ -461,22 +478,13 @@ pub(crate) mod tests {
         fn logout(&self, _: &str) -> Result<(), DaemonError> {
             Ok(())
         }
-        fn set_mode(
-            &self,
-            network: &str,
-            mode: RouteMode,
-            routes: &[String],
-            local_ipv6: Option<&str>,
-        ) -> Result<NetworkInfo, DaemonError> {
-            self.set_mode_calls
-                .lock()
-                .unwrap()
-                .push((network.into(), mode, routes.to_vec(), local_ipv6.map(String::from)));
+        fn set_mode(&self, network: &str, update: &RoutingUpdate) -> Result<NetworkInfo, DaemonError> {
+            self.set_mode_calls.lock().unwrap().push((network.into(), update.clone()));
             Ok(NetworkInfo {
                 network_id: network.into(),
-                mode,
-                routes: routes.to_vec(),
-                local_ipv6: local_ipv6.unwrap_or("block").into(),
+                mode: update.mode,
+                routes: update.routes.clone(),
+                local_ipv6: update.local_ipv6.unwrap_or(LocalIPv6::Block),
                 ..Default::default()
             })
         }
@@ -517,7 +525,7 @@ pub(crate) mod tests {
             shared: Mutex::new(Shared {
                 phase: Phase::Idle,
                 session_signed_in: false,
-                user_disconnect: false,
+                suppress_next_disconnect_notice: false,
                 app_update: None,
                 want_page: None,
                 pending: PendingConnects::default(),
@@ -554,7 +562,7 @@ pub(crate) mod tests {
         ]);
         let (mid_tx, mid_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-        *daemon.on_up_mid.lock().unwrap() = Some(Box::new(move || {
+        *daemon.on_switch_after_disconnect.lock().unwrap() = Some(Box::new(move || {
             mid_tx.send(()).unwrap();
             resume_rx.recv().unwrap();
         }));
@@ -610,6 +618,28 @@ pub(crate) mod tests {
         daemon.set_connected(None);
         let lost = st.view();
         assert_eq!(note_titles(st.notifications(&same, &lost)), ["Connection to Home LAN lost"]);
+    }
+
+    #[test]
+    fn failed_switch_leaving_previous_network_connected_does_not_mask_later_connection_loss() {
+        let daemon = FakeDaemon::with_networks(vec![
+            net_info("a", "Home LAN", true, "192.168.1.84"),
+            net_info("b", "Office", false, "10.0.2.15"),
+        ]);
+        *daemon.up_err.lock().unwrap() = Some(DaemonError::Api {
+            status: 502,
+            message: "bridge unreachable".into(),
+        });
+        let st = test_state(daemon.clone());
+        let prev = st.view();
+
+        assert!(st.up("b").is_err());
+        let still = st.view();
+        assert!(st.notifications(&prev, &still).is_empty());
+
+        daemon.set_connected(None);
+        let lost = st.view();
+        assert_eq!(note_titles(st.notifications(&still, &lost)), ["Connection to Home LAN lost"]);
     }
 
     #[test]

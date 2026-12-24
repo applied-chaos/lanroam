@@ -9,7 +9,6 @@ import (
 
 const kindBlock6 = "block6"
 
-// fullIPv6Ops is the routing and journal surface for Full-mode IPv6 routing and local IPv6 blocking.
 type fullIPv6Ops interface {
 	LANRouter() netip.Addr
 	ReplaceDefault(dst netip.Prefix, router netip.Addr) (uint64, error)
@@ -18,7 +17,6 @@ type fullIPv6Ops interface {
 	RemoveBlock(dst netip.Prefix, journalID uint64) error
 }
 
-// fullIPv6 tracks the home LAN IPv6 default routes and steady-state local IPv6 block routes for one session.
 type fullIPv6 struct {
 	mode       plan.Mode
 	localIPv6  plan.LocalIPv6

@@ -8,7 +8,6 @@ import (
 	"golang.org/x/net/bpf"
 )
 
-// beaconFilter keeps frames of the beacon EtherType.
 func beaconFilter() []bpf.Instruction {
 	return []bpf.Instruction{
 		bpf.LoadAbsolute{Off: 12, Size: 2},

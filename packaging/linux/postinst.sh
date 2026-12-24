@@ -10,7 +10,6 @@ if [ -d "${LANROAM_SYSTEMD_DIR:-/run/systemd/system}" ]; then
       systemctl start lanroamd
       ;;
     *)
-      # Upgrades only try-restart so a stopped daemon stays stopped.
       systemctl try-restart lanroamd
       ;;
   esac

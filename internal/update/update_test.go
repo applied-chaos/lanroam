@@ -79,12 +79,12 @@ func tarball(t *testing.T, files map[string]string) []byte {
 }
 
 type release struct {
-	tag      string
-	assets   map[string][]byte
-	sums     string   // override; empty means computed
-	sig      *string  // override; nil means signed with the fixture key
-	unsigned bool     // omit SHA256SUMS.minisig completely
-	feed     []string // tags in releases.atom, newest first
+	tag           string
+	assets        map[string][]byte
+	sums          string // override; empty means computed
+	sigOverride   *string
+	omitSignature bool
+	feed          []string // tags in releases.atom, newest first
 }
 
 func ptr(s string) *string { return &s }
@@ -108,10 +108,10 @@ func (r release) serve(t *testing.T, signer testSigner) (string, *bool) {
 		}
 	}
 	mux.HandleFunc("/releases/download/"+r.tag+"/SHA256SUMS", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(sums)) })
-	if !r.unsigned {
+	if !r.omitSignature {
 		sig := signer.sign([]byte(sums))
-		if r.sig != nil {
-			sig = *r.sig
+		if r.sigOverride != nil {
+			sig = *r.sigOverride
 		}
 		mux.HandleFunc("/releases/download/"+r.tag+"/SHA256SUMS.minisig", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(sig)) })
 	}
@@ -350,7 +350,7 @@ func TestPrereleaseOptInKeepsNewerStable(t *testing.T) {
 }
 
 func TestUnsignedReleaseRefused(t *testing.T) {
-	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux"), unsigned: true}, "linux", "")
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux"), omitSignature: true}, "linux", "")
 	err := update.Run(context.Background(), f.opts, f.out)
 	if err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Fatalf("err=%v", err)
@@ -363,9 +363,8 @@ func TestUnsignedReleaseRefused(t *testing.T) {
 func TestTamperedSumsRefused(t *testing.T) {
 	signer := newTestSigner(t)
 	assets := tgz(t, "linux")
-	// Sign a different SHA256SUMS, then serve regenerated checksums for the tampered asset.
 	oldSig := signer.sign([]byte(strings.Repeat("1", 64) + "  lanroam_1.3.0_linux_amd64.tar.gz\n"))
-	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: assets, sig: ptr(oldSig)}, "linux", "")
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: assets, sigOverride: ptr(oldSig)}, "linux", "")
 	f.opts.PublicKey = signer.pub
 	err := update.Run(context.Background(), f.opts, f.out)
 	if err == nil || !strings.Contains(err.Error(), "signature") {
@@ -404,7 +403,7 @@ func TestTamperedTrustedCommentRefused(t *testing.T) {
 		sums += hex.EncodeToString(h[:]) + "  " + n + "\n"
 	}
 	tampered := strings.Replace(signer.sign([]byte(sums)), "trusted comment: file:SHA256SUMS", "trusted comment: file:evil", 1)
-	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: assets, sums: sums, sig: ptr(tampered)}, "linux", "")
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: assets, sums: sums, sigOverride: ptr(tampered)}, "linux", "")
 	f.opts.PublicKey = signer.pub
 	err := update.Run(context.Background(), f.opts, f.out)
 	if err == nil || !strings.Contains(err.Error(), "trusted comment") {
@@ -430,7 +429,7 @@ func TestCorruptSignaturesRefused(t *testing.T) {
 	}
 	for name, sig := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux"), sig: ptr(sig)}, "linux", "")
+			f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux"), sigOverride: ptr(sig)}, "linux", "")
 			if err := update.Run(context.Background(), f.opts, f.out); err == nil {
 				t.Fatal("accepted corrupt signature")
 			}
@@ -479,7 +478,7 @@ func TestRealMinisignVectorsAccepted(t *testing.T) {
 	}
 	for name, v := range vectors {
 		t.Run(name, func(t *testing.T) {
-			r := release{tag: "v1.3.0", assets: map[string][]byte{"lanroam_1.3.0_amd64.deb": []byte("pkg")}, sums: v.sums, sig: ptr(v.sig)}
+			r := release{tag: "v1.3.0", assets: map[string][]byte{"lanroam_1.3.0_amd64.deb": []byte("pkg")}, sums: v.sums, sigOverride: ptr(v.sig)}
 			f := setup(t, "1.2.3", r, "linux", "")
 			f.opts.PublicKey = v.pub
 			f.opts.PackageDir = f.dir

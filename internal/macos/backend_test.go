@@ -942,9 +942,13 @@ func TestBlockLocalIPv6PolicyAndExemptions(t *testing.T) {
 				t.Errorf("undo did not remove %s:\n%s", p, strings.Join(undo, "\n"))
 			}
 		}
-		// Replaying undo when routes are already gone must succeed.
 		if err := r.b.Undo(context.Background(), journal.Op{Kind: "block6", Args: map[string]string{"dest": "2000::/3"}}); err != nil {
 			t.Fatalf("idempotent block6 undo failed: %v", err)
+		}
+		for _, bad := range []string{"", "bad", "192.168.0.0/16", "::ffff:192.168.0.1/128"} {
+			if err := r.b.Undo(context.Background(), journal.Op{Kind: "block6", Args: map[string]string{"dest": bad}}); err == nil {
+				t.Errorf("block6 undo accepted non-IPv6 or malformed dest %q", bad)
+			}
 		}
 	})
 

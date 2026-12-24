@@ -16,7 +16,7 @@ func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 	if to != "" && to != from {
 		if _, taken, err := d.store.Get(to); err != nil || taken {
 			if taken {
-				d.log().Warn("Admin Network ID already held by another Device; keeping existing ID", "network", r.NetworkName, "admin_id", to, "local_id", from)
+				d.log().Warn("Admin network ID already held by another device; keeping existing ID", "network", r.NetworkName, "admin_id", to, "local_id", from)
 			}
 			return err
 		}
@@ -26,12 +26,12 @@ func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 			return err
 		}
 		*r = moved
-		d.log().Info("Admin renamed Network ID", "network", r.NetworkName, "from", from, "to", to)
+		d.log().Info("Admin renamed network ID", "network", r.NetworkName, "from", from, "to", to)
 		d.followRekey(from, to)
 	}
 	if r.PreviousNetworkID != "" {
 		if err := finishRekey(d.store, d.journal, r); err != nil {
-			d.log().Warn("cannot finish Network ID move", "network", r.NetworkName, "to", r.NetworkID, "err", err)
+			d.log().Warn("cannot finish network ID move", "network", r.NetworkName, "to", r.NetworkID, "err", err)
 		}
 	}
 	return nil

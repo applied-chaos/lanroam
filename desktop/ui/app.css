@@ -15,6 +15,5 @@ html, body { height: 100%; margin: 0; }
 .lr-about__panel { padding: 24px 28px; font-size: 13px; display: grid; gap: 10px; justify-items: center; }
 .lr-about__panel a { font-size: 12px; }
 
-/* One line, one size and colour: the status dot, text and separators sit on a shared centre line. */
 .lr-net-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.4em; }
 .lr-net-meta__error { color: var(--ae-danger); }

@@ -30,7 +30,6 @@ func (s *session) acceptRouterAdverts() {
 	_ = os.WriteFile(conf+"accept_ra_defrtr", []byte(defrtr), 0o644)
 }
 
-// routeIPv6 keeps Full-mode IPv6 defaults and local IPv6 block routes aligned with the home LAN's router.
 func (s *session) routeIPv6() {
 	if s.spec.Mode != plan.Full {
 		return

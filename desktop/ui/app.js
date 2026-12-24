@@ -50,6 +50,15 @@ function daemonMissing(s) {
       true,
     );
   }
+  if (s.install.phase === "reboot_required") {
+    return centre(
+      card(
+        `<h1>Restart required</h1>${alertBanner("info", icon("info-circle", "ae-alert__icon"), "status", `<p>${esc(s.install.message || "Restart Windows to finish installing the service.")}</p>`)}<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="refresh">${icon("refresh")}Check again</button>`,
+      ),
+      rootNote(s),
+      true,
+    );
+  }
   const failed = s.install.phase === "failed" ? alert(s.install.message) : "";
   if (s.daemon === "not_installed") {
     return centre(
@@ -229,6 +238,15 @@ const serviceOutdated = (s) => {
       `<span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span>`,
       "status",
       `<p><strong>Updating the service</strong></p><p>Waiting for ${adminWait(s)}, then restarting the service.</p>`,
+    );
+  }
+  if (s.install.phase === "reboot_required") {
+    return alertBanner(
+      "info",
+      icon("info-circle", "ae-alert__icon"),
+      "status",
+      `<p><strong>Restart required</strong></p><p>${esc(s.install.message || "Restart Windows to finish installing the service.")}</p>`,
+      `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="refresh">Check again</button>`,
     );
   }
   const failed = s.install.phase === "failed";

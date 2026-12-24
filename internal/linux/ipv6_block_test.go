@@ -10,16 +10,15 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// fakeIPv6Table mimics Linux's IPv6 FIB + journal for Full-mode IPv6 routing and blocking tests.
 type fakeIPv6Table struct {
-	j          *journal.Journal
-	lanRouter  netip.Addr
-	endpoint   netip.Addr // pinned /128 physical host route when IPv6
-	defaults   map[netip.Prefix]netip.Addr
-	blocks     map[netip.Prefix]bool
-	opsLog     []string
-	failBlock  bool
-	failRouter bool
+	j              *journal.Journal
+	lanRouter      netip.Addr
+	pinnedEndpoint netip.Addr
+	defaults       map[netip.Prefix]netip.Addr
+	blocks         map[netip.Prefix]bool
+	opsLog         []string
+	failBlock      bool
+	failRouter     bool
 }
 
 func newFakeIPv6Table(t *testing.T) *fakeIPv6Table {
@@ -82,12 +81,11 @@ func (f *fakeIPv6Table) RemoveBlock(dst netip.Prefix, id uint64) error {
 	return nil
 }
 
-// lookup simulates longest-prefix match in the Linux IPv6 FIB (local/link-local, /128 pin, block prefixes, /1 defaults).
 func (f *fakeIPv6Table) lookup(addr netip.Addr) string {
 	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() {
 		return "exempt"
 	}
-	if f.endpoint.IsValid() && addr == f.endpoint {
+	if f.pinnedEndpoint.IsValid() && addr == f.pinnedEndpoint {
 		return "pin"
 	}
 	for p := range f.blocks {
@@ -112,7 +110,7 @@ func (*fakeErr) Error() string { return "fake netlink error" }
 func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
 	t.Run("full block without home IPv6 blocks global NAT64 and ULA but exempts endpoint and link-local", func(t *testing.T) {
 		f := newFakeIPv6Table(t)
-		f.endpoint = netip.MustParseAddr("2001:db8:113::1")
+		f.pinnedEndpoint = netip.MustParseAddr("2001:db8:113::1")
 		c := newFullIPv6(plan.Full, plan.BlockIPv6)
 		c.sync(f)
 
@@ -128,7 +126,7 @@ func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
 		if got := f.lookup(netip.MustParseAddr("fd12::1")); got != "unreachable" {
 			t.Errorf("ULA IPv6: %s", got)
 		}
-		if got := f.lookup(f.endpoint); got != "pin" {
+		if got := f.lookup(f.pinnedEndpoint); got != "pin" {
 			t.Errorf("IPv6 tunnel endpoint not exempt: %s", got)
 		}
 		for _, exempt := range []string{"fe80::1", "ff02::1", "::1"} {
@@ -137,7 +135,6 @@ func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
 			}
 		}
 
-		// Crash recovery via journal replay removes every block route idempotently.
 		if err := f.j.Replay(func(op journal.Op) error {
 			p, err := decodeBlock6(op.Args)
 			if err != nil {

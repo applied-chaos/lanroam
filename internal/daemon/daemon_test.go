@@ -965,7 +965,6 @@ func TestSuspendedIsDistinctFromRevokedAndRecovers(t *testing.T) {
 		t.Fatalf("status while suspended: %+v %v", st, err)
 	}
 
-	// Clearing suspension lets the same Device connect again without re-enrolling.
 	e.admin.Lock()
 	e.admin.Suspended = false
 	e.admin.Unlock()
@@ -1002,7 +1001,6 @@ func TestProfileForbiddenMarksSuspendedNotRevoked(t *testing.T) {
 		t.Fatalf("refresh after unsuspending: %+v %v", n, err)
 	}
 
-	// Revocation (401) sets Revoked without Suspended.
 	e.admin.Lock()
 	e.admin.RejectAll = true
 	e.admin.Unlock()
@@ -1034,7 +1032,6 @@ func TestSuspendedDeviceCannotConnectOfflineAndCanStillLogout(t *testing.T) {
 		t.Fatalf("device kept after logout: %+v", devs)
 	}
 
-	// Re-enrol, suspend, then take Admin offline: Up must refuse instead of using the cached Profile.
 	e.admin.Lock()
 	e.admin.Suspended = false
 	e.admin.Unlock()
@@ -1102,6 +1099,48 @@ func TestStatusCarriesSignedInUserIdentity(t *testing.T) {
 		st, err = e.client.Status(ctx)
 		if err != nil || st.UserEmail != "owner@example.com" {
 			t.Fatalf("email lost after refresh: %+v %v", st, err)
+		}
+	})
+
+	t.Run("does not splice name from a different user across stored devices", func(t *testing.T) {
+		e := newEnv(t, nil)
+		e.login()
+		if err := e.store().Save(state.Device{
+			NetworkID:   "net_other",
+			NetworkName: "Office",
+			DeviceID:    "dev_other",
+			Profile:     state.Profile{UserName: "Alice Other", UserEmail: "alice@example.com"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		st, err := e.client.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.UserEmail == "owner@example.com" && st.UserName != "" {
+			t.Fatalf("spliced different user's name onto owner@example.com: %+v", st)
+		}
+
+		if _, err := e.client.Up(ctx, "Home"); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserEmail != "owner@example.com" || st.UserName != "" {
+			t.Fatalf("connected status spliced another user's name: %+v %v", st, err)
+		}
+
+		if err := e.store().Save(state.Device{
+			NetworkID:   "net_same_user",
+			NetworkName: "Lab",
+			DeviceID:    "dev_same_user",
+			Profile:     state.Profile{UserName: "Owner Name", UserEmail: "OWNER@example.com"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		st, err = e.client.Status(ctx)
+		if err != nil || st.UserEmail != "owner@example.com" || st.UserName != "Owner Name" {
+			t.Fatalf("did not borrow name from case-insensitive matching email: %+v %v", st, err)
 		}
 	})
 }

@@ -7,18 +7,15 @@ import (
 	"time"
 )
 
-// gateListener drops connections from disallowed peers, and those over the caps, before any HTTP parsing.
 type gateListener struct {
 	net.Listener
-	d      *Daemon
-	mu     sync.Mutex
-	total  int
-	perUID map[string]int
-	// vetting counts connections waiting for the group lookup, by caller and in all.
-	vetting      map[string]int
-	vettingTotal int
-	// denying bounds the connections being answered with a refusal.
-	denying chan struct{}
+	d               *Daemon
+	mu              sync.Mutex
+	total           int
+	perUID          map[string]int
+	vettingByCaller map[string]int
+	vettingTotal    int
+	denySlots       chan struct{}
 
 	admitted chan net.Conn
 	errs     chan error
@@ -34,7 +31,7 @@ const (
 
 func newGate(ln net.Listener, d *Daemon) *gateListener {
 	l := &gateListener{
-		Listener: ln, d: d, perUID: map[string]int{}, vetting: map[string]int{}, denying: make(chan struct{}, maxDenying),
+		Listener: ln, d: d, perUID: map[string]int{}, vettingByCaller: map[string]int{}, denySlots: make(chan struct{}, maxDenying),
 		admitted: make(chan net.Conn), errs: make(chan error), closed: make(chan struct{}),
 	}
 	go l.vetAll()
@@ -110,11 +107,11 @@ func (l *gateListener) vet(c net.Conn, cred Cred) {
 func (l *gateListener) beginVetting(uid string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.vettingTotal >= maxVetting || l.vetting[uid] >= maxVettingPerCaller {
+	if l.vettingTotal >= maxVetting || l.vettingByCaller[uid] >= maxVettingPerCaller {
 		return false
 	}
 	l.vettingTotal++
-	l.vetting[uid]++
+	l.vettingByCaller[uid]++
 	return true
 }
 
@@ -122,8 +119,8 @@ func (l *gateListener) endVetting(uid string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.vettingTotal--
-	if l.vetting[uid]--; l.vetting[uid] == 0 {
-		delete(l.vetting, uid)
+	if l.vettingByCaller[uid]--; l.vettingByCaller[uid] == 0 {
+		delete(l.vettingByCaller, uid)
 	}
 }
 
@@ -133,16 +130,15 @@ const (
 	denyTimeout = time.Second
 )
 
-// deny tells a peer outside the group why, without parsing its request. Peers beyond maxDenying are just closed.
 func (l *gateListener) deny(c net.Conn) {
 	select {
-	case l.denying <- struct{}{}:
+	case l.denySlots <- struct{}{}:
 	default:
 		_ = c.Close()
 		return
 	}
 	go func() {
-		defer func() { <-l.denying }()
+		defer func() { <-l.denySlots }()
 		defer func() { _ = c.Close() }()
 		_ = c.SetDeadline(time.Now().Add(denyTimeout))
 		// Answering before the request arrives makes Go clients drop it as an unsolicited response.

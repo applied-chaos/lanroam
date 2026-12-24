@@ -213,8 +213,8 @@ func (s *session) establish(ctx context.Context) error {
 			return err
 		}
 	}
-	s.pins = p.Pins
-	if err := s.shadow(ctx, table, gateway); err != nil {
+	s.endpointPins = p.Pins
+	if err := s.removeShadowedRoutes(ctx, table, gateway); err != nil {
 		return err
 	}
 	for _, r := range p.Routes {
@@ -229,7 +229,7 @@ func (s *session) establish(ctx context.Context) error {
 			return err
 		}
 	}
-	s.pinned = gateway
+	s.pinnedGateway = gateway
 	return s.establishIPv6(ctx)
 }
 
@@ -257,8 +257,7 @@ func (s *session) currentLease(ctx context.Context) (plan.Lease, bool) {
 	return ParseLease(out)
 }
 
-// shadow removes routes that would pull home LAN traffic onto the physical network.
-func (s *session) shadow(ctx context.Context, table []plan.SystemRoute, gateway netip.Addr) error {
+func (s *session) removeShadowedRoutes(ctx context.Context, table []plan.SystemRoute, gateway netip.Addr) error {
 	keep := []netip.Addr{s.cfg.Endpoint.Addr()}
 	if gateway.IsValid() {
 		keep = append(keep, gateway)
@@ -312,26 +311,26 @@ func (s *session) routeTable(ctx context.Context) []plan.SystemRoute {
 
 func (s *session) repin(ctx context.Context, table []plan.SystemRoute) (changed bool) {
 	gw := PhysicalGateway(table)
-	if !gw.IsValid() || !s.pinned.IsValid() {
+	if !gw.IsValid() || !s.pinnedGateway.IsValid() {
 		return false
 	}
-	moved := gw != s.pinned
+	moved := gw != s.pinnedGateway
 	if moved {
-		s.b.log().Info("physical gateway changed; re-pinning", "from", s.pinned, "to", gw)
+		s.b.log().Info("physical gateway changed; re-pinning", "from", s.pinnedGateway, "to", gw)
 	}
-	for i, r := range s.pins {
+	for i, r := range s.endpointPins {
 		if !moved && slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == r.Dest }) {
 			continue
 		}
 		if moved {
-			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", r.Dest.String(), s.pinned.String())
+			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", r.Dest.String(), s.pinnedGateway.String())
 		} else {
 			s.b.log().Info("Bridge endpoint route missing; re-pinning", "dest", r.Dest)
 		}
-		s.pins[i].Via.Gateway = gw
-		_ = s.addRoute(ctx, s.pins[i])
+		s.endpointPins[i].Via.Gateway = gw
+		_ = s.addRoute(ctx, s.endpointPins[i])
 		changed = true
 	}
-	s.pinned = gw
+	s.pinnedGateway = gw
 	return changed
 }

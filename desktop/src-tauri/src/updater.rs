@@ -1,4 +1,3 @@
-//! App update checks, manifest URL resolution, and installing updates.
 use crate::{blocking, now, open, AppState};
 use lanroam_core::daemon::DaemonError;
 use lanroam_core::model;
@@ -63,7 +62,6 @@ pub(crate) fn start_auto_update_checks(app: &AppHandle, st: &Arc<AppState>, woke
     });
 }
 
-/// The updater for the release Admin recommends, else the configured "latest" endpoint.
 async fn build_updater(app: &AppHandle, st: &Arc<AppState>) -> Result<tauri_plugin_updater::Updater, String> {
     let st = st.clone();
     let recommended = blocking(move || st.daemon.status().map(|s| s.recommended_version).unwrap_or_default()).await;

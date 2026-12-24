@@ -14,24 +14,24 @@ import (
 )
 
 type session struct {
-	b      *Backend
-	spec   daemon.Spec
-	cfg    PlaneConfig
-	mtu    int
-	plane  Plane
-	lease  plan.Lease
-	routes []plan.Route // routes we added
-	pins   []plan.Route // endpoint routes via the physical gateway
-	pinned netip.Addr   // gateway the endpoint is pinned to
-	v6     struct {
-		addr     string
-		routes   bool
-		routeIDs []uint64
-		pinGW    string // physical IPv6 router the endpoint is pinned to
-		router   string // LAN IPv6 router the defaults go through
-		prefixes []netip.Prefix
-		subnetGW string // LAN IPv6 router the prefixes go through; "" while they wait for one
-		blockIDs map[netip.Prefix]uint64
+	b             *Backend
+	spec          daemon.Spec
+	cfg           PlaneConfig
+	mtu           int
+	plane         Plane
+	lease         plan.Lease
+	routes        []plan.Route
+	endpointPins  []plan.Route
+	pinnedGateway netip.Addr
+	v6            struct {
+		addr          string
+		routes        bool
+		routeIDs      []uint64
+		pinnedRouter  string
+		defaultRouter string
+		prefixes      []netip.Prefix
+		subnetRouter  string
+		blockIDs      map[netip.Prefix]uint64
 	}
 }
 
@@ -44,7 +44,6 @@ func newSession(b *Backend, spec daemon.Spec) *session {
 	}}
 }
 
-// Health checks the session and repairs what it can: it re-pins the endpoint after a gateway change and rebinds the socket after an address change.
 func (s *session) Health(ctx context.Context) daemon.Health {
 	h := daemon.Health{State: daemon.SessionConnected, IPv6: s.v6.addr, Routes: s.installedRoutes()}
 	h.RxBytes, h.TxBytes = s.plane.Stats()
@@ -76,7 +75,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	h.IPv6 = s.v6.addr
 	_ = s.routeSubnet6(ctx)
 	h.Routes = s.installedRoutes()
-	if s.v6.subnetGW == "" {
+	if s.v6.subnetRouter == "" {
 		h.PendingRoutes = s.v6.prefixes
 	}
 	pctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -87,7 +86,6 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	return h
 }
 
-// lostReason says what no longer matches the session as established, or "" when the session still matches.
 func (s *session) lostReason(ctx context.Context, table []plan.SystemRoute) (plan.Lease, string) {
 	lease, ok := s.currentLease(ctx)
 	switch {
@@ -105,17 +103,16 @@ func (s *session) lostReason(ctx context.Context, table []plan.SystemRoute) (pla
 	return lease, ""
 }
 
-// installedRoutes is every route this session added, endpoint pins first.
 func (s *session) installedRoutes() []plan.Route {
-	rs := append(slices.Clone(s.pins), s.routes...)
+	rs := append(slices.Clone(s.endpointPins), s.routes...)
 	if s.v6.routes {
-		if gw, err := netip.ParseAddr(s.v6.router); err == nil {
+		if gw, err := netip.ParseAddr(s.v6.defaultRouter); err == nil {
 			for _, r := range plan.IPv6Default {
 				rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(r.Dest), Via: plan.NextHop{Gateway: gw}})
 			}
 		}
 	}
-	if gw, err := netip.ParseAddr(s.v6.subnetGW); err == nil {
+	if gw, err := netip.ParseAddr(s.v6.subnetRouter); err == nil {
 		for _, p := range s.v6.prefixes {
 			rs = append(rs, plan.Route{Dest: p, Via: plan.NextHop{Gateway: gw}})
 		}
@@ -125,7 +122,7 @@ func (s *session) installedRoutes() []plan.Route {
 
 func (s *session) missingRoutes(table []plan.SystemRoute) []string {
 	var missing []string
-	for _, r := range append(slices.Clone(s.pins), s.routes...) {
+	for _, r := range append(slices.Clone(s.endpointPins), s.routes...) {
 		if !slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == r.Dest }) {
 			missing = append(missing, r.Dest.String())
 		}
@@ -146,7 +143,6 @@ func (s *session) v6Intact(ctx context.Context) bool {
 	return true
 }
 
-// Close stops the data plane. The daemon replays the journal to undo the system changes.
 func (s *session) Close() {
 	if s.plane != nil {
 		s.plane.Stop()

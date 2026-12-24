@@ -12,7 +12,6 @@ import (
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
 
-// openPacketTap opens an AF_PACKET raw socket with filter attached and a read timeout.
 func openPacketTap(filter []bpf.Instruction, timeout time.Duration) (int, error) {
 	// ETH_P_ALL taps see a frame on the port it came in by, before the bridge takes it; a socket for one EtherType
 	// only gets what the bridge passes up to the host, from the bridge device.

@@ -108,7 +108,7 @@ mod tests {
         fn logout(&self, _: &str) -> Result<(), DaemonError> {
             unimplemented!()
         }
-        fn set_mode(&self, _: &str, _: crate::daemon::RouteMode, _: &[String], _: Option<&str>) -> Result<NetworkInfo, DaemonError> {
+        fn set_mode(&self, _: &str, _: &crate::daemon::RoutingUpdate) -> Result<NetworkInfo, DaemonError> {
             unimplemented!()
         }
         fn diag(&self) -> Result<String, DaemonError> {

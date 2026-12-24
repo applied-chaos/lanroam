@@ -281,20 +281,17 @@ func TestStatusEmitsLiveLatencyWhileConnected(t *testing.T) {
 		t.Fatalf("latency on up: %+v", n.LatencyMS)
 	}
 
-	// Sub-millisecond latency still emits 0 (non-nil).
 	zero := 200 * time.Microsecond
 	e.os.mu.Lock()
 	e.os.latency = &zero
 	e.os.mu.Unlock()
 	e.waitStatus("0ms latency", func(n ipc.NetworkInfo) bool { return n.LatencyMS != nil && *n.LatencyMS == 0 })
 
-	// Missing probe clears latency_ms.
 	e.os.mu.Lock()
 	e.os.latency = nil
 	e.os.mu.Unlock()
 	e.waitStatus("cleared latency", func(n ipc.NetworkInfo) bool { return n.LatencyMS == nil })
 
-	// Restoring probe and disconnecting clears latency_ms.
 	e.os.mu.Lock()
 	e.os.latency = &rtt
 	e.os.mu.Unlock()

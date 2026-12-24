@@ -1,4 +1,3 @@
-//! System tray icon, native menus, and the background status poll loop.
 use crate::{open, show_about, show_main, show_settings, start_sign_in, updater, AppState, Phase};
 use lanroam_core::model::{self, Frame, MenuItem, TrayIcon};
 use std::sync::mpsc::Receiver;
@@ -135,7 +134,6 @@ pub(crate) fn setup_tray(app: &mut App, state: Arc<AppState>, woken: Receiver<()
         state.cache_admin_url(&initial.admin_url);
     }
     let first = model::tray_menu(&initial);
-    // macOS wants a template image so the menu bar tints it for light and dark.
     let mut dark = dark_tray_icon();
     let image = tray_image(model::tray_icon(&initial), dark)?;
     #[cfg(windows)]

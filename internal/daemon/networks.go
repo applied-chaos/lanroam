@@ -25,7 +25,6 @@ func toProfile(p admin.Profile) state.Profile {
 	return out
 }
 
-// mergeProfile replaces the cached Profile while preserving previously learned User identity when an Admin omits it.
 func mergeProfile(cur state.Profile, p admin.Profile) state.Profile {
 	out := toProfile(p)
 	if p.User == nil {
@@ -127,9 +126,8 @@ func (d *Daemon) resolve(ref string) (state.Device, error) {
 
 const rotateTimeout = 30 * time.Second
 
-// access rotates the refresh token, persisting the new one before use, and returns an access token (caller holds d.mu).
 // Detached from ctx so a dropped reply never leaves the old rotated token on disk to be reused and revoke the sign-in.
-func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
+func (d *Daemon) accessLocked(ctx context.Context, r *state.Device) (string, error) {
 	rt := r.RefreshToken
 	if t, ok := d.unsaved[r.NetworkID]; ok {
 		rt = t
@@ -162,8 +160,6 @@ func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
 	return tok.AccessToken, nil
 }
 
-// saveRotated retries the save of a Device after rotation. If the disk stays unwritable the new token is kept in
-// memory, so the next call still has the only live copy, and the error says so.
 func (d *Daemon) saveRotated(r state.Device) error {
 	var err error
 	for i := range 3 {
@@ -184,12 +180,12 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	at, err := d.access(ctx, &r)
+	at, err := d.accessLocked(ctx, &r)
 	if err != nil {
 		if admin.IsSuspended(err) {
 			return ipc.NetworkInfo{}, errSuspended()
 		}
-		return ipc.NetworkInfo{}, d.adminErr(err)
+		return ipc.NetworkInfo{}, d.translateAdminErr(err)
 	}
 	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
@@ -207,7 +203,7 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 			}
 			return ipc.NetworkInfo{}, errRevoked(r)
 		}
-		return ipc.NetworkInfo{}, d.adminErr(err)
+		return ipc.NetworkInfo{}, d.translateAdminErr(err)
 	}
 	if err := d.rekeyLocked(&r, prof); err != nil {
 		return ipc.NetworkInfo{}, err
@@ -243,7 +239,7 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 		return fmt.Errorf("tear down: %w", err)
 	}
 	if !r.Revoked {
-		at, err := d.access(ctx, &r)
+		at, err := d.accessLocked(ctx, &r)
 		switch {
 		case err == nil:
 			// 401 means Admin already dropped the Device; 403/suspended refuses client calls until Admin clears it.
@@ -259,8 +255,7 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 	return d.store.Delete(r.NetworkID)
 }
 
-// adminErr turns Admin's 426 into a clear "update required" and remembers the versions it named.
-func (d *Daemon) adminErr(err error) error {
+func (d *Daemon) translateAdminErr(err error) error {
 	e, ok := admin.IsUpdateRequired(err)
 	if !ok {
 		return err
@@ -271,7 +266,6 @@ func (d *Daemon) adminErr(err error) error {
 	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and Admin needs %s or newer", version.Bare(d.cfg.Version), e.MinClientVersion)
 }
 
-// status builds the daemon Status snapshot from the stored Devices.
 func (d *Daemon) status() (ipc.Status, error) {
 	recs, err := d.store.List()
 	if err != nil {
@@ -287,28 +281,38 @@ func (d *Daemon) status() (ipc.Status, error) {
 	return st, nil
 }
 
-// fillUser picks the signed-in User's name and email, preferring the connected Network.
 func (d *Daemon) fillUser(st *ipc.Status, recs []state.Device) {
-	for _, r := range recs {
-		if d.isLive(r.NetworkID) {
-			st.UserName, st.UserEmail = r.Profile.UserName, r.Profile.UserEmail
+	var picked *state.Device
+	for i := range recs {
+		r := &recs[i]
+		if d.isLive(r.NetworkID) && (r.Profile.UserEmail != "" || r.Profile.UserName != "") {
+			picked = r
 			break
 		}
 	}
-	for _, r := range recs {
-		if st.UserName == "" {
-			st.UserName = r.Profile.UserName
+	if picked == nil {
+		for i := range recs {
+			r := &recs[i]
+			if r.Profile.UserEmail != "" || r.Profile.UserName != "" {
+				picked = r
+				break
+			}
 		}
-		if st.UserEmail == "" {
-			st.UserEmail = r.Profile.UserEmail
-		}
-		if st.UserName != "" && st.UserEmail != "" {
-			break
+	}
+	if picked == nil {
+		return
+	}
+	st.UserName, st.UserEmail = picked.Profile.UserName, picked.Profile.UserEmail
+	if st.UserName == "" && st.UserEmail != "" {
+		for _, r := range recs {
+			if r.Profile.UserName != "" && strings.EqualFold(r.Profile.UserEmail, st.UserEmail) {
+				st.UserName = r.Profile.UserName
+				break
+			}
 		}
 	}
 }
 
-// fillVersions fills in what Admin wants from the cached Profiles and the last 426.
 func (d *Daemon) fillVersions(st *ipc.Status, recs []state.Device) {
 	d.vmu.Lock()
 	min, rec := d.seenMin, d.seenRec
@@ -322,7 +326,7 @@ func (d *Daemon) fillVersions(st *ipc.Status, recs []state.Device) {
 		}
 	}
 	st.MinVersion, st.RecommendedVersion = min, rec
-	gated := version.Valid(d.cfg.Version) // dev builds are never gated
-	st.UpdateRequired = gated && min != "" && version.Compare(d.cfg.Version, min) < 0
-	st.UpdateAvailable = gated && rec != "" && version.Compare(d.cfg.Version, rec) < 0
+	isReleaseBuild := version.Valid(d.cfg.Version)
+	st.UpdateRequired = isReleaseBuild && min != "" && version.Compare(d.cfg.Version, min) < 0
+	st.UpdateAvailable = isReleaseBuild && rec != "" && version.Compare(d.cfg.Version, rec) < 0
 }
