@@ -217,7 +217,7 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPre
 		if admin.IsCode(err, "invalid_grant") {
 			return fail(400, "sign-in code expired or already used; sign in again")
 		}
-		return d.enrolErr(err)
+		return d.translateEnrolErr(err)
 	}
 	a := d.adm()
 	p, at, err := d.redeem(ctx, a, pendingKey("pkce:"+in.Code), mapErr, func(string, string) (admin.Token, error) {
@@ -381,11 +381,10 @@ func (d *Daemon) tokenErr(err error) error {
 	case admin.IsCode(err, "invalid_request"):
 		return fail(400, "Admin rejected the enrolment request")
 	}
-	return d.enrolErr(err)
+	return d.translateEnrolErr(err)
 }
 
-// enrolErr gives Quota refusals a clear message and passes the rest through translateAdminErr.
-func (d *Daemon) enrolErr(err error) error {
+func (d *Daemon) translateEnrolErr(err error) error {
 	var ae *admin.Error
 	if errors.As(err, &ae) && (ae.Code == "access_denied" || ae.Code == "quota_exceeded" || ae.Status == http.StatusForbidden) {
 		msg := ae.Description
@@ -413,11 +412,11 @@ func (d *Daemon) refreshPending(ctx context.Context, a *admin.Client, p *state.P
 func (d *Daemon) registerDevice(ctx context.Context, a *admin.Client, at string, p state.Pending) (admin.Device, admin.Profile, error) {
 	dev, err := a.RegisterDevice(ctx, at, p.PublicKey, p.KEMPublic)
 	if err != nil {
-		return dev, admin.Profile{}, d.enrolErr(err)
+		return dev, admin.Profile{}, d.translateEnrolErr(err)
 	}
 	prof, err := a.Profile(ctx, at)
 	if err != nil {
-		return dev, prof, d.enrolErr(err)
+		return dev, prof, d.translateEnrolErr(err)
 	}
 	if prof.Network.ID == "" {
 		return dev, prof, errors.New("profile from Admin has no network")

@@ -96,9 +96,8 @@ func (u undoOp) command() command {
 	panic("unreachable: decodeOp rejects unknown kinds")
 }
 
-// goneText is what each kind's tool prints when the thing an undo removes no longer exists.
 // route prints "bad address" when the interface or zone it names has been destroyed.
-var goneText = map[opKind][]string{
+var alreadyUndoneOutput = map[opKind][]string{
 	opFeth: {"does not exist"}, opDHCP: {"does not exist"}, opDNS: {"No such key"},
 	opRoute: {"not in table", "bad address"}, opRoute6: {"not in table", "bad address"},
 	opBlock6: {"not in table", "bad address"},
@@ -113,7 +112,7 @@ func (b *Backend) Undo(ctx context.Context, op journal.Op) error {
 	}
 	c := u.command()
 	out, err := b.Runner.Run(ctx, c.stdin, c.name, c.args...)
-	if err != nil && !slices.ContainsFunc(goneText[u.kind], func(g string) bool { return strings.Contains(out, g) }) {
+	if err != nil && !slices.ContainsFunc(alreadyUndoneOutput[u.kind], func(g string) bool { return strings.Contains(out, g) }) {
 		return err
 	}
 	return nil

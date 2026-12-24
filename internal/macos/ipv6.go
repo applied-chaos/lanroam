@@ -50,7 +50,7 @@ func (s *session) removeBlock6(ctx context.Context) {
 			continue
 		}
 		out, err := s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", p.String(), "::1")
-		if err == nil || slices.ContainsFunc(goneText[opBlock6], func(g string) bool { return strings.Contains(out, g) }) {
+		if err == nil || slices.ContainsFunc(alreadyUndoneOutput[opBlock6], func(g string) bool { return strings.Contains(out, g) }) {
 			_ = s.spec.Journal.Complete(id)
 			delete(s.v6.blockIDs, p)
 		}
@@ -99,9 +99,8 @@ func (s *session) establishIPv6(ctx context.Context) error {
 	return s.routeSubnet6(ctx)
 }
 
-// lanRouter6 is the LAN router that advertised the prefix holding addr, scoped, or "", and the `ndp -rn` output.
 // Thread border routers also send RAs; only the router that owns our prefix is a real gateway.
-func (s *session) lanRouter6(ctx context.Context, addr string) (string, string) {
+func (s *session) lanRouter6(ctx context.Context, addr string) (router, ndpRouters string) {
 	rs, _ := s.tool(ctx, cmdNdp, "-rn")
 	ps, _ := s.tool(ctx, cmdNdp, "-pn")
 	defaults := strings.Join(NDPRouters(rs, hostIface), " ")
