@@ -610,8 +610,11 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		lost, reason = h.State == SessionLost, h.Reason
 		d.setReconnecting(a.network, h.State != SessionConnected)
 	}
-	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval || d.reportChanged(a.network)
+	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval
 	if !lost && !stale {
+		if d.reportChanged(a.network) && !time.Now().Before(a.retryAt) {
+			d.reportSession(ctx, r)
+		}
 		return false
 	}
 	if time.Now().Before(a.retryAt) {
