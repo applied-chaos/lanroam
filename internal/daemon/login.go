@@ -437,9 +437,13 @@ func (d *Daemon) finishEnrol(ctx context.Context, a *admin.Client, at string, p 
 
 func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p state.Pending, dev admin.Device, prof admin.Profile) (ipc.NetworkInfo, error) {
 	d.reportLANIP(ctx, a, at, p.PublicKey, "", p.KEMPublic)
+	sp := toProfile(prof)
+	if sp.UserEmail == "" {
+		sp.UserEmail = dev.Owner
+	}
 	rec := state.Device{
 		NetworkID: prof.Network.ID, NetworkName: prof.Network.Name, DeviceID: dev.ID, PrivateKey: p.PrivateKey, PublicKey: p.PublicKey,
-		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: toProfile(prof),
+		KEMPrivate: p.KEMPrivate, KEMPublic: p.KEMPublic, RefreshToken: p.RefreshToken, Profile: sp,
 	}
 	d.syncPSK(ctx, a, at, &rec, prof)
 	d.mu.Lock()

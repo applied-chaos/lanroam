@@ -509,11 +509,7 @@ func (d *Daemon) Handler() http.Handler {
 		reply(w, out, err)
 	})
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
-		ns, err := d.networks()
-		st := ipc.Status{Version: d.cfg.Version, Networks: ns, Server: *d.server.Load()}
-		if err == nil {
-			err = d.versions(&st)
-		}
+		st, err := d.status()
 		reply(w, st, err)
 	})
 	mux.HandleFunc("PUT /v1/server", func(w http.ResponseWriter, r *http.Request) {
@@ -569,8 +565,23 @@ func (d *Daemon) Handler() http.Handler {
 }
 
 func toProfile(p admin.Profile) state.Profile {
-	return state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
+	out := state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
 		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
+	if p.User != nil {
+		out.UserName, out.UserEmail = p.User.Name, p.User.Email
+	}
+	return out
+}
+
+// mergeProfile replaces the cached Profile while preserving previously learned User identity when an Admin omits it.
+func mergeProfile(cur state.Profile, p admin.Profile) state.Profile {
+	out := toProfile(p)
+	if p.User == nil {
+		out.UserName, out.UserEmail = cur.UserName, cur.UserEmail
+	} else if out.UserEmail == "" {
+		out.UserEmail = cur.UserEmail
+	}
+	return out
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
@@ -580,7 +591,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
 		Connected: live && !reconnecting && !d.connecting(r.NetworkID), Reconnecting: reconnecting, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
-		Mode: rt.Mode, Routes: rt.Routes, Revoked: r.Revoked,
+		Mode: rt.Mode, Routes: rt.Routes, Revoked: r.Revoked, Suspended: r.Suspended,
 	}
 	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
 		n.ConnectPhase = p.step
@@ -593,6 +604,10 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	}
 	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
 		n.LANIPv4, n.LANIPv6, n.MACAddress = v.h.Lease, v.h.IPv6, vxlan.MAC(r.MACSeed).String()
+		if v.h.Latency != nil {
+			ms := max(0, int(v.h.Latency.Round(time.Millisecond)/time.Millisecond))
+			n.LatencyMS = &ms
+		}
 		for _, ro := range v.h.Routes {
 			via := ro.Via.Interface
 			if ro.Via.Gateway.IsValid() {
@@ -674,8 +689,14 @@ func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
 	d.adm().CloseIdle()
 	tok, err := d.adm().Refresh(rctx, rt)
 	if err != nil {
-		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
-			r.Revoked = true
+		switch {
+		case admin.IsSuspended(err):
+			r.Suspended, r.Revoked = true, false
+			if serr := d.store.Save(*r); serr != nil {
+				return "", serr
+			}
+		case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
+			r.Revoked, r.Suspended = true, false
 			delete(d.unsaved, r.NetworkID)
 			if serr := d.store.Save(*r); serr != nil {
 				return "", serr
@@ -683,7 +704,7 @@ func (d *Daemon) access(ctx context.Context, r *state.Device) (string, error) {
 		}
 		return "", err
 	}
-	r.RefreshToken, r.Revoked = tok.RefreshToken, false
+	r.RefreshToken, r.Revoked, r.Suspended = tok.RefreshToken, false, false
 	if err := d.saveRotated(*r); err != nil {
 		return "", err
 	}
@@ -714,16 +735,34 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 	}
 	at, err := d.access(ctx, &r)
 	if err != nil {
+		if admin.IsSuspended(err) {
+			return ipc.NetworkInfo{}, errSuspended()
+		}
 		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
+		switch {
+		case admin.IsSuspended(err):
+			r.Suspended, r.Revoked = true, false
+			if serr := d.store.Save(r); serr != nil {
+				return ipc.NetworkInfo{}, serr
+			}
+			return ipc.NetworkInfo{}, errSuspended()
+		case admin.IsUnauthorized(err):
+			r.Revoked, r.Suspended = true, false
+			if serr := d.store.Save(r); serr != nil {
+				return ipc.NetworkInfo{}, serr
+			}
+			return ipc.NetworkInfo{}, errRevoked(r)
+		}
 		return ipc.NetworkInfo{}, d.adminErr(err)
 	}
 	if err := d.rekeyLocked(&r, prof); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	r.Profile = toProfile(prof)
+	r.Profile = mergeProfile(r.Profile, prof)
+	r.Suspended, r.Revoked = false, false
 	r = d.uploadPendingRouting(ctx, at, r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	if err := d.store.Save(r); err != nil {
@@ -756,11 +795,11 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 		at, err := d.access(ctx, &r)
 		switch {
 		case err == nil:
-			// 401 means Admin already dropped the Device, which is what we want.
-			if err := d.adm().RevokeDevice(ctx, at); err != nil && !admin.IsUnauthorized(err) {
+			// 401 means Admin already dropped the Device; 403/suspended refuses client calls until Admin clears it.
+			if err := d.adm().RevokeDevice(ctx, at); err != nil && !admin.IsUnauthorized(err) && !admin.IsSuspended(err) {
 				return err
 			}
-		case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
+		case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") || admin.IsSuspended(err):
 		default:
 			return err
 		}
@@ -781,12 +820,45 @@ func (d *Daemon) adminErr(err error) error {
 	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and Admin needs %s or newer", version.Bare(d.cfg.Version), e.MinClientVersion)
 }
 
-// versions fills in what Admin wants from the cached Profiles and the last 426.
-func (d *Daemon) versions(st *ipc.Status) error {
+// status builds the daemon Status snapshot from the stored Devices.
+func (d *Daemon) status() (ipc.Status, error) {
 	recs, err := d.store.List()
 	if err != nil {
-		return err
+		return ipc.Status{}, err
 	}
+	ns := make([]ipc.NetworkInfo, 0, len(recs))
+	for _, r := range recs {
+		ns = append(ns, d.info(r))
+	}
+	st := ipc.Status{Version: d.cfg.Version, Networks: ns, Server: *d.server.Load()}
+	d.fillVersions(&st, recs)
+	d.fillUser(&st, recs)
+	return st, nil
+}
+
+// fillUser picks the signed-in User's name and email, preferring the connected Network.
+func (d *Daemon) fillUser(st *ipc.Status, recs []state.Device) {
+	for _, r := range recs {
+		if d.isLive(r.NetworkID) {
+			st.UserName, st.UserEmail = r.Profile.UserName, r.Profile.UserEmail
+			break
+		}
+	}
+	for _, r := range recs {
+		if st.UserName == "" {
+			st.UserName = r.Profile.UserName
+		}
+		if st.UserEmail == "" {
+			st.UserEmail = r.Profile.UserEmail
+		}
+		if st.UserName != "" && st.UserEmail != "" {
+			break
+		}
+	}
+}
+
+// fillVersions fills in what Admin wants from the cached Profiles and the last 426.
+func (d *Daemon) fillVersions(st *ipc.Status, recs []state.Device) {
 	d.vmu.Lock()
 	min, rec := d.seenMin, d.seenRec
 	d.vmu.Unlock()
@@ -802,5 +874,4 @@ func (d *Daemon) versions(st *ipc.Status) error {
 	gated := version.Valid(d.cfg.Version) // dev builds are never gated
 	st.UpdateRequired = gated && min != "" && version.Compare(d.cfg.Version, min) < 0
 	st.UpdateAvailable = gated && rec != "" && version.Compare(d.cfg.Version, rec) < 0
-	return nil
 }

@@ -96,12 +96,15 @@ type NetworkInfo struct {
 	Mode         plan.Mode      `json:"mode"`
 	Routes       []netip.Prefix `json:"routes,omitempty"`
 	Revoked      bool           `json:"revoked,omitempty"`
+	Suspended    bool           `json:"suspended,omitempty"`
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`
 	// MACAddress is the Device's MAC on the Network's LAN, stable across connects. Connected only.
 	MACAddress   string        `json:"mac_address,omitempty"`
 	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`
+	// LatencyMS is the latest round-trip time to the Bridge in milliseconds. Connected only.
+	LatencyMS *int `json:"latency_ms,omitempty"`
 	// ConnectPhase is the step a connect or reconnect is on; Connected is false while it is set.
 	ConnectPhase string `json:"connect_phase,omitempty"`
 	// LastError is why the last connect attempt failed; NextAttempt (RFC 3339) is when the daemon tries again.
@@ -126,6 +129,9 @@ type Status struct {
 	UpdateAvailable    bool   `json:"update_available"`
 	// Server is the Admin URL the daemon talks to.
 	Server string `json:"server"`
+	// UserName and UserEmail identify the signed-in User, when known.
+	UserName  string `json:"user_name,omitempty"`
+	UserEmail string `json:"user_email,omitempty"`
 }
 
 // ServerRequest is the body of PUT /v1/server.

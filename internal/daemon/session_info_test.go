@@ -263,3 +263,46 @@ func TestTheBridgedMACIsReportedWhileConnectedAndClearedOnDown(t *testing.T) {
 		t.Fatalf("not cleared: %v", got)
 	}
 }
+
+func TestStatusEmitsLiveLatencyWhileConnected(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
+	e.login()
+	rtt := 18400 * time.Microsecond
+	e.os.mu.Lock()
+	e.os.latency = &rtt
+	e.os.mu.Unlock()
+
+	n, err := e.client.Up(context.Background(), "Home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.LatencyMS == nil || *n.LatencyMS != 18 {
+		t.Fatalf("latency on up: %+v", n.LatencyMS)
+	}
+
+	// Sub-millisecond latency still emits 0 (non-nil).
+	zero := 200 * time.Microsecond
+	e.os.mu.Lock()
+	e.os.latency = &zero
+	e.os.mu.Unlock()
+	e.waitStatus("0ms latency", func(n ipc.NetworkInfo) bool { return n.LatencyMS != nil && *n.LatencyMS == 0 })
+
+	// Missing probe clears latency_ms.
+	e.os.mu.Lock()
+	e.os.latency = nil
+	e.os.mu.Unlock()
+	e.waitStatus("cleared latency", func(n ipc.NetworkInfo) bool { return n.LatencyMS == nil })
+
+	// Restoring probe and disconnecting clears latency_ms.
+	e.os.mu.Lock()
+	e.os.latency = &rtt
+	e.os.mu.Unlock()
+	e.waitStatus("restored latency", func(n ipc.NetworkInfo) bool { return n.LatencyMS != nil && *n.LatencyMS == 18 })
+	if err := e.client.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.network(); n.LatencyMS != nil {
+		t.Fatalf("stale latency after down: %v", *n.LatencyMS)
+	}
+}

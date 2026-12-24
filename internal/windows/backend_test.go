@@ -216,6 +216,8 @@ type fakePlane struct {
 	noShake    bool
 	router     netip.Addr
 	err        error
+	rtt        time.Duration
+	pingErr    error
 }
 
 func (p *fakePlane) Start() error { p.started = true; return nil }
@@ -246,7 +248,13 @@ func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
 }
 func (p *fakePlane) Router6() (netip.Addr, bool) { return p.router, p.router.IsValid() }
 func (p *fakePlane) Stats() (uint64, uint64)     { return 7, 9 }
-func (p *fakePlane) Err() error                  { return p.err }
+func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
+	if p.pingErr != nil {
+		return 0, p.pingErr
+	}
+	return p.rtt, nil
+}
+func (p *fakePlane) Err() error { return p.err }
 
 // forwarder fakes the DNS forwarder. It checks that the rule never points at it while it is closed.
 type forwarder struct {
@@ -990,5 +998,23 @@ func TestUnderlayIgnoresTheTunnel(t *testing.T) {
 	s.table = nil
 	if u := windows.CurrentUnderlay(s); u != (daemon.Underlay{}) {
 		t.Errorf("offline underlay %+v", u)
+	}
+}
+
+func TestHealthReportsBridgeLatency(t *testing.T) {
+	r := newRig(t)
+	r.plane.rtt = 14 * time.Millisecond
+	s := r.connect(r.spec(plan.Full))
+	if h := s.Health(context.Background()); h.Latency == nil || *h.Latency != 14*time.Millisecond {
+		t.Fatalf("latency %v", h.Latency)
+	}
+	r.plane.pingErr = context.DeadlineExceeded
+	if h := s.Health(context.Background()); h.Latency != nil {
+		t.Fatalf("expected nil latency on ping error, got %v", *h.Latency)
+	}
+	r.plane.pingErr = nil
+	r.plane.noShake = true
+	if h := s.Health(context.Background()); h.State != daemon.SessionUnderlayDown || h.Latency != nil {
+		t.Fatalf("expected nil latency when underlay down, got %+v", h)
 	}
 }
