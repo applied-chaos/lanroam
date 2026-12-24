@@ -45,6 +45,7 @@ test-scripts:
 	sh scripts/comment-lint.test.sh
 	sh scripts/go-latest.test.sh
 	sh scripts/diagnose-test.sh
+	sh scripts/linux-postinst.test.sh
 	sh scripts/opnsense-plugin.test.sh
 	sh scripts/macos-sign.test.sh
 
