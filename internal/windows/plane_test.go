@@ -176,6 +176,38 @@ func TestPlaneCarriesFramesBothWays(t *testing.T) {
 	eventually(t, "counters", func() bool { rx, tx := pl.Stats(); return rx == uint64(len(down)) && tx == uint64(len(up)) })
 }
 
+func TestPlaneKeepsABurstIntact(t *testing.T) {
+	_, pt, br := startPlane(t)
+	const frames = 5000
+	go func() {
+		for i := range frames {
+			pt.in <- frame(lanMAC, ourMAC, 0x0800, bytes.Repeat([]byte{byte(i), byte(i >> 8)}, 600))
+		}
+	}()
+	last, got := -1, 0
+	for idle := false; !idle && last < frames-1; {
+		select {
+		case p := <-br.tun.Inbound:
+			f, ok := vxlan.InnerFrame(p, local, lanMAC)
+			if !ok || !bytes.Equal(f[14:], bytes.Repeat(f[14:16], 600)) {
+				t.Fatalf("a frame after %d arrived damaged", last)
+			}
+			i := int(f[14]) | int(f[15])<<8
+			if i <= last {
+				t.Fatalf("frame %d arrived after frame %d", i, last)
+			}
+			last = i
+			got++
+		case <-time.After(time.Second): // the system may drop the last of them
+			idle = true
+		}
+	}
+	if got < frames/2 {
+		t.Errorf("only %d of %d frames arrived", got, frames)
+	}
+	t.Logf("%d of %d frames arrived", got, frames)
+}
+
 func TestPlaneAnswersTheBridgesPing(t *testing.T) {
 	_, _, br := startPlane(t)
 	ping := tuntest.Ping(local, remote)
