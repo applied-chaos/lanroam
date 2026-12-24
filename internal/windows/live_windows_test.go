@@ -1,10 +1,13 @@
 package windows
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -144,6 +147,8 @@ type liveBridge struct {
 	Device, Bridge             netip.Addr
 	// Name resolves only on the Bridge's LAN, by the server LANDNS.
 	Name, LANDNS string
+	// Echo is a TCP echo server on the LAN.
+	Echo string
 }
 
 func liveSpec(t *testing.T, mode plan.Mode) (daemon.Spec, liveBridge) {
@@ -258,6 +263,43 @@ func sourceTo(t *testing.T, to string) string {
 	defer func() { _ = c.Close() }()
 	host, _, _ := net.SplitHostPort(c.LocalAddr().String())
 	return host
+}
+
+// TestBulkTransferLive sends enough at once to keep queues full, which light traffic never does.
+func TestBulkTransferLive(t *testing.T) {
+	sp, lb := liveSpec(t, plan.Subnet)
+	if lb.Echo == "" {
+		t.Skip("the test Bridge names no echo server")
+	}
+	connectLive(t, sp)
+	c, err := net.DialTimeout("tcp4", lb.Echo, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	sent := make([]byte, 32<<20)
+	rng := rand.NewChaCha8([32]byte{1})
+	_, _ = rng.Read(sent)
+	start := time.Now()
+	werr := make(chan error, 1)
+	go func() { _, err := c.Write(sent); werr <- err }()
+	got := make([]byte, len(sent))
+	n, err := io.ReadFull(c, got)
+	took := time.Since(start)
+	t.Logf("%d MB each way at once in %s, %.0f Mbit/s", n>>20, took.Round(time.Millisecond), float64(n)*8/took.Seconds()/1e6)
+	if werr := <-werr; err != nil || werr != nil {
+		t.Fatalf("echo: %v, %v", err, werr)
+	}
+	if !bytes.Equal(got, sent) {
+		t.Error("the data came back changed")
+	}
+	// Damaged frames are dropped and sent again, so they show as a crawl.
+	if took > 15*time.Second {
+		t.Errorf("took %s", took)
+	}
 }
 
 func TestSubnetModeLive(t *testing.T) {
