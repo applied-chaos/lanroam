@@ -104,7 +104,7 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 }
 
 func errRevoked(r state.Device) error {
-	return fail(http.StatusForbidden, "this Device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+	return fail(http.StatusForbidden, "this device was revoked; run lanroam logout %s and log in again", r.NetworkName)
 }
 
 func errSuspended() error {
@@ -162,7 +162,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		prev := d.active.network
 		if err := d.downLocked(ctx); err != nil {
 			d.log().Error("cannot disconnect current Network", "network", r.NetworkName, "err", err)
-			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current Network: %w", err)
+			return ipc.NetworkInfo{}, fmt.Errorf("disconnect the current network: %w", err)
 		}
 		d.reportCleared(ctx, prev)
 		_ = d.store.ClearLast()
@@ -265,7 +265,7 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	r.Profile.Endpoint = ep
 	conn, err := r.Connection()
 	if err != nil {
-		return nil, conn, fmt.Errorf("invalid Profile from Admin: %w", err)
+		return nil, conn, fmt.Errorf("invalid profile from Admin: %w", err)
 	}
 	progress := func(step string) { d.phase.Store(&connectPhase{r.NetworkID, step}) }
 	progress("starting")

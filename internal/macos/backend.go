@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/clock"
-
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
@@ -551,7 +550,7 @@ func (s *session) pinEndpoint6(ctx context.Context, routers string) error {
 	}
 	gw := plan.PhysicalRouter(routers)
 	if gw == "" {
-		return fmt.Errorf("no physical IPv6 router to pin the Bridge endpoint %s to", ep)
+		return fmt.Errorf("no physical IPv6 router to pin the bridge endpoint %s to", ep)
 	}
 	dest := netip.PrefixFrom(ep, 128).String()
 	op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": dest, "gateway": gw}}

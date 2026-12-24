@@ -15,9 +15,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/applied-chaos/lanroam/internal/plan"
-
 	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/private"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
@@ -35,16 +34,16 @@ type Env struct {
 const usage = `usage: lanroam <command>
 
   login [--name NAME] [--token TOKEN|-]
-                         sign in with a device code, or an Enrolment token.
+                         sign in with a device code, or an enrolment token.
                          Prefer LANROAM_TOKEN or "--token -" (stdin): a TOKEN
                          on the command line shows in ps and shell history.
-  networks [--json]      list this machine's Devices
-  status [--json]        daemon and Network state
-  up [NETWORK]           connect a Network (one at a time)
+  networks [--json]      list this machine's devices
+  status [--json]        daemon and network state
+  up [NETWORK]           connect a network (one at a time)
   down                   disconnect
   set mode NETWORK full|subnet [--routes CIDR,...]
                          send all traffic (full) or only the LAN (subnet)
-  logout NETWORK         forget and revoke the Device for a Network
+  logout NETWORK         forget and revoke the device for a network
   diag [-o FILE]         write a redacted support bundle
   update [--rc]          install the latest stable release (--rc: newest release candidate)
   version
@@ -96,7 +95,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			return 2
 		}
 		fs, parse := flags("set mode", args[4:])
-		routes := fs.String("routes", "", "extra IPv4 or IPv6 CIDRs through the Network, comma separated (subnet mode)")
+		routes := fs.String("routes", "", "extra IPv4 or IPv6 CIDRs through the network, comma separated (subnet mode)")
 		if err = parse(); err != nil {
 			break
 		}
@@ -166,8 +165,8 @@ func flags(name string, args []string) (*flag.FlagSet, func() error) {
 
 func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env Env) error {
 	fs, parse := flags("login", args)
-	name := fs.String("name", env.Hostname, "Device name")
-	token := fs.String("token", "", "Enrolment token (headless; no browser)")
+	name := fs.String("name", env.Hostname, "device name")
+	token := fs.String("token", "", "enrolment token (headless; no browser)")
 	if err := parse(); err != nil {
 		return err
 	}

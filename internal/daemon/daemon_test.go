@@ -416,6 +416,7 @@ func TestAmbiguousNetworkNameNamesTheAccounts(t *testing.T) {
 	for _, d := range []state.Device{
 		{NetworkID: "net_aaaaaaaa", NetworkName: "Home", DeviceID: "dev_1", Profile: state.Profile{AccountName: "Pat Lee", AccountID: "acc_aaaaaaaa"}},
 		{NetworkID: "net_bbbbbbbb", NetworkName: "Home", DeviceID: "dev_2", Profile: state.Profile{AccountName: "Sam Roe", AccountID: "acc_bbbbbbbb"}},
+		{NetworkID: "net_cccccccc", NetworkName: "Home", DeviceID: "dev_3"},
 	} {
 		if err := e.store().Save(d); err != nil {
 			t.Fatal(err)
@@ -425,7 +426,7 @@ func TestAmbiguousNetworkNameNamesTheAccounts(t *testing.T) {
 	if err == nil {
 		t.Fatal("ambiguous name accepted")
 	}
-	for _, want := range []string{"ambiguous", "Pat Lee", "net_aaaaaaaa", "Sam Roe", "net_bbbbbbbb"} {
+	for _, want := range []string{"ambiguous", "Pat Lee", "net_aaaaaaaa", "Sam Roe", "net_bbbbbbbb", "net_cccccccc in an unknown account"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error lacks %q: %v", want, err)
 		}
@@ -726,7 +727,7 @@ func TestQuotaRefusalIsOneClearLine(t *testing.T) {
 	e.admin.QuotaFull = true
 	e.admin.Unlock()
 	_, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_q", Name: "box", OS: "linux"})
-	if err == nil || !strings.Contains(err.Error(), "limit of 3 Devices") || strings.Contains(err.Error(), "admin: 403") {
+	if err == nil || !strings.Contains(err.Error(), "Admin refused this device:") || !strings.Contains(err.Error(), "limit of 3 Devices") || strings.Contains(err.Error(), "admin: 403") {
 		t.Fatalf("err %v", err)
 	}
 }

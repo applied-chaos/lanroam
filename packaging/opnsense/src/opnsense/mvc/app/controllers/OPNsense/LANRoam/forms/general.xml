@@ -20,13 +20,13 @@
         <id>general.listen_port</id>
         <label>WireGuard port</label>
         <type>text</type>
-        <help>As the Bridge, allow it in on WAN.</help>
+        <help>As the bridge, allow it in on WAN.</help>
     </field>
     <field>
         <id>general.block_dhcp</id>
         <label>Block DHCP</label>
         <type>checkbox</type>
-        <help>As a Remote bridge, keep this LAN's DHCP servers off the Network.</help>
+        <help>As a remote bridge, keep this LAN's DHCP servers off the network.</help>
     </field>
     <field>
         <id>general.admin_url</id>

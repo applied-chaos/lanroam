@@ -104,7 +104,7 @@ func (s *session) pinEndpoint() error {
 	ep := s.p.Endpoint.Addr().AsSlice()
 	rs, err := s.nl.RouteGet(ep)
 	if err != nil || len(rs) == 0 {
-		return fmt.Errorf("no route to the Bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
+		return fmt.Errorf("no route to the bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
 	}
 	s.endpoint = s.p.Endpoint.Addr()
 	return s.installPin(rs[0])
@@ -256,9 +256,9 @@ func (s *session) acquire(ctx context.Context, vx netlink.Link) (dhcp.Lease, err
 	lease, err := s.dhcp.Acquire(actx)
 	if err != nil {
 		if s.handshakeAge() < 0 {
-			return lease, fmt.Errorf("%w at %s: check the endpoint is reachable and the Bridge is online", daemon.ErrNoHandshake, s.p.Endpoint)
+			return lease, fmt.Errorf("%w at %s: check the endpoint is reachable and the bridge is online", daemon.ErrNoHandshake, s.p.Endpoint)
 		}
-		return lease, fmt.Errorf("the Bridge answered but the home LAN gave no DHCP lease: %w", err)
+		return lease, fmt.Errorf("the bridge answered but the home LAN gave no DHCP lease: %w", err)
 	}
 	return lease, nil
 }

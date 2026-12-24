@@ -4,7 +4,6 @@ package linux
 
 import (
 	"context"
-	"github.com/applied-chaos/lanroam/internal/clock"
 	"net/netip"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
+	"github.com/applied-chaos/lanroam/internal/clock"
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/dhcp"
 	"github.com/applied-chaos/lanroam/internal/plan"

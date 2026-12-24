@@ -147,8 +147,20 @@ func TestErrorsExitNonZero(t *testing.T) {
 	if code, _, errs := r.run("logout", "nope"); code != 1 || !strings.Contains(errs, "no such network") {
 		t.Fatalf("%d %s", code, errs)
 	}
-	if code, _, _ := r.run("bogus"); code != 2 {
+	if code, _, errs := r.run("bogus"); code != 2 {
 		t.Fatal(code)
+	} else {
+		for _, want := range []string{
+			"an enrolment token",
+			"list this machine's devices",
+			"daemon and network state",
+			"connect a network",
+			"revoke the device for a network",
+		} {
+			if !strings.Contains(errs, want) {
+				t.Errorf("usage lacks %q:\n%s", want, errs)
+			}
+		}
 	}
 	if code, out, _ := r.run("version"); code != 0 || out == "" {
 		t.Fatal(code)
