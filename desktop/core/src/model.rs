@@ -62,6 +62,7 @@ pub struct NetworkView {
     pub lan_ipv4: String,
     pub lan_ipv6: String,
     pub local_dns: bool,
+    pub traffic_blocked: bool,
     pub mac_address: String,
     pub active_routes: Vec<ActiveRoute>,
     pub connect_phase: String,
@@ -137,6 +138,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
         local_dns: n.local_dns,
+        traffic_blocked: n.traffic_blocked,
         mac_address: n.mac_address.clone(),
         active_routes: n.active_routes.clone(),
         connect_phase: n.connect_phase.clone(),
@@ -350,12 +352,21 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         return [vec![Head("LANRoam: Signed out".into()), action(MENU_SIGN_IN, "Sign in…")], tail()].concat();
     }
     let required = s.update == Update::Required;
+    let blocked = s.networks.iter().any(|n| n.traffic_blocked);
+    if blocked {
+        m.push(Head("LANRoam: Traffic is blocked".into()));
+    }
     if required {
         m.push(Text("Update required to connect".into()));
         m.push(Head(format!("Installed {}, minimum {}", s.version, s.min_version)));
         m.push(action(MENU_UPDATE, "Update LANRoam…"));
+        if blocked {
+            m.push(action(MENU_DISCONNECT, "Disconnect"));
+        }
     } else if let Some(n) = s.connecting() {
-        m.push(Head("LANRoam: Connecting".into()));
+        if !blocked {
+            m.push(Head("LANRoam: Connecting".into()));
+        }
         let step = if n.connect_phase.is_empty() {
             "reconnecting"
         } else {
@@ -369,6 +380,8 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
             Some(ms) => format!("{} · {ms} ms", n.name),
             None => n.name.clone(),
         }));
+        m.push(action(MENU_DISCONNECT, "Disconnect"));
+    } else if blocked {
         m.push(action(MENU_DISCONNECT, "Disconnect"));
     } else {
         m.push(Head("LANRoam: Disconnected".into()));
@@ -566,6 +579,26 @@ mod tests {
         let v = view(st(vec![net("a", "Home LAN", true), studio], false));
         assert_eq!(tray_icon(&v), TrayIcon::Connecting(Frame::Roof));
         assert_eq!(texts(&tray_menu(&v))[..2], ["LANRoam: Connecting", "Studio · reconnecting"]);
+    }
+
+    #[test]
+    fn a_blocked_network_can_always_be_disconnected_from_the_menu() {
+        let blocked = |change: fn(&mut NetworkInfo)| {
+            let mut n = net("a", "Home LAN", false);
+            n.traffic_blocked = true;
+            change(&mut n);
+            n
+        };
+        for (n, required) in [
+            (blocked(|n| n.reconnecting = true), false),
+            (blocked(|n| n.revoked = true), false),
+            (blocked(|n| n.suspended = true), false),
+            (blocked(|n| n.reconnecting = true), true),
+        ] {
+            let menu = texts(&tray_menu(&view(st(vec![n], required))));
+            assert!(menu.iter().any(|t| t.contains("Traffic is blocked")), "{menu:?}");
+            assert_eq!(menu.iter().filter(|t| *t == "Disconnect").count(), 1, "{menu:?}");
+        }
     }
 
     #[test]

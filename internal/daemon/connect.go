@@ -29,6 +29,7 @@ type active struct {
 	failures    int       // consecutive failed rebuilds
 	retryAt     time.Time // no rebuild before this
 	lastProfile time.Time
+	full        bool // the last session that connected was in Full mode
 	tearingDown bool // a teardown failed part-way; the next up or down retries it
 	underlay    Underlay
 }
@@ -176,7 +177,8 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
-	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now()}
+	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now(), full: routingOf(r).Mode == plan.Full}
+	d.stopActive.Store(&cancel)
 	d.live.Store(&r.NetworkID)
 	d.observe(sctx, d.active)
 	d.reportSession(ctx, r)
@@ -252,11 +254,12 @@ func (d *Daemon) resolveEndpoint(ctx context.Context, s string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	ap, err := h.Resolve(ctx)
+	ap, err := h.ResolveWith(ctx, d.hold.lookup)
 	if err != nil {
 		return "", err
 	}
 	d.resolvedBridges.Store(ap.Addr(), nil)
+	d.hold.allowBridge(ctx, ap)
 	return ap.String(), nil
 }
 
@@ -309,18 +312,25 @@ func (d *Daemon) down(ctx context.Context) error {
 	return d.downLocked(ctx)
 }
 
+// unblockNow stops any reconnect and lets traffic out without d.mu, which a reconnect holds until it fails. The user may be
+// waiting to get online, or the service manager to kill us. downLocked does the rest.
+func (d *Daemon) unblockNow(ctx context.Context) {
+	if stop := d.stopActive.Load(); stop != nil {
+		(*stop)()
+	}
+	_ = d.hold.stop(ctx) // downLocked retries it and reports the error
+}
+
 // disconnect is the user's down: it also stops the Network coming back after a restart.
 func (d *Daemon) disconnect(ctx context.Context) error {
+	d.unblockNow(ctx)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if err := d.store.ClearLast(); err != nil {
-		return err
-	}
 	var network string
 	if d.active != nil {
 		network = d.active.network
 	}
-	if err := d.downLocked(ctx); err != nil {
+	if err := errors.Join(d.store.ClearLast(), d.downLocked(ctx)); err != nil {
 		return err
 	}
 	d.reportCleared(ctx, network)
@@ -337,6 +347,7 @@ func (d *Daemon) reportCleared(ctx context.Context, network string) {
 func (d *Daemon) observe(ctx context.Context, a *active) Health {
 	h := a.sess.Health(ctx)
 	if h.State == SessionConnected {
+		_ = d.hold.stop(ctx) // logged, and tried again at the next check
 		d.sess.Store(&sessionView{network: a.network, bridge: a.conn.Endpoint.Addr(), h: h})
 	}
 	return h
@@ -358,6 +369,7 @@ func (d *Daemon) restore() {
 	sctx, cancel := context.WithCancel(context.Background())
 	a := &active{network: id, cancel: cancel}
 	d.active = a
+	d.stopActive.Store(&cancel)
 	d.live.Store(&id)
 	d.reconnecting.Store(&id)
 	d.superviseLocked(sctx, a, nil)
@@ -380,7 +392,7 @@ func (d *Daemon) downLocked(ctx context.Context) error {
 			a.sess = nil
 		}
 	}
-	if err := d.journal.Replay(d.undoer(ctx)); err != nil {
+	if err := errors.Join(d.hold.stop(ctx), d.journal.Replay(d.undoer(ctx))); err != nil {
 		return err
 	}
 	d.active = nil
@@ -518,6 +530,18 @@ func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
 	return nil
 }
 
+// keepClosedLocked blocks traffic before a Full mode session is torn down, until observe finds the next one connected.
+func (d *Daemon) keepClosedLocked(ctx context.Context, a *active, r state.Device) {
+	if routingOf(r).Mode != plan.Full {
+		a.full = false
+	}
+	if a.full {
+		d.hold.start(ctx)
+		return
+	}
+	_ = d.hold.stop(ctx)
+}
+
 func (d *Daemon) setReconnecting(network string, on bool) {
 	if !on {
 		d.reconnecting.Store(nil)
@@ -529,6 +553,7 @@ func (d *Daemon) setReconnecting(network string, on bool) {
 // rebuildLocked tears the session down and connects again from the stored Device.
 func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (err error) {
 	defer func() { d.setReconnecting(a.network, err != nil) }()
+	d.keepClosedLocked(ctx, a, r)
 	if err := d.dropLocked(ctx, a); err != nil {
 		return err
 	}
@@ -536,7 +561,7 @@ func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (
 	if err != nil {
 		return err
 	}
-	a.sess, a.conn = sess, conn
+	a.sess, a.conn, a.full = sess, conn, routingOf(r).Mode == plan.Full
 	d.observe(context.WithoutCancel(ctx), a)
 	return nil
 }
@@ -630,6 +655,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		// The zero lastProfile makes the next check ask Admin, and stops a second loss skipping that again.
 		refresh = a.lastProfile.IsZero()
 		a.lastProfile = time.Time{}
+		d.keepClosedLocked(ctx, a, r)
 		_ = d.dropLocked(ctx, a) // rebuildLocked retries it and reports the error
 	}
 	if refresh {

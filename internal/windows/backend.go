@@ -31,6 +31,8 @@ type Backend struct {
 	// Forward starts the DNS forwarder that Full mode sends every name to.
 	Forward func([]netip.AddrPort, *dnsforward.Network) (Forwarder, error)
 	Log     *slog.Logger
+
+	held func() // ends the block Hold installed, nil when there is none
 }
 
 func (b *Backend) log() *slog.Logger {

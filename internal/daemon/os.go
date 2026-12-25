@@ -24,6 +24,20 @@ type OS interface {
 	// On error it stops anything it started; the caller replays the journal.
 	Connect(ctx context.Context, spec Spec) (Session, error)
 	Undo(ctx context.Context, op journal.Op) error
+	// Hold blocks all traffic but h's, replacing any block already in place. Release ends it, and succeeds when there is
+	// none, even one a crash left behind. Neither depends on a Session.
+	Hold(ctx context.Context, h Hold, j *journal.Journal) error
+	Release(ctx context.Context) error
+	// Nameservers are the DNS servers of the physical network, never a local stub.
+	Nameservers(ctx context.Context) []netip.AddrPort
+}
+
+// Hold is what a block lets through, besides loopback, the Client's own interfaces, DHCP and neighbour discovery.
+type Hold struct {
+	Bridge netip.AddrPort // UDP; zero until known
+	// Only the daemon may use these: TCP to Admin, and either protocol to Nameservers.
+	Admin       []netip.AddrPort
+	Nameservers []netip.AddrPort
 }
 
 // DriverReporter is an OS whose network adapter needs a driver from outside the system, which support needs to know.

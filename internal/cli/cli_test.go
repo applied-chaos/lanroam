@@ -28,11 +28,21 @@ import (
 type noopOS struct {
 	lease    string
 	localDNS bool
+	connErr  error
 }
+
+func (*noopOS) Hold(context.Context, daemon.Hold, *journal.Journal) error { return nil }
+
+func (*noopOS) Release(context.Context) error { return nil }
+
+func (*noopOS) Nameservers(context.Context) []netip.AddrPort { return nil }
 
 func (*noopOS) Undo(context.Context, journal.Op) error { return nil }
 
 func (o *noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
+	if o.connErr != nil {
+		return nil, o.connErr
+	}
 	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
 	return noopSession{lease: o.lease, localDNS: o.localDNS}, err
 }
@@ -228,6 +238,22 @@ func TestUpAndStatusWarnWhenTheHomeGivesNoDNS(t *testing.T) {
 	}
 	if _, out, _ := r.run("status"); !strings.Contains(out, "Warning      "+warning) {
 		t.Errorf("status:\n%s", out)
+	}
+}
+
+func TestStatusSaysThatTrafficIsBlockedAndHowToDisconnect(t *testing.T) {
+	const warning = "Warning      Traffic is blocked: run lanroam down to go online without LANRoam."
+	r := newRig(t)
+	r.run("login")
+	r.run("up")
+	r.os.connErr = errors.New("no route")
+	r.run("set", "mode", "Home", "full")
+	if _, out, _ := r.run("status"); !strings.Contains(out, "reconnecting") || !strings.Contains(out, warning) {
+		t.Errorf("status:\n%s", out)
+	}
+	r.run("down")
+	if _, out, _ := r.run("status"); strings.Contains(out, "Traffic is blocked") {
+		t.Errorf("status after down:\n%s", out)
 	}
 }
 

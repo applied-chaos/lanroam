@@ -567,6 +567,23 @@ for (const scheme of ["light", "dark"]) {
   });
 }
 
+for (const [name, net] of Object.entries({
+  reconnecting: { state: "connecting", last_error: "no route to the bridge endpoint" },
+  revoked: { state: "revoked" },
+  suspended: { state: "suspended" },
+})) {
+  test(`says traffic is blocked and offers to disconnect while ${name}`, async ({ page }) => {
+    const blocked = { ...home, ...net, lan_ipv4: "", active_routes: [], traffic_blocked: true };
+    await open(page, { ...base, update: "required", networks: [blocked] });
+    const warning = page.locator(".ae-alert").filter({ hasText: "Traffic is blocked" });
+    await expect(warning).toContainText("Disconnect to go online without LANRoam.");
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    expect(await page.evaluate(() => window.__calls.some(([c]) => c === "disconnect"))).toBe(true);
+    await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
+    await expect(warning).toHaveCount(0);
+  });
+}
+
 test("warns while the home network gives no DNS server", async ({ page }) => {
   await open(page, { ...base, networks: [{ ...home, local_dns: true }] });
   const warning = page.locator(".ae-alert").filter({ hasText: "No home DNS server" });

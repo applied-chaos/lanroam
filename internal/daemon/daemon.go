@@ -93,6 +93,9 @@ type Daemon struct {
 	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
 	// reconnecting is the ID of the live Network while its session is not up, whether being rebuilt or out of contact.
 	reconnecting atomic.Pointer[string]
+	hold         hold
+	// stopActive ends the supervision of active, and with it a reconnect in progress, without d.mu.
+	stopActive atomic.Pointer[context.CancelFunc]
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
@@ -130,6 +133,10 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	if cfg.ProfileInterval == 0 {
 		cfg.ProfileInterval = 10 * time.Minute
 	}
+	// First, so that nothing else that fails here can leave the computer blocked.
+	if err := cfg.OS.Release(ctx); err != nil {
+		return nil, fmt.Errorf("remove the traffic block: %w", err)
+	}
 	st, err := state.Open(cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -150,6 +157,7 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
 	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, unsaved: map[string]string{}}
+	d.hold.os, d.hold.journal, d.hold.log = cfg.OS, j, d.log()
 	saved, err := st.Server()
 	if err != nil {
 		return nil, err
@@ -163,7 +171,7 @@ func (d *Daemon) useServer(url string) {
 	if url == "" {
 		url = d.cfg.AdminURL
 	}
-	c := admin.New(url, nil)
+	c := admin.New(url, &http.Client{Timeout: 30 * time.Second, Transport: d.hold.transport()})
 	if version.Valid(d.cfg.Version) {
 		c = c.WithVersion(version.Bare(d.cfg.Version))
 	}
@@ -236,6 +244,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
 	err := srv.Serve(ln)
+	d.unblockNow(ctx)
 	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {
 		d.log().Error("shutdown failed", "err", derr)
 	}

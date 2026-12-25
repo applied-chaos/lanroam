@@ -411,7 +411,7 @@ func TestUndoTreatsAGoneInterfaceAsDone(t *testing.T) {
 			journal.Op{Kind: "route", Args: map[string]string{"dest": "192.168.160.0/22", "interface": "feth100"}}},
 		"route6 on destroyed feth": {"/sbin/route -n delete -inet6 ::/1 fe80::1%feth100", "route: bad address: fe80::1%feth100",
 			journal.Op{Kind: "route6", Args: map[string]string{"dest": "::/1", "gateway": "fe80::1%feth100"}}},
-		"dhcp on destroyed feth": {"/usr/sbin/ipconfig set feth100 NONE", "ipconfig: interface feth100 does not exist",
+		"dhcp on destroyed feth": {"/usr/sbin/ipconfig set feth100 NONE", "ipconfig_set feth100 NONE failed: interface doesn't exist",
 			journal.Op{Kind: "dhcp", Args: map[string]string{"interface": "feth100"}}},
 	} {
 		t.Run(name, func(t *testing.T) {

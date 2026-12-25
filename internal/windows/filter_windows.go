@@ -119,10 +119,11 @@ type fwpAddr6Mask struct {
 
 type filterRule struct {
 	action     uint32
-	conditions []fwpCondition // of one field, any may match; of different fields, all must
+	conditions []fwpCondition // of one field, any may match; of different fields, all must; none matches everything
 }
 
-// addFilters installs rules on each layer, the first that matches deciding. Closing the returned session, or the end of
+// addFilters installs rules on each layer, the last deciding only when no other matches. The first maxWeight are tried in
+// order. Closing the returned session, or the end of
 // the process, removes them. pin holds what the conditions point at.
 func addFilters(name string, layers []sys.GUID, rules []filterRule, pin *runtime.Pinner) (release func(), err error) {
 	n, err := sys.UTF16PtrFromString("LANRoam: " + name)
@@ -149,11 +150,19 @@ func addFilters(name string, layers []sys.GUID, rules []filterRule, pin *runtime
 	}
 	for _, layer := range layers {
 		for i, r := range rules {
-			pin.Pin(&r.conditions[0])
+			var conditions *fwpCondition
+			if len(r.conditions) > 0 {
+				conditions = &r.conditions[0]
+				pin.Pin(conditions)
+			}
+			weight := max(maxWeight-i, 1)
+			if i == len(rules)-1 {
+				weight = 0
+			}
 			var id uint64
 			if err := fwpCall(filterAdd, engine, uintptr(unsafe.Pointer(&fwpFilter{
-				display: display, layer: layer, sublayer: sub, weight: fwpValue{fwpUint8, uintptr(maxWeight - i)},
-				conditionCount: uint32(len(r.conditions)), conditions: &r.conditions[0], action: r.action,
+				display: display, layer: layer, sublayer: sub, weight: fwpValue{fwpUint8, uintptr(weight)},
+				conditionCount: uint32(len(r.conditions)), conditions: conditions, action: r.action,
 			})), 0, uintptr(unsafe.Pointer(&id))); err != nil {
 				return nil, err
 			}

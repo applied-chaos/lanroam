@@ -52,12 +52,25 @@ func ValidDNSName(s string) bool {
 
 func (h HostPort) String() string { return net.JoinHostPort(h.host, strconv.Itoa(int(h.port))) }
 
+// Lookup finds a host's addresses.
+type Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
+
+// SystemLookup asks the system's resolver.
+func SystemLookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
 // Resolve returns the address to dial, looking up a name and preferring IPv4.
 func (h HostPort) Resolve(ctx context.Context) (netip.AddrPort, error) {
+	return h.ResolveWith(ctx, SystemLookup)
+}
+
+// ResolveWith is Resolve with names looked up by lookup.
+func (h HostPort) ResolveWith(ctx context.Context, lookup Lookup) (netip.AddrPort, error) {
 	if a, err := netip.ParseAddr(h.host); err == nil {
 		return netip.AddrPortFrom(a, h.port), nil
 	}
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h.host)
+	addrs, err := lookup(ctx, h.host)
 	if err != nil || len(addrs) == 0 {
 		return netip.AddrPort{}, fmt.Errorf("cannot resolve the Bridge endpoint %q: %v", h.host, err)
 	}

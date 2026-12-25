@@ -106,6 +106,8 @@ type NetworkInfo struct {
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`
+	// TrafficBlocked means a Full mode connection was lost, and nothing leaves the computer until it is back or disconnected.
+	TrafficBlocked bool `json:"traffic_blocked,omitempty"`
 	// LocalDNS means the LAN gave no DNS server in Full mode, so lookups still use the local network's. Connected only.
 	LocalDNS bool `json:"local_dns,omitempty"`
 	// MACAddress is the Device's MAC on the Network's LAN, stable across connects. Connected only.

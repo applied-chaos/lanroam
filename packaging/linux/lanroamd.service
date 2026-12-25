@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 ExecStart=/usr/bin/lanroamd
+# Also runs after a crash, so a stopped service never leaves traffic blocked.
+ExecStopPost=/usr/bin/lanroamd unblock
 Restart=on-failure
 StateDirectory=lanroam
 StateDirectoryMode=0700
