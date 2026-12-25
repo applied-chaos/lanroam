@@ -14,7 +14,7 @@ import (
 // DefaultProbeInterval is the Latency probe cadence.
 const DefaultProbeInterval = 2 * time.Second
 
-// DefaultResolveInterval is how often a Remote bridge looks up its Bridge's endpoint name again.
+// DefaultResolveInterval is how often the Syncer checks the kernel, and a Remote bridge its Bridge's endpoint name.
 const DefaultResolveInterval = 10 * time.Second
 
 const probeTimeout = time.Second
