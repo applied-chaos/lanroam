@@ -119,12 +119,16 @@ func run() error {
 	if s.desiredFile != "" && s.adminURL != "" {
 		return fmt.Errorf("set only one of LANROAM_ADMIN_URL and LANROAM_DESIRED_STATE_FILE: two reconcilers would fight over the kernel")
 	}
-	dataDir, hostBridge, desiredFile, adminURL, port := s.dataDir, s.hostBridge, s.desiredFile, s.adminURL, s.port
-	k, err := bridge.OpenKernel(hostBridge)
+	k, err := bridge.OpenKernel(s.hostBridge)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = k.Close() }()
+	return serve(k, s)
+}
+
+func serve(k bridge.Kernel, s settings) error {
+	dataDir, hostBridge, desiredFile, adminURL, port := s.dataDir, s.hostBridge, s.desiredFile, s.adminURL, s.port
 	if adminURL != "" {
 		// Before reading keys or checking the host bridge: a failure there must not leave a revoked Bridge's peers connected.
 		if err := bridge.RemoveUnsavedPeers(k, dataDir); err != nil {
