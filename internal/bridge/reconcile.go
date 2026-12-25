@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -210,6 +211,8 @@ func (SetBridgeRules) action()  {}
 // Kernel is the reconciler's port to the OS: one implementation per kernel and an in-memory fake.
 type Kernel interface {
 	Current() (Current, error)
+	// Peers lists the WireGuard peers alone, so they can be removed when the rest of Current cannot be read.
+	Peers() ([]wgtypes.Key, error)
 	Apply(Action) error
 }
 
@@ -402,6 +405,28 @@ func Health(k Kernel, cfg Config, d Desired) error {
 		return fmt.Errorf("kernel state differs from desired: %d pending actions, first %T", len(acts), acts[0])
 	}
 	return nil
+}
+
+// RemoveStalePeers removes the peers d does not list and returns how many went. Run it before any step that can fail
+// for another reason, so a revoked Device is always disconnected.
+func RemoveStalePeers(k Kernel, d Desired) (int, error) {
+	keys, err := k.Peers()
+	if err != nil {
+		return 0, fmt.Errorf("listing peers: %w", err)
+	}
+	removed := 0
+	var errs []error
+	for _, key := range keys {
+		if slices.ContainsFunc(d.Peers, func(p Peer) bool { return p.Key == key }) {
+			continue
+		}
+		if err := k.Apply(RemovePeer{key}); err != nil {
+			errs = append(errs, fmt.Errorf("removing peer %s: %w", key, err))
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(errs...)
 }
 
 // Reconcile applies Plan and returns the actions taken (none when converged).
