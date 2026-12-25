@@ -49,6 +49,11 @@ type CodeLogin struct {
 	Nonce        string `json:"nonce"`
 }
 
+// CancelLogin names the browser sign-in to drop by the nonce it was authorised with.
+type CancelLogin struct {
+	Nonce string `json:"nonce"`
+}
+
 // SignInPreview is the Network, and the Account that owns it, a browser sign-in joined the Device to. Nothing is stored until the user confirms it.
 type SignInPreview struct {
 	ConfirmID string `json:"confirm_id"`
@@ -203,6 +208,11 @@ func (c *Client) LoginStart(ctx context.Context, r LoginRequest) (LoginStart, er
 func (c *Client) LoginAuthorize(ctx context.Context, r AuthorizeRequest) (AuthorizeResponse, error) {
 	var out AuthorizeResponse
 	return out, c.call(ctx, "POST", "/v1/login/authorize", r, &out)
+}
+
+// LoginCancel ends a browser sign-in that will not deliver a code.
+func (c *Client) LoginCancel(ctx context.Context, nonce string) error {
+	return c.call(ctx, "POST", "/v1/login/cancel", CancelLogin{Nonce: nonce}, nil)
 }
 
 // LoginCode redeems the authorization code and registers the Device. It is stored only after LoginConfirm.

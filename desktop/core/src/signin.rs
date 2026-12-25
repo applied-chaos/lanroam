@@ -64,6 +64,16 @@ pub fn begin(d: &dyn Daemon, name: &str, os: &str) -> Result<PendingSignIn, Sign
 
 impl PendingSignIn {
     pub fn complete(self, d: &dyn Daemon, deadline: Instant, cancel: &AtomicBool) -> Result<SignInPreview, SignInError> {
+        let nonce = self.nonce.clone();
+        let result = self.redeem(d, deadline, cancel);
+        if result.is_err() {
+            // Best effort: the daemon expires the sign-in on its own.
+            let _ = d.login_cancel(&nonce);
+        }
+        result
+    }
+
+    fn redeem(self, d: &dyn Daemon, deadline: Instant, cancel: &AtomicBool) -> Result<SignInPreview, SignInError> {
         let code = self
             .loopback
             .wait_for_code(&self.state, deadline, cancel)
@@ -92,6 +102,7 @@ mod tests {
         authorize: Mutex<Option<AuthorizeRequest>>,
         code: Mutex<Option<CodeLogin>>,
         stored: Mutex<Vec<String>>,
+        cancelled: Mutex<Vec<String>>,
         authorize_err: Option<DaemonError>,
     }
 
@@ -140,6 +151,10 @@ mod tests {
             Ok(NetworkInfo::default())
         }
         fn login_decline(&self, _: &str) -> Result<(), DaemonError> {
+            Ok(())
+        }
+        fn login_cancel(&self, nonce: &str) -> Result<(), DaemonError> {
+            self.cancelled.lock().unwrap().push(nonce.into());
             Ok(())
         }
     }
@@ -204,6 +219,7 @@ mod tests {
             Err(SignInError::Browser(loopback::Error::Denied(_)))
         ));
         t.join().unwrap();
+        assert_eq!(*d.cancelled.lock().unwrap(), [a.nonce]);
         let p = begin(&d, "b", "linux").unwrap();
         assert_eq!(
             p.complete(&d, deadline(), &AtomicBool::new(true)),
