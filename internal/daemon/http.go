@@ -107,7 +107,7 @@ func (d *Daemon) Handler() http.Handler {
 		}
 		reply(w, struct{}{}, d.loginDecline(r.Context(), id))
 	})
-	mux.HandleFunc("POST /v1/login/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /v1/login/{id}/approval", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.loginWait(r.Context(), r.PathValue("id"))
 		reply(w, out, err)
 	})

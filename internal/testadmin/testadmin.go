@@ -47,6 +47,7 @@ type Admin struct {
 
 	// CodeNonce is echoed by the authorization_code grant; CodeError, when set, fails it with that OAuth error.
 	CodeNonce, CodeError string
+	ApproverEmail        string // named on a new sign-in; empty omits it
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
 	NetworkID, NetworkName, AccountID, AccountName string
@@ -386,6 +387,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 // newSignIn issues the first token pair of a sign-in. Caller holds a.mu.
 func (a *Admin) newSignIn() map[string]any {
 	t := a.token()
+	if a.ApproverEmail != "" {
+		t["approver_email"] = a.ApproverEmail
+	}
 	a.live[t["refresh_token"].(string)] = t["refresh_token"].(string)
 	return t
 }
