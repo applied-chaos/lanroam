@@ -265,7 +265,7 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}
 	d := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
 		{Key: a.key.PublicKey(), Address: a.vtep},
-		{Key: rpriv.PublicKey(), Address: rbAddr, Link: bridge.RemoteBridgeLink{VNI: 1001}},
+		{Key: rpriv.PublicKey(), Address: rbAddr, Link: bridge.RemoteBridgeLink{VNI: 1001}, PSK: testPSK},
 	}}
 	_, err = bridge.Reconcile(k, cfg, d)
 	must(t, err)
@@ -273,7 +273,7 @@ func TestNetlinkJoinsRemoteLAN(t *testing.T) {
 	rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0"}
 	ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(under(3, 1).IP.To4())), 51899)
 	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Remote: &bridge.RemoteBridge{Self: rbAddr}, Peers: []bridge.Peer{
-		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: bridge.DialAddr(ep)}},
+		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: bridge.DialAddr(ep)}, PSK: testPSK},
 	}}
 	_, err = bridge.Reconcile(rk, rcfg, rd)
 	must(t, err)
@@ -371,3 +371,5 @@ func assertUDPArrivesWhole(t *testing.T, from, to netns.NsHandle, dst string, si
 		t.Fatalf("udp to %s: got %d bytes, want %d: %v", dst, n, size, err)
 	}
 }
+
+var testPSK = wgtypes.Key{1}

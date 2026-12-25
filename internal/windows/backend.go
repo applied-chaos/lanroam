@@ -72,6 +72,8 @@ type session struct {
 	path     Route   // the physical route the endpoint takes
 	pinned   bool    // the endpoint has its own route along path
 	planned  []netip.Prefix
+	contest  plan.Contest
+	shadowed map[Route]uint64 // journal entry of each route shadow removed
 	unblock  func()
 	dns      dnsState
 	v6       struct {
@@ -262,7 +264,7 @@ func (s *session) applyLease() error {
 			return err
 		}
 	}
-	if err := s.shadow(); err != nil {
+	if err := s.shadow(true); err != nil {
 		return err
 	}
 	for _, r := range p.Routes {
@@ -301,24 +303,50 @@ func (s *session) addRoute(r Route) error {
 	return nil
 }
 
-// shadow removes routes that would pull home LAN traffic onto the physical network.
-func (s *session) shadow() error {
+// shadow removes routes that would pull home LAN traffic onto the physical network. Without a known physical path it
+// only fails if there are any, as one may be how a new network reaches its gateway.
+func (s *session) shadow(pathKnown bool) error {
 	table, err := s.b.System.Routes()
 	if err != nil {
-		return err
+		return fmt.Errorf("read the routing table: %w", err)
 	}
 	keep := []netip.Addr{s.endpoint}
 	if s.path.Gateway.IsValid() {
 		keep = append(keep, s.path.Gateway)
 	}
 	for _, r := range plan.Shadow(s.lease.Subnet, s.adapter.GUID, keep, systemRoutes(table)) {
-		i := slices.IndexFunc(table, Route{Dest: r.Dest, Iface: r.Interface, Gateway: r.Gateway}.same)
-		if err := s.record(opShadow, routeArgs(table[i])); err != nil {
-			return err
+		if !pathKnown {
+			return fmt.Errorf("%s competes with the home LAN, and the physical network has no route to the bridge", r.Dest)
 		}
-		if err := s.b.System.DeleteRoute(table[i]); err != nil {
+		if !s.contest.Removable(r, s.b.Now()) {
+			return fmt.Errorf("another program keeps adding the route %s", r.Dest)
+		}
+		i := slices.IndexFunc(table, Route{Dest: r.Dest, Iface: r.Interface, Gateway: r.Gateway}.same)
+		if err := s.shadowRoute(table[i]); err != nil {
 			return fmt.Errorf("shadow %s: %w", r.Dest, err)
 		}
+	}
+	return nil
+}
+
+// shadowRoute removes r, keeping one journal entry for it however often it comes back. The newest entry is the one
+// kept, so undo still restores the routes r needs before r.
+func (s *session) shadowRoute(r Route) error {
+	j := s.spec.Journal
+	id, err := j.Record(journal.Op{Kind: string(opShadow), Network: s.spec.Network, Args: routeArgs(r)})
+	if err != nil {
+		return err
+	}
+	if err := s.b.System.DeleteRoute(r); err != nil {
+		return err
+	}
+	old, again := s.shadowed[r]
+	if s.shadowed == nil {
+		s.shadowed = map[Route]uint64{}
+	}
+	s.shadowed[r] = id
+	if again {
+		return j.Complete(old)
 	}
 	return nil
 }
@@ -365,10 +393,11 @@ func (s *session) bind() error {
 }
 
 // repin follows the physical path when the underlay changes, and restores the pin when something removed it.
-func (s *session) repin(table []Route) {
+// It reports whether that path is known.
+func (s *session) repin(table []Route) bool {
 	path, ok := s.physicalPath(table)
 	if !ok {
-		return
+		return false
 	}
 	moved := !path.same(s.path)
 	if moved {
@@ -382,7 +411,7 @@ func (s *session) repin(table []Route) {
 		}
 		if err := s.addRoute(path); err != nil {
 			s.b.log().Warn("cannot add route to bridge", "err", err)
-			return
+			return false
 		}
 	}
 	s.path = path
@@ -391,6 +420,7 @@ func (s *session) repin(table []Route) {
 			s.b.log().Warn("cannot rebind WireGuard socket", "err", err)
 		}
 	}
+	return true
 }
 
 // address6 is our stable IPv6 address on the LAN, public before unique-local, or "".
@@ -460,13 +490,18 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	age, ok := s.plane.HandshakeAge()
 	h.HandshakeAge = age
 	table, err := s.b.System.Routes()
+	pathKnown := false
 	if err != nil {
 		s.b.log().Warn("cannot read routing table", "err", err)
 	} else {
-		s.repin(table)
+		pathKnown = s.repin(table)
 	}
 	if h.Reason = s.lostReason(table, err == nil); h.Reason != "" {
 		h.State = daemon.SessionLost
+		return h
+	}
+	if err := s.shadow(pathKnown); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
 	}
 	if err := s.followIPv6(); err != nil {

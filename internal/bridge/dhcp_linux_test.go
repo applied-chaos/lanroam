@@ -61,14 +61,14 @@ func newDHCPRig(t *testing.T, bridgeBlocks, remoteBlocks, remoteLocal bool) dhcp
 	subnet, rbAddr := netip.MustParsePrefix("10.200.0.0/24"), netip.MustParseAddr("10.200.0.9")
 	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51899, HostBridge: "br0"}
 	d := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Peers: []bridge.Peer{
-		{Key: rpriv.PublicKey(), Address: rbAddr, Link: bridge.RemoteBridgeLink{VNI: 1001, BlockDHCP: bridgeBlocks}},
+		{Key: rpriv.PublicKey(), Address: rbAddr, Link: bridge.RemoteBridgeLink{VNI: 1001, BlockDHCP: bridgeBlocks}, PSK: testPSK},
 	}}
 	_, err = bridge.Reconcile(k, cfg, d)
 	must(t, err)
 	rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0", BlockDHCP: remoteLocal}
 	ep := netip.AddrPortFrom(netip.AddrFrom4([4]byte(under(3, 1).IP.To4())), 51899)
 	rd := bridge.Desired{Subnet: subnet, MTU: 1420, Keepalive: 1, Remote: &bridge.RemoteBridge{Self: rbAddr}, Peers: []bridge.Peer{
-		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: bridge.DialAddr(ep), BlockDHCP: remoteBlocks}},
+		{Key: priv.PublicKey(), Address: d.Address().Addr(), Link: bridge.BridgeLink{VNI: 1001, Endpoint: bridge.DialAddr(ep), BlockDHCP: remoteBlocks}, PSK: testPSK},
 	}}
 	_, err = bridge.Reconcile(rk, rcfg, rd)
 	must(t, err)
@@ -271,7 +271,7 @@ func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
 			}
 			if tc.name == "blocked on the Bridge's port" {
 				d := r.bridgeD
-				d.Peers = []bridge.Peer{{Key: d.Peers[0].Key, Address: d.Peers[0].Address, Link: bridge.RemoteBridgeLink{VNI: 1001}}}
+				d.Peers = []bridge.Peer{{Key: d.Peers[0].Key, Address: d.Peers[0].Address, Link: bridge.RemoteBridgeLink{VNI: 1001}, PSK: testPSK}}
 				if _, err := bridge.Reconcile(r.bridgeK, r.bridgeCfg, d); err != nil {
 					t.Fatal(err)
 				}

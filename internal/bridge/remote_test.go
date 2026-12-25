@@ -161,6 +161,7 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 		if rd, err = rd.ResolveEndpoint(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+		rd.Peers[0].PSK = wgtypes.Key{1}
 		reconcile(t, r, rcfg, rd)
 		rc, err := r.Current()
 		if err != nil {
@@ -190,6 +191,7 @@ func TestRemoteRoleDropsSharedDevicesPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.Peers[0].PSK = wgtypes.Key{1}
 	priv, _ := wgtypes.GeneratePrivateKey()
 	if _, err := bridge.Reconcile(k, bridge.Config{PrivateKey: priv, ListenPort: 51898, HostBridge: "br0"}, d); err != nil {
 		t.Fatal(err)

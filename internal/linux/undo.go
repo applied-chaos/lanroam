@@ -40,6 +40,7 @@ type routeOp struct {
 	metric   int
 	scope    int
 	protocol int
+	onlink   bool // the gateway needs no route of its own
 }
 
 func (r routeOp) args() map[string]string {
@@ -52,6 +53,9 @@ func (r routeOp) args() map[string]string {
 	}
 	if r.src.IsValid() {
 		a["src"] = r.src.String()
+	}
+	if r.onlink {
+		a["onlink"] = "true"
 	}
 	return a
 }
@@ -68,11 +72,12 @@ func routeOpOf(r netlink.Route, dev string) (routeOp, error) {
 	return routeOp{
 		dst: netip.PrefixFrom(dst.Unmap(), ones), dev: dev, gw: netipAddr(r.Gw), src: netipAddr(r.Src),
 		metric: r.Priority, scope: int(r.Scope), protocol: int(r.Protocol),
+		onlink: r.Flags&unix.RTNH_F_ONLINK != 0,
 	}, nil
 }
 
 func decodeRoute(a map[string]string) (routeOp, error) {
-	var r routeOp
+	r := routeOp{onlink: a["onlink"] == "true"}
 	var err error
 	if r.dst, err = netip.ParsePrefix(a["dst"]); err != nil {
 		return r, fmt.Errorf("journal route dst %q: %w", a["dst"], err)
@@ -187,7 +192,25 @@ func undoRoute(r routeOp, restore bool) error {
 		return nil
 	}
 	nr.Src, nr.Priority, nr.Protocol = r.src.AsSlice(), r.metric, netlink.RouteProtocol(r.protocol)
-	return h.RouteReplace(&nr)
+	if r.onlink {
+		nr.Flags = unix.RTNH_F_ONLINK
+	}
+	// Not RouteReplace: a route in its place now is the current network's.
+	if err := h.RouteAdd(&nr); err != nil && !errors.Is(err, syscall.EEXIST) && !r.unfit(err) {
+		return err
+	}
+	return nil
+}
+
+// unfit reports whether err is the kernel refusing to restore r because its link or network has since changed.
+func (r routeOp) unfit(err error) bool {
+	for _, e := range []error{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ENETDOWN, syscall.ENODEV} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	// The refusal when src is no longer our address, or gw has become one.
+	return errors.Is(err, syscall.EINVAL) && (r.src.IsValid() || r.gw.IsValid())
 }
 
 // undoResolvConf puts back what resolv.conf was, or removes it if the daemon created it.

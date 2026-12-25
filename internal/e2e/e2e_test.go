@@ -447,6 +447,61 @@ func TestClientAgainstRealBridge(t *testing.T) {
 		sh(t, "ip", "-n", nsClient, "-6", "route", "replace", "default", "via", "2001:db8:113::1", "metric", "100")
 	})
 
+	t.Run("a route added while connected leaves the tunnel in charge", func(t *testing.T) {
+		r.mustCLI("up", "Home")
+		sh(t, "ip", "-n", nsClient, "route", "add", "192.168.160.0/27", "dev", "cu0")
+		eventually(t, "home traffic to return to the tunnel", func() bool {
+			return strings.Contains(sh(t, "ip", "-n", nsClient, "route", "get", "192.168.160.20"), "dev lanroam-vx")
+		})
+		if out := r.mustCLI("status"); !strings.Contains(out, " connected ") || !r.ping("192.168.160.20") {
+			t.Fatalf("not connected after the check:\n%s", out)
+		}
+		r.mustCLI("down")
+		if out := sh(t, "ip", "-n", nsClient, "route", "show", "192.168.160.0/27"); !strings.Contains(out, "dev cu0") {
+			t.Fatalf("removed route not restored: %q", out)
+		}
+		sh(t, "ip", "-n", nsClient, "route", "del", "192.168.160.0/27", "dev", "cu0")
+		r.assertClean(localRoute)
+	})
+
+	// Shadowed routes whose gateway and source address are gone by the time they would be restored.
+	changeNetwork := func(t *testing.T) (clean func()) {
+		t.Helper()
+		sh(t, "ip", "-n", nsClient, "addr", "add", "203.0.115.2/24", "dev", "cu1")
+		sh(t, "ip", "-n", nsClient, "route", "add", "192.168.160.64/27", "via", "203.0.115.1", "dev", "cu1")
+		sh(t, "ip", "-n", nsClient, "route", "add", "192.168.160.96/27", "dev", "cu1", "src", "203.0.115.2")
+		r.mustCLI("up", "Home")
+		if out := sh(t, "ip", "-n", nsClient, "route", "show", "dev", "cu1"); strings.Contains(out, "192.168.160.") {
+			t.Fatalf("setup: routes not shadowed:\n%s", out)
+		}
+		sh(t, "ip", "-n", nsClient, "addr", "del", "203.0.115.2/24", "dev", "cu1")
+		return func() {
+			t.Helper()
+			if out := sh(t, "ip", "-n", nsClient, "route", "show", "dev", "cu1"); strings.Contains(out, "192.168.160.") {
+				t.Fatalf("a route of the old network came back:\n%s", out)
+			}
+			r.assertClean(localRoute)
+		}
+	}
+
+	t.Run("down finishes after the network changes", func(t *testing.T) {
+		clean := changeNetwork(t)
+		r.mustCLI("down")
+		clean()
+	})
+
+	t.Run("a restart finishes after the network changes", func(t *testing.T) {
+		clean := changeNetwork(t)
+		r.daemon.kill()
+		r.startDaemon()
+		eventually(t, "the Network to reconnect", func() bool {
+			out, _ := r.cli("status")
+			return strings.Contains(out, " connected ") && r.ping("192.168.160.20")
+		})
+		r.mustCLI("down")
+		clean()
+	})
+
 	t.Run("logout of a connected Network tears it down", func(t *testing.T) {
 		r.mustCLI("up", "Home")
 		r.mustCLI("logout", "Home")
