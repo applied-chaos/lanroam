@@ -83,6 +83,15 @@ func (d *Daemon) Handler() http.Handler {
 		out, err := d.loginCode(r.Context(), in)
 		reply(w, out, err)
 	})
+	mux.HandleFunc("POST /v1/login/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var in ipc.CancelLogin
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Nonce == "" {
+			reply(w, nil, fail(400, "nonce is required"))
+			return
+		}
+		d.loginCancel(in.Nonce)
+		reply(w, struct{}{}, nil)
+	})
 	mux.HandleFunc("POST /v1/login/confirm", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := requireConfirmID(w, r)
 		if !ok {
@@ -116,7 +125,7 @@ func (d *Daemon) Handler() http.Handler {
 			reply(w, nil, fail(http.StatusBadRequest, "bad request body"))
 			return
 		}
-		reply(w, struct{}{}, d.setServer(in.URL))
+		reply(w, struct{}{}, d.setServer(r.Context(), in.URL))
 	})
 	mux.HandleFunc("POST /v1/networks/{ref}/refresh", func(w http.ResponseWriter, r *http.Request) {
 		out, err := d.refresh(r.Context(), r.PathValue("ref"))
