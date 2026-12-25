@@ -36,7 +36,8 @@ const usage = `usage: lanroam <command>
 
   login [--name NAME] [--token TOKEN|-]
                          sign in with a device code, or an enrolment token.
-                         A device code sign-in asks you to confirm the network.
+                         A device code sign-in shows who approved it and asks before
+                         adding the network (default no; script: echo y | lanroam login).
                          Prefer LANROAM_TOKEN or "--token -" (stdin): a TOKEN
                          on the command line shows in ps and shell history.
   networks [--json]      list this machine's devices
@@ -269,7 +270,7 @@ func confirmLogin(ctx context.Context, c *ipc.Client, pv ipc.SignInPreview, out 
 	if err := c.LoginDecline(context.WithoutCancel(ctx), pv.ConfirmID); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	return ipc.NetworkInfo{}, errors.New("sign-in not confirmed, nothing was added; for unattended use, sign in with --token")
+	return ipc.NetworkInfo{}, errors.New("sign-in not confirmed, nothing was added; to confirm in a script run 'echo y | lanroam login', or use --token")
 }
 
 func printJSON(out io.Writer, v any) error {
