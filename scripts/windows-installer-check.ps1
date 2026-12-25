@@ -64,6 +64,17 @@ if (Get-DaemonState) { throw 'LANRoam is already installed here.' }
 foreach ($p in $dir, $data) { if (Test-Path $p) { throw "$p already exists." } }
 if (@(Get-Adapter).Count) { throw 'A LANRoam network adapter already exists.' }
 
+# A folder any user can change, with a program of theirs where an earlier install's would be.
+$planted = "$env:SystemDrive\lanroam-planted"
+New-Item "$planted\install" -ItemType Directory | Out-Null
+icacls $planted /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
+Add-Type -OutputType ConsoleApplication -OutputAssembly "$planted\install\lanroamd.exe" -TypeDefinition 'class P { static void Main() { System.IO.File.WriteAllText(System.AppDomain.CurrentDomain.BaseDirectory + "ran", ""); } }'
+$code = Invoke-Setup $Installer '/S', "/D=$planted"
+Test-That 'installing into a folder any user can change is refused' ($code -notin 0, 3010, 'timeout') "exit code $code"
+Test-That 'the program planted there was not run' (-not (Test-Path "$planted\install\ran"))
+Test-That 'the refused install registered nothing' (-not (Get-Uninstall) -and -not (Get-DaemonState))
+Remove-Item $planted -Recurse -Force
+
 # Someone else's shortcut with our name must survive the first uninstall.
 $foreign = Join-Path $places[2] 'LANRoam.lnk'
 if (Test-Path $foreign) { throw "$foreign already exists." }
@@ -106,6 +117,16 @@ Start-Sleep 3
 Test-That 'an upgrade that cannot replace a file fails' ($code -notin 0, 3010) "exit code $code"
 Test-Installed 'after the failed upgrade'
 Test-That 'the failed upgrade kept the same adapter' ((Get-AdapterId) -eq $adapter) (Get-AdapterId)
+
+icacls $dir /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
+$before = Get-DaemonId
+$code = Invoke-Setup $Installer '/S'
+Test-That 'an upgrade of a folder any user can change is refused' ($code -notin 0, 3010, 'timeout') "exit code $code"
+Test-That 'the refused upgrade left the service running' ((Get-DaemonId) -eq $before)
+$code = Invoke-Setup "$dir\uninstall.exe" '/S', "_?=$dir" # _? keeps it in place, so that it can be waited for
+Test-That 'uninstalling from a folder any user can change is refused' ($code -notin 0, 'timeout') "exit code $code"
+icacls $dir /remove:g '*S-1-5-32-545' /Q | Out-Null
+Test-Installed 'after the refusals'
 
 Invoke-Uninstall '/S'
 Test-Removed 'after uninstalling'

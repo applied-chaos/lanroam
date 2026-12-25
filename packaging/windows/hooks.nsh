@@ -2,6 +2,8 @@
 !include WinVer.nsh
 
 !define LANROAMD "$INSTDIR\install\lanroamd.exe"
+; scripts/desktop-build.sh builds it here.
+!define LANROAMD_BUILT "${__FILEDIR__}\..\..\dist\desktop-bin\lanroamd.exe"
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes the LANRoam app, its background service and its network adapter.$\r$\n$\r$\nUnless you tick the box below, this PC's sign-ins stay on its disk, and anyone who can administer this PC can use them. Deleting them does not remove this device from your account: to do that, sign out in the app first."
 
 !define MUI_CUSTOMFUNCTION_GUIINIT LanroamGuiInit
@@ -28,6 +30,20 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
   Pop $LanroamExit
   Pop $LanroamOutput
   DetailPrint "$LanroamOutput"
+!macroend
+
+; Run before anything already in $INSTDIR, using our own copy of lanroamd, as the one there may be another user's.
+!macro LanroamCheckFolder FAILED
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\lanroamd.exe" "${LANROAMD_BUILT}"
+  nsExec::ExecToStack '"$PLUGINSDIR\lanroamd.exe" check-folder "$INSTDIR"'
+  Pop $LanroamExit
+  Pop $LanroamOutput
+  ${If} $LanroamExit != "0"
+    !insertmacro LanroamError "${FAILED} because it is not safe to run what is in $INSTDIR. Only administrators may be able to change that folder, as in Program Files.$\n$\n$LanroamOutput"
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
 !macroend
 
 ; A silent installer skips a file it cannot replace and still reports success, which would leave two versions mixed.
@@ -122,6 +138,7 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
     SetErrorLevel 1
     Abort
   ${EndIf}
+  !insertmacro LanroamCheckFolder "LANRoam was not installed"
   ReadRegStr $LanroamOutput SHCTX "${UNINSTKEY}" "UninstallString"
   ${If} $LanroamOutput != ""
   ${AndIf} $NoShortcutMode <> 1
@@ -192,6 +209,10 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
     Push $0
     ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
     ${If} $0 != ""
+      ; The next page can run the installed uninstaller.
+      ${If} ${FileExists} "$INSTDIR\uninstall.exe"
+        !insertmacro LanroamCheckFolder "LANRoam was not installed"
+      ${EndIf}
       nsis_tauri_utils::SemverCompare "${VERSION}" $0
       Pop $0
       ${If} $0 = 1
@@ -219,6 +240,7 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   ${If} ${FileExists} "${LANROAMD}"
+    !insertmacro LanroamCheckFolder "LANRoam was not removed"
     ${If} $UpdateMode = 1
       !insertmacro LanroamRun "stop"
     ${ElseIf} $DeleteAppDataCheckboxState = 1
