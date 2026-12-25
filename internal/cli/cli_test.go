@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -345,36 +346,43 @@ func TestSetModeWithRoutes(t *testing.T) {
 
 func TestUpdateRunsTheInstalledUpdaterWithoutTheDaemon(t *testing.T) {
 	var o, e bytes.Buffer
-	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, w io.Writer, _ bool) error {
+	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, w io.Writer, _ bool, _ string) error {
 		fmt.Fprintln(w, "Updated")
 		return nil
 	}}
 	if code := cli.Run(context.Background(), []string{"update"}, &o, &e, env); code != 0 || o.String() != "Updated\n" {
 		t.Fatalf("code=%d out=%q err=%q", code, o.String(), e.String())
 	}
-	env.Update = func(context.Context, io.Writer, bool) error { return errors.New("boom") }
+	env.Update = func(context.Context, io.Writer, bool, string) error { return errors.New("boom") }
 	if code := cli.Run(context.Background(), []string{"update"}, &o, &e, env); code != 1 || !strings.Contains(e.String(), "boom") {
 		t.Fatalf("code=%d err=%q", code, e.String())
 	}
 }
 
-func TestUpdateRCFlagOptsIntoPrereleases(t *testing.T) {
-	var got []bool
-	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, _ io.Writer, rc bool) error {
-		got = append(got, rc)
+func TestUpdateFlags(t *testing.T) {
+	type call struct {
+		rc      bool
+		version string
+	}
+	var got []call
+	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, _ io.Writer, rc bool, version string) error {
+		got = append(got, call{rc, version})
 		return nil
 	}}
 	var o, e bytes.Buffer
-	for _, a := range [][]string{{"update"}, {"update", "--rc"}} {
+	for _, a := range [][]string{{"update"}, {"update", "--rc"}, {"update", "--version", "1.2.3"}} {
 		if code := cli.Run(context.Background(), a, &o, &e, env); code != 0 {
 			t.Fatalf("%v: code=%d err=%q", a, code, e.String())
 		}
 	}
-	if len(got) != 2 || got[0] || !got[1] {
-		t.Fatalf("got %v", got)
+	want := []call{{}, {rc: true}, {version: "1.2.3"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v want %v", got, want)
 	}
-	if code := cli.Run(context.Background(), []string{"update", "--bogus"}, &o, &e, env); code != 1 || len(got) != 2 {
-		t.Fatalf("bogus flag: code=%d calls=%d", code, len(got))
+	for _, a := range [][]string{{"update", "--bogus"}, {"update", "--version"}, {"update", "--version", ""}, {"update", "--rc", "--version", "1.2.3"}} {
+		if code := cli.Run(context.Background(), a, &o, &e, env); code != 1 || len(got) != len(want) {
+			t.Fatalf("%v: code=%d calls=%d", a, code, len(got))
+		}
 	}
 }
 

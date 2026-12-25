@@ -19,14 +19,18 @@ pub enum Plan<'a> {
 /// Whether the macOS service files must carry LANRoam's signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureCheck {
-    Required,
+    /// Holds the SHA-256 of lanroam and of lanroamd, as the signature alone also fits every older release.
+    Required(&'static str),
     Skipped,
 }
 
 /// Fixed at build time: a run-time switch would let any program on the account turn the check off.
 pub const SIGNATURE_CHECK: SignatureCheck = match option_env!("LANROAM_UNSIGNED_SERVICE") {
     Some(v) if matches!(v.as_bytes(), b"1") => SignatureCheck::Skipped,
-    _ => SignatureCheck::Required,
+    _ => SignatureCheck::Required(match option_env!("LANROAM_SERVICE_SHA256") {
+        Some(v) => v,
+        None => "",
+    }),
 };
 
 /// Built in because a plist in the app carries no signature of its own.
@@ -54,6 +58,12 @@ fn safe_user(u: &str) -> bool {
     !u.is_empty() && u != "root" && u.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+fn file_digests(s: &str) -> Option<(&str, &str)> {
+    let hex = |d: &&str| d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let (cli, daemon) = s.split_once(' ')?;
+    (hex(&cli) && hex(&daemon)).then_some((cli, daemon))
+}
+
 /// The root script. Safe to run again: it installs, repairs and upgrades alike.
 pub fn script(plan: &Plan, user: &str) -> Result<String, InstallError> {
     if !safe_user(user) {
@@ -70,12 +80,19 @@ pub fn script(plan: &Plan, user: &str) -> Result<String, InstallError> {
             );
             let plist = sh_quote(MAC_PLIST);
             let check = match check {
-                SignatureCheck::Required => format!(
-                    "for f in lanroam lanroamd; do\n\
-                     codesign --verify --strict --all-architectures -R='{MAC_SIGNER} and identifier \"com.lanroam.'$f'\"' \"$stage/$f\" 2>/dev/null ||\n\
-                     {{ echo \"$f was changed or is not signed by LANRoam; download the app again\" >&2; exit 1; }}\n\
-                     done\n"
-                ),
+                SignatureCheck::Required(digests) => {
+                    let (cli, daemon) =
+                        file_digests(digests).ok_or_else(|| InstallError("This build does not name its service files.".into()))?;
+                    format!(
+                        "for f in lanroam lanroamd; do\n\
+                         codesign --verify --strict --all-architectures -R='{MAC_SIGNER} and identifier \"com.lanroam.'$f'\"' \"$stage/$f\" 2>/dev/null ||\n\
+                         {{ echo \"$f was changed or is not signed by LANRoam; download the app again\" >&2; exit 1; }}\n\
+                         case $f in lanroam) want={cli} ;; *) want={daemon} ;; esac\n\
+                         [ \"$(shasum -a 256 < \"$stage/$f\")\" = \"$want  -\" ] ||\n\
+                         {{ echo \"$f is not from this version of LANRoam; download the app again\" >&2; exit 1; }}\n\
+                         done\n"
+                    )
+                }
                 SignatureCheck::Skipped => String::new(),
             };
             // The app's files can change at any time, so only the root-only copies in $stage are checked and installed.
@@ -251,10 +268,14 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// The digest of "genuine", for both files.
+    const GENUINE: &str = "dfec22473777f0ddaea98d74045c22ae9029a8e3b75aa8fcce941aa29e5b073b \
+        dfec22473777f0ddaea98d74045c22ae9029a8e3b75aa8fcce941aa29e5b073b";
+
     fn mac(bundle: &Path) -> Plan<'_> {
         Plan::MacOs {
             bundle,
-            check: SignatureCheck::Required,
+            check: SignatureCheck::Required(GENUINE),
         }
     }
 
@@ -276,6 +297,18 @@ mod tests {
         assert!(at("launchctl print system/com.lanroam.lanroamd") < at("mv -f"));
         assert!(at("mv -f") < at("dseditgroup -o edit -a 'jess'"));
         assert!(at("dseditgroup -o edit") < at("bootstrap"));
+    }
+
+    #[test]
+    fn mac_build_without_file_digests_installs_nothing() {
+        for d in ["", "abc", "x y", &GENUINE[..100], &GENUINE.replace('d', "'")] {
+            let d: &'static str = d.to_string().leak();
+            let plan = Plan::MacOs {
+                bundle: Path::new("/x"),
+                check: SignatureCheck::Required(d),
+            };
+            assert!(script(&plan, "jess").is_err(), "{d}");
+        }
     }
 
     #[test]
@@ -585,7 +618,7 @@ mod tests {
                     sb.dir.join("src").display()
                 ),
             );
-            sb.run(SignatureCheck::Required).unwrap();
+            sb.run(SignatureCheck::Required(GENUINE)).unwrap();
             assert_eq!(std::fs::read_to_string(sb.src("lanroamd")).unwrap(), "swapped\n");
             assert_eq!(sb.installed(CLI).unwrap(), "genuine");
             assert_eq!(sb.installed(DAEMON).unwrap(), "genuine");
@@ -598,7 +631,7 @@ mod tests {
                 let sb = Sandbox::new(&format!("refuse-{f}"));
                 sb.stub("codesign", &format!("for f; do :; done; [ \"${{f##*/}}\" != {f} ]"));
                 assert_eq!(
-                    sb.run(SignatureCheck::Required).unwrap_err(),
+                    sb.run(SignatureCheck::Required(GENUINE)).unwrap_err(),
                     format!("{f} was changed or is not signed by LANRoam; download the app again\n")
                 );
                 sb.assert_untouched();
@@ -613,10 +646,27 @@ mod tests {
             }
             let why = sb.dir.join("why");
             sb.stub("codesign", &format!("/usr/bin/codesign \"$@\" 2> '{}'", why.display()));
-            assert!(sb.run(SignatureCheck::Required).unwrap_err().contains("not signed by LANRoam"));
+            assert!(sb
+                .run(SignatureCheck::Required(GENUINE))
+                .unwrap_err()
+                .contains("not signed by LANRoam"));
             let why = std::fs::read_to_string(why).unwrap();
             assert!(why.contains("failed to satisfy specified code requirement"), "{why}");
             sb.assert_untouched();
+        }
+
+        #[test]
+        fn refuses_a_signed_file_of_another_version() {
+            for f in ["lanroam", "lanroamd"] {
+                let sb = Sandbox::new(&format!("older-{f}"));
+                sb.stub("codesign", "exit 0");
+                std::fs::write(sb.src(f), "older").unwrap();
+                assert_eq!(
+                    sb.run(SignatureCheck::Required(GENUINE)).unwrap_err(),
+                    format!("{f} is not from this version of LANRoam; download the app again\n")
+                );
+                sb.assert_untouched();
+            }
         }
 
         #[test]
@@ -624,7 +674,7 @@ mod tests {
             let sb = Sandbox::new("plist");
             sb.stub("codesign", "exit 0");
             std::fs::write(sb.src("com.lanroam.lanroamd.plist"), "planted").unwrap();
-            sb.run(SignatureCheck::Required).unwrap();
+            sb.run(SignatureCheck::Required(GENUINE)).unwrap();
             assert_eq!(
                 sb.installed(PLIST_PATH).unwrap(),
                 include_str!("../../../packaging/macos/com.lanroam.lanroamd.plist")

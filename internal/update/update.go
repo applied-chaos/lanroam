@@ -50,21 +50,19 @@ type Options struct {
 	DaemonDir  string // where lanroamd lives when it is not beside Exe
 	PackageDir string // an Exe under here came from a deb or rpm
 	Prerelease bool   // also consider -rc releases
+	Version    string // install exactly this release, even an older one
 	Exec       func(name string, args ...string) error
 	Has        func(name string) bool // is a command on PATH
 }
 
-// Run installs the latest stable release (or newest rc with Prerelease) if it is newer than Current.
+// Run installs the latest stable release (or newest rc with Prerelease) if it is newer than Current, or exactly Version.
 func Run(ctx context.Context, o Options, out io.Writer) error {
-	find := latestTag
-	if o.Prerelease {
-		find = newestTag
-	}
-	tag, err := find(ctx, o.BaseURL)
+	tag, err := o.target(ctx)
 	if err != nil {
 		return err
 	}
-	if version.Compare(o.Current, tag) >= 0 {
+	order := version.Compare(o.Current, tag)
+	if order == 0 || order > 0 && o.Version == "" {
 		fmt.Fprintf(out, "lanroam %s is up to date\n", version.Bare(o.Current))
 		return nil
 	}
@@ -80,7 +78,10 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 	if err := verifyMinisign(cmp.Or(o.PublicKey, DefaultPublicKey), sums, sig); err != nil {
 		return err
 	}
-	asset, install := o.pick(version.Bare(tag))
+	if err := verifyVersion(sums, version.Bare(tag)); err != nil {
+		return err
+	}
+	asset, install := o.pick(version.Bare(tag), order > 0)
 	body, err := fetch(ctx, dl+asset, maxAsset)
 	if err != nil {
 		return err
@@ -95,11 +96,29 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 	return nil
 }
 
-func (o Options) pick(ver string) (string, func(asset string, body []byte) error) {
+func (o Options) target(ctx context.Context) (string, error) {
+	switch {
+	case o.Version != "":
+		tag := "v" + strings.TrimPrefix(o.Version, "v")
+		if !tagRe.MatchString(tag) {
+			return "", fmt.Errorf("%q is not a release version", o.Version)
+		}
+		return tag, nil
+	case o.Prerelease:
+		return newestTag(ctx, o.BaseURL)
+	default:
+		return latestTag(ctx, o.BaseURL)
+	}
+}
+
+func (o Options) pick(ver string, downgrade bool) (string, func(asset string, body []byte) error) {
 	if o.GOOS == "linux" && o.PackageDir != "" && filepath.Dir(o.Exe) == filepath.Clean(o.PackageDir) {
-		asset, tool, flag := "lanroam_"+ver+"_"+o.GOARCH+".deb", "dpkg", "-i"
+		asset, tool, flags := "lanroam_"+ver+"_"+o.GOARCH+".deb", "dpkg", []string{"-i"}
 		if !o.Has("dpkg") {
-			asset, tool, flag = "lanroam-"+ver+"-1."+rpmArch[o.GOARCH]+".rpm", "rpm", "-U"
+			asset, tool, flags = "lanroam-"+ver+"-1."+rpmArch[o.GOARCH]+".rpm", "rpm", []string{"-U"}
+			if downgrade {
+				flags = append(flags, "--oldpackage")
+			}
 		}
 		return asset, func(asset string, body []byte) error {
 			dir, err := os.MkdirTemp("", "lanroam-update-")
@@ -111,7 +130,7 @@ func (o Options) pick(ver string) (string, func(asset string, body []byte) error
 			if err := os.WriteFile(f, body, 0o600); err != nil {
 				return err
 			}
-			return o.Exec(tool, flag, f)
+			return o.Exec(tool, append(flags, f)...)
 		}
 	}
 	return "lanroam_" + ver + "_" + o.GOOS + "_" + o.GOARCH + ".tar.gz", func(_ string, body []byte) error {
@@ -188,6 +207,19 @@ func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
 		err = fmt.Errorf("download %s: larger than %d bytes", url, limit)
 	}
 	return b, err
+}
+
+// verifyVersion checks the version that the first line of SHA256SUMS names, so an older signed release cannot stand in for want.
+func verifyVersion(sums []byte, want string) error {
+	line, _, _ := strings.Cut(string(sums), "\n")
+	got, ok := strings.CutPrefix(line, "# version ")
+	if !ok {
+		return errors.New("the signed SHA256SUMS names no release version; nothing installed")
+	}
+	if got != want {
+		return fmt.Errorf("asked for version %s but the release is signed as version %q; nothing installed", want, got)
+	}
+	return nil
 }
 
 func verify(sums []byte, name string, body []byte) error {

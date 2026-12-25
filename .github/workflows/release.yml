@@ -370,10 +370,7 @@ jobs:
         if: needs.freebsd.result != 'success'
         run: echo "::warning::the FreeBSD job did not succeed; this release has no OPNsense plugin"
       - name: Checksums
-        working-directory: dist
-        run: |
-          shopt -s nullglob
-          sha256sum -- lanroam* os-lanroam* > SHA256SUMS
+        run: sh scripts/checksums.sh "$GITHUB_REF_NAME" dist
       - name: Sign checksums
         working-directory: dist
         env:

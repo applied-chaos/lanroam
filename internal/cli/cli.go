@@ -27,9 +27,9 @@ type Env struct {
 	Socket   string
 	Hostname string
 	OS       string
-	Stdin    io.Reader                                                     // read by `login --token -`
-	Token    string                                                        // LANROAM_TOKEN
-	Update   func(ctx context.Context, w io.Writer, prerelease bool) error // nil where self-update is unavailable
+	Stdin    io.Reader                                                                     // read by `login --token -`
+	Token    string                                                                        // LANROAM_TOKEN
+	Update   func(ctx context.Context, w io.Writer, prerelease bool, version string) error // nil where self-update is unavailable
 }
 
 const usage = `usage: lanroam <command>
@@ -50,7 +50,8 @@ const usage = `usage: lanroam <command>
                          block or allow local IPv6 in full mode when the home LAN has none
   logout NETWORK         forget and revoke the device for a network
   diag [-o FILE]         write a redacted support bundle
-  update [--rc]          install the latest stable release (--rc: newest release candidate)
+  update [--rc | --version VERSION]
+                         install the latest stable release (--rc: newest release candidate; --version: exactly this one, even if older)
   version
 `
 
@@ -128,13 +129,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 		err = diag(ctx, c, args[1:], stdout)
 	case "update":
 		rc := len(args) == 2 && args[1] == "--rc"
+		pinned := ""
+		if len(args) == 3 && args[1] == "--version" {
+			pinned = args[2]
+		}
 		switch {
 		case env.Update == nil:
 			err = errors.New("update is not available here")
-		case len(args) > 2 || (len(args) == 2 && !rc):
-			err = errors.New("usage: lanroam update [--rc]")
+		case len(args) > 1 && !rc && pinned == "":
+			err = errors.New("usage: lanroam update [--rc | --version VERSION]")
 		default:
-			err = env.Update(ctx, stdout, rc)
+			err = env.Update(ctx, stdout, rc, pinned)
 		}
 	case "version":
 		fmt.Fprintln(stdout, "lanroam", version.String())
