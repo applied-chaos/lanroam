@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/clock"
@@ -71,7 +72,9 @@ type Backend struct {
 	Sleep    func(context.Context, time.Duration) error
 	Log      *slog.Logger
 
-	pf pfHold
+	pf pfRef // the hold's
+	// filtering: a session's rules are loaded or about to be, so Release must leave them.
+	filtering atomic.Bool
 }
 
 // New returns the production backend.
@@ -233,12 +236,16 @@ func (s *session) establish(ctx context.Context) error {
 	if err := s.removeShadowedRoutes(ctx, table, gateway); err != nil {
 		return err
 	}
+	s.dropVisitedRoutes(ctx, s.routeTable(ctx))
 	for _, r := range p.Routes {
 		if err := s.addRoute(ctx, r); err != nil {
 			return err
 		}
 	}
 	s.localDNS = s.spec.Mode == plan.Full && p.DNS == nil
+	if err := s.applyFilter(ctx); err != nil {
+		return err
+	}
 	if p.DNS != nil {
 		if err := s.applyDNS(ctx, *p.DNS); err != nil {
 			return err
@@ -248,7 +255,10 @@ func (s *session) establish(ctx context.Context) error {
 		return err
 	}
 	s.dropHomeRoutes(ctx, s.routeTable(ctx))
-	return nil
+	if !s.v6.routes {
+		return nil
+	}
+	return s.applyFilter(ctx) // IPv6 that was open until now goes through the tunnel
 }
 
 func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
@@ -265,6 +275,9 @@ func (s *session) followDNS(ctx context.Context, l plan.Lease) {
 		return
 	}
 	s.localDNS = false
+	if err := s.applyFilter(ctx); err != nil {
+		s.b.log().Warn("cannot block local DNS", "err", err) // the next check reports the session lost
+	}
 }
 
 // waitFor polls once a second, up to tries times.
@@ -300,27 +313,50 @@ func (s *session) removeShadowedRoutes(ctx context.Context, table []plan.SystemR
 		if sh.Interface == "lo0" {
 			continue
 		}
-		h := hop{gateway: sh.Gateway}
-		args := map[string]string{"dest": sh.Dest.String()}
-		if sh.Gateway.IsValid() {
-			args["gateway"] = sh.Gateway.String()
-		} else {
-			args["interface"] = sh.Interface
-			h.iface = sh.Interface
-		}
-		if sh.Host {
-			args["type"] = "host"
-		}
-		op := journal.Op{Kind: string(opShadow), Args: args}
-		_, out, err := s.applyID(ctx, op, command{name: cmdRoute, args: slices.Concat([]string{"-n", "delete"}, target(sh.Dest, sh.Host), h.args())})
-		if strings.Contains(out, "not in table") && !slices.Contains(s.routeTable(ctx), sh) {
-			continue
-		}
-		if err != nil {
+		if err := s.shadowRoute(ctx, sh); err != nil {
 			return fmt.Errorf("shadow %s: %w", sh.Dest, err)
 		}
 	}
 	return nil
+}
+
+// shadowRoute removes a route until disconnecting, keeping one journal entry for it however often it comes back.
+func (s *session) shadowRoute(ctx context.Context, sh plan.SystemRoute) error {
+	h := hop{gateway: sh.Gateway}
+	args := map[string]string{"dest": sh.Dest.String()}
+	if sh.Gateway.IsValid() {
+		args["gateway"] = sh.Gateway.String()
+	} else {
+		args["interface"] = sh.Interface
+		h.iface = sh.Interface
+	}
+	if sh.Host {
+		args["type"] = "host"
+	}
+	if s.b.leaseOffers(ctx, sh.Interface, sh.Dest) {
+		args["dhcp"] = sh.Interface
+	}
+	id, out, err := s.applyID(ctx, journal.Op{Kind: string(opShadow), Args: args}, command{name: cmdRoute, args: slices.Concat([]string{"-n", "delete"}, target(sh.Dest, sh.Host), h.args())})
+	if strings.Contains(out, "not in table") && !slices.Contains(s.routeTable(ctx), sh) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	old, again := s.visited.removed[sh]
+	if s.visited.removed == nil {
+		s.visited.removed = map[plan.SystemRoute]uint64{}
+	}
+	s.visited.removed[sh] = id
+	if again {
+		return s.spec.Journal.Complete(old)
+	}
+	return nil
+}
+
+func (b *Backend) leaseOffers(ctx context.Context, iface string, dest netip.Prefix) bool {
+	out, err := b.Runner.Run(ctx, "", cmdIpconfig, "getpacket", iface)
+	return err == nil && offersRoute(out, dest)
 }
 
 func (s *session) addRoute(ctx context.Context, r plan.Route) error {

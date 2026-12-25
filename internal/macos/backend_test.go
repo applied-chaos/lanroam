@@ -36,6 +36,17 @@ end (none):
 
 const defaultRoutes = "Internet:\nDestination Gateway Flags Netif Expire\ndefault 172.20.10.1 UGScg en0\n172.20.10/28 link#15 UCS en0\n"
 
+const localInterfaces = `lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+	inet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+	inet6 fe80::1c2b:3a4d:5e6f:7081%en0 prefixlen 64 secured scopeid 0xf
+	inet 172.20.10.2 netmask 0xfffffff0 broadcast 172.20.10.15
+utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+	inet 10.8.0.2 --> 10.8.0.1 netmask 0xffffff00
+feth100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1370
+	inet 192.168.161.50 netmask 0xfffffc00 broadcast 192.168.163.255
+`
+
 // system fakes the macOS tools: it records commands and keeps a routing table so route add/delete show up in netstat.
 type system struct {
 	mu       sync.Mutex
@@ -48,6 +59,8 @@ type system struct {
 	lease    string
 	ifconfig string
 	ifaces   string // what `ifconfig -l` lists
+	all      string // what `ifconfig -a` prints
+	offer    string // the visited network's DHCP reply
 	mac      string // feth100's hardware address
 	dhcpMAC  string // the one macOS DHCP uses: fixed when the pair is joined
 	ndpR     string
@@ -59,7 +72,7 @@ type system struct {
 }
 
 func newSystem() *system {
-	return &system{stdin: map[string]string{}, lease: getpacket, base: defaultRoutes, fail: map[string]string{}, refuse: map[string]string{}}
+	return &system{stdin: map[string]string{}, lease: getpacket, base: defaultRoutes, all: localInterfaces, fail: map[string]string{}, refuse: map[string]string{}}
 }
 
 func (s *system) Run(_ context.Context, stdin, name string, args ...string) (string, error) {
@@ -81,6 +94,8 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 	}
 	switch {
+	case cmd == "/usr/sbin/ipconfig getpacket en0":
+		return s.offer, nil
 	case strings.HasPrefix(cmd, "/usr/sbin/ipconfig getpacket"):
 		// Replies go to the address DHCP asked with, and the interface only accepts its own.
 		if s.lease == "" || s.dhcpMAC != s.mac {
@@ -109,6 +124,8 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		s.mac = args[2]
 	case cmd == "/sbin/ifconfig feth100 peer feth101":
 		s.dhcpMAC = s.mac
+	case cmd == "/sbin/ifconfig -a":
+		return s.all, nil
 	case cmd == "/sbin/ifconfig -l":
 		return s.ifaces, nil
 	case cmd == "/usr/sbin/ndp -rn":
@@ -269,6 +286,7 @@ func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
 type rig struct {
 	t     *testing.T
 	sys   *system
+	pf    *pf
 	plane *fakePlane
 	b     *macos.Backend
 	j     *journal.Journal
@@ -284,8 +302,9 @@ func newRig(t *testing.T) *rig {
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	r := &rig{t: t, sys: newSystem(), plane: &fakePlane{handshook: true, age: time.Second}, j: j}
+	r.pf = newPF(r)
 	r.b = &macos.Backend{
-		Runner:   r.sys,
+		Runner:   r.pf,
 		NewPlane: func(cfg macos.PlaneConfig) (macos.Plane, error) { r.plane.cfg = cfg; return r.plane, nil },
 		Sleep:    func(context.Context, time.Duration) error { return nil },
 		Log:      slog.New(slog.DiscardHandler),
@@ -942,7 +961,11 @@ func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
 				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
 				"/sbin/route -n add -net 192.168.160.0/22 -interface feth100",
 			)
-			for _, kept := range []string{"192.168.160.50", "192.168.0.0/16"} {
+			keep := []string{"192.168.160.50"}
+			if mode == plan.Subnet {
+				keep = append(keep, "192.168.0.0/16") // in Full mode every visited route goes
+			}
+			for _, kept := range keep {
 				if r.sys.saw("/sbin/route -n delete -net " + kept) {
 					t.Errorf("should not have shadowed %s", kept)
 				}

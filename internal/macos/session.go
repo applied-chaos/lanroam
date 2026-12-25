@@ -27,7 +27,14 @@ type session struct {
 	pinID        uint64
 	contest      plan.Contest // home LAN routes we remove
 	contested    bool
-	v6           struct {
+	pf           pfRef
+	filterID     uint64 // journal entry of the packet filter rules
+	visited      struct {
+		contest plan.Contest
+		warned  bool
+		removed map[plan.SystemRoute]uint64 // journal entries
+	}
+	v6 struct {
 		addr          string
 		routes        bool
 		routeIDs      []uint64
@@ -55,6 +62,9 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	if s.repin(ctx, routes) {
 		routes = s.routeTable(ctx)
 	}
+	if s.dropVisitedRoutes(ctx, routes) {
+		routes = s.routeTable(ctx)
+	}
 	s.repin6(ctx)
 	s.dropHomeRoutes(ctx, routes)
 	if s.plane.SourceAddressStale() {
@@ -71,6 +81,10 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		h.State, h.Reason = daemon.SessionLost, reason
 		return h
 	}
+	if err := s.applyFilter(ctx); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
+		return h
+	}
 	if !ok || age > daemon.HandshakeStaleAfter {
 		h.State = daemon.SessionUnderlayDown
 		return h
@@ -78,7 +92,11 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	h.Lease = lease.Address.String()
 	s.followDNS(ctx, lease)
 	h.LocalDNS = s.localDNS
+	open := s.openLocalIPv6()
 	s.syncIPv6(ctx)
+	if open != s.openLocalIPv6() {
+		_ = s.applyFilter(ctx) // the next check reports the session lost
+	}
 	h.IPv6 = s.v6.addr
 	_ = s.routeSubnet6(ctx)
 	h.Routes = s.installedRoutes()

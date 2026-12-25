@@ -25,9 +25,7 @@ type pf struct {
 }
 
 func newPF(r *rig) *pf {
-	p := &pf{system: r.sys, main: "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n", anchors: map[string]string{}}
-	r.b.Runner = p
-	return p
+	return &pf{system: r.sys, main: "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n", anchors: map[string]string{}}
 }
 
 func (p *pf) Run(ctx context.Context, stdin, name string, args ...string) (string, error) {
@@ -76,7 +74,7 @@ var reconnecting = daemon.Hold{
 
 func TestHoldBlocksAllButReconnecting(t *testing.T) {
 	r := newRig(t)
-	p := newPF(r)
+	p := r.pf
 	if err := r.b.Hold(t.Context(), reconnecting, r.j); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +109,7 @@ block drop out quick all
 
 func TestAnotherProgramsPFReferenceIsKept(t *testing.T) {
 	r := newRig(t)
-	p := newPF(r)
+	p := r.pf
 	p.refs = []string{"77"}
 	if err := r.b.Hold(t.Context(), reconnecting, r.j); err != nil {
 		t.Fatal(err)
@@ -123,7 +121,7 @@ func TestAnotherProgramsPFReferenceIsKept(t *testing.T) {
 
 func TestACrashWhileBlockedIsCleanedUpAtTheNextStart(t *testing.T) {
 	r := newRig(t)
-	p := newPF(r)
+	p := r.pf
 	if err := r.b.Hold(t.Context(), reconnecting, r.j); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +139,7 @@ func TestACrashWhileBlockedIsCleanedUpAtTheNextStart(t *testing.T) {
 
 func TestARebootAfterACrashDoesNotStopTheNextStart(t *testing.T) {
 	r := newRig(t)
-	p := newPF(r)
+	p := r.pf
 	if err := r.b.Hold(t.Context(), reconnecting, r.j); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +159,7 @@ func TestHoldFailsWhenPFIgnoresOurRules(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
-			p := newPF(r)
+			p := r.pf
 			p.main = main
 			if err := r.b.Hold(t.Context(), reconnecting, r.j); err == nil {
 				t.Fatal("claimed to block with rules that are never evaluated")
