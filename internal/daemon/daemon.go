@@ -86,6 +86,7 @@ type Daemon struct {
 	sess          atomic.Pointer[sessionView]
 	phase         atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
 	lastErr       atomic.Pointer[connectError]
+	resolved      sync.Map // netip.Addr of each Bridge endpoint resolved since start
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
