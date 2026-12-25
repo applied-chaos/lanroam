@@ -146,6 +146,9 @@ type Profile struct {
 	Routes    []netip.Prefix `json:"routes"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 
+	// LANIPv4Prefixes are the home LAN's subnets: absent or empty when they are not known.
+	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes"`
+
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`
 

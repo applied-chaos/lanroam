@@ -57,6 +57,7 @@ type Input struct {
 	Mode            Mode
 	Routes          []netip.Prefix // extra routes through the LAN's routers, Subnet mode only
 	Lease           Lease
+	LANs            []netip.Prefix // see CheckLease
 	HostInterface   string
 	Endpoints       []netip.Addr // Bridge endpoints that must keep going via the physical network
 	PhysicalGateway netip.Addr
@@ -73,7 +74,7 @@ type Plan struct {
 
 // Make plans the routes, endpoint pins and DNS for a lease, refusing one CheckLease does not accept.
 func Make(in Input) (Plan, error) {
-	if err := CheckLease(in.Lease.Subnet); err != nil {
+	if err := CheckLease(in.Lease.Subnet, in.LANs); err != nil {
 		return Plan{}, err
 	}
 	var via, v6 []netip.Prefix
