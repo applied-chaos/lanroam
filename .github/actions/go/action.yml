@@ -1,0 +1,42 @@
+name: Go
+description: Installs Go and restores the build cache of one job
+inputs:
+  cache:
+    description: Cache name. One per job, because the first job to save a key decides what every later run restores.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: false
+    - id: go
+      shell: bash
+      run: |
+        {
+          echo "build=$(go env GOCACHE)"
+          echo "mod=$(go env GOMODCACHE)"
+          echo "version=$(go env GOVERSION)"
+        } >> "$GITHUB_OUTPUT"
+    # Pull requests only restore: what they save is invisible to other branches and evicts what develop saved.
+    - if: github.ref == 'refs/heads/develop'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.go.outputs.build }}
+          ${{ steps.go.outputs.mod }}
+          ~/.cache/golangci-lint
+          .tools
+        key: go-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-${{ hashFiles('go.sum', 'Makefile') }}
+        restore-keys: go-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-
+    - if: github.ref != 'refs/heads/develop'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.go.outputs.build }}
+          ${{ steps.go.outputs.mod }}
+          ~/.cache/golangci-lint
+          .tools
+        key: go-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-${{ hashFiles('go.sum', 'Makefile') }}
+        restore-keys: go-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-
