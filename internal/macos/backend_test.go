@@ -42,6 +42,8 @@ type system struct {
 	cmds     []string
 	stdin    map[string]string
 	base     string   // routes the Mac had before we connected
+	base6    string   // the same for IPv6
+	readds   string   // a route the system puts back each time we delete it
 	table    []string // "dest gateway|link iface" added since
 	lease    string
 	ifconfig string
@@ -85,6 +87,15 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 			return "", errors.New("exit status 1")
 		}
 		return s.lease, nil
+	case cmd == "/usr/sbin/netstat -rn -f inet6":
+		out := s.base6
+		for _, r := range s.table {
+			if c := strings.Fields(r); c[0] == "v6" {
+				_, zone, _ := strings.Cut(c[2], "%")
+				out += c[1] + " " + c[2] + " UGSc " + zone + "\n"
+			}
+		}
+		return out, nil
 	case strings.HasPrefix(cmd, "/usr/sbin/netstat"):
 		var b strings.Builder
 		b.WriteString(s.base)
@@ -105,6 +116,9 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 	case cmd == "/usr/sbin/ndp -pn":
 		return s.ndpP, nil
 	case strings.HasPrefix(cmd, "/sbin/route -n add -net "), strings.HasPrefix(cmd, "/sbin/route -n add -host "):
+		if args[3] == args[4]+"/32" {
+			return routeError("Can't assign requested address"), nil
+		}
 		if s.find(args[3], args[2] == "-host") {
 			return routeError("File exists"), nil
 		}
@@ -115,11 +129,18 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		if via == "-interface" {
 			s.table = append(s.table, args[3]+" link#9 UC"+flags+" "+args[5])
 		} else {
-			s.table = append(s.table, args[3]+" "+via+" UG"+flags+" utun9")
+			iface := "en0"
+			if strings.HasPrefix(via, "192.168.16") {
+				iface = "feth100"
+			}
+			s.table = append(s.table, args[3]+" "+via+" UG"+flags+" "+iface)
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "), strings.HasPrefix(cmd, "/sbin/route -n delete -host "):
 		if args[3] == s.vanish {
 			s.remove(args[3], args[2] == "-host")
+		}
+		if s.readds != "" && isRoute(args[3], args[2] == "-host")(s.readds) {
+			return "", nil
 		}
 		if !s.remove(args[3], args[2] == "-host") {
 			return routeError("not in table"), nil
@@ -146,6 +167,9 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 			}
 			return false
 		})
+		if kept := slices.DeleteFunc(strings.Split(s.base6, "\n"), func(l string) bool { return strings.HasPrefix(l, args[3]+" ") }); len(kept) <= strings.Count(s.base6, "\n") {
+			s.base6, removed = strings.Join(kept, "\n"), true
+		}
 		if !removed {
 			return routeError("not in table"), nil
 		}
@@ -400,11 +424,8 @@ func TestConnectReportsItsSteps(t *testing.T) {
 func TestConnectSubnetMode(t *testing.T) {
 	r := newRig(t)
 	r.connect(plan.Subnet, "10.20.0.0/16")
-	cmds := strings.Join(r.sys.commands(), "\n")
-	for _, bad := range []string{"0.0.0.0/1", "203.0.113.9/32"} {
-		if strings.Contains(cmds, bad) {
-			t.Errorf("subnet mode touched %s", bad)
-		}
+	if strings.Contains(strings.Join(r.sys.commands(), "\n"), "0.0.0.0/1") {
+		t.Error("subnet mode took the default route")
 	}
 	inOrder(t, r.sys.commands(), "/sbin/route -n add -net 192.168.160.0/22 -interface feth100", "/sbin/route -n add -net 10.20.0.0/16 192.168.160.1")
 	if script := r.sys.stdin["/usr/sbin/scutil"]; !strings.Contains(script, "SupplementalMatchDomains * home.lan") {
@@ -1234,6 +1255,224 @@ func TestOversizedLeasesAreRefusedAtConnectAndOnRenewal(t *testing.T) {
 	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "128.0.0.0/1") {
 		t.Errorf("renewal: %+v", h)
 	}
+}
+
+// feth100Routes are the ones macOS itself needs on the tunnel interface.
+const feth100Routes = `169.254 link#20 UCS feth100
+192.168.160/22 link#20 UCS feth100
+192.168.160.1/32 link#20 UCS feth100
+192.168.161.50/32 link#20 UCS feth100
+224.0.0/4 link#20 UmCS feth100
+255.255.255.255/32 link#20 UCS feth100
+default 192.168.160.1 UGScIg feth100
+`
+
+const homeRoute = "198.51.100 192.168.160.1 UGSc feth100\n"
+
+func TestSubnetModeDropsRoutesTheHomeLANAdds(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += feth100Routes + homeRoute + "0/1 192.168.160.1 UGScg feth100\n128.0/1 192.168.160.1 UGSc feth100\n"
+	s := r.connect(plan.Subnet, "10.20.0.0/16")
+	gone := func(when string, dests ...string) {
+		t.Helper()
+		for _, d := range dests {
+			if r.sys.find(d, false) {
+				t.Errorf("%s: %s still goes through the tunnel", when, d)
+			}
+		}
+	}
+	gone("on connect", "198.51.100.0/24", "0.0.0.0/1", "128.0.0.0/1")
+
+	r.sys.base += homeRoute
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Fatalf("%+v", h)
+	}
+	gone("added later", "198.51.100.0/24")
+
+	if !strings.Contains(r.sys.base, feth100Routes) || !r.sys.find("10.20.0.0/16", false) {
+		t.Errorf("removed a route that belongs there:\n%s\n%v", r.sys.base, r.sys.table)
+	}
+}
+
+func TestSubnetModeTakesAChosenRouteTheHomeLANAlsoOffers(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += "10.20/16 192.168.160.7 UGSc feth100\n"
+	r.connect(plan.Subnet, "10.20.0.0/16")
+	if !slices.Contains(r.sys.table, "10.20.0.0/16 192.168.160.1 UGS feth100") {
+		t.Errorf("chosen route not installed: %v", r.sys.table)
+	}
+}
+
+func TestFullModeKeepsRoutesTheHomeLANAdds(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += homeRoute
+	r.connect(plan.Full).Health(context.Background())
+	if !r.sys.find("198.51.100.0/24", false) {
+		t.Error("dropped a route to another part of the home network")
+	}
+}
+
+func TestSubnetModeGivesUpOnARouteThatKeepsComingBack(t *testing.T) {
+	r := newRig(t)
+	r.sys.readds = homeRoute
+	r.sys.base += homeRoute
+	s := r.connect(plan.Subnet)
+	for range 20 {
+		if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+			t.Fatalf("%+v", h)
+		}
+	}
+	n := 0
+	for _, c := range r.sys.commands() {
+		if strings.HasPrefix(c, "/sbin/route -n delete -net 198.51.100.0/24") {
+			n++
+		}
+	}
+	if n == 0 || n > 5 {
+		t.Errorf("removed it %d times", n)
+	}
+}
+
+func TestBridgeNeverRoutesThroughTheTunnel(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.sys.base += "203.0.113.9 192.168.160.1 UGHS feth100\n"
+			s := r.connect(mode)
+			if r.sys.find("203.0.113.9", true) {
+				t.Error("kept the home LAN's route to the Bridge")
+			}
+			if !slices.Contains(r.sys.table, "203.0.113.9/32 172.20.10.1 UGS en0") {
+				t.Errorf("no route to the Bridge on the physical network: %v", r.sys.table)
+			}
+			r.sys.base += "203.0.113.9 192.168.160.1 UGHS feth100\n"
+			s.Health(context.Background())
+			if r.sys.find("203.0.113.9", true) {
+				t.Error("kept a later home LAN route to the Bridge")
+			}
+		})
+	}
+}
+
+func TestSubnetModeLeavesABridgeOnTheLocalNetworkUnpinned(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "172.20.10.4:51820"
+	r.connect(plan.Subnet)
+	if r.sys.saw("/sbin/route -n add -net 172.20.10.4/32") {
+		t.Error("sent a neighbour's traffic by way of the router")
+	}
+}
+
+func TestSubnetModePinsAnIPv6BridgeBeforeHomeIPv6(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2a0f:85c1:d91:1000::9]:51820" // inside the home LAN's own prefix
+	r.sys.ifconfig = v6Addr
+	ndpR, ndpP := advertisedBy(lanRouter6)
+	r.sys.ndpR, r.sys.ndpP = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n"+ndpR, ndpP
+	r.connect(plan.Subnet)
+	inOrder(t, r.sys.commands(), "/sbin/route -n add -inet6 2a0f:85c1:d91:1000::9/128 fe80::1%en0", "/usr/sbin/ipconfig set feth100 AUTOMATIC-V6")
+}
+
+func TestSubnetModeDropsIPv6RoutesTheHomeLANAdds(t *testing.T) {
+	const kept = `default fe80::1%en0 UGcg en0
+default fe80::5a9c:fcff:fe10:2717%feth100 UGcIg feth100
+2a0f:85c1:d91:1000::/64 link#20 UC feth100
+2a0f:85c1:d91:1000:71:e678:8997:7881 62:3a:df:a4:21:d3 UHL lo0
+2001:db8:113::/64 link#15 UC en0
+fe80::%feth100/64 link#20 UCI feth100
+ff02::%feth100/32 link#20 UmCI feth100
+`
+	const home = "2001:db8:198::/48 fe80::5a9c:fcff:fe10:2717%feth100 UGc feth100\n2001:db8::/32 link#20 UC feth100\n"
+	r := newRig(t)
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	r.sys.base6 = kept + home
+	s := r.connect(plan.Subnet, "2001:db8:5::/48")
+	check := func(when string) {
+		t.Helper()
+		if strings.TrimSpace(r.sys.base6) != strings.TrimSpace(kept) {
+			t.Errorf("%s:\n%s", when, r.sys.base6)
+		}
+		if !slices.Contains(r.sys.table, "v6 2001:db8:5::/48 "+lanRouter6) {
+			t.Errorf("%s: chosen route gone: %v", when, r.sys.table)
+		}
+	}
+	check("on connect")
+	r.sys.base6 = kept + home
+	s.Health(context.Background())
+	check("added later")
+}
+
+const (
+	routerRoute  = "172.20.10.1/32 link#15 UCS en0\n"
+	elsewhere    = "default 10.0.0.1 UGScg en0\n10/24 link#15 UCS en0\n"
+	bridgeRouter = "172.20.10.1:51820"
+)
+
+func TestBridgeThatIsTheLocalRouter(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.endpoint = bridgeRouter
+			r.sys.base += routerRoute
+			s := r.connect(mode)
+			for range 3 {
+				if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+					t.Fatalf("%+v", h)
+				}
+			}
+			s.Close()
+			if err := r.undoAll(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(r.sys.base, routerRoute) {
+				t.Errorf("the Mac's own route to its router is gone:\n%s", r.sys.base)
+			}
+		})
+	}
+}
+
+func TestBridgePinFollowsTheMacBetweenNetworks(t *testing.T) {
+	const pin = "172.20.10.1/32 10.0.0.1 UGS en0"
+	r := newRig(t)
+	r.endpoint = bridgeRouter
+	home := defaultRoutes + routerRoute
+	r.sys.base = home
+	s := r.connect(plan.Full)
+
+	r.sys.base = elsewhere
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || !slices.Contains(r.sys.table, pin) {
+		t.Fatalf("away from the Bridge: %+v, routes %v", h, r.sys.table)
+	}
+
+	r.sys.base = home
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || slices.Contains(r.sys.table, pin) {
+		t.Fatalf("back with the Bridge: %+v, routes %v", h, r.sys.table)
+	}
+	s.Close()
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.sys.base, routerRoute) {
+		t.Errorf("the Mac's own route to its router is gone:\n%s", r.sys.base)
+	}
+}
+
+func TestBridgeInsideTheHomeLANIsPinnedOnAWiderLocalNetwork(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "192.168.161.9:51820"
+	r.sys.base = "default 192.168.0.1 UGScg en0\n192.168 link#15 UCS en0\n"
+	r.connect(plan.Full)
+	if !r.sys.saw("/sbin/route -n add -net 192.168.161.9/32 192.168.0.1") {
+		t.Error("the Bridge's traffic would go into its own tunnel")
+	}
+}
+
+func TestBridgeOnALocalNetworkWithoutARouter(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "172.20.10.4:51820"
+	r.sys.base = "172.20.10/28 link#15 UCS en0\n"
+	r.connect(plan.Full)
 }
 
 func TestConnectRefusesALeaseOutsideTheReportedSubnets(t *testing.T) {

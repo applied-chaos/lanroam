@@ -130,11 +130,13 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 	return s, nil
 }
 
+var errRouteRefused = errors.New("route change refused")
+
 func (b *Backend) run(ctx context.Context, c command) (string, error) {
 	out, err := b.Runner.Run(ctx, c.stdin, c.name, c.args...)
 	// route exits 0 even when the kernel refuses the change.
 	if err == nil && c.name == cmdRoute && strings.Contains(out, "route: writing to routing socket: ") {
-		err = &CommandError{Cmd: strings.Join(append([]string{c.name}, c.args...), " "), Output: out, Err: errors.New("route change refused")}
+		err = &CommandError{Cmd: strings.Join(append([]string{c.name}, c.args...), " "), Output: out, Err: errRouteRefused}
 	}
 	return out, err
 }
@@ -156,6 +158,10 @@ func (s *session) applyID(ctx context.Context, op journal.Op, do command) (uint6
 		return 0, "", err
 	}
 	out, err := s.b.run(ctx, do)
+	if errors.Is(err, errRouteRefused) {
+		// Nothing changed, and undo could hit someone else's route to the same place.
+		err = errors.Join(err, s.spec.Journal.Complete(id))
+	}
 	return id, out, err
 }
 
@@ -217,17 +223,16 @@ func (s *session) establish(ctx context.Context) error {
 	gateway := PhysicalGateway(table)
 	p, err := plan.Make(plan.Input{
 		Mode: s.spec.Mode, Routes: s.spec.Routes, LANs: s.spec.LANs, Lease: s.lease, HostInterface: hostIface,
-		Endpoints: []netip.Addr{s.cfg.Endpoint.Addr()}, PhysicalGateway: gateway,
+		Endpoints: s.pinnedEndpoints(table), PhysicalGateway: gateway,
 	})
 	if err != nil {
 		return err
 	}
-	for _, r := range p.Pins {
-		if err := s.addRoute(ctx, r); err != nil {
-			return err
-		}
+	s.routes, s.v6.prefixes = p.Routes, p.IPv6
+	s.dropHomeRoutes(ctx, table)
+	if err := s.pinEndpoint(ctx, table, gateway); err != nil {
+		return err
 	}
-	s.endpointPins = p.Pins
 	if err := s.removeShadowedRoutes(ctx, table, gateway); err != nil {
 		return err
 	}
@@ -236,8 +241,6 @@ func (s *session) establish(ctx context.Context) error {
 			return err
 		}
 	}
-	s.routes = p.Routes
-	s.v6.prefixes = p.IPv6
 	s.localDNS = s.spec.Mode == plan.Full && p.DNS == nil
 	if err := s.applyFilter(ctx); err != nil {
 		return err
@@ -247,8 +250,11 @@ func (s *session) establish(ctx context.Context) error {
 			return err
 		}
 	}
-	s.pinnedGateway = gateway
-	return s.establishIPv6(ctx)
+	if err := s.establishIPv6(ctx); err != nil {
+		return err
+	}
+	s.dropHomeRoutes(ctx, s.routeTable(ctx))
+	return nil
 }
 
 func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
@@ -315,9 +321,9 @@ func (s *session) removeShadowedRoutes(ctx context.Context, table []plan.SystemR
 			args["type"] = "host"
 		}
 		op := journal.Op{Kind: string(opShadow), Args: args}
-		id, out, err := s.applyID(ctx, op, command{name: cmdRoute, args: slices.Concat([]string{"-n", "delete"}, target(sh.Dest, sh.Host), h.args())})
+		_, out, err := s.applyID(ctx, op, command{name: cmdRoute, args: slices.Concat([]string{"-n", "delete"}, target(sh.Dest, sh.Host), h.args())})
 		if strings.Contains(out, "not in table") && !slices.Contains(s.routeTable(ctx), sh) {
-			err = s.spec.Journal.Complete(id)
+			continue
 		}
 		if err != nil {
 			return fmt.Errorf("shadow %s: %w", sh.Dest, err)
@@ -327,6 +333,11 @@ func (s *session) removeShadowedRoutes(ctx context.Context, table []plan.SystemR
 }
 
 func (s *session) addRoute(ctx context.Context, r plan.Route) error {
+	_, err := s.addRouteID(ctx, r)
+	return err
+}
+
+func (s *session) addRouteID(ctx context.Context, r plan.Route) (uint64, error) {
 	h := hop{gateway: r.Via.Gateway}
 	args := map[string]string{"dest": r.Dest.String()}
 	if r.Via.Gateway.IsValid() {
@@ -341,16 +352,15 @@ func (s *session) addRoute(ctx context.Context, r plan.Route) error {
 		if slices.ContainsFunc(s.routeTable(ctx), func(t plan.SystemRoute) bool {
 			return t.Dest == r.Dest && (t.Gateway == r.Via.Gateway && t.Gateway.IsValid() || t.Interface == r.Via.Interface)
 		}) {
-			return nil
+			return id, nil
 		}
-		return routeConflict(r.Dest, err, s.spec.Journal.Complete(id))
+		return id, routeConflict(r.Dest, err)
 	}
-	return err
+	return id, err
 }
 
-// routeConflict reports a route that is not ours. Callers complete its journal op first: undoing it would remove theirs.
-func routeConflict(dest netip.Prefix, err, journalErr error) error {
-	return errors.Join(fmt.Errorf("another network already uses %s: %w", dest, err), journalErr)
+func routeConflict(dest netip.Prefix, err error) error {
+	return fmt.Errorf("another network already uses %s: %w", dest, err)
 }
 
 func (s *session) routeTable(ctx context.Context) []plan.SystemRoute {
@@ -358,28 +368,75 @@ func (s *session) routeTable(ctx context.Context) []plan.SystemRoute {
 	return ParseRoutes(out)
 }
 
+// pinnedEndpoints is the Bridge's address if it needs its own route: closer than any of ours, and by the physical network.
+func (s *session) pinnedEndpoints(table []plan.SystemRoute) []netip.Addr {
+	ep := s.cfg.Endpoint.Addr()
+	if !ep.Is4() || ep.IsLoopback() || s.onLink(table, ep) {
+		return nil
+	}
+	return []netip.Addr{ep}
+}
+
+// onLink reports whether the local network reaches a directly, by a closer route than ours. Such an address needs no pin,
+// and cannot have one when it is the router: macOS refuses a route to an address by way of itself.
+func (s *session) onLink(table []plan.SystemRoute, a netip.Addr) bool {
+	ours := 1 // Full mode's halves of the internet
+	for _, p := range append([]netip.Prefix{s.lease.Subnet}, s.spec.Routes...) {
+		if p.Contains(a) {
+			ours = max(ours, p.Bits())
+		}
+	}
+	return slices.ContainsFunc(table, func(r plan.SystemRoute) bool {
+		return !strings.HasPrefix(r.Interface, "feth") && !r.Gateway.IsValid() && r.Dest.Contains(a) && r.Dest.Bits() > ours
+	})
+}
+
+// pinEndpoint gives the Bridge its own route by the physical gateway. Without a gateway there is nothing to pin it to.
+func (s *session) pinEndpoint(ctx context.Context, table []plan.SystemRoute, gateway netip.Addr) error {
+	eps := s.pinnedEndpoints(table)
+	if len(eps) == 0 || !gateway.IsValid() {
+		return nil
+	}
+	pin := plan.Route{Dest: netip.PrefixFrom(eps[0], 32), Via: plan.NextHop{Gateway: gateway}}
+	var err error
+	s.endpointPins = []plan.Route{pin}
+	s.pinID, err = s.addRouteID(ctx, pin)
+	return err
+}
+
+func (s *session) unpinEndpoint(ctx context.Context, table []plan.SystemRoute) {
+	for _, pin := range s.endpointPins {
+		// The new network may have its own route to this address, which delete would take instead of a pin that has gone.
+		if slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == pin.Dest && t.Gateway == pin.Via.Gateway }) {
+			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", pin.Dest.String(), pin.Via.Gateway.String())
+		}
+		_ = s.spec.Journal.Complete(s.pinID)
+	}
+	s.endpointPins = nil
+}
+
+// repin keeps the Bridge's route right as the Mac moves between networks.
 func (s *session) repin(ctx context.Context, table []plan.SystemRoute) (changed bool) {
 	gw := PhysicalGateway(table)
-	if !gw.IsValid() || !s.pinnedGateway.IsValid() {
+	wanted := len(s.pinnedEndpoints(table)) > 0
+	if wanted && !gw.IsValid() {
 		return false
 	}
-	moved := gw != s.pinnedGateway
-	if moved {
-		s.b.log().Info("physical gateway changed; re-pinning", "from", s.pinnedGateway, "to", gw)
-	}
-	for i, r := range s.endpointPins {
-		if !moved && slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == r.Dest }) {
-			continue
+	if len(s.endpointPins) > 0 {
+		pin := s.endpointPins[0]
+		present := slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == pin.Dest })
+		if wanted && present && pin.Via.Gateway == gw {
+			return false
 		}
-		if moved {
-			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", r.Dest.String(), s.pinnedGateway.String())
-		} else {
-			s.b.log().Info("Bridge endpoint route missing; re-pinning", "dest", r.Dest)
-		}
-		s.endpointPins[i].Via.Gateway = gw
-		_ = s.addRoute(ctx, s.endpointPins[i])
+		s.b.log().Info("re-pinning the Bridge endpoint", "dest", pin.Dest, "from", pin.Via.Gateway, "to", gw, "direct", !wanted)
+		s.unpinEndpoint(ctx, table)
 		changed = true
 	}
-	s.pinnedGateway = gw
+	if wanted {
+		if err := s.pinEndpoint(ctx, table, gw); err != nil {
+			s.b.log().Warn("cannot pin the Bridge endpoint", "err", err)
+		}
+		changed = true
+	}
 	return changed
 }

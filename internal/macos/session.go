@@ -15,19 +15,21 @@ import (
 
 type session struct {
 	// localDNS: Full mode and the LAN has given no DNS server.
-	localDNS      bool
-	b             *Backend
-	spec          daemon.Spec
-	cfg           PlaneConfig
-	mtu           int
-	plane         Plane
-	lease         plan.Lease
-	routes        []plan.Route
-	endpointPins  []plan.Route
-	pinnedGateway netip.Addr
-	pf            pfRef
-	filterID      uint64 // journal entry of the packet filter rules
-	v6            struct {
+	localDNS     bool
+	b            *Backend
+	spec         daemon.Spec
+	cfg          PlaneConfig
+	mtu          int
+	plane        Plane
+	lease        plan.Lease
+	routes       []plan.Route
+	endpointPins []plan.Route
+	pinID        uint64
+	contest      plan.Contest // home LAN routes we remove
+	contested    bool
+	pf           pfRef
+	filterID     uint64 // journal entry of the packet filter rules
+	v6           struct {
 		addr          string
 		routes        bool
 		routeIDs      []uint64
@@ -56,6 +58,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		routes = s.routeTable(ctx)
 	}
 	s.repin6(ctx)
+	s.dropHomeRoutes(ctx, routes)
 	if s.plane.SourceAddressStale() {
 		s.b.log().Info("local address changed; reconnecting WireGuard socket")
 		if err := s.plane.Reconnect(); err != nil {

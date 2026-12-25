@@ -75,6 +75,12 @@ func (s *session) establishIPv6(ctx context.Context) error {
 	if err := s.installBlock6(ctx); err != nil {
 		return err
 	}
+	if s.spec.Mode != plan.Full {
+		rs, _ := s.tool(ctx, cmdNdp, "-rn")
+		if err := s.pinEndpoint6(ctx, rs); err != nil {
+			s.b.log().Warn("cannot pin IPv6 bridge endpoint", "err", err)
+		}
+	}
 	if _, err := s.tool(ctx, cmdIpconfig, "set", hostIface, "AUTOMATIC-V6"); err != nil {
 		return err
 	}
@@ -223,7 +229,7 @@ func (s *session) addRoute6(ctx context.Context, dest netip.Prefix, gateway, pro
 		if got, _ := s.tool(ctx, cmdRoute, "-n", "get", "-inet6", probe); strings.Contains(got, expect) {
 			return id, nil
 		}
-		return 0, routeConflict(dest, err, s.spec.Journal.Complete(id))
+		return 0, routeConflict(dest, err)
 	}
 	return id, err
 }

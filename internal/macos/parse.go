@@ -79,6 +79,27 @@ func ParseRoutes(out string) []plan.SystemRoute {
 	return rs
 }
 
+// ParseRoutes6 is ParseRoutes for `netstat -rn -f inet6`. It also skips link-local routes, which carry a zone.
+func ParseRoutes6(out string) []plan.SystemRoute {
+	var rs []plan.SystemRoute
+	for _, line := range strings.Split(out, "\n") {
+		cols := strings.Fields(line)
+		if len(cols) < 4 || strings.ContainsAny(cols[2], "WLIb") {
+			continue
+		}
+		dest, err := netip.ParsePrefix(cols[0])
+		if a, aerr := netip.ParseAddr(cols[0]); aerr == nil && a.Zone() == "" {
+			dest, err = netip.PrefixFrom(a, a.BitLen()), nil
+		}
+		if err != nil {
+			continue
+		}
+		gw, _ := netip.ParseAddr(cols[1])
+		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw, Host: strings.Contains(cols[2], "H")})
+	}
+	return rs
+}
+
 func parseDest(s string) (netip.Prefix, bool) {
 	if s == "default" {
 		return netip.MustParsePrefix("0.0.0.0/0"), true
