@@ -1,6 +1,7 @@
 package plan_test
 
 import (
+	"errors"
 	"net/netip"
 	"reflect"
 	"strings"
@@ -163,5 +164,38 @@ func TestSubnetIPv6PrefixesWaitForTheLANRouterAndNeverAddADefault(t *testing.T) 
 	full, _ := plan.Make(plan.Input{Mode: plan.Full, Lease: l, Routes: pfxs("2001:db8::/32")})
 	if full.IPv6 != nil {
 		t.Errorf("full mode planned ipv6 prefixes %v", full.IPv6)
+	}
+}
+
+func TestCheckLeaseHoldsALeaseToTheReportedSubnets(t *testing.T) {
+	lans := []netip.Prefix{netip.MustParsePrefix("192.168.0.0/22"), netip.MustParsePrefix("10.5.0.0/24")}
+	for _, c := range []struct {
+		subnet string
+		lans   []netip.Prefix
+		ok     bool
+	}{
+		{"192.168.0.0/22", lans, true},
+		{"10.5.0.0/24", lans, true},
+		{"192.168.2.0/24", lans, true},
+		{"10.5.0.0/16", lans, false},
+		{"10.6.0.0/24", lans, false},
+		{"10.6.0.0/24", nil, true},
+		{"10.6.0.0/24", []netip.Prefix{}, true},
+		{"10.0.0.0/8", []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, false},
+	} {
+		err := plan.CheckLease(netip.MustParsePrefix(c.subnet), c.lans)
+		if (err == nil) != c.ok {
+			t.Errorf("%s in %v: %v", c.subnet, c.lans, err)
+		}
+	}
+	err := plan.CheckLease(netip.MustParsePrefix("10.6.0.0/24"), lans)
+	var outside *plan.OutsideLANsError
+	if !errors.As(err, &outside) || outside.Subnet != netip.MustParsePrefix("10.6.0.0/24") {
+		t.Fatalf("%v", err)
+	}
+	for _, want := range []string{"10.6.0.0/24", "192.168.0.0/22, 10.5.0.0/24", "Remote bridge"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message lacks %q: %v", want, err)
+		}
 	}
 }

@@ -17,7 +17,7 @@ const (
 	cmdPfctl = "/sbin/pfctl"
 	// holdAnchor is under com.apple because the system's own rules already evaluate every anchor there.
 	holdAnchor   = "com.apple/lanroam.hold"
-	parentAnchor = `anchor "com.apple/*"`
+	parentAnchor = `anchor "com.apple/*" all`
 )
 
 // pfHold is the reference that keeps pf enabled for us.
@@ -70,10 +70,24 @@ func (b *Backend) Hold(ctx context.Context, h daemon.Hold, j *journal.Journal) e
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(main, parentAnchor) {
-		return errors.New("the packet filter's main rules no longer include " + parentAnchor)
+	if !evaluatesAnchor(main) {
+		return errors.New("the packet filter's main rules do not reach " + parentAnchor)
 	}
 	return nil
+}
+
+// evaluatesAnchor is false when the main rules lack the anchor, or a quick rule may decide before it.
+func evaluatesAnchor(main string) bool {
+	for line := range strings.Lines(main) {
+		line = strings.TrimSpace(line)
+		if line == parentAnchor {
+			return true
+		}
+		if strings.HasPrefix(line, "pass ") && strings.Contains(line, " quick ") {
+			return false
+		}
+	}
+	return false
 }
 
 var pfToken = regexp.MustCompile(`Token : (\d+)`)

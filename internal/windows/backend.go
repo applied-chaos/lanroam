@@ -249,7 +249,7 @@ func (s *session) waitFor(ctx context.Context, limit time.Duration, ok func() bo
 }
 
 func (s *session) applyLease() error {
-	p, err := plan.Make(plan.Input{Mode: s.spec.Mode, Routes: s.spec.Routes, Lease: s.lease, HostInterface: s.adapter.GUID})
+	p, err := plan.Make(plan.Input{Mode: s.spec.Mode, Routes: s.spec.Routes, LANs: s.spec.LANs, Lease: s.lease, HostInterface: s.adapter.GUID})
 	if err != nil {
 		return err
 	}
@@ -544,7 +544,7 @@ func (s *session) lostReason(table []Route, haveTable bool) string {
 	}
 	lease, ok := s.b.System.Lease(s.adapter.GUID)
 	if ok {
-		if err := plan.CheckLease(lease.Subnet); err != nil {
+		if err := plan.CheckLease(lease.Subnet, s.spec.LANs); err != nil {
 			return err.Error()
 		}
 	}

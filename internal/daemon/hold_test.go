@@ -102,6 +102,27 @@ func TestLostFullModeSessionStaysBlockedUntilItReconnects(t *testing.T) {
 	}
 }
 
+func TestARefusedLeaseKeepsTheBlock(t *testing.T) {
+	t.Parallel()
+	e := lanEnv(t, oldLAN, []string{oldLAN}, fastRetries)
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.os.mu.Lock()
+	e.os.subnet = netip.MustParsePrefix(newLAN)
+	e.os.mu.Unlock()
+	e.os.loseSession(nil)
+	e.eventually("three refused leases", func() bool { return count(e.os.seen(), "connect") >= 3 })
+	if ev := e.os.seen(); slices.Contains(ev, "unblock") || !e.only().TrafficBlocked {
+		t.Fatalf("a refused lease ended the block: %v", ev)
+	}
+	e.admin.SetLANPrefixes(newLAN)
+	e.eventually("unblock", func() bool { return slices.Contains(e.os.seen(), "unblock") })
+	if ev := e.os.seen(); ev[slices.Index(ev, "unblock")-1] != "connect" {
+		t.Fatalf("unblocked before the new session: %v", ev)
+	}
+}
+
 func TestDisconnectingEndsTheBlock(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, fastRetries)

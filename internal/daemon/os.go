@@ -55,6 +55,7 @@ type Spec struct {
 	Mode      plan.Mode
 	Routes    []netip.Prefix
 	LocalIPv6 plan.LocalIPv6
+	LANs      []netip.Prefix // the home LAN subnets a lease must be in, if known
 	Journal   *journal.Journal
 	// Progress, when set, is told which step of the connect is running, in words for a person.
 	Progress func(step string)

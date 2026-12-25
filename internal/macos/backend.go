@@ -219,7 +219,7 @@ func (s *session) establish(ctx context.Context) error {
 	table := ParseRoutes(out)
 	gateway := PhysicalGateway(table)
 	p, err := plan.Make(plan.Input{
-		Mode: s.spec.Mode, Routes: s.spec.Routes, Lease: s.lease, HostInterface: hostIface,
+		Mode: s.spec.Mode, Routes: s.spec.Routes, LANs: s.spec.LANs, Lease: s.lease, HostInterface: hostIface,
 		Endpoints: s.pinnedEndpoints(table), PhysicalGateway: gateway,
 	})
 	if err != nil {
