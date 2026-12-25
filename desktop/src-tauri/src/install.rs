@@ -44,6 +44,7 @@ fn elevated_install(bundle: Option<PathBuf>) -> InstallOutcome {
         os: OS,
         bundle: bundle.as_deref(),
         user: &user,
+        check: core_install::SIGNATURE_CHECK,
     }) {
         Ok(s) => s,
         Err(e) => return InstallOutcome::Failed(e.to_string()),
