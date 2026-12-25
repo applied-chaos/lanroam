@@ -316,7 +316,8 @@ func (s *session) shadow(pathKnown bool) error {
 	if s.path.Gateway.IsValid() {
 		keep = append(keep, s.path.Gateway)
 	}
-	for _, r := range plan.Shadow(s.lease.Subnet, s.adapter.GUID, keep, systemRoutes(table)) {
+	left := systemRoutes(table)
+	for _, r := range plan.Shadow(s.lease.Subnet, s.adapter.GUID, keep, left) {
 		if !pathKnown {
 			return fmt.Errorf("%s competes with the home LAN, and the physical network has no route to the bridge", r.Dest)
 		}
@@ -326,6 +327,12 @@ func (s *session) shadow(pathKnown bool) error {
 		i := slices.IndexFunc(table, Route{Dest: r.Dest, Iface: r.Interface, Gateway: r.Gateway}.same)
 		if err := s.shadowRoute(table[i]); err != nil {
 			return fmt.Errorf("shadow %s: %w", r.Dest, err)
+		}
+		left = slices.DeleteFunc(left, func(l plan.SystemRoute) bool { return l == r })
+	}
+	for _, d := range plan.HomeHalves(s.lease.Subnet, s.adapter.GUID, left) {
+		if err := s.addRoute(Route{Dest: d, Iface: s.adapter.GUID}); err != nil {
+			return err
 		}
 	}
 	return nil

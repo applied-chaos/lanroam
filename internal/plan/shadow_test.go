@@ -26,6 +26,22 @@ func TestShadowTakesRoutesThatWouldStealHomeLANTraffic(t *testing.T) {
 	}
 }
 
+func TestHomeHalvesBeatLocalRoutesInsideTheHomeLAN(t *testing.T) {
+	got := plan.HomeHalves(pfx("192.168.160.0/22"), "lanroam-vx", []plan.SystemRoute{
+		{Dest: pfx("192.168.160.0/22"), Interface: "eth0"},
+		{Dest: pfx("192.168.161.4/30"), Interface: "eth0"},
+		{Dest: pfx("192.168.161.4/30"), Interface: "eth1"},
+		{Dest: pfx("192.168.160.1/32"), Interface: "eth0"},
+		{Dest: pfx("192.168.0.0/16"), Interface: "eth0"},
+		{Dest: pfx("0.0.0.0/0"), Interface: "eth0", Gateway: ip("192.168.160.1")},
+		{Dest: pfx("192.168.162.0/24"), Interface: "lanroam-vx"},
+	})
+	want := pfxs("192.168.160.0/23", "192.168.161.4/31", "192.168.161.6/31", "192.168.162.0/23")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
 func TestPhysicalPathIgnoresOurRoutesAndThePin(t *testing.T) {
 	ep := netip.MustParseAddr("203.0.113.1")
 	own := func(i string) bool { return i == "lanroam-vx" || i == "lanroam0" }

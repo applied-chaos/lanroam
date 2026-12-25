@@ -40,6 +40,27 @@ func Shadow(lan netip.Prefix, ownInterface string, keep []netip.Addr, existing [
 	return out
 }
 
+// HomeHalves are tunnel routes that win home LAN addresses from the local routes still inside lan, which stay: both halves
+// of a subnet are more specific than it.
+func HomeHalves(lan netip.Prefix, ownInterface string, existing []SystemRoute) []netip.Prefix {
+	var out []netip.Prefix
+	for _, r := range existing {
+		if r.Interface != ownInterface && r.Dest.Bits() >= lan.Bits() && r.Dest.Bits() <= MaxLeasePrefix && lan.Contains(r.Dest.Addr()) {
+			out = append(out, Halves(r.Dest)...)
+		}
+	}
+	slices.SortFunc(out, netip.Prefix.Compare)
+	return slices.Compact(out)
+}
+
+// Halves splits an IPv4 subnet in two.
+func Halves(p netip.Prefix) []netip.Prefix {
+	b := p.Masked().Addr().As4()
+	low := netip.PrefixFrom(netip.AddrFrom4(b), p.Bits()+1)
+	b[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
+	return []netip.Prefix{low, netip.PrefixFrom(netip.AddrFrom4(b), p.Bits()+1)}
+}
+
 const (
 	contestLimit  = 4
 	contestWindow = time.Minute

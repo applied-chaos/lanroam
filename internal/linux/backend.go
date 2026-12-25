@@ -127,6 +127,13 @@ func (s *session) installPin(r netlink.Route) error {
 	if r.Gw == nil {
 		pin.Scope = netlink.SCOPE_LINK
 	}
+	if err := s.makeWay(netip.PrefixFrom(s.endpoint.WithZone(""), s.endpoint.BitLen())); err != nil {
+		return err
+	}
+	if s.pins == nil {
+		s.pins = map[hop]bool{}
+	}
+	s.pins[hop{l.Attrs().Name, s.physGW}] = true
 	if err := s.recordRoute(opRoute, pin, l.Attrs().Name); err != nil {
 		return err
 	}
@@ -141,7 +148,7 @@ func (s *session) repin() bool {
 		return false
 	}
 	table, byIndex := s.systemRoutes(rs)
-	path, ok := plan.PhysicalPath(table, s.endpoint, func(dev string) bool { return dev == VXLANInterface || dev == WGInterface })
+	path, ok := plan.PhysicalPath(table, s.endpoint, isOurs)
 	if !ok {
 		return false
 	}
@@ -277,6 +284,9 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 	if err := s.shadow(lease.Subnet, true); err != nil {
 		return err
 	}
+	if err := s.claimHome(lease); err != nil {
+		return err
+	}
 	s.routes, s.v6Prefixes = pl.Routes, pl.IPv6
 	s.localDNS = s.spec.Mode == plan.Full && pl.DNS == nil
 	if err := s.stayInTunnel(lease.Subnet); err != nil {
@@ -285,6 +295,9 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 	for _, r := range pl.Routes {
 		if r.Via.Interface != "" {
 			continue // the kernel added the connected route with the address
+		}
+		if err := s.makeWay(r.Dest); err != nil {
+			return err
 		}
 		nr := netlink.Route{Dst: prefixNet(r.Dest), LinkIndex: vx.Attrs().Index}
 		nr.Gw = r.Via.Gateway.AsSlice()
@@ -309,6 +322,9 @@ func (s *session) shadow(lan netip.Prefix, pathKnown bool) error {
 	keep := []netip.Addr{s.endpoint}
 	if s.physGW.IsValid() {
 		keep = append(keep, s.physGW)
+	}
+	if router, _ := localRouter(existing); router.IsValid() {
+		keep = append(keep, router)
 	}
 	for _, sh := range plan.Shadow(lan, VXLANInterface, keep, existing) {
 		if !pathKnown {
