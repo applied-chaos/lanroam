@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
@@ -267,6 +269,17 @@ func saveDesired(dir string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// deleteDesired deletes the saved desired state, and any half-written one.
+func deleteDesired(dir string) error {
+	path := filepath.Join(dir, cacheFile)
+	for _, p := range []string{path, path + ".tmp"} {
+		if err := atomicfile.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("deleting the saved desired state: %w", err)
+		}
+	}
+	return nil
 }
 
 // LoadCachedDesired returns the last desired state saved by LoadDesired.

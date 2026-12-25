@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
+	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -87,14 +89,31 @@ func CheckIn(ctx context.Context, hc *http.Client, adminURL, credential string) 
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK:
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return err
+	}
+	switch {
+	case resp.StatusCode == http.StatusOK:
 		return nil
-	case http.StatusUnauthorized:
+	case revoked(resp, body):
 		return ErrRevoked
 	default:
 		return fmt.Errorf("check-in: unexpected status %d", resp.StatusCode)
 	}
+}
+
+// revoked reports whether resp is Admin's own "unauthorized" answer to the credential, not a proxy's 401 page or an
+// answer to a redirect to another host, where Go drops the credential.
+func revoked(resp *http.Response, body []byte) bool {
+	if resp.StatusCode != http.StatusUnauthorized || resp.Request == nil || resp.Request.Header.Get("Authorization") == "" {
+		return false
+	}
+	if mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return false
+	}
+	var e struct{ Code, Message string }
+	return json.Unmarshal(body, &e) == nil && e.Code == "unauthorized" && e.Message != ""
 }
 
 func apiURL(adminURL, path string) string { return strings.TrimRight(adminURL, "/") + "/api/v1" + path }

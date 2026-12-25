@@ -132,6 +132,12 @@ func run() error {
 		return err
 	}
 	defer func() { _ = k.Close() }()
+	if adminURL != "" {
+		// Before anything else can fail: a crash may have cut a revocation's clean-up short.
+		if err := bridge.RemoveUnsavedPeers(k, dataDir); err != nil {
+			return err
+		}
+	}
 	if cur, err := k.Current(); err != nil {
 		return err
 	} else if !cur.HostBridge {
