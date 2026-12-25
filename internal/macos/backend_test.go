@@ -1218,3 +1218,18 @@ func TestAllowLocalIPv6DoesNotBlockWhenHomeIPv6Disappears(t *testing.T) {
 		}
 	}
 }
+
+func TestOversizedLeasesAreRefusedAtConnectAndOnRenewal(t *testing.T) {
+	huge := strings.Replace(getpacket, "255.255.252.0", "128.0.0.0", 1)
+	r := newRig(t)
+	r.sys.lease = huge
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Subnet)); err == nil || !strings.Contains(err.Error(), "128.0.0.0/1") {
+		t.Errorf("connect: %v", err)
+	}
+	r = newRig(t)
+	s := r.connect(plan.Subnet)
+	r.sys.lease = huge
+	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "128.0.0.0/1") {
+		t.Errorf("renewal: %+v", h)
+	}
+}

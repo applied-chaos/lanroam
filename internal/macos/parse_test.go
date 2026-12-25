@@ -32,7 +32,7 @@ func TestParseLease(t *testing.T) {
 }
 
 func TestParseLeaseRejectsUnsafeMasksAndDropsBadDomains(t *testing.T) {
-	for _, m := range []string{"0.0.0.0", "255.0.255.0", "128.0.0.0", "255.255.255.254", "255.255.255.255"} {
+	for _, m := range []string{"0.0.0.0", "255.0.255.0", "255.255.255.254", "255.255.255.255"} {
 		if _, ok := macos.ParseLease(strings.Replace(getpacket, "255.255.252.0", m, 1)); ok {
 			t.Errorf("mask %s accepted", m)
 		}

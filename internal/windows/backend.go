@@ -541,6 +541,11 @@ func (s *session) lostReason(table []Route, haveTable bool) string {
 		return "the LANRoam network adapter was replaced"
 	}
 	lease, ok := s.b.System.Lease(s.adapter.GUID)
+	if ok {
+		if err := plan.CheckLease(lease.Subnet); err != nil {
+			return err.Error()
+		}
+	}
 	if ok && lease.Address == s.lease.Address {
 		s.lease = lease
 	}

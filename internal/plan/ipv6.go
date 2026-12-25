@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -53,4 +54,63 @@ func RouterAdvertLifetime(msg []byte, hopLimit int) (time.Duration, bool) {
 		return 0, false
 	}
 	return time.Duration(binary.BigEndian.Uint16(msg[6:8])) * time.Second, true
+}
+
+// HomePrefix is an advertised IPv6 network this Device takes an address in. Lifetimes are in seconds, all ones for ever.
+type HomePrefix struct {
+	Prefix           netip.Prefix
+	OnLink           bool
+	Valid, Preferred uint32
+}
+
+const (
+	raHeaderLen       = 16
+	raPrefixOption    = 3
+	raPrefixOptionLen = 32
+	raOnLink          = 0x80
+	raAutonomous      = 0x40
+)
+
+var homeIPv6Ranges = []netip.Prefix{netip.MustParsePrefix("2000::/3"), netip.MustParsePrefix("fc00::/7")}
+
+// HomePrefixes are the prefixes in a Router Advertisement that offer an address (RFC 4862 section 5.5.3) and are a
+// single /64 of global or unique-local space. Larger ranges could draw in traffic that is not for the home LAN.
+func HomePrefixes(msg []byte) []HomePrefix {
+	if len(msg) < raHeaderLen {
+		return nil
+	}
+	var out []HomePrefix
+	for o := msg[raHeaderLen:]; len(o) > 0; {
+		if len(o) < 2 || o[1] == 0 || len(o) < int(o[1])*8 {
+			return nil
+		}
+		opt := o[:int(o[1])*8]
+		o = o[len(opt):]
+		if opt[0] != raPrefixOption {
+			continue
+		}
+		if len(opt) != raPrefixOptionLen {
+			return nil
+		}
+		p := HomePrefix{
+			Prefix: netip.PrefixFrom(netip.AddrFrom16([16]byte(opt[16:])), int(opt[2])).Masked(),
+			OnLink: opt[3]&raOnLink != 0,
+			Valid:  binary.BigEndian.Uint32(opt[4:]), Preferred: binary.BigEndian.Uint32(opt[8:]),
+		}
+		inRange := func(r netip.Prefix) bool { return r.Contains(p.Prefix.Addr()) }
+		if opt[3]&raAutonomous != 0 && p.Prefix.Bits() == 64 && p.Preferred <= p.Valid && slices.ContainsFunc(homeIPv6Ranges, inRange) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ValidFor is the valid lifetime to give an address with remaining seconds left, 0 for a new one. A forged
+// advertisement cannot cut it below two hours (RFC 4862 section 5.5.3).
+func (p HomePrefix) ValidFor(remaining uint32) uint32 {
+	const twoHours = 2 * 60 * 60
+	if p.Valid > twoHours || p.Valid > remaining {
+		return p.Valid
+	}
+	return min(remaining, twoHours)
 }
