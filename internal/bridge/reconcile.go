@@ -466,6 +466,23 @@ func RemoveStalePeers(k Kernel, d Desired) (int, error) {
 	return removed, errors.Join(errs...)
 }
 
+// Forget deletes the saved desired state, then removes every peer. That order means a restart part way through finds no
+// saved state, so RemoveUnsavedPeers finishes the job.
+func Forget(k Kernel, dir string) error {
+	deleteErr := deleteDesired(dir)
+	_, removeErr := RemoveStalePeers(k, Desired{})
+	return errors.Join(deleteErr, removeErr)
+}
+
+// RemoveUnsavedPeers removes every peer if dir has no saved desired state. A state that cannot be read keeps them.
+func RemoveUnsavedPeers(k Kernel, dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, cacheFile)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_, err := RemoveStalePeers(k, Desired{})
+	return err
+}
+
 // Reconcile applies Plan and returns the actions taken (none when converged).
 func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
 	for _, p := range d.Peers {
