@@ -115,6 +115,8 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub lan_ipv6: String,
     #[serde(default)]
+    pub local_dns: bool,
+    #[serde(default)]
     pub mac_address: String,
     #[serde(default)]
     pub active_routes: Vec<ActiveRoute>,

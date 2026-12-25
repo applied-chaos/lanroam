@@ -60,6 +60,8 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 }
 
 type session struct {
+	// localDNS: Full mode and the LAN has given no DNS server.
+	localDNS bool
 	b        *Backend
 	spec     daemon.Spec
 	endpoint netip.Addr
@@ -273,6 +275,7 @@ func (s *session) applyLease() error {
 		}
 		s.routes = append(s.routes, ro)
 	}
+	s.localDNS = s.spec.Mode == plan.Full && p.DNS == nil
 	if p.DNS == nil {
 		s.releaseDNS() // the LAN has no DNS to offer, so names stay with the local network
 		return nil
@@ -452,7 +455,7 @@ const pingTimeout = time.Second
 
 // Health checks the session and repairs what it can: it re-pins the endpoint and rebinds the socket after a network change.
 func (s *session) Health(ctx context.Context) daemon.Health {
-	h := daemon.Health{State: daemon.SessionConnected, Lease: s.lease.Address.String()}
+	h := daemon.Health{State: daemon.SessionConnected, Lease: s.lease.Address.String(), LocalDNS: s.localDNS}
 	h.RxBytes, h.TxBytes = s.plane.Stats()
 	age, ok := s.plane.HandshakeAge()
 	h.HandshakeAge = age
@@ -469,7 +472,9 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	if err := s.followIPv6(); err != nil {
 		s.b.log().Warn("cannot update IPv6 routes", "err", err)
 	}
+	s.followDNS()
 	s.updateDNS()
+	h.LocalDNS = s.localDNS
 	h.IPv6, h.Routes = s.v6.addr, s.installedRoutes()
 	if !s.v6.router.IsValid() && s.spec.Mode != plan.Full {
 		h.PendingRoutes = s.v6.wanted

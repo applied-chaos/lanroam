@@ -26,22 +26,24 @@ import (
 )
 
 type noopOS struct {
-	lease string
+	lease    string
+	localDNS bool
 }
 
 func (*noopOS) Undo(context.Context, journal.Op) error { return nil }
 
 func (o *noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
 	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
-	return noopSession{lease: o.lease}, err
+	return noopSession{lease: o.lease, localDNS: o.localDNS}, err
 }
 
 type noopSession struct {
-	lease string
+	lease    string
+	localDNS bool
 }
 
 func (s noopSession) Health(context.Context) daemon.Health {
-	return daemon.Health{State: daemon.SessionConnected, Lease: s.lease, IPv6: "2001:db8:1::57", Routes: []plan.Route{
+	return daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, Lease: s.lease, IPv6: "2001:db8:1::57", Routes: []plan.Route{
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
@@ -213,6 +215,19 @@ func TestStatusShowsTheLiveAddressesAndRoutes(t *testing.T) {
 	r.run("down")
 	if _, out, _ = r.run("status"); strings.Contains(out, "LAN IPv4") {
 		t.Errorf("details after down:\n%s", out)
+	}
+}
+
+func TestUpAndStatusWarnWhenTheHomeGivesNoDNS(t *testing.T) {
+	const warning = "No home DNS server: lookups use the local network's DNS."
+	r := newRig(t)
+	r.run("login")
+	r.os.localDNS = true
+	if _, out, _ := r.run("up"); !strings.Contains(out, "Warning: "+warning) {
+		t.Errorf("up:\n%s", out)
+	}
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Warning      "+warning) {
+		t.Errorf("status:\n%s", out)
 	}
 }
 

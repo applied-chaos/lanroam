@@ -105,18 +105,24 @@ func Make(in Input) (Plan, error) {
 	for _, v := range via {
 		p.Routes = append(p.Routes, Route{v, NextHop{Gateway: in.Lease.Router}})
 	}
-	if len(in.Lease.DNS) > 0 {
-		var domains []string
-		if in.Lease.Domain != "" {
-			domains = append(domains, in.Lease.Domain)
-		}
-		switch {
-		case in.Mode == Full:
-			d := DNS{Primary: true, Servers: in.Lease.DNS, Search: domains}
-			p.DNS = &d
-		case len(domains) > 0:
-			p.DNS = &DNS{Servers: in.Lease.DNS, Domains: domains}
-		}
-	}
+	p.DNS = DNSFor(in.Mode, in.Lease)
 	return p, nil
+}
+
+// DNSFor is the resolver a lease gives in mode, or nil when names stay with the local network.
+func DNSFor(mode Mode, l Lease) *DNS {
+	if len(l.DNS) == 0 {
+		return nil
+	}
+	var domains []string
+	if l.Domain != "" {
+		domains = []string{l.Domain}
+	}
+	switch {
+	case mode == Full:
+		return &DNS{Primary: true, Servers: l.DNS, Search: domains}
+	case len(domains) > 0:
+		return &DNS{Servers: l.DNS, Domains: domains}
+	}
+	return nil
 }
