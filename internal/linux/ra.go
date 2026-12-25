@@ -19,9 +19,8 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// raWatcher takes home IPv6 addresses from RAs and learns the LAN router: Subnet mode's accept_ra_defrtr=0 leaves no
-// kernel default to read, and the neighbour cache also flags zero-lifetime advertisers such as Thread border routers,
-// which the RA's lifetime excludes.
+// raWatcher takes home IPv6 addresses and the LAN router from RAs: Subnet mode has no kernel default to read, and the
+// neighbour cache also flags zero-lifetime advertisers such as Thread border routers.
 type raWatcher struct {
 	c    *ipv6.PacketConn
 	nl   *netlink.Handle

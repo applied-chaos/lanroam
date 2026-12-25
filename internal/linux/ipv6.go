@@ -18,9 +18,8 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// followRouterAdverts takes home IPv6 from the LAN's router advertisements. The kernel solicits them and, in Full mode
-// only, takes the router as a default gateway. raWatcher adds the addresses, as the kernel would route any advertised range.
-// A host without IPv6 has none of these files; the Network then simply has no IPv6.
+// followRouterAdverts leaves addresses to raWatcher, as the kernel would route any range a home host advertises. The
+// kernel still solicits routers and, in Full mode only, takes one as a default gateway.
 func (s *session) followRouterAdverts(vx netlink.Link) {
 	if !kernelHasIPv6() {
 		return
