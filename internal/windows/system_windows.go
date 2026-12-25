@@ -313,15 +313,15 @@ func (winSystem) AddRoute(r Route) error {
 	return nil
 }
 
-func (winSystem) DeleteRoute(r Route) error {
+func (winSystem) DeleteRoute(r Route) (existed bool, err error) {
 	row, err := forwardRow(r)
 	if err == nil {
 		err = row.Delete()
 	}
 	if isGone(err) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func (winSystem) Addresses(guid string) ([]Address, error) {

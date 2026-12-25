@@ -102,6 +102,7 @@ func (r release) serve(t *testing.T, signer testSigner) (string, *bool) {
 	})
 	sums := r.sums
 	if sums == "" {
+		sums = "# version " + strings.TrimPrefix(r.tag, "v") + "\n"
 		for n, b := range r.assets {
 			h := sha256.Sum256(b)
 			sums += hex.EncodeToString(h[:]) + "  " + n + "\n"
@@ -224,7 +225,7 @@ func TestDaemonIsReplacedInItsOwnDirectory(t *testing.T) {
 }
 
 func TestChecksumMismatchChangesNothing(t *testing.T) {
-	r := release{tag: "v1.3.0", assets: tgz(t, "linux"), sums: strings.Repeat("0", 64) + "  lanroam_1.3.0_linux_amd64.tar.gz\n"}
+	r := release{tag: "v1.3.0", assets: tgz(t, "linux"), sums: "# version 1.3.0\n" + strings.Repeat("0", 64) + "  lanroam_1.3.0_linux_amd64.tar.gz\n"}
 	f := setup(t, "1.2.3", r, "linux", "")
 	err := update.Run(context.Background(), f.opts, f.out)
 	if err == nil || !strings.Contains(err.Error(), "checksum") {
@@ -443,10 +444,10 @@ func TestCorruptSignaturesRefused(t *testing.T) {
 func TestRealMinisignVectorsAccepted(t *testing.T) {
 	// Independent test vectors produced by the minisign CLI (prehashed ED, multi-block ED and legacy Ed).
 	const (
-		pub      = "RWRczUpBGpTi4UD3rIV+h7LI09OsY7HkXwOU7jx+M01Urj+DL+1kvQBv"
-		sums     = "e0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n"
-		multiPub = "RWSjncfQq7EWl6M5Hr7I4Lf5ydFkT5p8lb63zbOmJbVlUv6v27big3zq"
-		multiSum = "e0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n" +
+		pub      = "RWQQM4fKxUyAZA81nZCg7OKYGavh65oSjMtze7IxfErtfQ6oYIQL1r1o"
+		sums     = "# version 1.3.0\ne0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n"
+		multiPub = "RWRMEwkYnCLeYSPyNMlt9oIPkA5K5MoBcoHmc/GX2BvyujVbu7ROp/0t"
+		multiSum = "# version 1.3.0\ne0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n" +
 			"1c5726bf96b1968f905d481c1cc671b833e73a6ba1d9b4044049829d2a8655a0  lanroam_1.3.0_arm64.deb\n" +
 			"a8ef53a8d3fe018d6f7b255e9baeed0cd148fa796581a3f0a0ea19f5057b0dcd  lanroam_1.3.0_darwin_arm64.tar.gz\n"
 	)
@@ -455,25 +456,25 @@ func TestRealMinisignVectorsAccepted(t *testing.T) {
 			pub:  pub,
 			sums: sums,
 			sig: "untrusted comment: signature from minisign secret key\n" +
-				"RURczUpBGpTi4YCygG405KWvtRNnP3UgnsUIphpbM6dWmps8teZBzVj2MOZGJkxdDOzAT7culecGVjII+nhUdOlxDIMXFXqwNgM=\n" +
+				"RUQQM4fKxUyAZGNnf/dez5pNlAo1820I+VwVTOMwXCSkDjJMUZH1+EhP3j692/njLLnYRkKVJXNemT+axCcXHkklTZU5koGeigk=\n" +
 				"trusted comment: file:SHA256SUMS\n" +
-				"WnYjfhK0sXLFFWepGsrgKajMh71eSnR/Wh1xcQe+O0/hj+mtpa1XNxV8KgEu9bzTFY1zzJEp2mxT0lfBEow8DA==\n",
+				"91bGSk7mAJpPCUcBXwwsHqS9ciro0NMheNecD4Rk+RBHOfYEttI9gOu43knNjKzqhTU6cBQgnQDJ4Y07gQ5RDQ==\n",
 		},
 		"prehashed_multiblock": {
 			pub:  multiPub,
 			sums: multiSum,
 			sig: "untrusted comment: signature from minisign secret key\n" +
-				"RUSjncfQq7EWl9q4UNFlWoyL16FN4zU2HETagIKar0xgvHPMy5aJkR1gttZo/qL7ntgBMI1D1Ng2dmEwWhvlgrY31KJDQe8dLw4=\n" +
+				"RURMEwkYnCLeYdXVtNkdmCVRMyzwrSZeRDiK0Vb0yR85QwjfCQWqVI4a3nm8twSU2rZoIz8mclh2uKCDxT24dDZJvxYyoJDPXwo=\n" +
 				"trusted comment: file:SHA256SUMS\n" +
-				"dEn3wXkL4SLMxwe7ZF4TT7cC09n+PzYKgcFleGkCQDxIPzqHhFGieR2141KBAtI6EbM8NE6dBrZAeWI6sEalAQ==\n",
+				"uqWSsIVMn9N8px2x9U6dsBSm119d0hKHhGLnG7PQOElYQWWwTqL0R1hkt7N35IuXni6335O1VDXEvOLdfRxeDw==\n",
 		},
 		"legacy": {
 			pub:  pub,
 			sums: sums,
 			sig: "untrusted comment: signature from minisign secret key\n" +
-				"RWRczUpBGpTi4T/C5lJFQBtZi1qVkIh42A/mRvt3+MqWY6ID/p3nncdHa3kVsp+lRmvnWB9JnMEQbQpCFR+ORaFsJR/BV9y35w4=\n" +
+				"RWQQM4fKxUyAZF2g/1tlkFXnGG3WdBvNrKZJFkptP/lsEjPnlFAPDteuTbYECK7UdGrxkF17odxmapXC3rhDyH3uhEDsHgmSVww=\n" +
 				"trusted comment: file:SHA256SUMS\n" +
-				"s6VdjSY3qD0FyQmilYpgho9h8LjZG3TjPzJWOJcRMP/LlQRX+W8R1xJRkzipWROGjSRrQ161EsF6MRIpA5LABQ==\n",
+				"Cx1/+0z0M3Agq4N4SPpyKLLK1GBC9b9Ku7LiYtwDr1tgOJuzEDvYj554GNgDhq3TQogp8Q6h8rBX8cWqPYGfAw==\n",
 		},
 	}
 	for name, v := range vectors {
@@ -490,5 +491,69 @@ func TestRealMinisignVectorsAccepted(t *testing.T) {
 				t.Fatalf("ran=%v", *f.ran)
 			}
 		})
+	}
+}
+
+const debSum = "e0ce1a7f3f76d7bfda0ffdae6e0226aa63b3009c4c4a770c321876aecad0a6c1  lanroam_1.3.0_amd64.deb\n"
+
+func debSetup(t *testing.T, current, sums string) fixture {
+	t.Helper()
+	f := setup(t, current, release{tag: "v1.3.0", assets: map[string][]byte{"lanroam_1.3.0_amd64.deb": []byte("pkg")}, sums: sums}, "linux", "")
+	f.opts.PackageDir = f.dir
+	f.opts.Has = func(n string) bool { return n == "dpkg" }
+	return f
+}
+
+func TestReleaseSignedAsAnotherVersionRefused(t *testing.T) {
+	for name, sums := range map[string]string{
+		"older":               "# version 1.2.9\n" + debSum,
+		"release candidate":   "# version 1.3.0-rc.1\n" + debSum,
+		"newer":               "# version 1.3.1\n" + debSum,
+		"no version":          debSum,
+		"version after files": debSum + "# version 1.3.0\n",
+	} {
+		for _, asked := range []string{"", "1.3.0"} {
+			t.Run(name+" asked "+asked, func(t *testing.T) {
+				f := debSetup(t, "1.2.3", sums)
+				f.opts.Version = asked
+				err := update.Run(context.Background(), f.opts, f.out)
+				if err == nil || !strings.Contains(err.Error(), "version") || !strings.Contains(err.Error(), "nothing installed") {
+					t.Fatalf("err=%v", err)
+				}
+				if *f.assetFetched || len(*f.ran) != 0 {
+					t.Fatalf("downloaded or ran %v", *f.ran)
+				}
+			})
+		}
+	}
+}
+
+func TestDowngradeNeedsTheVersionNamed(t *testing.T) {
+	f := debSetup(t, "1.4.0", "")
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil || len(*f.ran) != 0 {
+		t.Fatalf("err=%v ran=%v", err, *f.ran)
+	}
+	f.opts.Version = "v1.3.0"
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil || len(*f.ran) != 1 || !strings.HasPrefix((*f.ran)[0], "dpkg -i ") {
+		t.Fatalf("err=%v ran=%v", err, *f.ran)
+	}
+}
+
+func TestRpmDowngradeAllowsTheOlderPackage(t *testing.T) {
+	f := setup(t, "1.4.0", release{tag: "v1.3.0", assets: map[string][]byte{"lanroam-1.3.0-1.x86_64.rpm": []byte("pkg")}}, "linux", "")
+	f.opts.PackageDir, f.opts.Version = f.dir, "1.3.0"
+	f.opts.Has = func(string) bool { return false }
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil || len(*f.ran) != 1 || !strings.HasPrefix((*f.ran)[0], "rpm -U --oldpackage ") {
+		t.Fatalf("err=%v ran=%v", err, *f.ran)
+	}
+}
+
+func TestBadAskedVersionRejected(t *testing.T) {
+	for _, v := range []string{"latest", "../1.3.0", "1.3"} {
+		f := debSetup(t, "1.2.3", "")
+		f.opts.Version = v
+		if err := update.Run(context.Background(), f.opts, f.out); err == nil || !strings.Contains(err.Error(), v) {
+			t.Fatalf("%s: err=%v", v, err)
+		}
 	}
 }

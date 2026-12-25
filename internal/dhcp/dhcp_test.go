@@ -160,7 +160,7 @@ func TestRenewKeepsAddressViaCiaddr(t *testing.T) {
 }
 
 func TestAcquireRejectsUnsafeMasks(t *testing.T) {
-	for _, mask := range [][]byte{{0, 0, 0, 0}, {255, 0, 255, 0}, {128, 0, 0, 0}, {254, 0, 0, 0}, {255, 255, 255, 254}, {255, 255, 255, 255}} {
+	for _, mask := range [][]byte{{0, 0, 0, 0}, {255, 0, 255, 0}, {255, 255, 255, 254}, {255, 255, 255, 255}} {
 		s := &fakeServer{mask: mask}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		c := &dhcp.Client{Conn: s, MAC: mac, Timeout: time.Millisecond}

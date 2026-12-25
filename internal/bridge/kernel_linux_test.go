@@ -163,3 +163,9 @@ func portState(t *testing.T, ns netns.NsHandle, vni int) string {
 	within(t, ns, func() { state = linkPortState(t, bridge.PortName(vni)) })
 	return state
 }
+
+func TestRevocationNetlink(t *testing.T) {
+	k, ns := newNetns(t, "br0")
+	addHostBridge(t, ns, "br0")
+	revocationSuite(t, k)
+}

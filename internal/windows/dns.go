@@ -179,6 +179,31 @@ func (s *session) routeDNS() {
 	}
 }
 
+// followDNS takes up a DNS server or home domain the LAN first offers after connect.
+func (s *session) followDNS() {
+	s.dns.mu.Lock()
+	active := s.dns.active
+	s.dns.mu.Unlock()
+	d := plan.DNSFor(s.spec.Mode, s.lease)
+	if active || d == nil {
+		return
+	}
+	var err error
+	if d.Primary {
+		s.unblock, err = s.b.System.OnlyDNS(s.adapter.GUID)
+	}
+	if err == nil {
+		err = s.applyDNS(*d)
+	}
+	if err != nil {
+		s.b.log().Warn("cannot send names to LAN DNS", "err", err)
+		s.stopDNS()
+		s.releaseDNS()
+		return
+	}
+	s.localDNS = false
+}
+
 // updateDNS follows changes to the lease and the adapter's addresses.
 func (s *session) updateDNS() {
 	s.dns.mu.Lock()
@@ -188,7 +213,7 @@ func (s *session) updateDNS() {
 	}
 	domains, local, prefixes := s.dns.domains, s.dns.local, s.dns.prefixes
 	var domain []string
-	if s.lease.Domain != "" {
+	if s.lease.Domain != "" && plan.RefusedDomain(s.spec.Mode, s.lease) == "" {
 		domain = []string{s.lease.Domain}
 	}
 	if s.spec.Mode == plan.Full {

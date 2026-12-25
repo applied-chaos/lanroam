@@ -5,6 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
+	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // Mode is how much traffic goes through the Network.
@@ -57,6 +61,7 @@ type Input struct {
 	Mode            Mode
 	Routes          []netip.Prefix // extra routes through the LAN's routers, Subnet mode only
 	Lease           Lease
+	LANs            []netip.Prefix // see CheckLease
 	HostInterface   string
 	Endpoints       []netip.Addr // Bridge endpoints that must keep going via the physical network
 	PhysicalGateway netip.Addr
@@ -65,14 +70,16 @@ type Input struct {
 // Plan is what to add once a lease is held.
 type Plan struct {
 	Routes []Route
-	Pins   []Route
 	// IPv6 are Subnet-mode prefixes for the LAN's IPv6 router, which is only known once its advertisement arrives.
 	IPv6 []netip.Prefix
 	DNS  *DNS
 }
 
-// Make plans the routes, endpoint pins and DNS for a lease.
+// Make plans the routes and DNS for a lease, refusing one CheckLease does not accept.
 func Make(in Input) (Plan, error) {
+	if err := CheckLease(in.Lease.Subnet, in.LANs); err != nil {
+		return Plan{}, err
+	}
 	var via, v6 []netip.Prefix
 	switch in.Mode {
 	case Full:
@@ -88,35 +95,52 @@ func Make(in Input) (Plan, error) {
 	}
 	planned := append([]netip.Prefix{in.Lease.Subnet}, via...)
 
-	var pins []Route
 	for _, ep := range in.Endpoints {
-		for _, p := range planned {
-			if p.Contains(ep) {
-				if !in.PhysicalGateway.IsValid() {
-					return Plan{}, ErrNoPhysicalGateway
-				}
-				pins = append(pins, Route{netip.PrefixFrom(ep, 32), NextHop{Gateway: in.PhysicalGateway}})
-				break
-			}
+		if !in.PhysicalGateway.IsValid() && slices.ContainsFunc(planned, func(p netip.Prefix) bool { return p.Contains(ep) }) {
+			return Plan{}, ErrNoPhysicalGateway
 		}
 	}
 
-	p := Plan{Pins: pins, IPv6: v6, Routes: []Route{{in.Lease.Subnet, NextHop{Interface: in.HostInterface}}}}
+	p := Plan{IPv6: v6, Routes: []Route{{in.Lease.Subnet, NextHop{Interface: in.HostInterface}}}}
 	for _, v := range via {
 		p.Routes = append(p.Routes, Route{v, NextHop{Gateway: in.Lease.Router}})
 	}
-	if len(in.Lease.DNS) > 0 {
-		var domains []string
-		if in.Lease.Domain != "" {
-			domains = append(domains, in.Lease.Domain)
-		}
-		switch {
-		case in.Mode == Full:
-			d := DNS{Primary: true, Servers: in.Lease.DNS, Search: domains}
-			p.DNS = &d
-		case len(domains) > 0:
-			p.DNS = &DNS{Servers: in.Lease.DNS, Domains: domains}
-		}
-	}
+	p.DNS = DNSFor(in.Mode, in.Lease)
 	return p, nil
+}
+
+// RefusedDomain is the home domain when Subnet mode must not send its names home, or "". Anything on the home LAN that
+// answers DHCP could otherwise claim every name under com.
+func RefusedDomain(mode Mode, l Lease) string {
+	if mode == Full || len(l.DNS) == 0 || !isPublicSuffix(l.Domain) {
+		return ""
+	}
+	return l.Domain
+}
+
+func isPublicSuffix(domain string) bool {
+	if domain == "" || domain == "home.arpa" { // listed as a suffix, but reserved for home networks
+		return false
+	}
+	suffix, icann := publicsuffix.PublicSuffix(domain)
+	// An unlisted name such as lan counts as its own suffix, and is the only kind outside ICANN's without a dot.
+	return suffix == domain && (icann || strings.Contains(domain, "."))
+}
+
+// DNSFor is the resolver a lease gives in mode, or nil when names stay with the local network.
+func DNSFor(mode Mode, l Lease) *DNS {
+	if len(l.DNS) == 0 {
+		return nil
+	}
+	var domains []string
+	if l.Domain != "" {
+		domains = []string{l.Domain}
+	}
+	switch {
+	case mode == Full:
+		return &DNS{Primary: true, Servers: l.DNS, Search: domains}
+	case len(domains) > 0 && RefusedDomain(mode, l) == "":
+		return &DNS{Servers: l.DNS, Domains: domains}
+	}
+	return nil
 }

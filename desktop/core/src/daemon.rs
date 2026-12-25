@@ -115,6 +115,14 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub lan_ipv6: String,
     #[serde(default)]
+    pub local_dns: bool,
+    #[serde(default)]
+    pub dns_contested: bool,
+    #[serde(default)]
+    pub traffic_blocked: bool,
+    #[serde(default)]
+    pub refused_domain: String,
+    #[serde(default)]
     pub mac_address: String,
     #[serde(default)]
     pub active_routes: Vec<ActiveRoute>,
@@ -187,6 +195,9 @@ pub struct SignInPreview {
     pub confirm_id: String,
     pub network: String,
     pub account: String,
+    /// Empty when the server did not say.
+    #[serde(default)]
+    pub approver_email: String,
 }
 
 pub trait Daemon: Send + Sync {
@@ -207,6 +218,8 @@ pub trait Daemon: Send + Sync {
     fn login_confirm(&self, confirm_id: &str) -> Result<NetworkInfo, DaemonError>;
     /// Discards a previewed sign-in and removes its Device from Admin.
     fn login_decline(&self, confirm_id: &str) -> Result<(), DaemonError>;
+    /// Ends a browser sign-in that will not finish.
+    fn login_cancel(&self, nonce: &str) -> Result<(), DaemonError>;
     /// Saves the Admin URL; "" goes back to the default.
     fn set_server(&self, url: &str) -> Result<(), DaemonError>;
 }
@@ -383,6 +396,10 @@ impl Daemon for SocketDaemon {
         )
         .map(|_| ())
     }
+    fn login_cancel(&self, nonce: &str) -> Result<(), DaemonError> {
+        self.call("POST", "/v1/login/cancel", Some(serde_json::json!({ "nonce": nonce }).to_string()))
+            .map(|_| ())
+    }
     fn set_server(&self, url: &str) -> Result<(), DaemonError> {
         self.call("PUT", "/v1/server", Some(serde_json::json!({ "url": url }).to_string()))
             .map(|_| ())
@@ -537,6 +554,15 @@ mod tests {
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /v1/login/code HTTP/1.1"));
         assert!(req.contains("\"code_verifier\":\"v\"") && req.contains("\"nonce\":\"n\""));
+    }
+
+    #[test]
+    fn a_preview_carries_the_approver_and_tolerates_its_absence() {
+        let p: SignInPreview =
+            serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat","approver_email":"pat@example.com"}"#).unwrap();
+        assert_eq!(p.approver_email, "pat@example.com");
+        let p: SignInPreview = serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat"}"#).unwrap();
+        assert_eq!(p.approver_email, "");
     }
 
     #[test]

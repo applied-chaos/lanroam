@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -71,7 +72,7 @@ func TestTornTrailingLineIsIgnored(t *testing.T) {
 	}
 }
 
-func TestReplayUndoesNewestFirstAndRetriesFailures(t *testing.T) {
+func TestReplayUndoesNewestFirstPastFailuresAndRetriesThem(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal")
 	j := open(t, path)
 	_, _ = j.Record(Op{Kind: "iface"})
@@ -90,7 +91,10 @@ func TestReplayUndoesNewestFirstAndRetriesFailures(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error")
 	}
-	if !reflect.DeepEqual(order, []string{"dns"}) {
+	if !strings.Contains(err.Error(), "route") {
+		t.Fatalf("the error does not name what failed: %v", err)
+	}
+	if !reflect.DeepEqual(order, []string{"dns", "iface"}) {
 		t.Fatalf("order = %v", order)
 	}
 
@@ -100,11 +104,25 @@ func TestReplayUndoesNewestFirstAndRetriesFailures(t *testing.T) {
 	if err := j.Replay(func(o Op) error { order = append(order, o.Kind); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(order, []string{"route", "iface"}) {
+	if !reflect.DeepEqual(order, []string{"route"}) {
 		t.Fatalf("order = %v", order)
 	}
 	if len(j.Pending()) != 0 {
 		t.Fatal("pending after replay")
+	}
+}
+
+func TestReplayUndoesWhatBlocksTrafficFirst(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "journal"))
+	_, _ = j.Record(Op{Kind: "iface"})
+	_, _ = j.Record(Op{Kind: "filter", Blocks: true})
+	_, _ = j.Record(Op{Kind: "dns"})
+	var order []string
+	if err := j.Replay(func(o Op) error { order = append(order, o.Kind); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(order, []string{"filter", "dns", "iface"}) {
+		t.Fatalf("order = %v", order)
 	}
 }
 

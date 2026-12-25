@@ -44,13 +44,18 @@ type system struct {
 	table   []windows.Route
 	addrs   map[string][]windows.Address
 	lease   *plan.Lease
-	onlyDNS bool       // DNS is held to the adapter
-	routed  []string   // "domain -> servers"
-	held6   netip.Addr // the one IPv6 address still allowed while the rest is blocked
+	onlyDNS bool             // DNS is held to the adapter
+	routed  []string         // "domain -> servers"
+	held6   netip.Addr       // the one IPv6 address still allowed while the rest is blocked
+	blocks  [][]windows.Pass // blocks of all traffic now in place
+	servers map[string][]netip.Addr
 	log     []string
 	t       *testing.T
 	crashIn int // the change to crash after, 0 for never
 	onAdd   func(windows.Route) error
+
+	onDelete  func(windows.Route) error
+	routesErr error
 }
 
 func newSystem() *system {
@@ -96,7 +101,7 @@ func (s *system) Reset(guid string) error {
 func (s *system) Routes() ([]windows.Route, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.table), nil
+	return slices.Clone(s.table), s.routesErr
 }
 
 func sameRoute(r windows.Route) func(windows.Route) bool {
@@ -127,13 +132,19 @@ func (s *system) AddRoute(r windows.Route) error {
 	return nil
 }
 
-func (s *system) DeleteRoute(r windows.Route) error {
+func (s *system) DeleteRoute(r windows.Route) (bool, error) {
 	defer s.changed()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.onDelete != nil {
+		if err := s.onDelete(r); err != nil {
+			return false, err
+		}
+	}
 	s.log = append(s.log, "delete "+show(r))
+	existed := slices.ContainsFunc(s.table, sameRoute(r))
 	s.table = slices.DeleteFunc(s.table, sameRoute(r))
-	return nil
+	return existed, nil
 }
 
 func (s *system) Addresses(guid string) ([]windows.Address, error) {
@@ -166,6 +177,19 @@ func (s *system) OnlyDNS(string) (func(), error) {
 		})
 	}, nil
 }
+
+func (s *system) BlockAll(except []windows.Pass) (func(), error) {
+	s.edit(func() { s.blocks = append(s.blocks, except) })
+	return func() {
+		s.edit(func() {
+			if s.blocks = s.blocks[1:]; len(s.blocks) == 0 {
+				s.log = append(s.log, "unblock all")
+			}
+		})
+	}, nil
+}
+
+func (s *system) Nameservers(guid string) []netip.Addr { return s.servers[guid] }
 
 func (s *system) BlockIPv6(_ string, endpoint netip.Addr) (func(), error) {
 	s.edit(func() {
@@ -452,6 +476,33 @@ func TestConnectSubnetMode(t *testing.T) {
 	}
 }
 
+func TestSubnetModeDoesNotSendAPublicSuffixHome(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease.Domain = "com"
+	s := r.connect(r.spec(plan.Subnet))
+	if h := s.Health(t.Context()); h.RefusedDomain != "com" || r.sys.rules() != nil {
+		t.Errorf("refused %q, rules %v", h.RefusedDomain, r.sys.rules())
+	}
+
+	r = newRig(t)
+	s = r.connect(r.spec(plan.Subnet))
+	want := r.sys.rules()
+	r.sys.edit(func() { l := *r.sys.lease; l.Domain = "co.uk"; r.sys.lease = &l })
+	if h := s.Health(t.Context()); h.RefusedDomain != "co.uk" || want == nil || !slices.Equal(r.sys.rules(), want) {
+		t.Errorf("after a renewal: refused %q, rules %v, want %v", h.RefusedDomain, r.sys.rules(), want)
+	}
+}
+
+func TestAHomeDomainFixedDuringASessionIsTakenUp(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease.Domain = "com"
+	s := r.connect(r.spec(plan.Subnet))
+	r.sys.edit(func() { l := *r.sys.lease; l.Domain = "home.lan"; r.sys.lease = &l })
+	if h := s.Health(t.Context()); h.RefusedDomain != "" || r.sys.onlyDNS || !slices.Equal(r.sys.rules(), []string{"[home.lan] -> [192.168.160.1 1.1.1.1]"}) {
+		t.Errorf("refused %q, all names %v, rules %v", h.RefusedDomain, r.sys.onlyDNS, r.sys.rules())
+	}
+}
+
 func TestSubnetRouteOverTheEndpointIsPinned(t *testing.T) {
 	r := newRig(t)
 	r.connect(r.spec(plan.Subnet, "203.0.113.0/24"))
@@ -549,6 +600,52 @@ func TestARouteThatWasAlreadyThereIsKept(t *testing.T) {
 	}
 }
 
+func TestARouteThatWasAlreadyGoneIsNotRestored(t *testing.T) {
+	r := newRig(t)
+	gone := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.1")}
+	r.sys.table = append(r.sys.table, gone)
+	r.sys.onDelete = func(ro windows.Route) error {
+		r.sys.table = slices.DeleteFunc(r.sys.table, sameRoute(ro))
+		return nil
+	}
+	r.connect(r.spec(plan.Subnet))
+	r.sys.edit(func() { r.sys.onDelete = nil })
+	r.undoAll()
+	if r.has(show(gone)) {
+		t.Error("undo added a route that something else had removed")
+	}
+}
+
+func TestHomeAddressesWinOverALocalNetworkInsideTheHomeSubnet(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		r := newRig(t)
+		r.sys.table = []windows.Route{
+			{Dest: pfx("0.0.0.0/0"), Iface: ethGUID, Gateway: addr("192.168.161.1"), IfaceMetric: 25},
+			{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Metric: 256, IfaceMetric: 25},
+		}
+		before := r.sys.routes()
+		s := r.connect(r.spec(mode))
+		for range 2 {
+			var home int
+			for _, ro := range r.sys.table {
+				if ro.Iface == tapGUID && (ro.Dest == pfx("192.168.161.0/25") || ro.Dest == pfx("192.168.161.128/25")) {
+					home++
+				}
+			}
+			if home != 2 || !slices.ContainsFunc(r.sys.table, func(ro windows.Route) bool { return ro.Dest == pfx("192.168.161.0/24") && ro.Iface == ethGUID }) {
+				t.Errorf("%s: %v", mode, r.sys.routes())
+			}
+			if h := s.Health(t.Context()); h.State != daemon.SessionConnected {
+				t.Fatalf("health %+v", h)
+			}
+		}
+		r.undoAll()
+		if got := r.sys.routes(); !slices.Equal(got, before) {
+			t.Errorf("%s: after disconnecting %v, want %v", mode, got, before)
+		}
+	}
+}
+
 func TestShadowedRouteStaysOutOnAnotherNetwork(t *testing.T) {
 	r := newRig(t)
 	r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")})
@@ -584,6 +681,7 @@ func TestConnectFailures(t *testing.T) {
 		"no adapter":   {func(r *rig) { r.sys.missing = true }, windows.ErrNoAdapter, ""},
 		"no handshake": {func(r *rig) { r.plane.noShake = true }, daemon.ErrNoHandshake, ""},
 		"no lease":     {func(r *rig) { r.sys.lease = nil }, nil, "no DHCP lease"},
+		"huge lease":   {func(r *rig) { r.sys.lease.Subnet = pfx("192.0.0.0/8") }, nil, "192.0.0.0/8"},
 		"offline":      {func(r *rig) { r.sys.table = nil }, nil, "no route to the bridge endpoint"},
 		"route fails":  {func(r *rig) { r.sys.onAdd = func(windows.Route) error { return boom } }, boom, ""},
 	} {
@@ -788,9 +886,25 @@ func TestFailedConnectReleasesDNS(t *testing.T) {
 func TestFullModeWithoutLANDNSKeepsLocalDNS(t *testing.T) {
 	r := newRig(t)
 	r.sys.lease.DNS = nil
-	r.connect(r.spec(plan.Full))
+	s := r.connect(r.spec(plan.Full))
 	if r.sys.onlyDNS || r.sys.routed != nil {
 		t.Errorf("DNS blocked %v, rules %v, with no LAN DNS server to use", r.sys.onlyDNS, r.sys.routed)
+	}
+	if h := s.Health(context.Background()); !h.LocalDNS {
+		t.Error("local DNS not reported")
+	}
+	r.sys.edit(func() { l := *r.sys.lease; l.DNS = []netip.Addr{addr("192.168.160.2")}; r.sys.lease = &l })
+	if h := s.Health(context.Background()); h.LocalDNS || !r.sys.onlyDNS || !slices.Equal(r.sys.rules(), []string{"[.] -> [127.83.0.1]"}) {
+		t.Errorf("after a DNS server arrived: local %v, blocked %v, rules %v", h.LocalDNS, r.sys.onlyDNS, r.sys.rules())
+	}
+}
+
+func TestSubnetModeNeverReportsLocalDNS(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease.DNS = nil
+	s := r.connect(r.spec(plan.Subnet))
+	if h := s.Health(context.Background()); h.LocalDNS {
+		t.Error("subnet mode reported local DNS")
 	}
 }
 
@@ -826,10 +940,66 @@ func TestHealthRestoresAMissingPin(t *testing.T) {
 	r := newRig(t)
 	s := r.connect(r.spec(plan.Full))
 	pin := windows.Route{Dest: pfx("203.0.113.9/32"), Iface: ethGUID, Gateway: addr("172.20.10.1")}
-	_ = r.sys.DeleteRoute(pin)
+	_, _ = r.sys.DeleteRoute(pin)
 	s.Health(context.Background())
 	if !r.has(show(pin)) || len(r.plane.bound) != 1 {
 		t.Errorf("routes %v, bound %v", r.sys.routes(), r.plane.bound)
+	}
+}
+
+func TestHealthRemovesARouteAddedWhileConnected(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Subnet))
+	late := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")}
+	r.sys.edit(func() { r.sys.table = append(r.sys.table, late) })
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || r.has(show(late)) {
+		t.Fatalf("health %+v, routes %v", h, r.sys.routes())
+	}
+	r.undoAll()
+	if !r.has(show(late)) {
+		t.Error("the removed route did not come back")
+	}
+}
+
+func TestHealthStopsFightingOverARoute(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Subnet))
+	before := len(r.j.Pending())
+	late := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")}
+	var h daemon.Health
+	checks := 0
+	for ; h.State != daemon.SessionLost && checks < 10; checks++ {
+		r.sys.edit(func() {
+			r.sys.table = append(slices.DeleteFunc(r.sys.table, sameRoute(late)), late)
+		})
+		h = s.Health(context.Background())
+	}
+	if checks < 3 || !strings.Contains(h.Reason, "192.168.161.0/24") || !r.has(show(late)) {
+		t.Fatalf("after %d checks: health %+v, routes %v", checks, h, r.sys.routes())
+	}
+	if n := len(r.j.Pending()) - before; n != 1 {
+		t.Errorf("%d journal entries for one route", n)
+	}
+}
+
+func TestHealthIsLostWhenACompetingRouteStays(t *testing.T) {
+	late := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")}
+	for name, set := range map[string]func(*rig){
+		"it cannot be deleted": func(r *rig) { r.sys.onDelete = func(windows.Route) error { return errors.New("boom") } },
+		"no physical path": func(r *rig) {
+			r.sys.table = slices.DeleteFunc(r.sys.table, func(ro windows.Route) bool { return ro.Dest.Bits() == 0 })
+		},
+		"unreadable table": func(r *rig) { r.sys.routesErr = errors.New("boom") },
+	} {
+		r := newRig(t)
+		s := r.connect(r.spec(plan.Subnet))
+		r.sys.edit(func() { r.sys.table = append(r.sys.table, late); set(r) })
+		if h := s.Health(context.Background()); h.State != daemon.SessionLost || h.Reason == "" {
+			t.Errorf("%s: health %+v", name, h)
+		}
+		if !r.has(show(late)) {
+			t.Errorf("%s: route gone", name)
+		}
 	}
 }
 
@@ -854,9 +1024,10 @@ func TestHealthStates(t *testing.T) {
 		"adapter failed":  {func(r *rig) { r.plane.err = errors.New("device gone") }, daemon.SessionLost, "device gone"},
 		"new adapter":     {func(r *rig) { r.sys.adapter.GUID = "{NEW}" }, daemon.SessionLost, "replaced"},
 		"lease gone":      {func(r *rig) { r.sys.lease = nil }, daemon.SessionLost, "no DHCP lease"},
+		"huge renewal":    {func(r *rig) { l := *r.sys.lease; l.Subnet = pfx("192.0.0.0/8"); r.sys.lease = &l }, daemon.SessionLost, "192.0.0.0/8"},
 		"address changed": {func(r *rig) { l := *r.sys.lease; l.Address = addr("192.168.161.51"); r.sys.lease = &l }, daemon.SessionLost, "address changed"},
 		"route gone": {func(r *rig) {
-			_ = r.sys.DeleteRoute(windows.Route{Dest: pfx("0.0.0.0/1"), Iface: tapGUID, Gateway: addr("192.168.160.1")})
+			_, _ = r.sys.DeleteRoute(windows.Route{Dest: pfx("0.0.0.0/1"), Iface: tapGUID, Gateway: addr("192.168.160.1")})
 		}, daemon.SessionLost, "0.0.0.0/1"},
 		"offline": {func(r *rig) {
 			r.sys.table = slices.DeleteFunc(r.sys.table, func(ro windows.Route) bool { return ro.Iface == ethGUID })
@@ -1090,5 +1261,31 @@ func TestHealthReportsBridgeLatency(t *testing.T) {
 	r.plane.noShake = true
 	if h := s.Health(context.Background()); h.State != daemon.SessionUnderlayDown || h.Latency != nil {
 		t.Fatalf("expected nil latency when underlay down, got %+v", h)
+	}
+}
+
+func TestConnectRefusesALeaseOutsideTheReportedSubnets(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LANs = []netip.Prefix{pfx("10.0.0.0/24")}
+	_, err := r.b.Connect(context.Background(), spec)
+	var outside *plan.OutsideLANsError
+	if !errors.As(err, &outside) || r.plane.stopped == 0 {
+		t.Fatalf("err %v, plane stopped %d", err, r.plane.stopped)
+	}
+	r.undoAll()
+	if routes := r.sys.routes(); len(r.j.Pending()) != 0 || slices.ContainsFunc(routes, func(s string) bool { return strings.Contains(s, "192.168.160.") && strings.Contains(s, tapGUID) }) {
+		t.Fatalf("pending %v, routes %v", r.j.Pending(), routes)
+	}
+}
+
+func TestARenewalOutsideTheReportedSubnetsLosesTheSession(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LANs = []netip.Prefix{pfx("192.168.160.0/22")}
+	s := r.connect(spec)
+	r.sys.lease.Subnet = pfx("192.168.160.0/20")
+	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "192.168.160.0/20") {
+		t.Fatalf("%+v", h)
 	}
 }

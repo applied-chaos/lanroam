@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,22 +27,36 @@ import (
 )
 
 type noopOS struct {
-	lease string
+	lease               string
+	localDNS, contested bool
+	connErr             error
+	refused             string
 }
+
+func (*noopOS) Hold(context.Context, daemon.Hold, *journal.Journal) error { return nil }
+
+func (*noopOS) Release(context.Context) error { return nil }
+
+func (*noopOS) Nameservers(context.Context) []netip.AddrPort { return nil }
 
 func (*noopOS) Undo(context.Context, journal.Op) error { return nil }
 
 func (o *noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, error) {
+	if o.connErr != nil {
+		return nil, o.connErr
+	}
 	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
-	return noopSession{lease: o.lease}, err
+	return noopSession{lease: o.lease, localDNS: o.localDNS, contested: o.contested, refused: o.refused}, err
 }
 
 type noopSession struct {
-	lease string
+	lease               string
+	localDNS, contested bool
+	refused             string
 }
 
 func (s noopSession) Health(context.Context) daemon.Health {
-	return daemon.Health{State: daemon.SessionConnected, Lease: s.lease, IPv6: "2001:db8:1::57", Routes: []plan.Route{
+	return daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, DNSContested: s.contested, Lease: s.lease, IPv6: "2001:db8:1::57", RefusedDomain: s.refused, Routes: []plan.Route{
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
@@ -81,8 +96,9 @@ func newRig(t *testing.T) *rig {
 	return &rig{t: t, sock: sock, admin: a, os: os}
 }
 
+// run answers yes to the sign-in confirmation.
 func (r *rig) run(args ...string) (code int, stdout, stderr string) {
-	return r.runEnv(cli.Env{}, args...)
+	return r.runEnv(cli.Env{Stdin: strings.NewReader("y\n")}, args...)
 }
 
 func (r *rig) runEnv(env cli.Env, args ...string) (code int, stdout, stderr string) {
@@ -123,6 +139,39 @@ func TestLoginShowsCodeThenNetworksStatusAndLogout(t *testing.T) {
 	_, out, _ = r.run("networks", "--json")
 	if strings.TrimSpace(out) != "[]" {
 		t.Fatalf("networks after logout: %s", out)
+	}
+}
+
+func TestLoginNamesTheApproverBeforeAddingTheNetwork(t *testing.T) {
+	for _, tc := range []struct{ email, want string }{
+		{"pat@example.com", "Approved by pat@example.com\n"},
+		{"pat\x1b[2K\r\u202e@example.com\n", "Approved by pat[2K@example.com\n"},
+		{"", "The server did not name the approver.\n"},
+		{"\u202e\n ", "The server did not name the approver.\n"},
+	} {
+		r := newRig(t)
+		r.admin.ApproverEmail = tc.email
+		code, out, errs := r.run("login")
+		if code != 0 || !strings.Contains(out, tc.want+"Join Home") || !strings.Contains(out, "Logged in to Home\n") {
+			t.Errorf("%q: login %d %q %q", tc.email, code, out, errs)
+		}
+	}
+}
+
+func TestLoginAddsNothingUnlessConfirmed(t *testing.T) {
+	for _, answer := range []string{"n\n", "\n", ""} {
+		r := newRig(t)
+		r.admin.ApproverEmail = "mallory@example.com"
+		code, out, errs := r.runEnv(cli.Env{Stdin: strings.NewReader(answer)}, "login")
+		if code == 0 || !strings.Contains(out, "mallory@example.com") || strings.Contains(out, "Logged in") || !strings.Contains(errs, "nothing was added") || !strings.Contains(errs, "echo y | lanroam login") {
+			t.Errorf("%q: login %d %q %q", answer, code, out, errs)
+		}
+		if _, nets, _ := r.run("networks", "--json"); strings.TrimSpace(nets) != "[]" {
+			t.Errorf("%q: stored %s", answer, nets)
+		}
+		if _, revoked, _ := r.admin.Snapshot(); len(revoked) != 1 {
+			t.Errorf("%q: registered Device not revoked: %v", answer, revoked)
+		}
 	}
 }
 
@@ -216,6 +265,59 @@ func TestStatusShowsTheLiveAddressesAndRoutes(t *testing.T) {
 	}
 }
 
+func TestUpAndStatusWarnWhenTheHomeGivesNoDNS(t *testing.T) {
+	const warning = "No home DNS server: lookups use the local network's DNS."
+	r := newRig(t)
+	r.run("login")
+	r.os.localDNS = true
+	if _, out, _ := r.run("up"); !strings.Contains(out, "Warning: "+warning) {
+		t.Errorf("up:\n%s", out)
+	}
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Warning      "+warning) {
+		t.Errorf("status:\n%s", out)
+	}
+}
+
+func TestStatusSaysWhenAnotherProgramKeepsChangingDNS(t *testing.T) {
+	const warning = "Another program keeps changing the DNS settings: names may not resolve."
+	r := newRig(t)
+	r.run("login")
+	r.os.contested = true
+	r.run("up")
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Warning      "+warning) {
+		t.Errorf("status:\n%s", out)
+	}
+}
+
+func TestStatusSaysThatTrafficIsBlockedAndHowToDisconnect(t *testing.T) {
+	const warning = "Warning      Traffic is blocked: run lanroam down to go online without LANRoam."
+	r := newRig(t)
+	r.run("login")
+	r.run("up")
+	r.os.connErr = errors.New("no route")
+	r.run("set", "mode", "Home", "full")
+	if _, out, _ := r.run("status"); !strings.Contains(out, "reconnecting") || !strings.Contains(out, warning) {
+		t.Errorf("status:\n%s", out)
+	}
+	r.run("down")
+	if _, out, _ := r.run("status"); strings.Contains(out, "Traffic is blocked") {
+		t.Errorf("status after down:\n%s", out)
+	}
+}
+
+func TestUpAndStatusSayWhyHomeNamesDoNotResolve(t *testing.T) {
+	const warning = `Home names may not resolve: the home network uses the public domain "co.uk". Change it on the home router.`
+	r := newRig(t)
+	r.run("login")
+	r.os.refused = "co.uk"
+	if _, out, _ := r.run("up"); !strings.Contains(out, "Warning: "+warning) {
+		t.Errorf("up:\n%s", out)
+	}
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Warning      "+warning) {
+		t.Errorf("status:\n%s", out)
+	}
+}
+
 func TestStatusSaysWhenAnUpdateIsAvailable(t *testing.T) {
 	r := newRig(t)
 	r.admin.Lock()
@@ -244,36 +346,43 @@ func TestSetModeWithRoutes(t *testing.T) {
 
 func TestUpdateRunsTheInstalledUpdaterWithoutTheDaemon(t *testing.T) {
 	var o, e bytes.Buffer
-	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, w io.Writer, _ bool) error {
+	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, w io.Writer, _ bool, _ string) error {
 		fmt.Fprintln(w, "Updated")
 		return nil
 	}}
 	if code := cli.Run(context.Background(), []string{"update"}, &o, &e, env); code != 0 || o.String() != "Updated\n" {
 		t.Fatalf("code=%d out=%q err=%q", code, o.String(), e.String())
 	}
-	env.Update = func(context.Context, io.Writer, bool) error { return errors.New("boom") }
+	env.Update = func(context.Context, io.Writer, bool, string) error { return errors.New("boom") }
 	if code := cli.Run(context.Background(), []string{"update"}, &o, &e, env); code != 1 || !strings.Contains(e.String(), "boom") {
 		t.Fatalf("code=%d err=%q", code, e.String())
 	}
 }
 
-func TestUpdateRCFlagOptsIntoPrereleases(t *testing.T) {
-	var got []bool
-	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, _ io.Writer, rc bool) error {
-		got = append(got, rc)
+func TestUpdateFlags(t *testing.T) {
+	type call struct {
+		rc      bool
+		version string
+	}
+	var got []call
+	env := cli.Env{Socket: "/nonexistent/sock", Update: func(_ context.Context, _ io.Writer, rc bool, version string) error {
+		got = append(got, call{rc, version})
 		return nil
 	}}
 	var o, e bytes.Buffer
-	for _, a := range [][]string{{"update"}, {"update", "--rc"}} {
+	for _, a := range [][]string{{"update"}, {"update", "--rc"}, {"update", "--version", "1.2.3"}} {
 		if code := cli.Run(context.Background(), a, &o, &e, env); code != 0 {
 			t.Fatalf("%v: code=%d err=%q", a, code, e.String())
 		}
 	}
-	if len(got) != 2 || got[0] || !got[1] {
-		t.Fatalf("got %v", got)
+	want := []call{{}, {rc: true}, {version: "1.2.3"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v want %v", got, want)
 	}
-	if code := cli.Run(context.Background(), []string{"update", "--bogus"}, &o, &e, env); code != 1 || len(got) != 2 {
-		t.Fatalf("bogus flag: code=%d calls=%d", code, len(got))
+	for _, a := range [][]string{{"update", "--bogus"}, {"update", "--version"}, {"update", "--version", ""}, {"update", "--rc", "--version", "1.2.3"}} {
+		if code := cli.Run(context.Background(), a, &o, &e, env); code != 1 || len(got) != len(want) {
+			t.Fatalf("%v: code=%d calls=%d", a, code, len(got))
+		}
 	}
 }
 

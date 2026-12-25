@@ -36,25 +36,45 @@ end (none):
 
 const defaultRoutes = "Internet:\nDestination Gateway Flags Netif Expire\ndefault 172.20.10.1 UGScg en0\n172.20.10/28 link#15 UCS en0\n"
 
+const localInterfaces = `lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+	inet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+	inet6 fe80::1c2b:3a4d:5e6f:7081%en0 prefixlen 64 secured scopeid 0xf
+	inet 172.20.10.2 netmask 0xfffffff0 broadcast 172.20.10.15
+utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+	inet 10.8.0.2 --> 10.8.0.1 netmask 0xffffff00
+feth100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1370
+	inet 192.168.161.50 netmask 0xfffffc00 broadcast 192.168.163.255
+`
+
 // system fakes the macOS tools: it records commands and keeps a routing table so route add/delete show up in netstat.
 type system struct {
 	mu       sync.Mutex
 	cmds     []string
 	stdin    map[string]string
 	base     string   // routes the Mac had before we connected
+	base6    string   // the same for IPv6
+	scoped   []string // routes only a socket bound to that interface uses
+	arp      string   // what `arp -an -i feth100` prints
+	readds   string   // a route the system puts back each time we delete it
 	table    []string // "dest gateway|link iface" added since
 	lease    string
 	ifconfig string
 	ifaces   string // what `ifconfig -l` lists
+	all      string // what `ifconfig -a` prints
+	offer    string // the visited network's DHCP reply
+	mac      string // feth100's hardware address
+	dhcpMAC  string // the one macOS DHCP uses: fixed when the pair is joined
 	ndpR     string
 	ndpP     string
 	fail     map[string]string // command prefix -> error output
-	existing map[string]string // route dest that already "exists" in add
-	routeGet string            // what `route get` says about an existing route
+	refuse   map[string]string // command prefix -> route error, printed with exit status 0
+	vanish   string            // a route that goes away just before we delete it
+	get6     string            // what `route get -inet6` says, when set
 }
 
 func newSystem() *system {
-	return &system{stdin: map[string]string{}, routeGet: "interface: feth100\ngateway: 192.168.160.1", lease: getpacket, base: defaultRoutes, fail: map[string]string{}, existing: map[string]string{}}
+	return &system{stdin: map[string]string{}, lease: getpacket, base: defaultRoutes, all: localInterfaces, fail: map[string]string{}, refuse: map[string]string{}}
 }
 
 func (s *system) Run(_ context.Context, stdin, name string, args ...string) (string, error) {
@@ -70,12 +90,29 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 			return out, errors.New("exit status 1")
 		}
 	}
+	for prefix, why := range s.refuse {
+		if strings.HasPrefix(cmd, prefix) {
+			return routeError(why), nil
+		}
+	}
 	switch {
+	case cmd == "/usr/sbin/ipconfig getpacket en0":
+		return s.offer, nil
 	case strings.HasPrefix(cmd, "/usr/sbin/ipconfig getpacket"):
-		if s.lease == "" {
+		// Replies go to the address DHCP asked with, and the interface only accepts its own.
+		if s.lease == "" || s.dhcpMAC != s.mac {
 			return "", errors.New("exit status 1")
 		}
 		return s.lease, nil
+	case cmd == "/usr/sbin/netstat -rn -f inet6":
+		out := s.base6
+		for _, r := range s.table {
+			if c := strings.Fields(r); c[0] == "v6" {
+				_, zone, _ := strings.Cut(c[2], "%")
+				out += c[1] + " " + c[2] + " UGSc " + zone + "\n"
+			}
+		}
+		return out, nil
 	case strings.HasPrefix(cmd, "/usr/sbin/netstat"):
 		var b strings.Builder
 		b.WriteString(s.base)
@@ -85,56 +122,67 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		return b.String(), nil
 	case strings.HasPrefix(cmd, "/sbin/ifconfig feth100") && len(args) == 1:
 		return s.ifconfig, nil
+	case strings.HasPrefix(cmd, "/sbin/ifconfig feth100 lladdr "):
+		s.mac = args[2]
+	case cmd == "/sbin/ifconfig feth100 peer feth101":
+		s.dhcpMAC = s.mac
+	case cmd == "/sbin/ifconfig -a":
+		return s.all, nil
 	case cmd == "/sbin/ifconfig -l":
 		return s.ifaces, nil
 	case cmd == "/usr/sbin/ndp -rn":
 		return s.ndpR, nil
 	case cmd == "/usr/sbin/ndp -pn":
 		return s.ndpP, nil
-	case strings.HasPrefix(cmd, "/sbin/route -n add -net "):
-		dest := args[3]
-		if out, ok := s.existing[dest]; ok {
-			return out, errors.New("exit status 1")
+	case strings.HasPrefix(cmd, "/usr/sbin/arp -an -i feth100"):
+		return s.arp, nil
+	case strings.HasPrefix(cmd, "/sbin/route -n add -net ") && slices.Contains(args, "-ifscope"):
+		s.scoped = append(s.scoped, strings.Join(args[3:], " "))
+	case strings.HasPrefix(cmd, "/sbin/route -n delete -net ") && slices.Contains(args, "-ifscope"):
+		i := slices.Index(s.scoped, strings.Join(args[3:], " "))
+		if i < 0 {
+			return routeError("not in table"), nil
 		}
-		hop := args[4]
-		if hop == "-interface" {
-			s.table = append(s.table, dest+" link#9 UCS "+args[5])
+		s.scoped = slices.Delete(s.scoped, i, i+1)
+	case strings.HasPrefix(cmd, "/sbin/route -n add -net "), strings.HasPrefix(cmd, "/sbin/route -n add -host "):
+		if args[3] == args[4]+"/32" {
+			return routeError("Can't assign requested address"), nil
+		}
+		if s.find(args[3], args[2] == "-host") {
+			return routeError("File exists"), nil
+		}
+		flags, via := "S", args[4]
+		if args[2] == "-host" {
+			flags = "HS"
+		}
+		if via == "-interface" && strings.HasSuffix(args[3], "/32") && !slices.Contains(args, "-cloning") {
+			// Without -cloning macOS makes the Mac's own hardware address the next hop, and nothing answers.
+			s.table = append(s.table, args[3]+" "+args[5]+":62.0.0.0.0.1 ULSc "+args[5])
+		} else if via == "-interface" {
+			s.table = append(s.table, args[3]+" link#9 UC"+flags+" "+args[5])
 		} else {
-			s.table = append(s.table, dest+" "+hop+" UGSc utun9")
+			s.table = append(s.table, args[3]+" "+via+" UG"+flags+" "+s.reaches(netip.MustParseAddr(via)))
 		}
-	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "):
-		dest := args[3]
-		removed := false
-		s.table = slices.DeleteFunc(s.table, func(r string) bool {
-			if strings.HasPrefix(r, dest+" ") {
-				removed = true
-				return true
-			}
-			return false
-		})
-		if !removed {
-			var kept []string
-			for _, line := range strings.Split(s.base, "\n") {
-				if rs := macos.ParseRoutes(line); len(rs) == 1 && rs[0].Dest.String() == dest {
-					removed = true
-					continue
-				}
-				kept = append(kept, line)
-			}
-			s.base = strings.Join(kept, "\n")
+	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "), strings.HasPrefix(cmd, "/sbin/route -n delete -host "):
+		if args[3] == s.vanish {
+			s.remove(args[3], args[2] == "-host")
 		}
-		if !removed {
-			return "route: writing to routing socket: not in table", errors.New("exit status 1")
+		if s.readds != "" && isRoute(args[3], args[2] == "-host")(s.readds) {
+			return "", nil
+		}
+		if !s.remove(args[3], args[2] == "-host") {
+			return routeError("not in table"), nil
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n get -inet6"):
+		if s.get6 != "" {
+			return s.get6, nil
+		}
 		for _, r := range s.table {
 			if strings.HasPrefix(r, "v6 ") && strings.Contains(r, "%feth100") {
 				return "interface: feth100", nil
 			}
 		}
 		return "interface: en0", nil
-	case strings.HasPrefix(cmd, "/sbin/route -n get "):
-		return s.routeGet, nil
 	case strings.HasPrefix(cmd, "/sbin/route -n add -inet6"):
 		s.table = append(s.table, "v6 "+args[3]+" "+args[4])
 	case strings.HasPrefix(cmd, "/sbin/route -n delete -inet6"):
@@ -147,8 +195,11 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 			}
 			return false
 		})
+		if kept := slices.DeleteFunc(strings.Split(s.base6, "\n"), func(l string) bool { return strings.HasPrefix(l, args[3]+" ") }); len(kept) <= strings.Count(s.base6, "\n") {
+			s.base6, removed = strings.Join(kept, "\n"), true
+		}
 		if !removed {
-			return "route: writing to routing socket: not in table", errors.New("exit status 1")
+			return routeError("not in table"), nil
 		}
 	case strings.HasPrefix(cmd, "/sbin/ifconfig ") && args[len(args)-1] == "destroy":
 		if strings.Contains(cmd, "gone") {
@@ -156,6 +207,51 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 	}
 	return "", nil
+}
+
+// routeError is what macOS route prints when the kernel refuses a change. It still exits 0.
+func routeError(why string) string {
+	return "route: writing to routing socket: " + why + "\nadd net 192.0.2.0: gateway 192.0.2.1: " + why + "\n"
+}
+
+// isRoute matches a netstat line. As in macOS, a host route and a /32 network are different routes.
+func isRoute(dest string, host bool) func(string) bool {
+	if !strings.Contains(dest, "/") {
+		dest += "/32"
+	}
+	return func(line string) bool {
+		rs := macos.ParseRoutes(line)
+		return len(rs) == 1 && rs[0].Dest == netip.MustParsePrefix(dest) && strings.Contains(strings.Fields(line)[2], "H") == host
+	}
+}
+
+// reaches is the interface macOS picks for a gateway: the closest on-link route to it, when the route is added.
+func (s *system) reaches(gw netip.Addr) string {
+	iface, bits := "en0", -1
+	for _, r := range macos.ParseRoutes(s.base + "\n" + strings.Join(s.table, "\n")) {
+		if !r.Gateway.IsValid() && r.Dest.Contains(gw) && r.Dest.Bits() > bits {
+			iface, bits = r.Interface, r.Dest.Bits()
+		}
+	}
+	return iface
+}
+
+func (s *system) find(dest string, host bool) bool {
+	return slices.ContainsFunc(slices.Concat(s.table, strings.Split(s.base, "\n")), isRoute(dest, host))
+}
+
+// remove drops the first route to dest, looking at what we added before what was there.
+func (s *system) remove(dest string, host bool) bool {
+	if i := slices.IndexFunc(s.table, isRoute(dest, host)); i >= 0 {
+		s.table = slices.Delete(s.table, i, i+1)
+		return true
+	}
+	lines := strings.Split(s.base, "\n")
+	i := slices.IndexFunc(lines, isRoute(dest, host))
+	if i >= 0 {
+		s.base = strings.Join(slices.Delete(lines, i, i+1), "\n")
+	}
+	return i >= 0
 }
 
 func (s *system) commands() []string { s.mu.Lock(); defer s.mu.Unlock(); return slices.Clone(s.cmds) }
@@ -170,6 +266,7 @@ type fakePlane struct {
 	started    bool
 	stopped    int
 	reconnects int
+	bound      string
 	stale      bool
 	age        time.Duration
 	handshook  bool
@@ -193,6 +290,12 @@ func (p *fakePlane) Reconnect() error {
 	p.stale = false
 	return nil
 }
+func (p *fakePlane) Bind(iface string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.bound = iface
+	return nil
+}
 func (p *fakePlane) SourceAddressStale() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.stale }
 func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
 	p.mu.Lock()
@@ -212,6 +315,7 @@ func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
 type rig struct {
 	t     *testing.T
 	sys   *system
+	pf    *pf
 	plane *fakePlane
 	b     *macos.Backend
 	j     *journal.Journal
@@ -227,8 +331,9 @@ func newRig(t *testing.T) *rig {
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	r := &rig{t: t, sys: newSystem(), plane: &fakePlane{handshook: true, age: time.Second}, j: j}
+	r.pf = newPF(r)
 	r.b = &macos.Backend{
-		Runner:   r.sys,
+		Runner:   r.pf,
 		NewPlane: func(cfg macos.PlaneConfig) (macos.Plane, error) { r.plane.cfg = cfg; return r.plane, nil },
 		Sleep:    func(context.Context, time.Duration) error { return nil },
 		Log:      slog.New(slog.DiscardHandler),
@@ -297,8 +402,8 @@ func TestConnectFullMode(t *testing.T) {
 	cmds := r.sys.commands()
 	inOrder(t, cmds,
 		"/sbin/ifconfig feth100 create", "/sbin/ifconfig feth101 create",
-		"/sbin/ifconfig feth100 peer feth101",
 		"/sbin/ifconfig feth100 lladdr ",
+		"/sbin/ifconfig feth100 peer feth101",
 		"/usr/sbin/ipconfig set feth100 DHCP",
 		"/usr/sbin/ipconfig getpacket feth100",
 		"/sbin/route -n add -net 203.0.113.9/32 172.20.10.1",
@@ -335,6 +440,19 @@ func TestConnectFullMode(t *testing.T) {
 	}
 }
 
+func TestHomeDHCPSeesTheDevicesHardwareAddress(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Subnet)
+	s, err := r.b.Connect(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if want := vxlan.MAC(spec.MACSeed).String(); r.sys.dhcpMAC != want {
+		t.Errorf("DHCP asked as %q, want %s", r.sys.dhcpMAC, want)
+	}
+}
+
 func TestConnectReportsItsSteps(t *testing.T) {
 	r := newRig(t)
 	var steps []string
@@ -352,11 +470,8 @@ func TestConnectReportsItsSteps(t *testing.T) {
 func TestConnectSubnetMode(t *testing.T) {
 	r := newRig(t)
 	r.connect(plan.Subnet, "10.20.0.0/16")
-	cmds := strings.Join(r.sys.commands(), "\n")
-	for _, bad := range []string{"0.0.0.0/1", "203.0.113.9/32"} {
-		if strings.Contains(cmds, bad) {
-			t.Errorf("subnet mode touched %s", bad)
-		}
+	if strings.Contains(strings.Join(r.sys.commands(), "\n"), "0.0.0.0/1") {
+		t.Error("subnet mode took the default route")
 	}
 	inOrder(t, r.sys.commands(), "/sbin/route -n add -net 192.168.160.0/22 -interface feth100", "/sbin/route -n add -net 10.20.0.0/16 192.168.160.1")
 	if script := r.sys.stdin["/usr/sbin/scutil"]; !strings.Contains(script, "SupplementalMatchDomains * home.lan") {
@@ -411,7 +526,7 @@ func TestUndoTreatsAGoneInterfaceAsDone(t *testing.T) {
 			journal.Op{Kind: "route", Args: map[string]string{"dest": "192.168.160.0/22", "interface": "feth100"}}},
 		"route6 on destroyed feth": {"/sbin/route -n delete -inet6 ::/1 fe80::1%feth100", "route: bad address: fe80::1%feth100",
 			journal.Op{Kind: "route6", Args: map[string]string{"dest": "::/1", "gateway": "fe80::1%feth100"}}},
-		"dhcp on destroyed feth": {"/usr/sbin/ipconfig set feth100 NONE", "ipconfig: interface feth100 does not exist",
+		"dhcp on destroyed feth": {"/usr/sbin/ipconfig set feth100 NONE", "ipconfig_set feth100 NONE failed: interface doesn't exist",
 			journal.Op{Kind: "dhcp", Args: map[string]string{"interface": "feth100"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -484,19 +599,21 @@ func TestConnectFullModeWithoutPhysicalGateway(t *testing.T) {
 
 func TestConnectedSubnetRouteAlreadyAddedByKernel(t *testing.T) {
 	r := newRig(t)
-	r.sys.existing["192.168.160.0/22"] = "route: writing to routing socket: File exists"
+	r.sys.base += "192.168.160/22 link#20 UCS feth100\n"
 	r.connect(plan.Subnet)
-	if !r.sys.saw("/sbin/route -n get 192.168.160.0") {
-		t.Error("existing route not verified")
-	}
 }
 
-func TestExistingRouteOnWrongInterfaceIsAnError(t *testing.T) {
+func TestConflictingRouteIsAnErrorAndSurvivesUndo(t *testing.T) {
 	r := newRig(t)
-	r.sys.existing["10.20.0.0/16"] = "route: writing to routing socket: File exists"
-	r.sys.routeGet = "interface: en0\ngateway: 172.20.10.1"
-	if _, err := r.b.Connect(context.Background(), r.spec(plan.Subnet, "10.20.0.0/16")); err == nil {
-		t.Fatal("conflicting route accepted")
+	r.sys.base += "10.20/16 172.20.10.1 UGSc en0\n"
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Subnet, "10.20.0.0/16")); err == nil || !strings.Contains(err.Error(), "10.20.0.0/16") {
+		t.Fatalf("conflicting route: err %v", err)
+	}
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.find("10.20.0.0/16", false) {
+		t.Error("undo removed the other network's route")
 	}
 }
 
@@ -521,6 +638,60 @@ func TestUndoRejectsMalformedOps(t *testing.T) {
 		if err := r.b.Undo(context.Background(), op); err == nil {
 			t.Errorf("accepted %+v", op)
 		}
+	}
+}
+
+func TestSubnetModeDoesNotSendAPublicSuffixHome(t *testing.T) {
+	for domain, sent := range map[string]bool{"com": false, "co.uk": false, "home.lan": true} {
+		r := newRig(t)
+		r.sys.lease = strings.Replace(getpacket, "domain_name (string): home.lan", "domain_name (string): "+domain, 1)
+		h := r.connect(plan.Subnet).Health(context.Background())
+		if got := slices.Contains(r.sys.cmds, "/usr/sbin/scutil"); got != sent || (h.RefusedDomain == domain) == sent {
+			t.Errorf("%s: DNS set %v, refused %q", domain, got, h.RefusedDomain)
+		}
+	}
+}
+
+func TestAHomeDomainFixedDuringASessionIsTakenUp(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease = strings.Replace(getpacket, "domain_name (string): home.lan", "domain_name (string): com", 1)
+	s := r.connect(plan.Subnet)
+	r.sys.lease = getpacket
+	for range 2 {
+		if h := s.Health(t.Context()); h.RefusedDomain != "" {
+			t.Fatalf("refused %q", h.RefusedDomain)
+		}
+	}
+	n := 0
+	for _, c := range r.sys.commands() {
+		if c == "/usr/sbin/scutil" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("DNS set %d times", n)
+	}
+}
+
+func TestLocalDNSIsReportedUntilTheHomeGivesAServer(t *testing.T) {
+	ctx := context.Background()
+	noDNS := strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
+	r := newRig(t)
+	r.sys.lease = noDNS
+	s := r.connect(plan.Full)
+	if h := s.Health(ctx); !h.LocalDNS {
+		t.Fatalf("local DNS not reported: %+v", h)
+	}
+	r.sys.lease = getpacket
+	if h := s.Health(ctx); h.LocalDNS || !slices.Contains(r.sys.cmds, "/usr/sbin/scutil") {
+		t.Fatalf("local %v after a DNS server arrived, commands %v", h.LocalDNS, r.sys.cmds)
+	}
+	s.Close()
+
+	r = newRig(t)
+	r.sys.lease = noDNS
+	if h := r.connect(plan.Subnet).Health(ctx); h.LocalDNS {
+		t.Error("subnet mode reported local DNS")
 	}
 }
 
@@ -751,6 +922,31 @@ func TestIPv6SubnetRoutesGoThroughTheLANRouterAndNoDefault(t *testing.T) {
 	}
 }
 
+func TestIPv6SubnetRouteThatAlreadyExists(t *testing.T) {
+	for name, tc := range map[string]struct {
+		iface string
+		ok    bool
+	}{
+		"on the home LAN":    {"feth100", true},
+		"on another network": {"en0", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.sys.ifconfig = v6Addr
+			r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+			r.sys.refuse["/sbin/route -n add -inet6 2001:db8:77::/48"] = "File exists"
+			r.sys.get6 = "interface: " + tc.iface
+			_, err := r.b.Connect(context.Background(), r.spec(plan.Subnet, "2001:db8:77::/48"))
+			if (err == nil) != tc.ok {
+				t.Fatalf("err %v", err)
+			}
+			if !tc.ok && slices.Contains(r.kinds(), "route6") {
+				t.Error("undo would remove the other network's route")
+			}
+		})
+	}
+}
+
 func TestIPv6SubnetRoutesStayPendingWithoutALANRouter(t *testing.T) {
 	r := newRig(t)
 	s := r.connect(plan.Subnet, "2001:db8:5::/48")
@@ -822,11 +1018,15 @@ func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
 			s := r.connect(mode)
 			cmds := r.sys.commands()
 			inOrder(t, cmds,
-				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
 				"/sbin/route -n delete -net 192.168.161.0/24 172.20.10.2",
+				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
 				"/sbin/route -n add -net 192.168.160.0/22 -interface feth100",
 			)
-			for _, kept := range []string{"192.168.160.50", "192.168.0.0/16"} {
+			keep := []string{"192.168.160.50"}
+			if mode == plan.Subnet {
+				keep = append(keep, "192.168.0.0/16") // in Full mode every visited route goes
+			}
+			for _, kept := range keep {
 				if r.sys.saw("/sbin/route -n delete -net " + kept) {
 					t.Errorf("should not have shadowed %s", kept)
 				}
@@ -843,10 +1043,51 @@ func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
 			undo := r.sys.commands()[beforeUndo:]
 			inOrder(t, undo,
 				"/sbin/route -n delete -net 192.168.160.0/22 -interface feth100",
-				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
 				"/sbin/route -n add -net 192.168.160.128/25 -interface en0",
+				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
 			)
 		})
+	}
+}
+
+func TestShadowRemovesHostRoutesAndUndoRestoresThemAsHostRoutes(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.sys.base += "192.168.160.1 172.20.10.1 UGHS en0\n"
+			r.connect(mode).Close()
+			if r.sys.find("192.168.160.1", true) {
+				t.Fatal("host route inside the home LAN still there while connected")
+			}
+			if err := r.undoAll(); err != nil {
+				t.Fatal(err)
+			}
+			if !r.sys.find("192.168.160.1", true) || r.sys.find("192.168.160.1/32", false) {
+				t.Error("host route not restored as it was")
+			}
+		})
+	}
+}
+
+func TestShadowNoticesARouteItCannotRemove(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += "192.168.161/24 172.20.10.2 UGSc en0\n"
+	r.sys.refuse["/sbin/route -n delete -net 192.168.161.0/24"] = "not in table"
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Full)); err == nil {
+		t.Fatal("connected with a home LAN route still on the physical network")
+	}
+}
+
+func TestShadowDoesNotRestoreARouteThatWasAlreadyGone(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += "192.168.161/24 172.20.10.2 UGSc en0\n"
+	r.sys.vanish = "192.168.161.0/24"
+	r.connect(plan.Full).Close()
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if r.sys.find("192.168.161.0/24", false) {
+		t.Error("undo added a route that had gone before we removed it")
 	}
 }
 
@@ -1080,5 +1321,317 @@ func TestAllowLocalIPv6DoesNotBlockWhenHomeIPv6Disappears(t *testing.T) {
 		if strings.Contains(c, "-reject") {
 			t.Errorf("allow mode installed reject route: %s", c)
 		}
+	}
+}
+
+func TestOversizedLeasesAreRefusedAtConnectAndOnRenewal(t *testing.T) {
+	huge := strings.Replace(getpacket, "255.255.252.0", "128.0.0.0", 1)
+	r := newRig(t)
+	r.sys.lease = huge
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Subnet)); err == nil || !strings.Contains(err.Error(), "128.0.0.0/1") {
+		t.Errorf("connect: %v", err)
+	}
+	r = newRig(t)
+	s := r.connect(plan.Subnet)
+	r.sys.lease = huge
+	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "128.0.0.0/1") {
+		t.Errorf("renewal: %+v", h)
+	}
+}
+
+// feth100Routes are the ones macOS itself needs on the tunnel interface.
+const feth100Routes = `169.254 link#20 UCS feth100
+192.168.160/22 link#20 UCS feth100
+192.168.160.1/32 link#20 UCS feth100
+192.168.161.50/32 link#20 UCS feth100
+224.0.0/4 link#20 UmCS feth100
+255.255.255.255/32 link#20 UCS feth100
+default 192.168.160.1 UGScIg feth100
+`
+
+const homeRoute = "198.51.100 192.168.160.1 UGSc feth100\n"
+
+func TestSubnetModeDropsRoutesTheHomeLANAdds(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += feth100Routes + homeRoute + "0/1 192.168.160.1 UGScg feth100\n128.0/1 192.168.160.1 UGSc feth100\n"
+	s := r.connect(plan.Subnet, "10.20.0.0/16")
+	gone := func(when string, dests ...string) {
+		t.Helper()
+		for _, d := range dests {
+			if r.sys.find(d, false) {
+				t.Errorf("%s: %s still goes through the tunnel", when, d)
+			}
+		}
+	}
+	gone("on connect", "198.51.100.0/24", "0.0.0.0/1", "128.0.0.0/1")
+
+	r.sys.base += homeRoute
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Fatalf("%+v", h)
+	}
+	gone("added later", "198.51.100.0/24")
+
+	if !strings.Contains(r.sys.base, feth100Routes) || !r.sys.find("10.20.0.0/16", false) {
+		t.Errorf("removed a route that belongs there:\n%s\n%v", r.sys.base, r.sys.table)
+	}
+}
+
+func TestSubnetModeTakesAChosenRouteTheHomeLANAlsoOffers(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += "10.20/16 192.168.160.7 UGSc feth100\n"
+	r.connect(plan.Subnet, "10.20.0.0/16")
+	if !slices.Contains(r.sys.table, "10.20.0.0/16 192.168.160.1 UGS feth100") {
+		t.Errorf("chosen route not installed: %v", r.sys.table)
+	}
+}
+
+func TestFullModeKeepsRoutesTheHomeLANAdds(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += homeRoute
+	r.connect(plan.Full).Health(context.Background())
+	if !r.sys.find("198.51.100.0/24", false) {
+		t.Error("dropped a route to another part of the home network")
+	}
+}
+
+func TestSubnetModeGivesUpOnARouteThatKeepsComingBack(t *testing.T) {
+	r := newRig(t)
+	r.sys.readds = homeRoute
+	r.sys.base += homeRoute
+	s := r.connect(plan.Subnet)
+	for range 20 {
+		if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+			t.Fatalf("%+v", h)
+		}
+	}
+	n := 0
+	for _, c := range r.sys.commands() {
+		if strings.HasPrefix(c, "/sbin/route -n delete -net 198.51.100.0/24") {
+			n++
+		}
+	}
+	if n == 0 || n > 5 {
+		t.Errorf("removed it %d times", n)
+	}
+}
+
+func TestBridgeNeverRoutesThroughTheTunnel(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.sys.base += "203.0.113.9 192.168.160.1 UGHS feth100\n"
+			s := r.connect(mode)
+			if r.sys.find("203.0.113.9", true) {
+				t.Error("kept the home LAN's route to the Bridge")
+			}
+			if !slices.Contains(r.sys.table, "203.0.113.9/32 172.20.10.1 UGS en0") {
+				t.Errorf("no route to the Bridge on the physical network: %v", r.sys.table)
+			}
+			r.sys.base += "203.0.113.9 192.168.160.1 UGHS feth100\n"
+			s.Health(context.Background())
+			if r.sys.find("203.0.113.9", true) {
+				t.Error("kept a later home LAN route to the Bridge")
+			}
+		})
+	}
+}
+
+func TestAHomeRouteCannotTakeABridgeThatHasNoPin(t *testing.T) {
+	const home = "172.20.10.0/29 192.168.160.1 UGSc feth100\n"
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.endpoint = bridgeRouter
+			r.sys.base += home
+			s := r.connect(mode)
+			if r.sys.find("172.20.10.0/29", false) {
+				t.Error("kept the route on connect")
+			}
+			r.sys.base += home
+			s.Health(t.Context())
+			if r.sys.find("172.20.10.0/29", false) {
+				t.Error("kept a later route")
+			}
+		})
+	}
+}
+
+func TestAHomeLANEqualToTheLocalSubnetSaysSo(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "192.168.160.1:51820"
+	r.sys.base = "default 192.168.160.1 UGScg en0\n192.168.160/22 link#15 UCS en0\n"
+	_, err := r.b.Connect(t.Context(), r.spec(plan.Full))
+	if err == nil || !strings.Contains(err.Error(), "another network already uses 192.168.160.0/22") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestSubnetModeRemovesALaterRouteIntoTheHomeLAN(t *testing.T) {
+	r := newRig(t)
+	const route = "192.168.161.0/24 172.20.10.1 UGSc en0\n"
+	s := r.connect(plan.Subnet)
+	r.sys.base += route
+	if h := s.Health(t.Context()); h.State != daemon.SessionConnected || r.sys.find("192.168.161.0/24", false) {
+		t.Fatalf("%s %s, routes:\n%s", h.State, h.Reason, r.sys.base)
+	}
+	for range 6 {
+		r.sys.base = defaultRoutes + route
+		if h := s.Health(t.Context()); h.State == daemon.SessionLost {
+			if !strings.Contains(h.Reason, "192.168.161.0/24") {
+				t.Fatalf("%s", h.Reason)
+			}
+			return
+		}
+	}
+	t.Fatal("a route that keeps coming back went unreported")
+}
+
+func TestSubnetModeLeavesABridgeOnTheLocalNetworkUnpinned(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "172.20.10.4:51820"
+	r.connect(plan.Subnet)
+	if r.sys.saw("/sbin/route -n add -net 172.20.10.4/32") {
+		t.Error("sent a neighbour's traffic by way of the router")
+	}
+}
+
+func TestSubnetModePinsAnIPv6BridgeBeforeHomeIPv6(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2a0f:85c1:d91:1000::9]:51820" // inside the home LAN's own prefix
+	r.sys.ifconfig = v6Addr
+	ndpR, ndpP := advertisedBy(lanRouter6)
+	r.sys.ndpR, r.sys.ndpP = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n"+ndpR, ndpP
+	r.connect(plan.Subnet)
+	inOrder(t, r.sys.commands(), "/sbin/route -n add -inet6 2a0f:85c1:d91:1000::9/128 fe80::1%en0", "/usr/sbin/ipconfig set feth100 AUTOMATIC-V6")
+}
+
+func TestSubnetModeDropsIPv6RoutesTheHomeLANAdds(t *testing.T) {
+	const kept = `default fe80::1%en0 UGcg en0
+default fe80::5a9c:fcff:fe10:2717%feth100 UGcIg feth100
+2a0f:85c1:d91:1000::/64 link#20 UC feth100
+2a0f:85c1:d91:1000:71:e678:8997:7881 62:3a:df:a4:21:d3 UHL lo0
+2001:db8:113::/64 link#15 UC en0
+fe80::%feth100/64 link#20 UCI feth100
+ff02::%feth100/32 link#20 UmCI feth100
+`
+	const home = "2001:db8:198::/48 fe80::5a9c:fcff:fe10:2717%feth100 UGc feth100\n2001:db8::/32 link#20 UC feth100\n"
+	r := newRig(t)
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	r.sys.base6 = kept + home
+	s := r.connect(plan.Subnet, "2001:db8:5::/48")
+	check := func(when string) {
+		t.Helper()
+		if strings.TrimSpace(r.sys.base6) != strings.TrimSpace(kept) {
+			t.Errorf("%s:\n%s", when, r.sys.base6)
+		}
+		if !slices.Contains(r.sys.table, "v6 2001:db8:5::/48 "+lanRouter6) {
+			t.Errorf("%s: chosen route gone: %v", when, r.sys.table)
+		}
+	}
+	check("on connect")
+	r.sys.base6 = kept + home
+	s.Health(context.Background())
+	check("added later")
+}
+
+const (
+	routerRoute  = "172.20.10.1/32 link#15 UCS en0\n"
+	elsewhere    = "default 10.0.0.1 UGScg en0\n10/24 link#15 UCS en0\n"
+	bridgeRouter = "172.20.10.1:51820"
+)
+
+func TestBridgeThatIsTheLocalRouter(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.endpoint = bridgeRouter
+			r.sys.base += routerRoute
+			s := r.connect(mode)
+			for range 3 {
+				if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+					t.Fatalf("%+v", h)
+				}
+			}
+			s.Close()
+			if err := r.undoAll(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(r.sys.base, routerRoute) {
+				t.Errorf("the Mac's own route to its router is gone:\n%s", r.sys.base)
+			}
+		})
+	}
+}
+
+func TestBridgePinFollowsTheMacBetweenNetworks(t *testing.T) {
+	const pin = "172.20.10.1/32 10.0.0.1 UGS en0"
+	r := newRig(t)
+	r.endpoint = bridgeRouter
+	home := defaultRoutes + routerRoute
+	r.sys.base = home
+	s := r.connect(plan.Full)
+
+	r.sys.base = elsewhere
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || !slices.Contains(r.sys.table, pin) {
+		t.Fatalf("away from the Bridge: %+v, routes %v", h, r.sys.table)
+	}
+
+	r.sys.base = home
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || slices.Contains(r.sys.table, pin) {
+		t.Fatalf("back with the Bridge: %+v, routes %v", h, r.sys.table)
+	}
+	s.Close()
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.sys.base, routerRoute) {
+		t.Errorf("the Mac's own route to its router is gone:\n%s", r.sys.base)
+	}
+}
+
+func TestBridgeInsideTheHomeLANIsPinnedOnAWiderLocalNetwork(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "192.168.161.9:51820"
+	r.sys.base = "default 192.168.0.1 UGScg en0\n192.168 link#15 UCS en0\n"
+	r.connect(plan.Full)
+	if !r.sys.saw("/sbin/route -n add -net 192.168.161.9/32 192.168.0.1") {
+		t.Error("the Bridge's traffic would go into its own tunnel")
+	}
+}
+
+func TestBridgeOnALocalNetworkWithoutARouter(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "172.20.10.4:51820"
+	r.sys.base = "172.20.10/28 link#15 UCS en0\n"
+	r.connect(plan.Full)
+}
+
+func TestConnectRefusesALeaseOutsideTheReportedSubnets(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LANs = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}
+	_, err := r.b.Connect(context.Background(), spec)
+	var outside *plan.OutsideLANsError
+	if !errors.As(err, &outside) || r.plane.stopped == 0 {
+		t.Fatalf("err %v, plane stopped %d", err, r.plane.stopped)
+	}
+	if err := r.undoAll(); err != nil || len(r.j.Pending()) != 0 {
+		t.Fatalf("undo %v, pending %v", err, r.kinds())
+	}
+	inOrder(t, r.sys.commands(), "/usr/sbin/ipconfig set feth100 DHCP", "/usr/sbin/ipconfig set feth100 NONE")
+}
+
+func TestARenewalOutsideTheReportedSubnetsLosesTheSession(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LANs = []netip.Prefix{netip.MustParsePrefix("192.168.160.0/22")}
+	s, err := r.b.Connect(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sys.lease = strings.Replace(getpacket, "255.255.252.0", "255.255.240.0", 1)
+	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "192.168.160.0/20") {
+		t.Fatalf("%+v", h)
 	}
 }

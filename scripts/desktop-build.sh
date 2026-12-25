@@ -5,6 +5,7 @@
 # linux: lanroam-desktop_VER_ARCH.deb and lanroam-desktop-VER-1.RPMARCH.rpm.
 # darwin: one universal (arm64 + x86_64) app as lanroam-desktop_VER_darwin_universal.dmg to install from and .app.tar.gz for the updater,
 #   plus the tarball's .sig when TAURI_SIGNING_PRIVATE_KEY is set. Unsigned unless the APPLE_* variables are set, see docs/desktop-release.md.
+#   LANROAM_UNSIGNED_SERVICE=1 builds an app that installs its service without checking signatures, for development only.
 # windows: lanroam-desktop_VER_windows_amd64.exe, an NSIS installer with the TAP driver, plus the driver's source archive. Runs in Git Bash.
 #   Unsigned unless WINDOWS_CERTIFICATE is set.
 set -euo pipefail
@@ -44,7 +45,10 @@ else
   done
   # Tauri does not sign executables in Resources, and Apple rejects an app that holds unsigned ones.
   scripts/macos-sign.sh sign "$bin/lanroam" "$bin/lanroamd"
-  cp packaging/macos/com.lanroam.lanroamd.plist "$bin/"
+  # Built into the app, which installs only these exact files as its service.
+  service_sha256() { shasum -a 256 "$1/lanroam" "$1/lanroamd" | cut -d' ' -f1 | paste -sd' ' -; }
+  LANROAM_SERVICE_SHA256=$(service_sha256 "$bin")
+  export LANROAM_SERVICE_SHA256
 fi
 cd "$root/desktop"
 if [ "$os" = windows ]; then
@@ -59,7 +63,7 @@ if [ "$os" = windows ]; then
     console.log(JSON.stringify({ version: VER, bundle: { resources, windows } }));')
 else
   cfg=$(jq -nc --arg v "$ver" --arg bin "$bin" --arg os "$os" --argjson u "$([ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && echo true || echo false)" \
-    '{version: $v, bundle: ({createUpdaterArtifacts: $u} + (if $os == "darwin" then {resources: ([("lanroam", "lanroamd", "com.lanroam.lanroamd.plist")] | map({key: ($bin + "/" + .), value: ("install/" + .)}) | from_entries)} else {} end))}')
+    '{version: $v, bundle: ({createUpdaterArtifacts: $u} + (if $os == "darwin" then {resources: ([("lanroam", "lanroamd")] | map({key: ($bin + "/" + .), value: ("install/" + .)}) | from_entries)} else {} end))}')
 fi
 npm ci
 if [ "$os" = windows ]; then
@@ -77,6 +81,8 @@ else
   arch=universal
   npx tauri build --ci --bundles app,dmg --target "$target" --config "$cfg"
   b=target/$target/release/bundle/macos
+  [ "$(service_sha256 "$b/LANRoam.app/Contents/Resources/install")" = "$LANROAM_SERVICE_SHA256" ] ||
+    { echo "the bundled service files differ from the ones built into the app" >&2; exit 1; }
   dmg=$root/dist/lanroam-desktop_${ver}_darwin_${arch}.dmg
   cp "$b/../dmg/LANRoam_${ver}_${arch}.dmg" "$dmg"
   "$root/scripts/macos-sign.sh" notarise "$dmg"

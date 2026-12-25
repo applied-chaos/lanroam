@@ -60,6 +60,9 @@ function daemonMissing(s) {
     );
   }
   const failed = s.install.phase === "failed" ? alert(s.install.message) : "";
+  if (s.daemon === "not_installed" && s.os === "linux") {
+    return centre(card(`<h1>Service not installed</h1><p class="ae-help">Install the LANRoam .deb or .rpm package.</p>${checkBtn}`), "", true);
+  }
   if (s.daemon === "not_installed") {
     return centre(
       card(
@@ -104,11 +107,16 @@ function signIn(s) {
   );
 }
 
+// Control and bidirectional characters could rewrite what a line appears to say.
+const printable = (v) => esc(v.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "").trim());
+
 function confirmSignIn(s) {
-  const n = esc(s.signin.network);
-  const a = esc(s.signin.account);
+  const n = printable(s.signin.network);
+  const a = printable(s.signin.account);
+  const email = printable(s.signin.approver_email);
+  const approver = email ? `Approved by <strong><bdi>${email}</bdi></strong>.` : "The server did not name the approver.";
   return centre(
-    `<section class="ae-card"><div class="ae-card__body ae-stack"><h1>Join this network?</h1><p class="ae-help">Your browser sign-in joined this computer to <strong>${n}</strong>, owned by <strong>${a}</strong>. Only continue if you chose that network and trust that account.</p><button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="confirm-sign-in">Join ${n}</button><button class="ae-btn ae-btn--ghost ae-btn--block" type="button" data-act="decline-sign-in">Cancel</button></div></section>`,
+    `<section class="ae-card"><div class="ae-card__body ae-stack"><h1>Join this network?</h1><p class="ae-help">Your browser sign-in joined this computer to <strong><bdi>${n}</bdi></strong>, owned by <strong><bdi>${a}</bdi></strong>. Only continue if you chose that network and trust that account.</p><p class="ae-help">${approver}</p><button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="confirm-sign-in">Join ${n}</button><button class="ae-btn ae-btn--ghost ae-btn--block" type="button" data-act="decline-sign-in">Cancel</button></div></section>`,
     "",
     false,
     brand,
@@ -166,9 +174,11 @@ const attempt = (n) => {
 };
 
 const connectBtn = (n) =>
-  n.state === "connecting"
+  n.traffic_blocked
+    ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="disconnect" data-id="${esc(n.id)}">Disconnect</button>`
+    : n.state === "connecting"
     ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" disabled>Connecting…</button>`
-    : `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" ${netStatus(n).blocked || state.update === "required" ? "disabled" : ""} data-act="${n.state === "connected" ? "disconnect" : "connect"}" data-id="${esc(n.id)}">${n.state === "connected" ? "Disconnect" : "Connect"}</button>`;
+    : `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" ${n.state !== "connected" && (netStatus(n).blocked || state.update === "required") ? "disabled" : ""} data-act="${n.state === "connected" ? "disconnect" : "connect"}" data-id="${esc(n.id)}">${n.state === "connected" ? "Disconnect" : "Connect"}</button>`;
 
 const networkRow = (n) =>
   `<li><div class="ae-list__item ae-list__item--tall"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta lr-net-meta"${n.state === "connecting" ? ` role="status"` : ""}>${meta(n)}</span>${attempt(n)}</span><span class="ae-list__trail">${connectBtn(n)}</span></div></li>`;
@@ -218,15 +228,19 @@ function shell(s, body) {
 const header = (title, desc = "", actions = "") =>
   `<header class="ae-page-header"><div class="ae-page-header__main"><div class="ae-page-header__heading"><h1 class="ae-page-header__title">${title}</h1>${desc ? `<p class="ae-page-header__desc">${desc}</p>` : ""}</div>${actions ? `<div class="ae-page-header__actions">${actions}</div>` : ""}</div></header>`;
 
+const isBlocked = (s) => s.networks.some((n) => n.traffic_blocked);
+
 const updateRequired = (s) => {
   if (s.update !== "required") return "";
   const who = s.networks[0]?.name ?? "LANRoam";
+  const again = s.networks.some((n) => n.state === "connected");
+  const blocked = isBlocked(s);
   return alertBanner(
     "warning",
     icon("alert-triangle", "ae-alert__icon"),
     "alert",
-    `<p><strong>Update required to connect</strong></p><p>${esc(who)} needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.</p>`,
-    `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="install-update">Update LANRoam…</button>`,
+    `<strong>Update required to ${again ? "reconnect" : "connect"}</strong><p>${esc(who)} needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.${blocked ? " Disconnect before you update." : ""}</p>`,
+    `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button"${blocked ? " disabled" : ""} data-act="install-update">Update LANRoam…</button>`,
   );
 };
 
@@ -237,7 +251,7 @@ const serviceOutdated = (s) => {
       "info",
       `<span class="ae-spinner ae-spinner--sm" aria-hidden="true"></span>`,
       "status",
-      `<p><strong>Updating the service</strong></p><p>Waiting for ${adminWait(s)}, then restarting the service.</p>`,
+      `<strong>Updating the service</strong><p>Waiting for ${adminWait(s)}, then restarting the service.</p>`,
     );
   }
   if (s.install.phase === "reboot_required") {
@@ -245,7 +259,7 @@ const serviceOutdated = (s) => {
       "info",
       icon("info-circle", "ae-alert__icon"),
       "status",
-      `<p><strong>Restart required</strong></p><p>${esc(s.install.message || "Restart Windows to finish installing the service.")}</p>`,
+      `<strong>Restart required</strong><p>${esc(s.install.message || "Restart Windows to finish installing the service.")}</p>`,
       `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="refresh">Check again</button>`,
     );
   }
@@ -254,10 +268,35 @@ const serviceOutdated = (s) => {
     "warning",
     icon("alert-triangle", "ae-alert__icon"),
     "alert",
-    `<p><strong>Service update needed</strong></p><p>The service is ${esc(s.version)} and this app is ${esc(s.app_version)}.</p>${failed ? `<p>${esc(s.install.message)}</p>` : ""}`,
+    `<strong>Service update needed</strong><p>The service is ${esc(s.version)} and this app is ${esc(s.app_version)}.${failed ? ` ${esc(s.install.message)}` : ""}</p>`,
     `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="install-service">${failed ? "Try again" : "Update service"}</button>`,
   );
 };
+
+const refusedDomain = (s) => {
+  const n = s.networks.find((n) => n.state === "connected" && n.refused_domain);
+  return n
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>Home names may not resolve</strong><p>The home network uses the public domain ${esc(n.refused_domain)}: change it on the home router.</p>`)
+    : "";
+};
+
+const noHomeDNS = (s) =>
+  s.networks.some((n) => n.state === "connected" && n.local_dns)
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>No home DNS server</strong><p>Lookups use the local network's DNS.</p>`)
+    : "";
+
+const contestedDNS = (s) =>
+  s.networks.some((n) => n.state === "connected" && n.dns_contested)
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>DNS settings keep changing</strong><p>Another program is changing them, so names may not resolve.</p>`)
+    : "";
+
+const trafficBlocked = (s) =>
+  isBlocked(s)
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>Traffic is blocked</strong><p>Disconnect to go online without LANRoam.</p>`)
+    : "";
+
+// One banner per subject, most urgent first. An outdated service may be all that "update required" is about.
+const banners = (s) => trafficBlocked(s) + (serviceOutdated(s) || updateRequired(s)) + (refusedDomain(s) || noHomeDNS(s) || contestedDNS(s));
 
 const addrRow = (term, value) => (value ? `<div><dt>${term}</dt><dd><code>${esc(value)}</code></dd></div>` : "");
 
@@ -281,8 +320,8 @@ const networkList = (nets) => {
 
 function networks(s) {
   const body = s.networks.length
-    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}${networkList(s.networks)}${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
-    : `${header("Networks")}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
+    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${banners(s)}${alert(error)}${networkList(s.networks)}${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
+    : `${header("Networks")}${banners(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
   return shell(s, body);
 }
 

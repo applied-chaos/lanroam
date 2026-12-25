@@ -32,7 +32,7 @@ func TestParseLease(t *testing.T) {
 }
 
 func TestParseLeaseRejectsUnsafeMasksAndDropsBadDomains(t *testing.T) {
-	for _, m := range []string{"0.0.0.0", "255.0.255.0", "128.0.0.0", "255.255.255.254", "255.255.255.255"} {
+	for _, m := range []string{"0.0.0.0", "255.0.255.0", "255.255.255.254", "255.255.255.255"} {
 		if _, ok := macos.ParseLease(strings.Replace(getpacket, "255.255.252.0", m, 1)); ok {
 			t.Errorf("mask %s accepted", m)
 		}
@@ -69,7 +69,7 @@ func TestParseRoutes(t *testing.T) {
 		{Dest: pfx("0.0.0.0/0"), Interface: "en0", Gateway: ip("172.20.10.1")},
 		{Dest: pfx("172.20.10.0/28"), Interface: "en0"},
 		{Dest: pfx("192.168.175.0/24"), Interface: "utun17"},
-		{Dest: pfx("192.168.175.3/32"), Interface: "utun17", Gateway: ip("192.168.175.3")},
+		{Dest: pfx("192.168.175.3/32"), Interface: "utun17", Gateway: ip("192.168.175.3"), Host: true},
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("missing %+v", want)

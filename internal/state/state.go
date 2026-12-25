@@ -40,6 +40,8 @@ type Profile struct {
 	Routes    []netip.Prefix `json:"routes,omitempty"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 
+	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes,omitempty"`
+
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
 
@@ -320,6 +322,8 @@ type Pending struct {
 	KEMPublic    string    `json:"kem_public_key,omitempty"`
 	RefreshToken string    `json:"refresh_token,omitempty"` // set once the grant is redeemed
 	Created      time.Time `json:"created"`
+	// Kept because a resumed sign-in refreshes, and a refresh does not name the approver.
+	ApproverEmail string `json:"approver_email,omitempty"`
 }
 
 func (s *Store) pendingPath(key string) (string, error) {

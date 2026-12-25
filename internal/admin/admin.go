@@ -105,6 +105,8 @@ type Token struct {
 	ExpiresIn    int    `json:"expires_in"`
 	RefreshToken string `json:"refresh_token"`
 	Nonce        string `json:"nonce,omitempty"`
+	// ApproverEmail names who approved an interactive sign-in; an older Admin omits it.
+	ApproverEmail string `json:"approver_email,omitempty"`
 }
 
 // NetworkRef names the Network a Device belongs to.
@@ -143,6 +145,9 @@ type Profile struct {
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+
+	// LANIPv4Prefixes are the home LAN's subnets: absent or empty when they are not known.
+	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes"`
 
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`

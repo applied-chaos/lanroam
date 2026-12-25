@@ -63,7 +63,7 @@ type System interface {
 	Routes() ([]Route, error)
 	// AddRoute succeeds when the route is already there; DeleteRoute when it or its interface is gone.
 	AddRoute(Route) error
-	DeleteRoute(Route) error
+	DeleteRoute(Route) (existed bool, err error)
 	Addresses(guid string) ([]Address, error)
 	Index(guid string) (uint32, error)
 	// Lease is the DHCP lease in force on the adapter.
@@ -76,4 +76,8 @@ type System interface {
 	OnlyDNS(guid string) (release func(), err error)
 	// BlockIPv6 blocks IPv6 internet traffic through any other interface, except to endpoint, until release runs or the process ends.
 	BlockIPv6(guid string, endpoint netip.Addr) (release func(), err error)
+	// BlockAll blocks all traffic but except until release runs or the process ends.
+	BlockAll(except []Pass) (release func(), err error)
+	// Nameservers are the DNS servers set on an interface.
+	Nameservers(guid string) []netip.Addr
 }

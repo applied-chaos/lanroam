@@ -49,13 +49,20 @@ type CodeLogin struct {
 	Nonce        string `json:"nonce"`
 }
 
-// SignInPreview is the Network, and the Account that owns it, a browser sign-in joined the Device to. Nothing is stored until the user confirms it.
+// CancelLogin names the browser sign-in to drop by the nonce it was authorised with.
+type CancelLogin struct {
+	Nonce string `json:"nonce"`
+}
+
+// SignInPreview is the Network, and the Account that owns it, a sign-in joined the Device to. Nothing is stored until the user confirms it.
 type SignInPreview struct {
 	ConfirmID string `json:"confirm_id"`
 	NetworkID string `json:"network_id"`
 	Network   string `json:"network"`
 	Account   string `json:"account"`
 	AccountID string `json:"account_id"`
+	// ApproverEmail is who approved the sign-in; empty when Admin did not say.
+	ApproverEmail string `json:"approver_email,omitempty"`
 }
 
 // SignInDecision confirms or declines a SignInPreview.
@@ -101,6 +108,15 @@ type NetworkInfo struct {
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`
+	// TrafficBlocked means a Full mode connection was lost, and nothing leaves the computer until it is back or disconnected.
+	TrafficBlocked bool `json:"traffic_blocked,omitempty"`
+	// LocalDNS means the LAN gave no DNS server in Full mode, so lookups still use the local network's. Connected only.
+	LocalDNS bool `json:"local_dns,omitempty"`
+	// DNSContested means another program keeps changing the DNS settings in Full mode, so names may not resolve. Connected only.
+	DNSContested bool `json:"dns_contested,omitempty"`
+	// RefusedDomain is the home LAN's domain when Subnet mode does not look its names up at home, because it is a public
+	// suffix such as com. Connected only.
+	RefusedDomain string `json:"refused_domain,omitempty"`
 	// MACAddress is the Device's MAC on the Network's LAN, stable across connects. Connected only.
 	MACAddress   string        `json:"mac_address,omitempty"`
 	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`
@@ -205,6 +221,11 @@ func (c *Client) LoginAuthorize(ctx context.Context, r AuthorizeRequest) (Author
 	return out, c.call(ctx, "POST", "/v1/login/authorize", r, &out)
 }
 
+// LoginCancel ends a browser sign-in that will not deliver a code.
+func (c *Client) LoginCancel(ctx context.Context, nonce string) error {
+	return c.call(ctx, "POST", "/v1/login/cancel", CancelLogin{Nonce: nonce}, nil)
+}
+
 // LoginCode redeems the authorization code and registers the Device. It is stored only after LoginConfirm.
 func (c *Client) LoginCode(ctx context.Context, r CodeLogin) (SignInPreview, error) {
 	var out SignInPreview
@@ -222,10 +243,11 @@ func (c *Client) LoginDecline(ctx context.Context, confirmID string) error {
 	return c.call(ctx, "POST", "/v1/login/decline", SignInDecision{ConfirmID: confirmID}, nil)
 }
 
-// LoginWait blocks until the code is approved and the Device is enrolled.
-func (c *Client) LoginWait(ctx context.Context, loginID string) (NetworkInfo, error) {
-	var out NetworkInfo
-	return out, c.call(ctx, "POST", "/v1/login/"+url.PathEscape(loginID)+"/wait", nil, &out)
+// LoginWait blocks until the code is approved and the Device is registered. It is stored only after LoginConfirm.
+func (c *Client) LoginWait(ctx context.Context, loginID string) (SignInPreview, error) {
+	var out SignInPreview
+	// Not ".../wait", which stored without asking: a version mismatch must fail instead.
+	return out, c.call(ctx, "POST", "/v1/login/"+url.PathEscape(loginID)+"/approval", nil, &out)
 }
 
 // LoginToken redeems an Enrolment token and returns the enrolled Device.

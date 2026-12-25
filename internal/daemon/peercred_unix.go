@@ -53,11 +53,20 @@ func SystemIsMember(c Cred, group string) bool {
 	return err == nil && slices.Contains(gids, g.Gid)
 }
 
+// Running reports whether a daemon listens on the socket at path.
+func Running(path string) bool {
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
 // Listen opens the socket at path. Any local user may connect: Handler's peer-credential check is the gate, and it
 // sees group membership as it is now, so a user added to the group needs no new login.
 func Listen(path string) (net.Listener, error) {
-	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
-		_ = c.Close()
+	if Running(path) {
 		return nil, fmt.Errorf("another lanroamd is already listening on %s", path)
 	}
 	_ = os.Remove(path)

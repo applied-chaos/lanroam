@@ -5,11 +5,12 @@ package linux
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/netip"
-	"slices"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -38,6 +39,8 @@ type Backend struct {
 	ResolvConf   string        // default /etc/resolv.conf
 	LeaseTimeout time.Duration // default 30s
 	Pinger       bridge.Pinger // nil uses bridge.ICMPPinger
+
+	filtering atomic.Bool // a session's filter is loaded
 }
 
 // Connect brings the tunnel, DHCP lease, routes and DNS up. Every change is journalled before it is made.
@@ -91,7 +94,9 @@ func (s *session) setup(ctx context.Context) error {
 	if err := s.applyLease(ctx, vx, lease); err != nil {
 		return err
 	}
-	s.routeIPv6()
+	if err := s.routeIPv6(); err != nil && s.spec.LocalIPv6 != plan.AllowIPv6 {
+		return err
+	}
 	s.routeSubnet6()
 	s.startRenewing()
 	return nil
@@ -122,6 +127,13 @@ func (s *session) installPin(r netlink.Route) error {
 	if r.Gw == nil {
 		pin.Scope = netlink.SCOPE_LINK
 	}
+	if err := s.makeWay(netip.PrefixFrom(s.endpoint.WithZone(""), s.endpoint.BitLen())); err != nil {
+		return err
+	}
+	if s.pins == nil {
+		s.pins = map[hop]bool{}
+	}
+	s.pins[hop{l.Attrs().Name, s.physGW}] = true
 	if err := s.recordRoute(opRoute, pin, l.Attrs().Name); err != nil {
 		return err
 	}
@@ -129,30 +141,32 @@ func (s *session) installPin(r netlink.Route) error {
 }
 
 // repin follows the physical path when the underlay changes (a new gateway, or Wi-Fi to Ethernet), then
-// re-sets the WireGuard endpoint so its cached route and source address are dropped.
-func (s *session) repin() {
+// re-sets the WireGuard endpoint so its cached route and source address are dropped. It reports whether that path is known.
+func (s *session) repin() bool {
 	rs, err := s.nl.RouteList(nil, netlink.FAMILY_ALL)
 	if err != nil {
-		return
+		return false
 	}
 	table, byIndex := s.systemRoutes(rs)
-	path, ok := plan.PhysicalPath(table, s.endpoint, func(dev string) bool { return dev == VXLANInterface || dev == WGInterface })
+	path, ok := plan.PhysicalPath(table, s.endpoint, isOurs)
 	if !ok {
-		return
+		return false
 	}
 	l, err := s.nl.LinkByName(path.Interface)
 	if err != nil {
-		return
+		return false
 	}
 	if cur, err := s.nl.RouteGet(s.endpoint.AsSlice()); err == nil && len(cur) > 0 &&
 		byIndex[cur[0].LinkIndex] == path.Interface && netipAddr(cur[0].Gw) == path.Gateway {
-		return
+		s.physGW = path.Gateway
+		return true
 	}
 	if err := s.installPin(netlink.Route{Gw: path.Gateway.AsSlice(), LinkIndex: l.Attrs().Index}); err != nil {
-		return
+		return false
 	}
 	ep := net.UDPAddrFromAddrPort(s.p.Endpoint)
 	_ = s.wg.ConfigureDevice(WGInterface, wgtypes.Config{Peers: []wgtypes.PeerConfig{{PublicKey: wgtypes.Key(s.p.BridgeKey), UpdateOnly: true, Endpoint: ep}}})
+	return true
 }
 
 // systemRoutes converts main-table routes, naming their interfaces.
@@ -229,12 +243,7 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.acceptRouterAdverts()
-	if s.spec.Mode == plan.Subnet && slices.ContainsFunc(s.spec.Routes, func(p netip.Prefix) bool { return p.Addr().Is6() }) {
-		if s.ra, err = watchRouterAdverts(l.Attrs().Index); err != nil {
-			slog.Warn("cannot read IPv6 router advertisements; IPv6 routes stay pending", "err", err)
-		}
-	}
+	s.followRouterAdverts(l)
 	return l, s.nl.LinkSetUp(l)
 }
 
@@ -262,23 +271,33 @@ func (s *session) acquire(ctx context.Context, vx netlink.Link) (dhcp.Lease, err
 }
 
 func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Lease) error {
-	ones := lease.Subnet.Bits()
-	if err := s.nl.AddrAdd(vx, &netlink.Addr{IPNet: &net.IPNet{IP: lease.Address.AsSlice(), Mask: net.CIDRMask(ones, 32)}}); err != nil {
-		return err
-	}
 	pl, err := plan.Make(plan.Input{
-		Mode: s.spec.Mode, Routes: s.spec.Routes, Lease: toPlanLease(lease), HostInterface: VXLANInterface,
+		Mode: s.spec.Mode, Routes: s.spec.Routes, LANs: s.spec.LANs, Lease: toPlanLease(lease), HostInterface: VXLANInterface,
 	})
 	if err != nil {
 		return err
 	}
-	if err := s.shadow(lease); err != nil {
+	ones := lease.Subnet.Bits()
+	if err := s.nl.AddrAdd(vx, &netlink.Addr{IPNet: &net.IPNet{IP: lease.Address.AsSlice(), Mask: net.CIDRMask(ones, 32)}}); err != nil {
+		return err
+	}
+	if err := s.shadow(lease.Subnet, true); err != nil {
+		return err
+	}
+	if err := s.claimHome(lease); err != nil {
 		return err
 	}
 	s.routes, s.v6Prefixes = pl.Routes, pl.IPv6
+	s.localDNS = s.spec.Mode == plan.Full && pl.DNS == nil
+	if err := s.stayInTunnel(lease.Subnet); err != nil {
+		return err
+	}
 	for _, r := range pl.Routes {
 		if r.Via.Interface != "" {
 			continue // the kernel added the connected route with the address
+		}
+		if err := s.makeWay(r.Dest); err != nil {
+			return err
 		}
 		nr := netlink.Route{Dst: prefixNet(r.Dest), LinkIndex: vx.Attrs().Index}
 		nr.Gw = r.Via.Gateway.AsSlice()
@@ -292,9 +311,10 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 	return nil
 }
 
-// shadow removes routes that would pull home LAN traffic onto the physical network.
-func (s *session) shadow(lease dhcp.Lease) error {
-	rs, err := s.nl.RouteList(nil, netlink.FAMILY_V4)
+// shadow removes routes that would pull home LAN traffic onto the physical network. Without a known physical path it
+// only fails if there are any, as one may be how a new network reaches its gateway.
+func (s *session) shadow(lan netip.Prefix, pathKnown bool) error {
+	rs, err := s.ipv4Routes()
 	if err != nil {
 		return err
 	}
@@ -303,19 +323,49 @@ func (s *session) shadow(lease dhcp.Lease) error {
 	if s.physGW.IsValid() {
 		keep = append(keep, s.physGW)
 	}
-	for _, sh := range plan.Shadow(lease.Subnet, VXLANInterface, keep, existing) {
+	if router := localRouter(existing); router.IsValid() {
+		keep = append(keep, router)
+	}
+	for _, sh := range plan.Shadow(lan, VXLANInterface, keep, existing) {
+		if !pathKnown {
+			return fmt.Errorf("%s on %s competes with the home LAN, and the physical network has no route to the bridge", sh.Dest, sh.Interface)
+		}
+		if !s.contest.Removable(sh, time.Now()) {
+			return fmt.Errorf("another program keeps adding the route %s on %s", sh.Dest, sh.Interface)
+		}
 		for _, r := range rs {
 			ro, err := routeOpOf(r, names[r.LinkIndex])
-			if err != nil || r.Table != unix.RT_TABLE_MAIN || ro.dst != sh.Dest || ro.dev != sh.Interface || ro.gw != sh.Gateway {
+			if err != nil || r.Table != unix.RT_TABLE_MAIN || ro.dst != sh.Dest || ro.dev != sh.Interface || ro.gw != sh.Gateway || ro.metric != sh.Metric {
 				continue
 			}
-			if err := s.record(opShadow, ro.args()); err != nil {
-				return err
-			}
-			if err := s.nl.RouteDel(&r); err != nil {
+			if err := s.shadowRoute(r, ro); err != nil {
 				return fmt.Errorf("shadow %s: %w", sh.Dest, err)
 			}
 		}
+	}
+	return nil
+}
+
+// shadowRoute removes r, keeping one journal entry for it however often it comes back. The newest entry is the one
+// kept, so undo still restores the routes r needs before r.
+func (s *session) shadowRoute(r netlink.Route, ro routeOp) error {
+	j := s.spec.Journal
+	id, err := j.Record(journal.Op{Kind: string(opShadow), Network: s.spec.Network, Args: ro.args()})
+	if err != nil {
+		return err
+	}
+	if err := s.nl.RouteDel(&r); errors.Is(err, syscall.ESRCH) {
+		return j.Complete(id)
+	} else if err != nil {
+		return err
+	}
+	old, again := s.shadowed[ro]
+	if s.shadowed == nil {
+		s.shadowed = map[routeOp]uint64{}
+	}
+	s.shadowed[ro] = id
+	if again {
+		return j.Complete(old)
 	}
 	return nil
 }

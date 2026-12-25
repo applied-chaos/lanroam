@@ -54,6 +54,13 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.getByText("Only the service runs with administrator rights, not the app.")).toBeVisible();
     });
 
+    test("service not installed on Linux asks for the package", async ({ page }) => {
+      await open(page, { ...base, os: "linux", daemon: "not_installed", signed_in: false }, scheme);
+      await expect(page.getByText("Install the LANRoam .deb or .rpm package.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Install service" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Check again" })).toBeVisible();
+    });
+
     test("service not installed installs from the button", async ({ page }) => {
       await open(page, { ...base, daemon: "not_installed", signed_in: false }, scheme);
       await page.getByRole("button", { name: "Install service" }).click();
@@ -130,7 +137,7 @@ for (const scheme of ["light", "dark"]) {
     });
 
     test("a sign-in names the Network and stores nothing until confirmed", async ({ page }) => {
-      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Their LAN", account: "Mallory Corp" } }, scheme);
+      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Their LAN", account: "Mallory Corp", approver_email: "" } }, scheme);
       await expect(page.getByRole("heading", { name: "Join this network?" })).toBeVisible();
       await expect(page.getByText("Their LAN").first()).toBeVisible();
       await expect(page.getByText("Mallory Corp").first()).toBeVisible();
@@ -139,8 +146,33 @@ for (const scheme of ["light", "dark"]) {
       expect(await calls(page)).toEqual([["decline_sign_in", {}]]);
     });
 
+    test("a sign-in names who approved it, as plain text", async ({ page }) => {
+      const signin = { phase: "confirm", network: "Home", account: "Pat Lee", approver_email: "pat\u202e\u0007\n<b>@example.com" };
+      await open(page, { ...base, signed_in: false, signin }, scheme);
+      await expect(page.getByText(/^Approved by/)).toHaveText("Approved by pat<b>@example.com.", { useInnerText: true });
+      await expect(page.locator(".ae-card b")).toHaveCount(0);
+    });
+
+    test("a sign-in cleans the Network and Account names", async ({ page }) => {
+      const signin = { phase: "confirm", network: "Ho\u202eme\u0007", account: "Pat\u2066 Lee\n", approver_email: "" };
+      await open(page, { ...base, signed_in: false, signin }, scheme);
+      const card = await page.locator(".ae-card").textContent();
+      expect(card).not.toMatch(/[\p{Cc}\p{Bidi_Control}]/u);
+      expect(card).toContain("joined this computer to Home, owned by Pat Lee.");
+      await expect(page.getByRole("button", { name: "Join Home", exact: true })).toBeVisible();
+    });
+
+    test("a sign-in says when the approver was not named", async ({ page }) => {
+      for (const approver_email of ["", "\u202e "]) {
+        await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee", approver_email } }, scheme);
+        await expect(page.getByText("The server did not name the approver.")).toBeVisible();
+        await expect(page.getByText(/Approved by/)).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Join Home" })).toBeVisible();
+      }
+    });
+
     test("confirming a sign-in joins the Network", async ({ page }) => {
-      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee" } }, scheme);
+      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee", approver_email: "pat@example.com" } }, scheme);
       await page.getByRole("button", { name: "Join Home" }).click();
       expect(await calls(page)).toEqual([["confirm_sign_in", {}]]);
     });
@@ -566,6 +598,97 @@ for (const scheme of ["light", "dark"]) {
     });
   });
 }
+
+for (const [name, net] of Object.entries({
+  reconnecting: { state: "connecting", last_error: "no route to the bridge endpoint" },
+  revoked: { state: "revoked" },
+  suspended: { state: "suspended" },
+})) {
+  test(`says traffic is blocked and offers to disconnect while ${name}`, async ({ page }) => {
+    const blocked = { ...home, ...net, lan_ipv4: "", active_routes: [], traffic_blocked: true };
+    await open(page, { ...base, update: "required", networks: [blocked] });
+    const warning = page.locator(".ae-alert").filter({ hasText: "Traffic is blocked" });
+    await expect(warning).toContainText("Disconnect to go online without LANRoam.");
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    expect(await page.evaluate(() => window.__calls.some(([c]) => c === "disconnect"))).toBe(true);
+    await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
+    await expect(warning).toHaveCount(0);
+  });
+}
+
+test("says why home names do not resolve", async ({ page }) => {
+  await open(page, { ...base, networks: [{ ...home, refused_domain: "co.uk" }] });
+  const warning = page.locator(".ae-alert").filter({ hasText: "Home names may not resolve" });
+  await expect(warning).toContainText("The home network uses the public domain co.uk: change it on the home router.");
+  await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
+  await expect(warning).toHaveCount(0);
+});
+
+test("warns while another program keeps changing the DNS settings", async ({ page }) => {
+  await open(page, { ...base, networks: [{ ...home, dns_contested: true }] });
+  const warning = page.locator(".ae-alert").filter({ hasText: "DNS settings keep changing" });
+  await expect(warning).toContainText("Another program is changing them, so names may not resolve.");
+  await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
+  await expect(warning).toHaveCount(0);
+});
+
+test("warns while the home network gives no DNS server", async ({ page }) => {
+  await open(page, { ...base, networks: [{ ...home, local_dns: true }] });
+  const warning = page.locator(".ae-alert").filter({ hasText: "No home DNS server" });
+  await expect(warning).toContainText("Lookups use the local network's DNS.");
+  await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
+  await expect(warning).toHaveCount(0);
+});
+
+const shownBanners = (page) => page.locator(".ae-alert strong").allTextContents();
+
+test("a banner's title and text do not run together", async ({ page }) => {
+  const outdated = { ...base, app_version: "1.1.0", service_outdated: true, networks: [home] };
+  for (const [state, text] of [
+    [{ ...base, update: "required", networks: [{ ...home, state: "offline" }] }, "Home LAN needs 1.1.0 or later. You have 1.0.2."],
+    [outdated, "The service is 1.0.2 and this app is 1.1.0."],
+    [{ ...outdated, install: { phase: "failed", message: "Cancelled." } }, "The service is 1.0.2 and this app is 1.1.0. Cancelled."],
+    [{ ...outdated, install: { phase: "reboot_required" } }, "Restart Windows to finish installing the service."],
+  ]) {
+    await open(page, state);
+    const title = await page.locator(".ae-alert__body > strong").evaluate((e) => {
+      const next = document.createRange();
+      next.selectNodeContents(e.nextElementSibling);
+      return { right: e.getBoundingClientRect().right, textLeft: next.getClientRects()[0].left };
+    });
+    expect(title.textLeft - title.right).toBeGreaterThan(3);
+    await expect(page.locator(".ae-alert__body > p")).toHaveText(text);
+  }
+});
+
+test("banners that show together come in order and never contradict", async ({ page }) => {
+  const blocked = { ...home, state: "connecting", traffic_blocked: true };
+  const outdated = { app_version: "1.1.0", service_outdated: true };
+  for (const [state, want] of [
+    [{ update: "required", networks: [blocked] }, ["Traffic is blocked", "Update required to connect"]],
+    [{ ...outdated, update: "required", networks: [blocked] }, ["Traffic is blocked", "Service update needed"]],
+    [{ update: "required", networks: [{ ...home, dns_contested: true }] }, ["Update required to reconnect", "DNS settings keep changing"]],
+    [{ networks: [{ ...home, local_dns: true, dns_contested: true }] }, ["No home DNS server"]],
+  ]) {
+    await open(page, { ...base, ...state });
+    await expect(page.getByRole("heading", { name: "Networks" })).toBeVisible();
+    expect(await shownBanners(page)).toEqual(want);
+  }
+});
+
+test("an update waits until blocked traffic is let out", async ({ page }) => {
+  await open(page, { ...base, update: "required", networks: [{ ...home, state: "connecting", traffic_blocked: true }] });
+  const banner = page.getByRole("alert").filter({ hasText: "Update required" });
+  await expect(banner).toContainText("Disconnect before you update.");
+  await expect(banner.getByRole("button", { name: "Update LANRoam…" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Disconnect", exact: true })).toBeEnabled();
+});
+
+test("a connected network can be disconnected when an update is required", async ({ page }) => {
+  await open(page, { ...base, update: "required", networks: [home] });
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  expect((await calls(page)).map(([c]) => c)).toEqual(["disconnect"]);
+});
 
 test("update required shows what to do and offers the update", async ({ page }) => {
   await open(page, { ...base, update: "required", networks: [{ ...home, state: "offline" }] });

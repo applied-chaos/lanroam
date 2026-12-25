@@ -47,6 +47,7 @@ type Admin struct {
 
 	// CodeNonce is echoed by the authorization_code grant; CodeError, when set, fails it with that OAuth error.
 	CodeNonce, CodeError string
+	ApproverEmail        string // named on a new sign-in; empty omits it
 
 	// Profile and Network answers; New fills in defaults, and tests may change them before the first call.
 	NetworkID, NetworkName, AccountID, AccountName string
@@ -70,6 +71,8 @@ type Admin struct {
 	LocalIPv6   string
 	RoutingPuts []string // JSON body of each accepted PUT /client/route-mode
 	NoRouteMode bool     // answer PUT /client/route-mode 404, as an Admin that predates it
+	// LANPrefixes are the home LAN subnets the Profile carries; nil leaves the field out.
+	LANPrefixes []string
 
 	MinClient, RecClient string
 	Versions             []string // X-Client-Version of each Client call, in order
@@ -338,6 +341,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25, "route_mode": a.RouteMode, "routes": a.Routes,
 			"device": map[string]string{"id": a.DeviceID},
 		}
+		if a.LANPrefixes != nil {
+			p["lan_ipv4_prefixes"] = a.LANPrefixes
+		}
 		if a.LocalIPv6 != "" {
 			p["local_ipv6"] = a.LocalIPv6
 		}
@@ -386,6 +392,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 // newSignIn issues the first token pair of a sign-in. Caller holds a.mu.
 func (a *Admin) newSignIn() map[string]any {
 	t := a.token()
+	if a.ApproverEmail != "" {
+		t["approver_email"] = a.ApproverEmail
+	}
 	a.live[t["refresh_token"].(string)] = t["refresh_token"].(string)
 	return t
 }
@@ -456,6 +465,13 @@ func (a *Admin) Enrolments() []url.Values {
 func (a *Admin) SetRouting(mode string, routes ...string) {
 	a.mu.Lock()
 	a.RouteMode, a.Routes = mode, append([]string{}, routes...)
+	a.mu.Unlock()
+}
+
+// SetLANPrefixes renumbers the home LAN the Profile reports.
+func (a *Admin) SetLANPrefixes(prefixes ...string) {
+	a.mu.Lock()
+	a.LANPrefixes = append([]string{}, prefixes...)
 	a.mu.Unlock()
 }
 

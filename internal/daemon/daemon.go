@@ -50,6 +50,9 @@ type Config struct {
 	HealthInterval time.Duration
 	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
 	ProfileInterval time.Duration
+	// BridgeSilence is how long a Full mode session may be SessionUnderlayDown before it counts as lost. The default, 90s,
+	// is how long WireGuard itself keeps trying one handshake.
+	BridgeSilence time.Duration
 	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
 	Watch func(ctx context.Context) <-chan Underlay
 	// RetryBase is the first wait after a failed rebuild; it doubles up to five minutes (default 5s).
@@ -76,20 +79,26 @@ type Daemon struct {
 
 	mu         sync.Mutex // serialises changes to Device state; held across Admin calls
 	logins     map[string]*login
-	confirms   map[string]*awaiting // browser sign-ins waiting for the user to confirm the Network
+	confirms   map[string]*awaiting      // browser sign-ins waiting for the user to confirm the Network
+	browser    map[string]*browserSignIn // browser sign-ins waiting for their code, by nonce
+	signingIn  int                       // sign-in requests being served
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
 	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
-	reportRetryAt atomic.Int64
-	sess          atomic.Pointer[sessionView]
-	phase         atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
-	lastErr       atomic.Pointer[connectError]
+	reportRetryAt   atomic.Int64
+	sess            atomic.Pointer[sessionView]
+	phase           atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
+	lastErr         atomic.Pointer[connectError]
+	resolvedBridges sync.Map
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use
 	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
 	// reconnecting is the ID of the live Network while its session is not up, whether being rebuilt or out of contact.
 	reconnecting atomic.Pointer[string]
+	hold         hold
+	// stopActive ends the supervision of active, and with it a reconnect in progress, without d.mu.
+	stopActive atomic.Pointer[context.CancelFunc]
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
@@ -127,6 +136,13 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	if cfg.ProfileInterval == 0 {
 		cfg.ProfileInterval = 10 * time.Minute
 	}
+	if cfg.BridgeSilence == 0 {
+		cfg.BridgeSilence = 90 * time.Second
+	}
+	// First, so that nothing else that fails here can leave the computer blocked.
+	if err := cfg.OS.Release(ctx); err != nil {
+		return nil, fmt.Errorf("remove the traffic block: %w", err)
+	}
 	st, err := state.Open(cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -146,7 +162,8 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, unsaved: map[string]string{}}
+	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, unsaved: map[string]string{}}
+	d.hold.os, d.hold.journal, d.hold.log = cfg.OS, j, d.log()
 	saved, err := st.Server()
 	if err != nil {
 		return nil, err
@@ -160,7 +177,7 @@ func (d *Daemon) useServer(url string) {
 	if url == "" {
 		url = d.cfg.AdminURL
 	}
-	c := admin.New(url, nil)
+	c := admin.New(url, &http.Client{Timeout: 30 * time.Second, Transport: d.hold.transport()})
 	if version.Valid(d.cfg.Version) {
 		c = c.WithVersion(version.Bare(d.cfg.Version))
 	}
@@ -173,11 +190,12 @@ func (d *Daemon) adm() *admin.Client { return d.admin.Load() }
 var serverURL = regexp.MustCompile(`^https?://[A-Za-z0-9][A-Za-z0-9.:_-]*(/[A-Za-z0-9._/-]*)?$`)
 
 // setServer saves the Admin URL. Enrolled Devices and enrolments in flight belong to one Admin, so it is refused while any exist.
-func (d *Daemon) setServer(url string) error {
+func (d *Daemon) setServer(ctx context.Context, url string) error {
 	url = strings.TrimRight(url, "/")
 	if url != "" && !serverURL.MatchString(url) {
 		return fail(http.StatusBadRequest, "the Admin server must be a plain http or https URL")
 	}
+	d.dropStaleConfirms(ctx)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	devs, err := d.store.List()
@@ -187,12 +205,14 @@ func (d *Daemon) setServer(url string) error {
 	if len(devs) > 0 {
 		return fail(http.StatusConflict, "sign out of your networks before changing the Admin server")
 	}
-	d.pruneLogins(time.Now())
+	now := time.Now()
+	d.pruneLogins(now)
+	d.pruneBrowser(now)
 	pending, err := d.store.HasPending()
 	if err != nil {
 		return err
 	}
-	if len(d.logins) > 0 || pending {
+	if d.signingIn > 0 || len(d.logins) > 0 || len(d.browser) > 0 || pending {
 		return fail(http.StatusConflict, "finish or wait out the sign-in in progress before changing the Admin server")
 	}
 	if err := d.store.SetServer(url); err != nil {
@@ -230,6 +250,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
 	err := srv.Serve(ln)
+	d.unblockNow(ctx)
 	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {
 		d.log().Error("shutdown failed", "err", derr)
 	}

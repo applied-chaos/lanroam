@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
@@ -22,6 +23,22 @@ func TestShadowTakesRoutesThatWouldStealHomeLANTraffic(t *testing.T) {
 	want := []plan.SystemRoute{existing[0], existing[2]}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestHomeHalvesBeatLocalRoutesInsideTheHomeLAN(t *testing.T) {
+	got := plan.HomeHalves(pfx("192.168.160.0/22"), "lanroam-vx", []plan.SystemRoute{
+		{Dest: pfx("192.168.160.0/22"), Interface: "eth0"},
+		{Dest: pfx("192.168.161.4/30"), Interface: "eth0"},
+		{Dest: pfx("192.168.161.4/30"), Interface: "eth1"},
+		{Dest: pfx("192.168.160.1/32"), Interface: "eth0"},
+		{Dest: pfx("192.168.0.0/16"), Interface: "eth0"},
+		{Dest: pfx("0.0.0.0/0"), Interface: "eth0", Gateway: ip("192.168.160.1")},
+		{Dest: pfx("192.168.162.0/24"), Interface: "lanroam-vx"},
+	})
+	want := pfxs("192.168.160.0/23", "192.168.161.4/31", "192.168.161.6/31", "192.168.162.0/23")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
 	}
 }
 
@@ -68,5 +85,36 @@ func TestShadowRefusesShortPrefixes(t *testing.T) {
 		if got := plan.Shadow(pfx(lan), "lanroam-vx", nil, existing); len(got) != 0 {
 			t.Errorf("lan %s shadowed %+v", lan, got)
 		}
+	}
+}
+
+func TestShadowListsGatewayRoutesBeforeTheRoutesTheyNeed(t *testing.T) {
+	onLink := plan.SystemRoute{Dest: pfx("192.168.161.0/24"), Interface: "eth0"}
+	via := plan.SystemRoute{Dest: pfx("192.168.162.0/24"), Interface: "eth0", Gateway: ip("192.168.161.1")}
+	got := plan.Shadow(pfx("192.168.160.0/22"), "lanroam-vx", nil, []plan.SystemRoute{onLink, via})
+	if !reflect.DeepEqual(got, []plan.SystemRoute{via, onLink}) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestContestGivesUpOnlyOnARouteThatKeepsComingBack(t *testing.T) {
+	var c plan.Contest
+	start := time.Unix(1000, 0)
+	r := plan.SystemRoute{Dest: pfx("192.168.161.0/24"), Interface: "eth0"}
+	for i := range 4 {
+		if !c.Removable(r, start.Add(time.Duration(i)*time.Second)) {
+			t.Fatalf("gave up at removal %d", i+1)
+		}
+	}
+	if c.Removable(r, start.Add(5*time.Second)) {
+		t.Fatal("a fifth removal within a minute")
+	}
+	other := r
+	other.Interface = "wlan0"
+	if !c.Removable(other, start.Add(5*time.Second)) {
+		t.Fatal("another route counted against this one")
+	}
+	if !c.Removable(r, start.Add(2*time.Minute)) {
+		t.Fatal("still counting old removals")
 	}
 }

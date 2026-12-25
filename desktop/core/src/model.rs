@@ -61,6 +61,10 @@ pub struct NetworkView {
     pub address: String,
     pub lan_ipv4: String,
     pub lan_ipv6: String,
+    pub local_dns: bool,
+    pub dns_contested: bool,
+    pub traffic_blocked: bool,
+    pub refused_domain: String,
     pub mac_address: String,
     pub active_routes: Vec<ActiveRoute>,
     pub connect_phase: String,
@@ -80,6 +84,7 @@ pub enum SignInView {
     Confirm {
         network: String,
         account: String,
+        approver_email: String,
     },
     Failed {
         message: String,
@@ -135,6 +140,10 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         address: n.address.clone(),
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
+        local_dns: n.local_dns,
+        dns_contested: n.dns_contested,
+        traffic_blocked: n.traffic_blocked,
+        refused_domain: n.refused_domain.clone(),
         mac_address: n.mac_address.clone(),
         active_routes: n.active_routes.clone(),
         connect_phase: n.connect_phase.clone(),
@@ -348,12 +357,21 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         return [vec![Head("LANRoam: Signed out".into()), action(MENU_SIGN_IN, "Sign in…")], tail()].concat();
     }
     let required = s.update == Update::Required;
+    let blocked = s.networks.iter().any(|n| n.traffic_blocked);
+    if blocked {
+        m.push(Head("LANRoam: Traffic is blocked".into()));
+    }
     if required {
         m.push(Text("Update required to connect".into()));
         m.push(Head(format!("Installed {}, minimum {}", s.version, s.min_version)));
         m.push(action(MENU_UPDATE, "Update LANRoam…"));
+        if blocked || s.connected().is_some() {
+            m.push(action(MENU_DISCONNECT, "Disconnect"));
+        }
     } else if let Some(n) = s.connecting() {
-        m.push(Head("LANRoam: Connecting".into()));
+        if !blocked {
+            m.push(Head("LANRoam: Connecting".into()));
+        }
         let step = if n.connect_phase.is_empty() {
             "reconnecting"
         } else {
@@ -367,6 +385,8 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
             Some(ms) => format!("{} · {ms} ms", n.name),
             None => n.name.clone(),
         }));
+        m.push(action(MENU_DISCONNECT, "Disconnect"));
+    } else if blocked {
         m.push(action(MENU_DISCONNECT, "Disconnect"));
     } else {
         m.push(Head("LANRoam: Disconnected".into()));
@@ -567,6 +587,26 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_network_can_always_be_disconnected_from_the_menu() {
+        let blocked = |change: fn(&mut NetworkInfo)| {
+            let mut n = net("a", "Home LAN", false);
+            n.traffic_blocked = true;
+            change(&mut n);
+            n
+        };
+        for (n, required) in [
+            (blocked(|n| n.reconnecting = true), false),
+            (blocked(|n| n.revoked = true), false),
+            (blocked(|n| n.suspended = true), false),
+            (blocked(|n| n.reconnecting = true), true),
+        ] {
+            let menu = texts(&tray_menu(&view(st(vec![n], required))));
+            assert!(menu.iter().any(|t| t.contains("Traffic is blocked")), "{menu:?}");
+            assert_eq!(menu.iter().filter(|t| *t == "Disconnect").count(), 1, "{menu:?}");
+        }
+    }
+
+    #[test]
     fn a_pending_connect_is_connecting_before_the_daemon_says_so() {
         let mut p = PendingConnects::default();
         p.begin("a");
@@ -746,6 +786,14 @@ mod tests {
     }
 
     #[test]
+    fn update_required_still_offers_to_disconnect() {
+        let m = tray_menu(&view(st(vec![net("a", "Home LAN", true)], true)));
+        assert!(m
+            .iter()
+            .any(|i| matches!(i, Action { id, enabled: true, .. } if id == MENU_DISCONNECT)));
+    }
+
+    #[test]
     fn update_required_disables_networks() {
         let m = tray_menu(&view(st(vec![net("a", "Home LAN", false)], true)));
         let t = texts(&m);
@@ -834,6 +882,30 @@ mod tests {
         assert!(tray_menu(&v)
             .iter()
             .any(|i| matches!(i, Action { id, enabled: false, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn contested_dns_reaches_the_view() {
+        let mut n = net("a", "Home LAN", true);
+        n.dns_contested = true;
+        let v = view(st(vec![n], false));
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["dns_contested"], true);
+    }
+
+    #[test]
+    fn missing_home_dns_reaches_the_view() {
+        let mut n = net("a", "Home LAN", true);
+        n.local_dns = true;
+        let v = view(st(vec![n], false));
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["local_dns"], true);
+    }
+
+    #[test]
+    fn refused_home_domain_reaches_the_view() {
+        let mut n = net("a", "Home LAN", true);
+        n.refused_domain = "com".into();
+        let v = view(st(vec![n], false));
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["refused_domain"], "com");
     }
 
     #[test]

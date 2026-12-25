@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"time"
@@ -26,6 +27,27 @@ type login struct {
 	key     string // pending record key
 	expires time.Time
 	waiting bool
+}
+
+// browserTTL outlasts the app's own wait for the browser.
+const browserTTL = 10 * time.Minute
+
+// browserSignIn is a browser sign-in that has not yet delivered its code.
+type browserSignIn struct {
+	adm     *admin.Client
+	expires time.Time
+}
+
+// holdServer returns the Admin for a sign-in request and keeps the server choice locked until release.
+func (d *Daemon) holdServer() (a *admin.Client, release func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.signingIn++
+	return d.adm(), func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.signingIn--
+	}
 }
 
 // pendingKey names the grant being redeemed, so a retry finds the key pair it already generated.
@@ -56,7 +78,8 @@ func (d *Daemon) loginStart(ctx context.Context, in ipc.LoginRequest) (ipc.Login
 	if err != nil {
 		return ipc.LoginStart{}, err
 	}
-	a := d.adm()
+	a, release := d.holdServer()
+	defer release()
 	auth, err := a.RequestDeviceCode(ctx, in.Name, in.OS, d.cfg.Version, mid)
 	if err != nil {
 		return ipc.LoginStart{}, err
@@ -88,19 +111,20 @@ func (d *Daemon) pruneLogins(now time.Time) {
 	}
 }
 
-func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, error) {
+func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.SignInPreview, error) {
+	d.dropStaleConfirms(ctx)
 	d.mu.Lock()
 	l, ok := d.logins[id]
 	if ok && l.waiting {
 		d.mu.Unlock()
-		return ipc.NetworkInfo{}, fail(http.StatusConflict, "this login is already being waited on")
+		return ipc.SignInPreview{}, fail(http.StatusConflict, "this login is already being waited on")
 	}
 	if ok {
 		l.waiting = true
 	}
 	d.mu.Unlock()
 	if !ok {
-		return ipc.NetworkInfo{}, fail(404, "unknown or finished login")
+		return ipc.SignInPreview{}, fail(404, "unknown or finished login")
 	}
 	done := func(forget bool) {
 		d.mu.Lock()
@@ -110,38 +134,38 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 		}
 		d.mu.Unlock()
 	}
-	info, forget, err := d.redeemCode(ctx, l)
+	pv, forget, err := d.redeemCode(ctx, l)
 	done(forget)
-	return info, err
+	return pv, err
 }
 
-// redeemCode polls until the code is approved, then enrols. forget is true when the login cannot succeed on a retry.
-func (d *Daemon) redeemCode(ctx context.Context, l *login) (info ipc.NetworkInfo, forget bool, err error) {
+// redeemCode polls until the code is approved, then registers the Device to await confirmation. forget is true when the login cannot succeed on a retry.
+func (d *Daemon) redeemCode(ctx context.Context, l *login) (pv ipc.SignInPreview, forget bool, err error) {
 	p, ok, err := d.store.GetPending(l.key)
 	if err != nil {
-		return info, false, err
+		return pv, false, err
 	}
 	if !ok {
-		return info, true, fail(410, "login was lost; run login again")
+		return pv, true, fail(410, "login was lost; run login again")
 	}
 	var at string
 	if p.RefreshToken != "" {
 		if at, err = d.refreshPending(ctx, l.adm, &p); err != nil {
-			return info, false, d.translateAdminErr(err)
+			return pv, false, d.translateAdminErr(err)
 		}
 	} else {
 		tok, perr := d.pollCode(ctx, l)
 		if perr != nil {
 			var ae *apiErr
-			return info, errors.As(perr, &ae), perr
+			return pv, errors.As(perr, &ae), perr
 		}
-		p.RefreshToken, at = tok.RefreshToken, tok.AccessToken
+		p.RefreshToken, p.ApproverEmail, at = tok.RefreshToken, tok.ApproverEmail, tok.AccessToken
 		if err := d.store.SavePending(p); err != nil {
-			return info, false, err
+			return pv, false, err
 		}
 	}
-	info, err = d.finishEnrol(ctx, l.adm, at, p)
-	return info, err == nil, err
+	pv, err = d.awaitConfirm(ctx, l.adm, at, p)
+	return pv, err == nil, err
 }
 
 func (d *Daemon) pollCode(ctx context.Context, l *login) (admin.Token, error) {
@@ -175,7 +199,8 @@ func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.Network
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	a := d.adm()
+	a, release := d.holdServer()
+	defer release()
 	return d.enrolWith(ctx, a, pendingKey("token:"+in.Token), d.tokenErr, func(pub, kem string) (admin.Token, error) {
 		return a.ExchangeEnrolmentToken(ctx, in.Token, pub, kem, in.Name, in.OS, d.cfg.Version, mid)
 	})
@@ -203,7 +228,24 @@ func (d *Daemon) loginAuthorize(in ipc.AuthorizeRequest) (ipc.AuthorizeResponse,
 		"response_type": {"code"}, "redirect_uri": {in.RedirectURI}, "code_challenge": {in.CodeChallenge}, "code_challenge_method": {"S256"},
 		"state": {in.State}, "nonce": {in.Nonce}, "name": {in.Name}, "os": {in.OS}, "app_version": {version.Bare(d.cfg.Version)}, "machine_id": {mid},
 	}
-	return ipc.AuthorizeResponse{URL: d.adm().AuthorizeURL(q)}, nil
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := time.Now()
+	d.pruneBrowser(now)
+	a := d.adm()
+	d.browser[in.Nonce] = &browserSignIn{adm: a, expires: now.Add(browserTTL)}
+	return ipc.AuthorizeResponse{URL: a.AuthorizeURL(q)}, nil
+}
+
+// pruneBrowser drops expired browser sign-ins. Caller holds d.mu.
+func (d *Daemon) pruneBrowser(now time.Time) {
+	maps.DeleteFunc(d.browser, func(_ string, b *browserSignIn) bool { return !now.Before(b.expires) })
+}
+
+func (d *Daemon) loginCancel(nonce string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.browser, nonce)
 }
 
 // loginCode redeems the browser sign-in code and registers the Device, but stores nothing locally: the user must
@@ -219,7 +261,23 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPre
 		}
 		return d.translateEnrolErr(err)
 	}
-	a := d.adm()
+	// The code and verifier only ever go to the Admin whose sign-in page was opened.
+	d.mu.Lock()
+	b, ok := d.browser[in.Nonce]
+	ok = ok && time.Now().Before(b.expires)
+	if ok {
+		d.signingIn++
+	}
+	d.mu.Unlock()
+	if !ok {
+		return ipc.SignInPreview{}, fail(410, "sign-in expired; sign in again")
+	}
+	defer func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.signingIn--
+	}()
+	a := b.adm
 	p, at, err := d.redeem(ctx, a, pendingKey("pkce:"+in.Code), mapErr, func(string, string) (admin.Token, error) {
 		tok, err := a.ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
 		if err == nil && subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(in.Nonce)) != 1 {
@@ -230,25 +288,37 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPre
 	if err != nil {
 		return ipc.SignInPreview{}, err
 	}
+	pv, err := d.awaitConfirm(ctx, a, at, p)
+	if err != nil {
+		return ipc.SignInPreview{}, err
+	}
+	d.mu.Lock()
+	delete(d.browser, in.Nonce)
+	d.mu.Unlock()
+	return pv, nil
+}
+
+// awaitConfirm registers the Device and holds it, unstored, until the user confirms or declines.
+func (d *Daemon) awaitConfirm(ctx context.Context, a *admin.Client, at string, p state.Pending) (ipc.SignInPreview, error) {
 	dev, prof, err := d.registerDevice(ctx, a, at, p)
 	if err != nil {
 		return ipc.SignInPreview{}, err
 	}
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
 		return ipc.SignInPreview{}, err
 	}
-	id := hex.EncodeToString(b)
+	id := hex.EncodeToString(raw)
 	d.mu.Lock()
 	d.confirms[id] = &awaiting{a: a, p: p, dev: dev, prof: prof, expires: time.Now().Add(confirmTTL)}
 	d.mu.Unlock()
-	return ipc.SignInPreview{ConfirmID: id, NetworkID: prof.Network.ID, Network: prof.Network.Name, Account: prof.AccountName, AccountID: prof.AccountID}, nil
+	return ipc.SignInPreview{ConfirmID: id, NetworkID: prof.Network.ID, Network: prof.Network.Name, Account: prof.AccountName, AccountID: prof.AccountID, ApproverEmail: p.ApproverEmail}, nil
 }
 
 // confirmTTL is how long a registered but unconfirmed Device waits for the user.
 const confirmTTL = 10 * time.Minute
 
-// awaiting is a browser sign-in that has registered a Device and waits for the user to confirm its Network.
+// awaiting is a sign-in that has registered a Device and waits for the user to confirm its Network.
 type awaiting struct {
 	a       *admin.Client
 	p       state.Pending
@@ -366,7 +436,7 @@ func (d *Daemon) redeem(ctx context.Context, a *admin.Client, key string, mapErr
 			}
 			return p, "", mapErr(err)
 		}
-		p.RefreshToken, at = tok.RefreshToken, tok.AccessToken
+		p.RefreshToken, p.ApproverEmail, at = tok.RefreshToken, tok.ApproverEmail, tok.AccessToken
 		if err := d.store.SavePending(p); err != nil {
 			return p, "", err
 		}

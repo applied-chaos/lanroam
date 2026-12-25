@@ -3,13 +3,16 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
@@ -242,10 +245,13 @@ func (d Desired) ResolveEndpoint(ctx context.Context) (Desired, error) {
 
 const cacheFile = "desired-state.json"
 
+// ErrNotCached means a desired state was read but could not be cached.
+var ErrNotCached = errors.New("caching the desired state failed")
+
 // LoadDesired reads and caches the desired state in dir. If the source can't
 // be read, the last cached state is used so tunnels survive source outages.
+// The state is still good when the error is ErrNotCached.
 func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
-	path := filepath.Join(dir, cacheFile)
 	data, err := read()
 	if err != nil {
 		d, cerr := LoadCachedDesired(dir)
@@ -258,11 +264,32 @@ func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
 	if err != nil {
 		return Desired{}, err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return Desired{}, err
+	if err := saveDesired(dir, data); err != nil {
+		return d, fmt.Errorf("%w: %w", ErrNotCached, err)
 	}
-	return d, os.Rename(tmp, path)
+	return d, nil
+}
+
+func saveDesired(dir string, data []byte) error {
+	return atomicfile.Write(filepath.Join(dir, cacheFile), data, 0o600)
+}
+
+func deleteDesired(dir string) error {
+	names := []string{cacheFile}
+	// A crash while saving leaves a copy; versions before atomicfile named theirs without the dot.
+	for _, pattern := range []string{"." + cacheFile + ".tmp-*", cacheFile + ".tmp"} {
+		left, err := fs.Glob(os.DirFS(dir), pattern)
+		if err != nil {
+			return err
+		}
+		names = append(names, left...)
+	}
+	for _, n := range names {
+		if err := atomicfile.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("deleting the saved desired state: %w", err)
+		}
+	}
+	return nil
 }
 
 // LoadCachedDesired returns the last desired state saved by LoadDesired.

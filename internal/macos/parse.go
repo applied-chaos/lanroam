@@ -1,7 +1,10 @@
 package macos
 
 import (
+	"math/bits"
 	"net/netip"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -74,7 +77,59 @@ func ParseRoutes(out string) []plan.SystemRoute {
 			continue
 		}
 		gw, _ := netip.ParseAddr(cols[1])
-		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw})
+		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw, Host: strings.Contains(cols[2], "H")})
+	}
+	return rs
+}
+
+type localInterface struct {
+	name    string
+	subnets []netip.Prefix // IPv4
+}
+
+// parseInterfaces reads `ifconfig -a`.
+func parseInterfaces(out string) []localInterface {
+	var ifs []localInterface
+	for _, line := range strings.Split(out, "\n") {
+		if name, _, ok := strings.Cut(line, ": flags="); ok {
+			ifs = append(ifs, localInterface{name: name})
+			continue
+		}
+		c := strings.Fields(line)
+		i := slices.Index(c, "netmask")
+		if len(ifs) == 0 || len(c) < 2 || c[0] != "inet" || i < 0 || i+1 == len(c) {
+			continue
+		}
+		addr, err := netip.ParseAddr(c[1])
+		mask, merr := strconv.ParseUint(c[i+1], 0, 32)
+		if err != nil || merr != nil {
+			continue
+		}
+		if p, err := addr.Prefix(bits.OnesCount64(mask)); err == nil {
+			last := &ifs[len(ifs)-1]
+			last.subnets = append(last.subnets, p)
+		}
+	}
+	return ifs
+}
+
+// ParseRoutes6 is ParseRoutes for `netstat -rn -f inet6`. It also skips link-local routes, which carry a zone.
+func ParseRoutes6(out string) []plan.SystemRoute {
+	var rs []plan.SystemRoute
+	for _, line := range strings.Split(out, "\n") {
+		cols := strings.Fields(line)
+		if len(cols) < 4 || strings.ContainsAny(cols[2], "WLIb") {
+			continue
+		}
+		dest, err := netip.ParsePrefix(cols[0])
+		if a, aerr := netip.ParseAddr(cols[0]); aerr == nil && a.Zone() == "" {
+			dest, err = netip.PrefixFrom(a, a.BitLen()), nil
+		}
+		if err != nil {
+			continue
+		}
+		gw, _ := netip.ParseAddr(cols[1])
+		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw, Host: strings.Contains(cols[2], "H")})
 	}
 	return rs
 }
@@ -105,6 +160,10 @@ func parseDest(s string) (netip.Prefix, bool) {
 	}
 	p, err := a.Prefix(prefix)
 	return p, err == nil
+}
+
+func isPhysicalDefault(r plan.SystemRoute) bool {
+	return r.Dest.Bits() == 0 && r.Gateway.IsValid() && !strings.HasPrefix(r.Interface, "feth")
 }
 
 // PhysicalGateway is the default gateway that is not one of our feth interfaces.
@@ -206,4 +265,18 @@ func PhysicalRouter(out string) string {
 		}
 	}
 	return ""
+}
+
+var staticRoutes = regexp.MustCompile(`(?m)^classless_static_route \([^)]*\): (.*)$`)
+
+// offersRoute reports whether the DHCP reply in `ipconfig getpacket` output carries a static route to dest.
+func offersRoute(out string, dest netip.Prefix) bool {
+	m := staticRoutes.FindStringSubmatch(out)
+	if m == nil {
+		return false
+	}
+	return slices.ContainsFunc(strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune("{},; ", r) }), func(f string) bool {
+		p, err := netip.ParsePrefix(f)
+		return err == nil && p.Masked() == dest
+	})
 }

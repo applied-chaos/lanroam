@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -118,7 +119,22 @@ func run() error {
 	if s.desiredFile != "" && s.adminURL != "" {
 		return fmt.Errorf("set only one of LANROAM_ADMIN_URL and LANROAM_DESIRED_STATE_FILE: two reconcilers would fight over the kernel")
 	}
+	k, err := bridge.OpenKernel(s.hostBridge)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = k.Close() }()
+	return serve(k, s)
+}
+
+func serve(k bridge.Kernel, s settings) error {
 	dataDir, hostBridge, desiredFile, adminURL, port := s.dataDir, s.hostBridge, s.desiredFile, s.adminURL, s.port
+	if adminURL != "" {
+		// Before reading keys or checking the host bridge: a failure there must not leave a revoked Bridge's peers connected.
+		if err := bridge.RemoveUnsavedPeers(k, dataDir); err != nil {
+			return err
+		}
+	}
 	key, err := bridge.LoadOrCreateKey(dataDir)
 	if err != nil {
 		return err
@@ -127,11 +143,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	k, err := bridge.OpenKernel(hostBridge)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = k.Close() }()
 	if cur, err := k.Current(); err != nil {
 		return err
 	} else if !cur.HostBridge {
@@ -189,13 +200,19 @@ func openPSKs(dataDir string, key wgtypes.Key) (*bridge.PSKStore, string, error)
 	return store, pub, err
 }
 
-func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, guard *bridge.LoopGuard, dataDir, path string) error {
+func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, guard *bridge.LoopGuard, dataDir, path string) (err error) {
 	d, err := bridge.LoadDesired(dataDir, func() ([]byte, error) { return os.ReadFile(path) })
-	if err != nil {
+	if errors.Is(err, bridge.ErrNotCached) {
+		notCached := err
+		defer func() { err = errors.Join(notCached, err) }()
+	} else if err != nil {
 		return err
 	}
 	guard.SetRole(d.Role())
 	guard.SetPeers(d)
+	if _, err := bridge.RemoveStalePeers(k, d); err != nil {
+		return err
+	}
 	if d.Remote == nil {
 		if _, err := psks.TickKernel(k); err != nil {
 			return err

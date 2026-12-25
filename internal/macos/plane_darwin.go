@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"sync"
@@ -36,8 +37,9 @@ type plane struct {
 	bpf    int
 	bpfLen int // BIOCSBLEN clamps the request; reads must use the size the kernel settled on
 
-	mu  sync.Mutex // guards udp
-	udp int
+	mu    sync.Mutex // guards udp
+	udp   int
+	bound int // index of the interface the socket stays on; 0 lets routes choose
 
 	running atomic.Bool
 	done    chan struct{}
@@ -110,7 +112,7 @@ func (p *plane) fd() int {
 }
 
 // dialUDP opens a UDP socket of the endpoint's family, connected to it. The underlay may be IPv4 or IPv6.
-func dialUDP(ep netip.AddrPort) (int, error) {
+func dialUDP(ep netip.AddrPort, iface int) (int, error) {
 	family, sa := unix.AF_INET6, unix.Sockaddr(&unix.SockaddrInet6{Port: int(ep.Port()), Addr: ep.Addr().As16()})
 	if ep.Addr().Is4() {
 		family, sa = unix.AF_INET, &unix.SockaddrInet4{Port: int(ep.Port()), Addr: ep.Addr().As4()}
@@ -124,8 +126,11 @@ func dialUDP(ep netip.AddrPort) (int, error) {
 		unix.SetsockoptTimeval(s, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv),
 		unix.SetsockoptInt(s, unix.SOL_SOCKET, unix.SO_RCVBUF, socketBuffer),
 		unix.SetsockoptInt(s, unix.SOL_SOCKET, unix.SO_SNDBUF, socketBuffer),
-		unix.Connect(s, sa),
 	}
+	if iface != 0 && family == unix.AF_INET {
+		opts = append(opts, unix.SetsockoptInt(s, unix.IPPROTO_IP, unix.IP_BOUND_IF, iface))
+	}
+	opts = append(opts, unix.Connect(s, sa))
 	if family == unix.AF_INET { // UDP over IPv6 must be checksummed
 		opts = append(opts, unix.SetsockoptInt(s, unix.IPPROTO_UDP, udpNoChecksum, 1))
 	}
@@ -136,8 +141,25 @@ func dialUDP(ep netip.AddrPort) (int, error) {
 	return s, nil
 }
 
+func (p *plane) Bind(iface string) error {
+	i, err := net.InterfaceByName(iface)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.bound = i.Index
+	p.mu.Unlock()
+	return p.Reconnect()
+}
+
+func (p *plane) boundIndex() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.bound
+}
+
 func (p *plane) Reconnect() error {
-	s, err := dialUDP(p.cfg.Endpoint)
+	s, err := dialUDP(p.cfg.Endpoint, p.boundIndex())
 	if err != nil {
 		return fmt.Errorf("WireGuard socket to %s: %w", p.cfg.Endpoint, err)
 	}
@@ -162,7 +184,7 @@ func (p *plane) Reconnect() error {
 
 // SourceAddressStale: a connected UDP socket keeps the source address it had at connect, which a network change can take away.
 func (p *plane) SourceAddressStale() bool {
-	probe, err := dialUDP(p.cfg.Endpoint)
+	probe, err := dialUDP(p.cfg.Endpoint, p.boundIndex())
 	if err != nil {
 		return false
 	}

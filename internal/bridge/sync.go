@@ -52,7 +52,7 @@ type SyncConfig struct {
 	ProbeInterval   time.Duration // Latency probe cadence (2s)
 	Pinger          Pinger        // nil disables Latency probes
 	Loop            *LoopGuard    // nil reports no loop
-	Retry, RetryMax time.Duration // reconnect backoff bounds (1s, 30s)
+	Retry, RetryMax time.Duration // backoff bounds for reconnecting and for a failed apply (1s, 30s)
 	ProtocolVersion int
 
 	Log *slog.Logger
@@ -67,7 +67,12 @@ type Syncer struct {
 	mu             sync.Mutex // serialises kernel access
 	last           *Desired   // the latest desired state, before preshared keys are resolved
 	resolved       Desired    // last with the Bridge endpoint looked up, as last applied
+	uncachedRaw    []byte
 	remotePSKOffer pskOffer
+	retryTimer     *time.Timer
+	retryWait      time.Duration
+
+	wsSessions atomic.Uint64
 
 	probes probeWindow
 }
@@ -95,14 +100,42 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Syncer{cfg: cfg, log: log}
+	retry := time.NewTimer(0)
+	retry.Stop()
+	return &Syncer{cfg: cfg, log: log, retryTimer: retry, retryWait: cfg.Retry}
 }
 
 // Run applies the cached state, then syncs until ctx ends or Admin revokes the
-// credential (ErrRevoked). Other failures are retried.
+// credential. Other failures are retried. ErrRevoked means every peer and the
+// cached state are gone; ctx ending first gives the clean-up's error instead.
 func (s *Syncer) Run(ctx context.Context) error {
+	err := s.syncUntilStopped(ctx)
+	if !errors.Is(err, ErrRevoked) {
+		return err
+	}
+	s.log.Warn("Admin revoked this Bridge; disconnecting every peer")
+	for wait := s.cfg.Retry; ; wait = min(wait*2, s.cfg.RetryMax) {
+		ferr := s.forget()
+		if ferr == nil {
+			return err
+		}
+		s.log.Error("disconnecting a revoked Bridge failed", "err", ferr, "retry_in", wait)
+		if clock.Sleep(ctx, wait) != nil {
+			return fmt.Errorf("the Bridge was revoked but its clean-up did not finish: %w", ferr)
+		}
+	}
+}
+
+func (s *Syncer) forget() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retryTimer.Stop()
+	return Forget(s.cfg.Kernel, s.cfg.DataDir)
+}
+
+func (s *Syncer) syncUntilStopped(ctx context.Context) error {
 	if d, err := LoadCachedDesired(s.cfg.DataDir); err == nil {
-		s.reconcile(d, "cached")
+		s.reconcile(d, nil, "cached", s.wsSessions.Load())
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -114,7 +147,8 @@ func (s *Syncer) Run(ctx context.Context) error {
 	if s.cfg.PSKs != nil {
 		wg.Go(func() { s.pskLoop(ctx) })
 	}
-	wg.Go(func() { s.resolveLoop(ctx) })
+	wg.Go(func() { s.checkLoop(ctx) })
+	wg.Go(func() { s.retryLoop(ctx) })
 	errs := make(chan error, 2)
 	go func() { errs <- s.wsLoop(ctx) }()
 	go func() { errs <- s.pollLoop(ctx) }()
@@ -128,12 +162,17 @@ func (s *Syncer) Run(ctx context.Context) error {
 }
 
 // reconcile looks up the Bridge endpoint before taking the lock, so a slow resolver holds up neither status nor the kernel.
-func (s *Syncer) reconcile(d Desired, source string) {
+func (s *Syncer) reconcile(d Desired, uncachedRaw []byte, source string, asOfSession uint64) {
 	r := s.resolveEndpoint(d)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.last = &d
-	s.reconcileLocked(r, source)
+	if s.wsSessions.Load() != asOfSession {
+		s.log.Info("dropping a desired state older than the current connection", "source", source)
+		return
+	}
+	s.last, s.uncachedRaw = &d, uncachedRaw
+	s.retryWait = s.cfg.Retry
+	s.applyOrRetryLocked(r, source)
 }
 
 func (s *Syncer) resolveEndpoint(d Desired) Desired {
@@ -146,33 +185,72 @@ func (s *Syncer) resolveEndpoint(d Desired) Desired {
 	return r
 }
 
-// reconcileLocked applies d, the last desired state with its Bridge endpoint looked up.
-func (s *Syncer) reconcileLocked(d Desired, source string) {
-	s.resolved = d
+func (s *Syncer) applyOrRetryLocked(resolved Desired, source string) {
+	s.resolved = resolved
+	if err := s.applyLocked(resolved, source); err != nil {
+		s.log.Error("reconcile failed", "source", source, "err", err, "retry_in", s.retryWait)
+		s.retryTimer.Reset(s.retryWait)
+		s.retryWait = min(s.retryWait*2, s.cfg.RetryMax)
+		return
+	}
+	s.retryTimer.Stop()
+	s.retryWait = s.cfg.Retry
+}
+
+func (s *Syncer) applyLocked(d Desired, source string) error {
+	removed, removeErr := RemoveStalePeers(s.cfg.Kernel, d)
+	if removed > 0 {
+		s.log.Info("removed peers", "source", source, "peers", removed)
+	}
+	saveErr := s.saveLocked()
+	if s.cfg.Loop != nil {
+		s.cfg.Loop.SetRole(d.Role())
+		s.cfg.Loop.SetPeers(d)
+	}
 	var err error
 	if d.Remote == nil {
 		s.remotePSKOffer = pskOffer{}
 	}
 	switch {
 	case d.Remote != nil:
-		d, err = s.resolveRemotePSK(d)
+		if d, err = s.resolveRemotePSK(d); err != nil {
+			return errors.Join(removeErr, saveErr, fmt.Errorf("preshared key with the Bridge: %w", err))
+		}
 	case s.cfg.PSKs != nil:
 		d, err = s.cfg.PSKs.Resolve(d)
 	}
+	var pskErr error
 	if err != nil {
-		s.log.Error("saving preshared keys failed", "source", source, "err", err)
-	}
-	if s.cfg.Loop != nil {
-		s.cfg.Loop.SetRole(d.Role())
-		s.cfg.Loop.SetPeers(d)
+		pskErr = fmt.Errorf("saving preshared keys: %w", err)
 	}
 	acts, err := Reconcile(s.cfg.Kernel, s.cfg.Config, d)
-	if err != nil {
-		s.log.Error("reconcile failed", "source", source, "err", err)
-		return
-	}
-	if len(acts) > 0 {
+	if err == nil && len(acts) > 0 {
 		s.log.Info("reconciled", "source", source, "actions", len(acts), "peers", len(d.Peers))
+	}
+	return errors.Join(removeErr, saveErr, pskErr, err)
+}
+
+func (s *Syncer) saveLocked() error {
+	if s.uncachedRaw == nil {
+		return nil
+	}
+	if err := saveDesired(s.cfg.DataDir, s.uncachedRaw); err != nil {
+		return fmt.Errorf("saving the desired state: %w", err)
+	}
+	s.uncachedRaw = nil
+	return nil
+}
+
+func (s *Syncer) retryLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.retryTimer.C:
+		}
+		s.mu.Lock()
+		s.applyOrRetryLocked(s.resolved, "retry")
+		s.mu.Unlock()
 	}
 }
 
@@ -191,18 +269,20 @@ func (s *Syncer) resolveRemotePSK(d Desired) (Desired, error) {
 	return d, nil
 }
 
-// applyState validates, caches and reconciles one full desired state.
-func (s *Syncer) applyState(raw []byte) {
-	d, err := LoadDesired(s.cfg.DataDir, func() ([]byte, error) { return raw, nil })
+func (s *Syncer) applyState(raw []byte) { s.applyStateFrom(raw, s.wsSessions.Load()) }
+
+func (s *Syncer) applyStateFrom(raw []byte, session uint64) {
+	d, err := ParseDesired(raw)
 	if err != nil {
 		s.log.Error("ignoring invalid desired state from Admin", "err", err)
 		return
 	}
-	s.reconcile(d, "admin")
+	s.reconcile(d, raw, "admin", session)
 }
 
-// resolveLoop re-applies a Remote bridge's state so a Bridge endpoint name that now points elsewhere is followed.
-func (s *Syncer) resolveLoop(ctx context.Context) {
+// checkLoop re-applies the state, to repair what another program changed and to follow a Bridge endpoint name that now
+// points elsewhere.
+func (s *Syncer) checkLoop(ctx context.Context) {
 	t := time.NewTicker(s.cfg.ResolveInterval)
 	defer t.Stop()
 	for {
@@ -212,15 +292,15 @@ func (s *Syncer) resolveLoop(ctx context.Context) {
 		case <-t.C:
 		}
 		s.mu.Lock()
-		last := s.last
+		last, retrying := s.last, s.retryWait != s.cfg.Retry
 		s.mu.Unlock()
-		if last == nil || last.Remote == nil {
+		if last == nil || (last.Remote == nil && retrying) {
 			continue
 		}
 		r := s.resolveEndpoint(*last)
 		s.mu.Lock()
 		if s.last == last {
-			s.reconcileLocked(r, "endpoint")
+			s.applyOrRetryLocked(r, "check")
 		}
 		s.mu.Unlock()
 	}
@@ -242,7 +322,7 @@ func (s *Syncer) pskLoop(ctx context.Context) {
 			s.log.Warn("settling preshared keys failed", "err", err)
 		}
 		if swapped && s.last != nil {
-			s.reconcileLocked(s.resolved, "psk fallback")
+			s.applyOrRetryLocked(s.resolved, "psk fallback")
 		}
 		s.mu.Unlock()
 	}
@@ -328,8 +408,11 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 	})
 	cancelDial()
 	if err != nil {
-		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			return ErrRevoked
+		if resp != nil {
+			// The library leaves at most 1 KiB of the body, already read.
+			if body, rerr := io.ReadAll(resp.Body); rerr == nil && revoked(resp, body) {
+				return ErrRevoked
+			}
 		}
 		return err
 	}
@@ -340,7 +423,8 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 	if err := writeTimeout(ctx, conn, hello); err != nil {
 		return fmt.Errorf("hello: %w", err)
 	}
-	s.wsUp.Store(true)
+	s.wsUp.Store(true) // before wsSessions, so a poll that sees the new session also sees it is up
+	s.wsSessions.Add(1)
 	defer s.wsUp.Store(false)
 	s.log.Info("connected to Admin", "protocol_version", s.cfg.ProtocolVersion)
 
@@ -424,10 +508,11 @@ func (s *Syncer) pollLoop(ctx context.Context) error {
 			return nil
 		case <-t.C:
 		}
+		session := s.wsSessions.Load()
 		if s.wsUp.Load() {
 			continue
 		}
-		if err := s.pollOnce(ctx); errors.Is(err, ErrRevoked) {
+		if err := s.pollOnce(ctx, session); errors.Is(err, ErrRevoked) {
 			return err
 		} else if err != nil && ctx.Err() == nil {
 			s.log.Warn("admin poll failed; keeping the cached state", "err", err)
@@ -435,18 +520,18 @@ func (s *Syncer) pollLoop(ctx context.Context) error {
 	}
 }
 
-func (s *Syncer) pollOnce(ctx context.Context) error {
+func (s *Syncer) pollOnce(ctx context.Context, session uint64) error {
 	raw, err := s.adminDo(ctx, http.MethodGet, "/bridge/state?protocol_version="+strconv.Itoa(s.cfg.ProtocolVersion), nil)
 	if err != nil {
 		return err
 	}
-	s.applyState(raw)
+	s.applyStateFrom(raw, session)
 	body, _ := json.Marshal(s.status())
 	_, err = s.adminDo(ctx, http.MethodPost, "/bridge/status", body)
 	return err
 }
 
-// adminDo calls the Admin API with the Bridge credential. A 401 is ErrRevoked.
+// adminDo calls the Admin API with the Bridge credential.
 func (s *Syncer) adminDo(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, apiURL(s.cfg.AdminURL, path), bytes.NewReader(body))
 	if err != nil {
@@ -466,7 +551,7 @@ func (s *Syncer) adminDo(ctx context.Context, method, path string, body []byte) 
 		return nil, err
 	}
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized:
+	case revoked(resp, out):
 		return nil, ErrRevoked
 	case resp.StatusCode >= 300:
 		var e struct {

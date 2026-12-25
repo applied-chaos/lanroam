@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,6 +161,7 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 		if rd, err = rd.ResolveEndpoint(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+		rd.Peers[0].PSK = wgtypes.Key{1}
 		reconcile(t, r, rcfg, rd)
 		rc, err := r.Current()
 		if err != nil {
@@ -189,6 +191,7 @@ func TestRemoteRoleDropsSharedDevicesPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.Peers[0].PSK = wgtypes.Key{1}
 	priv, _ := wgtypes.GeneratePrivateKey()
 	if _, err := bridge.Reconcile(k, bridge.Config{PrivateKey: priv, ListenPort: 51898, HostBridge: "br0"}, d); err != nil {
 		t.Fatal(err)
@@ -243,6 +246,51 @@ func TestPlanAsksNoBeaconDropOfAKernelThatCannot(t *testing.T) {
 	for _, a := range bridge.Plan(cfg, bridgeWithRemote(t), bridge.Current{NoBeaconDrop: true}) {
 		if r, ok := a.(bridge.SetBridgeRules); ok && r.Rules.DropLANBeacons {
 			t.Fatalf("asked for a beacon drop: %+v", r)
+		}
+	}
+}
+
+func TestPlanFirewallsTheTunnelBeforeItsDevicesExist(t *testing.T) {
+	priv, _ := wgtypes.GeneratePrivateKey()
+	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51820, HostBridge: "br0"}
+	remote, err := bridge.ParseDesired([]byte(remoteJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := bridgeWithRemote(t)
+	noPeers := loadFixture(t)
+	noPeers.Peers = nil
+	for name, tc := range map[string]struct {
+		d    bridge.Desired
+		want []bridge.TunnelPeer
+	}{
+		"Bridge":               {home, []bridge.TunnelPeer{{Address: home.Peers[0].Address, VNI: vxlan.VNI}, {Address: home.Peers[1].Address, VNI: 1001}}},
+		"Remote bridge":        {remote, []bridge.TunnelPeer{{Address: netip.MustParseAddr("10.200.0.1"), VNI: 1001}}},
+		"Bridge with no peers": {noPeers, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			firewalled := false
+			for _, a := range bridge.Plan(cfg, tc.d, bridge.Current{}) {
+				switch a := a.(type) {
+				case bridge.SetBridgeRules:
+					if a.Rules.Tunnel == nil || !slices.Equal(a.Rules.Tunnel.Peers, tc.want) {
+						t.Fatalf("tunnel filter %+v, want peers %v", a.Rules.Tunnel, tc.want)
+					}
+					firewalled = true
+				case bridge.CreateVXLAN, bridge.CreatePort:
+					if !firewalled {
+						t.Fatalf("%T before the firewall", a)
+					}
+				}
+			}
+			if !firewalled {
+				t.Fatal("no firewall planned")
+			}
+		})
+	}
+	for _, a := range bridge.Plan(cfg, home, bridge.Current{NoTunnelFilter: true}) {
+		if r, ok := a.(bridge.SetBridgeRules); ok && r.Rules.Tunnel != nil {
+			t.Fatal("asked for a tunnel filter of a kernel without one")
 		}
 	}
 }

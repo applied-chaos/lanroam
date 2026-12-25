@@ -75,6 +75,12 @@ func (s *session) establishIPv6(ctx context.Context) error {
 	if err := s.installBlock6(ctx); err != nil {
 		return err
 	}
+	if s.spec.Mode != plan.Full {
+		rs, _ := s.tool(ctx, cmdNdp, "-rn")
+		if err := s.pinEndpoint6(ctx, rs); err != nil {
+			s.b.log().Warn("cannot pin IPv6 bridge endpoint", "err", err)
+		}
+	}
 	if _, err := s.tool(ctx, cmdIpconfig, "set", hostIface, "AUTOMATIC-V6"); err != nil {
 		return err
 	}
@@ -141,8 +147,7 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 		if router == "" {
 			continue
 		}
-		op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": p.String(), "gateway": router}}
-		if err := s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", p.String(), router}}); err != nil {
+		if _, err := s.addRoute6(ctx, p, router, p.Addr().String(), "interface: "+hostIface); err != nil {
 			return err
 		}
 	}
@@ -180,8 +185,7 @@ func (s *session) routeGlobalIPv6(ctx context.Context) (bool, error) {
 			}
 			var ids []uint64
 			for _, r := range plan.IPv6Default {
-				op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": r.Dest, "gateway": router}}
-				id, _, err := s.applyID(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", r.Dest, router}})
+				id, err := s.addRoute6(ctx, netip.MustParsePrefix(r.Dest), router, r.Probe, "interface: "+hostIface)
 				if err != nil {
 					return false, err
 				}
@@ -217,6 +221,19 @@ func (s *session) syncIPv6(ctx context.Context) {
 	s.removeDefault6(ctx)
 }
 
+// addRoute6 accepts a route that already exists if `route get` of probe prints expect.
+func (s *session) addRoute6(ctx context.Context, dest netip.Prefix, gateway, probe, expect string) (uint64, error) {
+	op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": dest.String(), "gateway": gateway}}
+	id, out, err := s.applyID(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", dest.String(), gateway}})
+	if err != nil && strings.Contains(out, "File exists") {
+		if got, _ := s.tool(ctx, cmdRoute, "-n", "get", "-inet6", probe); strings.Contains(got, expect) {
+			return id, nil
+		}
+		return 0, routeConflict(dest, err)
+	}
+	return id, err
+}
+
 func (s *session) pinEndpoint6(ctx context.Context, routers string) error {
 	ep := s.cfg.Endpoint.Addr()
 	if !ep.Is6() || ep.IsLoopback() || ep.IsLinkLocalUnicast() {
@@ -226,9 +243,7 @@ func (s *session) pinEndpoint6(ctx context.Context, routers string) error {
 	if gw == "" {
 		return fmt.Errorf("no physical IPv6 router to pin the bridge endpoint %s to", ep)
 	}
-	dest := netip.PrefixFrom(ep, 128).String()
-	op := journal.Op{Kind: string(opRoute6), Args: map[string]string{"dest": dest, "gateway": gw}}
-	if err := s.apply(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", dest, gw}}); err != nil {
+	if _, err := s.addRoute6(ctx, netip.PrefixFrom(ep, 128), gw, ep.String(), "gateway: "+gw); err != nil {
 		return err
 	}
 	s.v6.pinnedRouter = gw

@@ -53,10 +53,12 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-latest
-            openwrt: x86-64
+            openwrt_2410: openwrt/rootfs:x86-64-openwrt-24.10@sha256:b52032e8a396123b22c61ad805af0dd998e35ba957afba1d5a6e3fe04135517c
+            openwrt_2512: openwrt/rootfs:x86-64-openwrt-25.12@sha256:317b24c93ec99de794259b927df713a80eba23c4c36602c7f0990ebb5f1f8525
           - arch: arm64
             runner: ubuntu-24.04-arm
-            openwrt: armsr-armv8
+            openwrt_2410: openwrt/rootfs:armsr-armv8-openwrt-24.10@sha256:32cc3d9a6e416fd64232ac01f1c91970dee2da20bce06ef5bd5983d3aa33b9ce
+            openwrt_2512: openwrt/rootfs:armsr-armv8-openwrt-25.12@sha256:dc542425b48e0b0f064be14f611d3b538d83196662d899926c7a66eb1f9aa90f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,7 +82,7 @@ jobs:
       - name: Check the rpm installs on Fedora
         if: matrix.arch == 'amd64'
         run: |
-          docker run --rm -v "$PWD/dist:/dist:ro" fedora:41 sh -euxc '
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:41@sha256:f1a3fab47bcb3c3ddf3135d5ee7ba8b7b25f2e809a47440936212a3a50957f3d sh -euxc '
             rpm -qp --scripts /dist/lanroam-*.x86_64.rpm
             rpm -i /dist/lanroam-*.x86_64.rpm
             getent group lanroam
@@ -90,8 +92,8 @@ jobs:
       - name: Check the OpenWRT packages install, enrol and remove
         run: |
           set -euxo pipefail
-          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.ipk" "openwrt/rootfs:${{ matrix.openwrt }}-openwrt-24.10"
-          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.apk" "openwrt/rootfs:${{ matrix.openwrt }}-openwrt-25.12"
+          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.ipk" "${{ matrix.openwrt_2410 }}"
+          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.apk" "${{ matrix.openwrt_2512 }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-linux-${{ matrix.arch }}
@@ -120,6 +122,7 @@ jobs:
           key: darwin-universal
       # Each signing input reaches the build only when its secret is set, so a fork or a fresh repo builds unsigned.
       - name: Signing inputs
+        if: github.ref_type == 'tag'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -184,7 +187,6 @@ jobs:
             archs=$(lipo -archs "$i/$b")
             [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
           done
-          test -f "$i/com.lanroam.lanroamd.plist"
       - name: Check the disk image
         run: |
           set -euxo pipefail
@@ -257,7 +259,7 @@ jobs:
             dist/lanroam-bridge_freebsd_*
             dist/os-lanroam_freebsd_*.pkg
 
-  # The Linux Tauri desktop app; the macOS one is built in the darwin job. Unsigned unless the signing secrets exist, see docs/desktop-release.md.
+  # The Linux Tauri desktop app; the macOS one is built in the darwin job. Never signed.
   desktop:
     needs: check
     runs-on: ${{ matrix.runner }}
@@ -279,16 +281,6 @@ jobs:
           key: desktop-linux-${{ matrix.arch }}
       - name: Tauri build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
-      # Each signing input reaches the build only when its secret is set, so a fork or a fresh repo builds unsigned.
-      - name: Signing inputs
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          keep() { if [ -n "${!1}" ]; then echo "::add-mask::${!1}"; printf '%s<<EOF\n%s\nEOF\n' "$1" "${!1}" >> "$GITHUB_ENV"; fi; }
-          keep TAURI_SIGNING_PRIVATE_KEY
-          keep TAURI_SIGNING_PRIVATE_KEY_PASSWORD
       - name: Build
         run: scripts/desktop-build.sh linux "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
       - name: Check the deb installs the service
@@ -330,6 +322,7 @@ jobs:
           workspaces: desktop
           key: desktop-windows-installer
       - name: Signing inputs
+        if: github.ref_type == 'tag'
         shell: bash
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
@@ -377,10 +370,7 @@ jobs:
         if: needs.freebsd.result != 'success'
         run: echo "::warning::the FreeBSD job did not succeed; this release has no OPNsense plugin"
       - name: Checksums
-        working-directory: dist
-        run: |
-          shopt -s nullglob
-          sha256sum -- lanroam* os-lanroam* > SHA256SUMS
+        run: sh scripts/checksums.sh "$GITHUB_REF_NAME" dist
       - name: Sign checksums
         working-directory: dist
         env:

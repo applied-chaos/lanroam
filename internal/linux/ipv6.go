@@ -4,6 +4,7 @@ package linux
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -17,31 +18,44 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// acceptRouterAdverts lets the LAN's router advertisements configure lanroam-vx (SLAAC and the on-link prefix).
-// Only Full mode takes the router as a default gateway, so Subnet mode leaves the host's IPv6 default alone.
-// A host without IPv6 has no such file; the Network then simply has no IPv6.
-func (s *session) acceptRouterAdverts() {
-	conf := "/proc/sys/net/ipv6/conf/" + VXLANInterface + "/"
+// followRouterAdverts leaves addresses to raWatcher, as the kernel would route any range a home host advertises. The
+// kernel still solicits routers and, in Full mode only, takes one as a default gateway.
+func (s *session) followRouterAdverts(vx netlink.Link) {
+	if !kernelHasIPv6() {
+		return
+	}
 	defrtr := "0"
 	if s.spec.Mode == plan.Full {
 		defrtr = "1"
 	}
-	_ = os.WriteFile(conf+"accept_ra", []byte("2"), 0o644)
-	_ = os.WriteFile(conf+"accept_ra_defrtr", []byte(defrtr), 0o644)
+	for _, c := range []struct{ name, value string }{
+		{"accept_ra_pinfo", "0"}, {"accept_ra_rt_info_max_plen", "0"}, {"accept_ra_defrtr", defrtr}, {"accept_ra", "2"},
+	} {
+		err := os.WriteFile("/proc/sys/net/ipv6/conf/"+VXLANInterface+"/"+c.name, []byte(c.value), 0o644)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("cannot limit IPv6 router advertisements", "setting", c.name, "err", err)
+		}
+	}
+	ra, err := watchRouterAdverts(s.nl, vx)
+	if err != nil {
+		slog.Warn("cannot read IPv6 router advertisements; the home LAN's IPv6 is unavailable", "err", err)
+		return
+	}
+	s.ra = ra
 }
 
-func (s *session) routeIPv6() {
+func (s *session) routeIPv6() error {
 	if s.spec.Mode != plan.Full {
-		return
+		return nil
 	}
 	if s.v6 == nil {
 		s.v6 = newFullIPv6(s.spec.Mode, s.spec.LocalIPv6)
 	}
 	vx, err := s.nl.LinkByName(VXLANInterface)
 	if err != nil {
-		return
+		return nil
 	}
-	s.v6.sync(&netlinkIPv6Ops{s: s, vx: vx})
+	return s.v6.sync(&netlinkIPv6Ops{s: s, vx: vx})
 }
 
 type netlinkIPv6Ops struct {
@@ -118,10 +132,34 @@ func (o *netlinkIPv6Ops) RemoveBlock(dst netip.Prefix, id uint64) error {
 	return nil
 }
 
+func (o *netlinkIPv6Ops) KeepFilter(id filterJournalID) (filterJournalID, error) {
+	if !kernelHasIPv6() || (id != filterNotRecorded && ipv6FilterHasAllRules(o.s.endpoint)) {
+		return id, nil
+	}
+	if id == filterNotRecorded {
+		recorded, err := o.s.spec.Journal.Record(journal.Op{Kind: string(opFilter6), Network: o.s.spec.Network, Blocks: true})
+		if err != nil {
+			return filterNotRecorded, err
+		}
+		id = filterJournalID(recorded)
+	}
+	if err := applyIPv6Filter(o.s.endpoint); err != nil {
+		return id, fmt.Errorf("block IPv6 outside the tunnel with nftables: %w", err)
+	}
+	return id, nil
+}
+
+func (o *netlinkIPv6Ops) RemoveFilter(id filterJournalID) error {
+	if err := removeIPv6Filter(); err != nil {
+		return err
+	}
+	return o.s.spec.Journal.Complete(uint64(id))
+}
+
 // routeSubnet6 sends the Subnet-mode IPv6 prefixes through the router the RAs name, following it when it changes
 // and withdrawing them when its lifetime runs out, so they never point at a router that has gone.
 func (s *session) routeSubnet6() {
-	if s.ra == nil {
+	if s.ra == nil || len(s.v6Prefixes) == 0 {
 		return
 	}
 	gw := s.ra.Router()

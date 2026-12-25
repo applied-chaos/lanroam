@@ -3,10 +3,10 @@ info:
   title: LANRoam Admin API
   version: 1.0.0
   description: |
-    Authenticated operations accept the session cookie or a personal access
-    token (`Authorization: Bearer lrk_...`). A `read` token may only make safe
-    requests (GET, HEAD); every other method needs a `write` token or a session.
-    A token lacking the scope gets 403 `insufficient_scope`. An Account that staff
+    Authenticated operations accept the session cookie or an API key
+    (`Authorization: Bearer lrk_...`). A `read` key may only make safe
+    requests (GET, HEAD); every other method needs a `write` key or a session.
+    A key lacking the scope gets 403 `insufficient_scope`. An Account that staff
     suspended for abuse is read-only: every unsafe request except logout gets 403
     `account_suspended`. A session write whose Origin does not match gets 403
     `bad_origin`. A Member whose Membership is Suspended gets 403
@@ -23,7 +23,7 @@ tags:
   - name: networks
     description: Networks the caller belongs to
   - name: tokens
-    description: Personal access tokens
+    description: API keys
   - name: metrics
     description: Time series for a Network
   - name: bridge
@@ -184,6 +184,21 @@ paths:
           in: query
           description: Cursor; return events with an id below this (use next_before)
           schema: { type: integer, maximum: 9007199254740991, format: int64, minimum: 1 }
+        - name: range
+          in: query
+          description: Only events from the last 24 hours, 7 days or 30 days
+          schema: { type: string, enum: ["24h", "7d", "30d"] }
+        - name: event
+          in: query
+          description: Audit action codes; repeat for several
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 10
+            items:
+              type: string
+              enum: [signin, signout, user.name.change, user.email.change, identity.link, identity.unlink, account.create]
       responses:
         "200":
           description: OK
@@ -244,7 +259,7 @@ paths:
       operationId: listAccounts
       tags: [account]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: The Accounts the caller belongs to, oldest first, with their role in each (a personal access token sees only its own Account)
+      summary: The Accounts the caller belongs to, oldest first, with their role in each (an API key sees only its own Account)
       responses:
         "200":
           description: OK
@@ -298,6 +313,7 @@ paths:
                 $ref: "#/components/schemas/BridgeEnrolment"
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /bridge/me:
@@ -514,7 +530,7 @@ paths:
       operationId: setClientRouteMode
       tags: [client]
       security: [{ clientAuth: [] }]
-      summary: Set this Device's Route mode and routes, replacing both (idempotent); 400 for routes in full mode or a catch-all IPv6 route
+      summary: Set this Device's Route mode, routes and local IPv6 policy (idempotent); 400 for routes in full mode, a catch-all IPv6 route or an unknown local_ipv6 value
       parameters:
         - $ref: "#/components/parameters/clientVersion"
       requestBody:
@@ -570,6 +586,7 @@ paths:
         `event: metric` messages are Metric samples: a Network's latest throughput and latency, at most one
         per second per Network. They have no `id`, are not replayed and carry a MetricSample as `data`.
         Comment lines (`: keepalive`) are heartbeats.
+        One person may hold 200 streams open at once; another is refused with 429.
       parameters:
         - name: Last-Event-ID
           in: header
@@ -584,6 +601,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -670,7 +688,7 @@ paths:
       operationId: acceptTerms
       tags: [auth]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Accept the latest Terms for the Account (idempotent; 409 stale_terms when version is not the latest)
+      summary: Accept the latest Terms for the Account (owner only; idempotent; 409 stale_terms when version is not the latest)
       requestBody:
         required: true
         content:
@@ -797,7 +815,7 @@ paths:
       operationId: setCancelling
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Move to Free at period end (cancel true) or keep the Plan (false) (409 no_subscription, 502 stripe_unavailable)
+      summary: Move to Free at period end (cancel must be true; 409 no_subscription, 502 stripe_unavailable)
       requestBody:
         required: true
         content:
@@ -819,7 +837,8 @@ paths:
       operationId: listExports
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: The Account's data exports that still exist, newest first
+      summary: The caller's data exports of the Account that still exist, newest first
+      description: Lists only exports the caller requested. One requested as owner is listed only while the caller is the owner.
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AccountExport" } } } } }
         "400": { $ref: "#/components/responses/Error" }
@@ -830,7 +849,8 @@ paths:
       operationId: requestExport
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Request a data export (idempotent while one is pending; 429 too_soon, 503 exports_disabled)
+      summary: Request a data export (idempotent while the caller has one pending; 429 too_soon, 503 exports_disabled)
+      description: The owner's export holds every User's sign-in events and the billing emails the owner received. An admin's leaves out the subscription, billing emails, Terms acceptance IP addresses, and other Users' sign-in methods and sign-in events, in the audit log too.
       responses:
         "202": { description: Accepted }
         "400": { $ref: "#/components/responses/Error" }
@@ -846,7 +866,7 @@ paths:
       operationId: downloadExport
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: A short-lived download URL for a ready export (404 when gone or expired)
+      summary: A short-lived download URL for an export the caller requested (404 when gone, expired or another User's)
       parameters:
         - name: exportId
           in: path
@@ -885,7 +905,8 @@ paths:
       operationId: listEmails
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Emails LANRoam sent to the Account's owner, newest first
+      summary: Emails LANRoam sent for the Account, newest first
+      description: Billing emails, and the templates and suppressed addresses they add, appear only to the current owner who received them.
       parameters:
         - { name: range, in: query, schema: { type: string, enum: [24h, 7d, 30d] } }
         - name: status
@@ -927,6 +948,7 @@ paths:
       tags: [account]
       security: [{ cookieAuth: [] }]
       summary: One email with its stored body and delivery events
+      description: A billing email answers 404 unless the caller is the current owner who received it.
       parameters:
         - name: emailId
           in: path
@@ -950,7 +972,7 @@ paths:
       tags: [account]
       security: [{ cookieAuth: [] }]
       summary: The stored HTML part of an email, for a sandboxed frame
-      description: Served with its own Content-Security-Policy; nothing in it can run or load.
+      description: Served with its own Content-Security-Policy; nothing in it can run or load. A billing email answers 404 unless the caller is the current owner who received it.
       parameters:
         - name: emailId
           in: path
@@ -1083,7 +1105,7 @@ paths:
       operationId: createInvite
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Email an Invite to join the Account (owners and admins; the link works for 7 days). 403 quota_exceeded when members and pending Invites fill the Plan's Members limit"
+      summary: "Email an Invite to join the Account (owners and admins; the link works for 7 days). 403 quota_exceeded when members and pending Invites fill the Plan's Members limit. 429 too_soon or invite_limit: create and resend share limits per address and per User, counting revoked Invites"
       requestBody:
         required: true
         content:
@@ -1101,6 +1123,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/invites/{inviteId}:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1127,7 +1150,7 @@ paths:
       operationId: resendInvite
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Email the Invite again and restart its 7 days (owners and admins; once a minute). 403 quota_exceeded while the Account is over its Members quota, or when an expired Invite would no longer fit"
+      summary: "Email the Invite again and restart its 7 days (owners and admins; 429 too_soon or invite_limit, limits shared with createInvite). 403 quota_exceeded while the Account is over its Members quota, or when an expired Invite would no longer fit"
       parameters:
         - name: inviteId
           in: path
@@ -1315,7 +1338,7 @@ paths:
       operationId: deleteNetwork
       tags: [networks]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Delete a Network with its Devices, Bridge and tokens; owner only, frees Quota (needs write scope)
+      summary: Delete a Network with its Devices, Bridge and tokens; frees Quota (owners and admins; needs write scope)
       parameters:
         - name: networkId
           in: path
@@ -1339,7 +1362,7 @@ paths:
       operationId: listTokens
       tags: [tokens]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: The caller's personal access tokens (never the secret)
+      summary: The caller's API keys (never the secret)
       responses:
         "200":
           description: OK
@@ -1357,7 +1380,7 @@ paths:
       operationId: createToken
       tags: [tokens]
       security: [{ cookieAuth: [] }]
-      summary: Create a token; the secret is returned once (session only)
+      summary: Create an API key; the secret is returned once (session only)
       requestBody:
         required: true
         content:
@@ -1383,7 +1406,7 @@ paths:
       operationId: getToken
       tags: [tokens]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: One of the caller's live personal access tokens (404 once revoked)
+      summary: One of the caller's live API keys (404 once revoked)
       parameters:
         - name: tokenId
           in: path
@@ -1404,7 +1427,7 @@ paths:
       operationId: updateToken
       tags: [tokens]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Change a live token's name, scope and expiry (needs write scope; 404 once revoked)
+      summary: Change a live API key's name, scope and expiry (needs write scope; 404 once revoked)
       parameters:
         - name: tokenId
           in: path
@@ -1431,7 +1454,7 @@ paths:
       operationId: revokeToken
       tags: [tokens]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: Revoke one of the caller's tokens (idempotent; needs write scope)
+      summary: Revoke one of the caller's API keys (idempotent; needs write scope)
       parameters:
         - name: tokenId
           in: path
@@ -1450,7 +1473,7 @@ paths:
       operationId: listTokenEvents
       tags: [tokens]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: What was done with one live token across the Account's Networks, plus its own lifecycle events, newest first (404 once revoked)
+      summary: What was done with one live API key across the Account's Networks, plus its own lifecycle events, newest first (404 once revoked)
       parameters:
         - name: tokenId
           in: path
@@ -1477,6 +1500,7 @@ paths:
       tags: [audit]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
       summary: Audit log of a Network, newest first (404 unless it is in the caller's Account)
+      description: Other Users' sign-ins and sign-outs appear only to the owner.
       parameters:
         - name: networkId
           in: path
@@ -2145,17 +2169,18 @@ components:
       name: accountId
       in: path
       required: true
-      description: 404 unless the caller is a member; a personal access token works only on its own Account (403 otherwise); 403 membership_suspended when the caller's Membership is Suspended
+      description: 404 unless the caller is a member; an API key works only on its own Account (403 otherwise); 403 membership_suspended when the caller's Membership is Suspended
       schema: { $ref: "#/components/schemas/AccountID" }
   securitySchemes:
     cookieAuth:
       type: apiKey
       in: cookie
-      name: lanroam_session
+      name: __Host-lanroam_session
+      description: Set when you sign in. An Admin served over plain HTTP names it lanroam_session.
     bearerAuth:
       type: http
       scheme: bearer
-      description: Personal access token, prefixed lrk_ (older keys start vxn_ and still work)
+      description: API key, prefixed lrk_ (older keys start vxn_ and still work)
     bridgeAuth:
       type: http
       scheme: bearer
@@ -2247,7 +2272,7 @@ components:
       type: object
       required: [cancel]
       properties:
-        cancel: { type: boolean }
+        cancel: { type: boolean, description: "Must be true; resuming happens in the Stripe Customer Portal" }
     DeleteAccountRequest:
       type: object
       required: [confirm]
@@ -2439,9 +2464,9 @@ components:
       type: string
       minLength: 1
       pattern: "[^\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
-    NetworkName:
-      description: A Label without control characters.
-      allOf: [{ $ref: "#/components/schemas/Label" }, { pattern: "^[\\t\\n\\v\\f\\r ]*[^\\x00-\\x1f\\x7f-\\x9f]*[\\t\\n\\v\\f\\r ]*$" }]
+    Name:
+      description: A Label shown to people and software. No control characters, line or paragraph separators or bidirectional controls, except that ASCII white space around it is trimmed.
+      allOf: [{ $ref: "#/components/schemas/Label" }, { pattern: "^[\\t\\n\\v\\f\\r ]*[^\\x00-\\x1f\\x7f-\\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]*[\\t\\n\\v\\f\\r ]*$" }]
     TokenName:
       description: Letters, numbers and dashes, 1 to 64 characters.
       type: string
@@ -2548,6 +2573,7 @@ components:
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
         suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
+        abuse_suspended: { type: boolean, description: "The Account is Suspended for abuse: its Networks are Suspended and Admin is read-only" }
         suspended_members: { type: integer, minimum: 1, maximum: 9007199254740991, description: "How many Memberships are Suspended for the Members quota; getAccount only, absent when none" }
         members_grace:
           description: Set while the Account is over its Members quota in the grace period and Admin would Suspend Memberships; getAccount only
@@ -2583,11 +2609,14 @@ components:
         role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "admin or member" }
     MemberRemoval:
       type: object
-      required: [devices, api_keys, enrolment_tokens]
+      required: [devices, api_keys, enrolment_tokens, device_enrolment_tokens]
       properties:
         devices: { $ref: "#/components/schemas/RemovalNames" }
         api_keys: { $ref: "#/components/schemas/RemovalNames" }
         enrolment_tokens: { $ref: "#/components/schemas/RemovalNames" }
+        device_enrolment_tokens:
+          $ref: "#/components/schemas/RemovalNames"
+          description: Devices of other members whose enrolment token the member issued
     RemovalNames:
       type: array
       maxItems: 100000
@@ -2640,7 +2669,7 @@ components:
       type: object
       required: [name]
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
     UpdateToken:
       type: object
       required: [name, scope]
@@ -2698,7 +2727,7 @@ components:
       type: object
       required: [name, terms_accepted]
       properties:
-        name: { type: string, minLength: 1, maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         terms_accepted: { type: boolean, enum: [true], description: The caller accepts the latest Terms for the new Account }
     AcceptTermsRequest:
       type: object
@@ -2788,7 +2817,7 @@ components:
       type: object
       required: [name]
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         email: { type: string, maxLength: 255, description: An option key from the Profile; omit to keep the address }
     DownloadFile:
       type: object
@@ -2855,6 +2884,7 @@ components:
         add_device_refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "Set by GET one Network, for every role: why adding or enabling a Device here would be refused now (a Quota limit, or the Account being over Quota); absent when there is room" }
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
+        default_local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
     Version:
       type: object
       required: [version, instance_id]
@@ -2908,7 +2938,7 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/TokenEvent" }
-        total: { type: integer, maximum: 9007199254740991, format: int64, description: "Events of the token, across all pages" }
+        total: { type: integer, maximum: 9007199254740991, format: int64, description: "Events of the key, across all pages" }
     CreatedToken:
       allOf:
         - $ref: "#/components/schemas/Token"
@@ -3192,9 +3222,9 @@ components:
       description: Latency probe results for one status interval; absent when the peer was not probed (not Connected)
       required: [sent, lost]
       properties:
-        rtt_min: { type: number, format: double, minimum: 0, description: "Milliseconds; absent when every probe was lost" }
-        rtt_avg: { type: number, format: double, minimum: 0, description: "Milliseconds; absent when every probe was lost" }
-        rtt_max: { type: number, format: double, minimum: 0, description: "Milliseconds; absent when every probe was lost" }
+        rtt_min: { type: number, format: double, minimum: 0, maximum: 60000, description: "Milliseconds; absent when every probe was lost" }
+        rtt_avg: { type: number, format: double, minimum: 0, maximum: 60000, description: "Milliseconds; absent when every probe was lost" }
+        rtt_max: { type: number, format: double, minimum: 0, maximum: 60000, description: "Milliseconds; absent when every probe was lost" }
         sent: { type: integer, minimum: 1, maximum: 9007199254740991 }
         lost: { type: integer, minimum: 0, maximum: 9007199254740991 }
     NetworkMetrics:
@@ -3366,6 +3396,7 @@ components:
         latency_ms: { type: number, format: double, examples: [12.4], description: "Mean round-trip time from the Bridge's latest probes; only in the Device list and detail; absent without recent probes" }
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
+        local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
     DeviceEndpoint:
       type: object
       required: [ip, first_seen, last_seen]
@@ -3389,41 +3420,43 @@ components:
       type: object
       required: [name, public_key]
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         public_key: { type: string, maxLength: 64, description: Base64 WireGuard public key; the private key never leaves the Client }
     CreateNetworkRequest:
       type: object
       required: [name]
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/NetworkName" }], maxLength: 100, examples: [Home LAN] }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, examples: [Home LAN] }
         subnet: { type: string, maxLength: 64, pattern: "^[ \\t\\n\\v\\f\\r]*([0-9.]+/[0-9]{1,2})?[ \\t\\n\\v\\f\\r]*$", description: "Optional; must lie in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10 and not overlap the Account's other Networks", examples: [172.16.209.0/24] }
     UpdateNetworkRequest:
       type: object
       minProperties: 1
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/NetworkName" }], maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         subnet: { type: string, maxLength: 64, pattern: "^[ \\t\\n\\v\\f\\r]*([0-9.]+/[0-9]{1,2})?[ \\t\\n\\v\\f\\r]*$", examples: [172.16.208.0/24] }
         mtu: { type: integer, minimum: 1280, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, minimum: 0, maximum: 3600, examples: [25] }
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
+        default_local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
     UpdateDeviceRequest:
       type: object
       minProperties: 1
-      description: "Changing route_mode or routes needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise); switching to full clears routes unless the request sets them"
+      description: "Changing route_mode, routes or local_ipv6 needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise); switching to full clears routes unless the request sets them"
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         disabled: { type: boolean }
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
+        local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
     DeviceAuthorizationRequest:
       type: object
       required: [name, os, app_version]
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, examples: [MacBook Pro] }
-        os: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, examples: [macOS 15.2] }
-        app_version: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 50, examples: [1.0.0] }
-        machine_id: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, description: Stable id for this machine; the approval page marks Networks it has already joined }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, examples: [MacBook Pro] }
+        os: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, examples: [macOS 15.2] }
+        app_version: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 50, examples: [1.0.0] }
+        machine_id: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, description: Stable id for this machine; the approval page marks Networks it has already joined }
     DeviceAuthorization:
       type: object
       required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
@@ -3446,10 +3479,10 @@ components:
         enrolment_token: { type: string, maxLength: 512, minLength: 1, description: Enrolment token of a pending Device (single-use) or a reusable one (enrolment_token grant) }
         public_key: { type: string, maxLength: 64, description: Base64 WireGuard public key (enrolment_token grant) }
         kem_public_key: { type: string, maxLength: 1600, description: "Base64 ML-KEM-768 public key (1184 bytes); the private key never leaves the machine (enrolment_token grant)" }
-        name: { type: string, maxLength: 100, description: Machine name (enrolment_token grant); a pending Device keeps the name chosen in Admin and a reusable token names the new Device after it }
-        os: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, description: Operating system (enrolment_token grant) }
-        app_version: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 50, description: Client version (enrolment_token grant) }
-        machine_id: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100, description: Stable id for this machine (enrolment_token grant); recorded on the sign-in }
+        name: { type: string, maxLength: 100, description: Machine name (enrolment_token grant); a pending Device keeps the name chosen in Admin and a reusable token names the new Device after it; one that breaks the Name rule is ignored }
+        os: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, description: Operating system (enrolment_token grant) }
+        app_version: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 50, description: Client version (enrolment_token grant) }
+        machine_id: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, description: Stable id for this machine (enrolment_token grant); recorded on the sign-in }
         code: { type: string, maxLength: 255, minLength: 1, description: Authorization code from the browser sign-in (grant authorization_code) }
         code_verifier: { type: string, minLength: 43, maxLength: 128, description: PKCE verifier whose S256 hash is the code_challenge sent to /oauth/authorize }
         redirect_uri: { type: string, maxLength: 64, minLength: 1, description: Must equal the redirect_uri sent to /oauth/authorize }
@@ -3465,7 +3498,7 @@ components:
       type: object
       required: [name]
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
     EnrolmentToken:
       type: object
       required: [id, name, status, expires_at, use_count, created_by, created_at]
@@ -3489,7 +3522,7 @@ components:
       type: object
       required: [name, expires_at]
       properties:
-        name: { allOf: [{ $ref: "#/components/schemas/Label" }], maxLength: 100 }
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         expires_at: { type: string, maxLength: 64, format: date-time, description: No more than 90 days from now }
         max_uses: { type: integer, minimum: 1, maximum: 10000, description: Omit for no limit }
     TokenResponse:
@@ -3501,6 +3534,7 @@ components:
         expires_in: { type: integer, maximum: 9007199254740991, examples: [3600] }
         refresh_token: { type: string, maxLength: 512 }
         nonce: { type: string, maxLength: 256, description: The nonce sent to /oauth/authorize; present for the authorization_code grant }
+        approver_email: { type: string, maxLength: 320, description: "Email address of the User who approved this sign-in; present for the device_code and authorization_code grants, absent for refresh_token and enrolment_token" }
     OAuthError:
       type: object
       required: [error]
@@ -3534,6 +3568,10 @@ components:
       type: string
       enum: [full, subnet]
       description: "full sends all IPv4 traffic through the Network; subnet sends only the Network's LAN and the listed routes"
+    LocalIPv6:
+      type: string
+      enum: [block, allow]
+      description: "What happens to local IPv6 traffic in full mode when the home LAN has no IPv6: block (default) drops it outside the tunnel; allow lets it leave through the network the Device is on"
     Routes:
       type: array
       maxItems: 100
@@ -3545,6 +3583,7 @@ components:
       properties:
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
+        local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_id, account_name, route_mode, routes]
@@ -3573,6 +3612,18 @@ components:
         keepalive: { type: integer, maximum: 3600, examples: [25] }
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
+        lan_ipv4_prefixes:
+          type: array
+          maxItems: 16
+          description: >-
+            The home LAN's IPv4 subnets, in masked CIDR form: the addresses on the host bridge of the Network's Bridge, from its latest status frame.
+            A home DHCP lease belongs inside one of them.
+            Absent means this Admin does not send the field. Empty means no usable subnet is known: the Bridge has not reported one yet, is too old to, or has no IPv4 address on its host bridge.
+            Neither absent nor empty says which leases are valid, so do not refuse a lease because of either.
+            IPv6 prefixes and prefixes longer than /30 are left out, as no IPv4 lease fits in them. A Remote bridge's own LAN is never included, as the home LAN's DHCP server serves every site.
+            The list is as fresh as the Bridge's last report and Admin does not push changes. After the LAN is renumbered a cached Profile is out of date, so read the Profile again before refusing a lease outside the list.
+          items: { type: string, maxLength: 18, examples: [192.168.1.0/24] }
+        local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
         recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
     ClientUpdateRequired:

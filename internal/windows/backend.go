@@ -31,6 +31,8 @@ type Backend struct {
 	// Forward starts the DNS forwarder that Full mode sends every name to.
 	Forward func([]netip.AddrPort, *dnsforward.Network) (Forwarder, error)
 	Log     *slog.Logger
+
+	held func() // ends the block Hold installed, nil when there is none
 }
 
 func (b *Backend) log() *slog.Logger {
@@ -60,6 +62,8 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 }
 
 type session struct {
+	// localDNS: Full mode and the LAN has given no DNS server.
+	localDNS bool
 	b        *Backend
 	spec     daemon.Spec
 	endpoint netip.Addr
@@ -70,6 +74,8 @@ type session struct {
 	path     Route   // the physical route the endpoint takes
 	pinned   bool    // the endpoint has its own route along path
 	planned  []netip.Prefix
+	contest  plan.Contest
+	shadowed map[Route]uint64 // journal entry of each route shadow removed
 	unblock  func()
 	dns      dnsState
 	v6       struct {
@@ -243,7 +249,7 @@ func (s *session) waitFor(ctx context.Context, limit time.Duration, ok func() bo
 }
 
 func (s *session) applyLease() error {
-	p, err := plan.Make(plan.Input{Mode: s.spec.Mode, Routes: s.spec.Routes, Lease: s.lease, HostInterface: s.adapter.GUID})
+	p, err := plan.Make(plan.Input{Mode: s.spec.Mode, Routes: s.spec.Routes, LANs: s.spec.LANs, Lease: s.lease, HostInterface: s.adapter.GUID})
 	if err != nil {
 		return err
 	}
@@ -260,7 +266,7 @@ func (s *session) applyLease() error {
 			return err
 		}
 	}
-	if err := s.shadow(); err != nil {
+	if err := s.shadow(true); err != nil {
 		return err
 	}
 	for _, r := range p.Routes {
@@ -273,6 +279,7 @@ func (s *session) applyLease() error {
 		}
 		s.routes = append(s.routes, ro)
 	}
+	s.localDNS = s.spec.Mode == plan.Full && p.DNS == nil
 	if p.DNS == nil {
 		s.releaseDNS() // the LAN has no DNS to offer, so names stay with the local network
 		return nil
@@ -298,24 +305,59 @@ func (s *session) addRoute(r Route) error {
 	return nil
 }
 
-// shadow removes routes that would pull home LAN traffic onto the physical network.
-func (s *session) shadow() error {
+// shadow removes routes that would pull home LAN traffic onto the physical network. Without a known physical path it
+// only fails if there are any, as one may be how a new network reaches its gateway.
+func (s *session) shadow(pathKnown bool) error {
 	table, err := s.b.System.Routes()
 	if err != nil {
-		return err
+		return fmt.Errorf("read the routing table: %w", err)
 	}
 	keep := []netip.Addr{s.endpoint}
 	if s.path.Gateway.IsValid() {
 		keep = append(keep, s.path.Gateway)
 	}
-	for _, r := range plan.Shadow(s.lease.Subnet, s.adapter.GUID, keep, systemRoutes(table)) {
-		i := slices.IndexFunc(table, Route{Dest: r.Dest, Iface: r.Interface, Gateway: r.Gateway}.same)
-		if err := s.record(opShadow, routeArgs(table[i])); err != nil {
-			return err
+	left := systemRoutes(table)
+	for _, r := range plan.Shadow(s.lease.Subnet, s.adapter.GUID, keep, left) {
+		if !pathKnown {
+			return fmt.Errorf("%s competes with the home LAN, and the physical network has no route to the bridge", r.Dest)
 		}
-		if err := s.b.System.DeleteRoute(table[i]); err != nil {
+		if !s.contest.Removable(r, s.b.Now()) {
+			return fmt.Errorf("another program keeps adding the route %s", r.Dest)
+		}
+		i := slices.IndexFunc(table, Route{Dest: r.Dest, Iface: r.Interface, Gateway: r.Gateway}.same)
+		if err := s.shadowRoute(table[i]); err != nil {
 			return fmt.Errorf("shadow %s: %w", r.Dest, err)
 		}
+		left = slices.DeleteFunc(left, func(l plan.SystemRoute) bool { return l == r })
+	}
+	for _, d := range plan.HomeHalves(s.lease.Subnet, s.adapter.GUID, left) {
+		if err := s.addRoute(Route{Dest: d, Iface: s.adapter.GUID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// shadowRoute removes r, keeping one journal entry for it however often it comes back. The newest entry is the one
+// kept, so undo still restores the routes r needs before r.
+func (s *session) shadowRoute(r Route) error {
+	j := s.spec.Journal
+	id, err := j.Record(journal.Op{Kind: string(opShadow), Network: s.spec.Network, Args: routeArgs(r)})
+	if err != nil {
+		return err
+	}
+	if existed, err := s.b.System.DeleteRoute(r); err != nil {
+		return err
+	} else if !existed {
+		return j.Complete(id)
+	}
+	old, again := s.shadowed[r]
+	if s.shadowed == nil {
+		s.shadowed = map[Route]uint64{}
+	}
+	s.shadowed[r] = id
+	if again {
+		return j.Complete(old)
 	}
 	return nil
 }
@@ -362,10 +404,11 @@ func (s *session) bind() error {
 }
 
 // repin follows the physical path when the underlay changes, and restores the pin when something removed it.
-func (s *session) repin(table []Route) {
+// It reports whether that path is known.
+func (s *session) repin(table []Route) bool {
 	path, ok := s.physicalPath(table)
 	if !ok {
-		return
+		return false
 	}
 	moved := !path.same(s.path)
 	if moved {
@@ -373,13 +416,13 @@ func (s *session) repin(table []Route) {
 	}
 	if s.pinned && (moved || !slices.ContainsFunc(table, path.same)) {
 		if moved {
-			if err := s.b.System.DeleteRoute(s.path); err != nil {
+			if _, err := s.b.System.DeleteRoute(s.path); err != nil {
 				s.b.log().Warn("cannot remove old route to bridge", "err", err)
 			}
 		}
 		if err := s.addRoute(path); err != nil {
 			s.b.log().Warn("cannot add route to bridge", "err", err)
-			return
+			return false
 		}
 	}
 	s.path = path
@@ -388,6 +431,7 @@ func (s *session) repin(table []Route) {
 			s.b.log().Warn("cannot rebind WireGuard socket", "err", err)
 		}
 	}
+	return true
 }
 
 // address6 is our stable IPv6 address on the LAN, public before unique-local, or "".
@@ -433,7 +477,7 @@ func (s *session) route6(router netip.Addr) error {
 	}
 	for _, p := range s.v6.wanted {
 		if s.v6.router.IsValid() {
-			if err := s.b.System.DeleteRoute(Route{Dest: p, Iface: s.adapter.GUID, Gateway: s.v6.router}); err != nil {
+			if _, err := s.b.System.DeleteRoute(Route{Dest: p, Iface: s.adapter.GUID, Gateway: s.v6.router}); err != nil {
 				return err
 			}
 		}
@@ -452,24 +496,31 @@ const pingTimeout = time.Second
 
 // Health checks the session and repairs what it can: it re-pins the endpoint and rebinds the socket after a network change.
 func (s *session) Health(ctx context.Context) daemon.Health {
-	h := daemon.Health{State: daemon.SessionConnected, Lease: s.lease.Address.String()}
+	h := daemon.Health{State: daemon.SessionConnected, Lease: s.lease.Address.String(), LocalDNS: s.localDNS}
 	h.RxBytes, h.TxBytes = s.plane.Stats()
 	age, ok := s.plane.HandshakeAge()
 	h.HandshakeAge = age
 	table, err := s.b.System.Routes()
+	pathKnown := false
 	if err != nil {
 		s.b.log().Warn("cannot read routing table", "err", err)
 	} else {
-		s.repin(table)
+		pathKnown = s.repin(table)
 	}
 	if h.Reason = s.lostReason(table, err == nil); h.Reason != "" {
 		h.State = daemon.SessionLost
 		return h
 	}
+	if err := s.shadow(pathKnown); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
+		return h
+	}
 	if err := s.followIPv6(); err != nil {
 		s.b.log().Warn("cannot update IPv6 routes", "err", err)
 	}
+	s.followDNS()
 	s.updateDNS()
+	h.LocalDNS, h.RefusedDomain = s.localDNS, plan.RefusedDomain(s.spec.Mode, s.lease)
 	h.IPv6, h.Routes = s.v6.addr, s.installedRoutes()
 	if !s.v6.router.IsValid() && s.spec.Mode != plan.Full {
 		h.PendingRoutes = s.v6.wanted
@@ -501,6 +552,11 @@ func (s *session) lostReason(table []Route, haveTable bool) string {
 		return "the LANRoam network adapter was replaced"
 	}
 	lease, ok := s.b.System.Lease(s.adapter.GUID)
+	if ok {
+		if err := plan.CheckLease(lease.Subnet, s.spec.LANs); err != nil {
+			return err.Error()
+		}
+	}
 	if ok && lease.Address == s.lease.Address {
 		s.lease = lease
 	}

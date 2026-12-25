@@ -119,11 +119,11 @@ type fwpAddr6Mask struct {
 
 type filterRule struct {
 	action     uint32
-	conditions []fwpCondition // of one field, any may match; of different fields, all must
+	conditions []fwpCondition // of one field, any may match; of different fields, all must; none matches everything
 }
 
-// addFilters installs rules on each layer, the first that matches deciding. Closing the returned session, or the end of
-// the process, removes them. pin holds what the conditions point at.
+// addFilters installs rules on each layer until release or the process ends. The first maxWeight are tried in order, and
+// the last decides only when no other matches. pin holds what the conditions point at.
 func addFilters(name string, layers []sys.GUID, rules []filterRule, pin *runtime.Pinner) (release func(), err error) {
 	n, err := sys.UTF16PtrFromString("LANRoam: " + name)
 	if err != nil {
@@ -149,11 +149,19 @@ func addFilters(name string, layers []sys.GUID, rules []filterRule, pin *runtime
 	}
 	for _, layer := range layers {
 		for i, r := range rules {
-			pin.Pin(&r.conditions[0])
+			var conditions *fwpCondition
+			if len(r.conditions) > 0 {
+				conditions = &r.conditions[0]
+				pin.Pin(conditions)
+			}
+			weight := max(maxWeight-i, 1)
+			if i == len(rules)-1 {
+				weight = 0
+			}
 			var id uint64
 			if err := fwpCall(filterAdd, engine, uintptr(unsafe.Pointer(&fwpFilter{
-				display: display, layer: layer, sublayer: sub, weight: fwpValue{fwpUint8, uintptr(maxWeight - i)},
-				conditionCount: uint32(len(r.conditions)), conditions: &r.conditions[0], action: r.action,
+				display: display, layer: layer, sublayer: sub, weight: fwpValue{fwpUint8, uintptr(weight)},
+				conditionCount: uint32(len(r.conditions)), conditions: conditions, action: r.action,
 			})), 0, uintptr(unsafe.Pointer(&id))); err != nil {
 				return nil, err
 			}
@@ -179,10 +187,7 @@ func toward(p netip.Prefix, pin *runtime.Pinner) fwpCondition {
 	return fwpCondition{field: fieldRemote, match: fwpEqual, value: fwpValue{fwpAddr6, uintptr(unsafe.Pointer(m))}}
 }
 
-// namePorts carry names in the clear: DNS, multicast DNS, LLMNR and NetBIOS.
-var namePorts = []uintptr{53, 5353, 5355, 137}
-
-// OnlyDNS blocks namePorts on every interface but the adapter and loopback. Windows asks for a name on all adapters at once,
+// OnlyDNS blocks plan.NamePorts on every interface but the adapter and loopback. Windows asks for a name on all adapters at once,
 // so routes alone would leak names to the physical network. Any server reached through the adapter still works.
 func (winSystem) OnlyDNS(guid string) (func(), error) {
 	var pin runtime.Pinner
@@ -192,8 +197,8 @@ func (winSystem) OnlyDNS(guid string) (func(), error) {
 		return nil, err
 	}
 	var names []fwpCondition
-	for _, p := range namePorts {
-		names = append(names, fwpCondition{field: fieldPort, match: fwpEqual, value: fwpValue{fwpUint16, p}})
+	for _, p := range plan.NamePorts {
+		names = append(names, fwpCondition{field: fieldPort, match: fwpEqual, value: fwpValue{fwpUint16, uintptr(p)}})
 	}
 	loopback := fwpCondition{field: fieldFlags, match: fwpFlagsAllSet, value: fwpValue{fwpUint32, fwpIsLoopback}}
 	release, err := addFilters("DNS stays on the connected network", []sys.GUID{layerConnect4, layerConnect6}, []filterRule{
