@@ -9,15 +9,15 @@ import (
 
 func TestCheckFolder(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		writable string // what every user may change
-		safe     bool
+		name               string
+		everyUserCanChange string
+		safe               bool
 	}{
 		{name: "only administrators and the installing account", safe: true},
-		{name: "folder", writable: "."},
-		{name: "program folder", writable: "install"},
-		{name: "daemon", writable: `install\lanroamd.exe`},
-		{name: "uninstaller", writable: "uninstall.exe"},
+		{name: "folder", everyUserCanChange: "."},
+		{name: "program folder", everyUserCanChange: "install"},
+		{name: "daemon", everyUserCanChange: `install\lanroamd.exe`},
+		{name: "uninstaller", everyUserCanChange: "uninstall.exe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -29,8 +29,8 @@ func TestCheckFolder(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.writable != "" {
-				out, err := exec.Command("icacls", filepath.Join(dir, tc.writable), "/grant", "*S-1-5-32-545:M").CombinedOutput()
+			if tc.everyUserCanChange != "" {
+				out, err := exec.Command("icacls", filepath.Join(dir, tc.everyUserCanChange), "/grant", "*S-1-5-32-545:M").CombinedOutput()
 				if err != nil {
 					t.Fatalf("icacls: %v: %s", err, out)
 				}

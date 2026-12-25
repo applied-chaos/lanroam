@@ -64,7 +64,6 @@ if (Get-DaemonState) { throw 'LANRoam is already installed here.' }
 foreach ($p in $dir, $data) { if (Test-Path $p) { throw "$p already exists." } }
 if (@(Get-Adapter).Count) { throw 'A LANRoam network adapter already exists.' }
 
-# A folder any user can change, with a program of theirs where an earlier install's would be.
 $planted = "$env:SystemDrive\lanroam-planted"
 New-Item "$planted\install" -ItemType Directory | Out-Null
 icacls $planted /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null

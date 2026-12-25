@@ -326,7 +326,6 @@ func onlyAdminsCanReplace(path string, alsoTrusted ...string) error {
 	return installedSafely(errors.Join(onlyAdminsCan(writeRights, path, alsoTrusted...), onlyAdminsCanChange(filepath.Dir(path), alsoTrusted...)))
 }
 
-// onlyAdminsCanChange refuses a folder an ordinary user could add to, or swap for their own.
 func onlyAdminsCanChange(dir string, alsoTrusted ...string) error {
 	err := onlyAdminsCan(writeRights, dir, alsoTrusted...)
 	for err == nil && filepath.Dir(dir) != dir {
@@ -343,8 +342,7 @@ func installedSafely(err error) error {
 	return nil
 }
 
-// checkFolder is what the installer asks before it runs anything already in its folder. The caller's account is trusted
-// too, because an elevated installer may own the folder it has just made.
+// The caller's account is trusted too, because an elevated installer may own the folder it has just made.
 func checkFolder(dir string) error {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {

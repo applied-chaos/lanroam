@@ -2,7 +2,6 @@
 !include WinVer.nsh
 
 !define LANROAMD "$INSTDIR\install\lanroamd.exe"
-; scripts/desktop-build.sh builds it here.
 !define LANROAMD_BUILT "${__FILEDIR__}\..\..\dist\desktop-bin\lanroamd.exe"
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "This removes the LANRoam app, its background service and its network adapter.$\r$\n$\r$\nUnless you tick the box below, this PC's sign-ins stay on its disk, and anyone who can administer this PC can use them. Deleting them does not remove this device from your account: to do that, sign out in the app first."
 
