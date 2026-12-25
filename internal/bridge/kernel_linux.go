@@ -106,6 +106,23 @@ func (n *Netlink) link() (netlink.Link, error) {
 	return l, nil
 }
 
+func (n *Netlink) Peers() ([]wgtypes.Key, error) {
+	if _, err := n.link(); errors.As(err, new(netlink.LinkNotFoundError)) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	dev, err := n.wg.Device(Interface)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]wgtypes.Key, len(dev.Peers))
+	for i, p := range dev.Peers {
+		keys[i] = p.PublicKey
+	}
+	return keys, nil
+}
+
 func (n *Netlink) Current() (Current, error) {
 	var c Current
 	if hb, err := n.nl.LinkByName(n.hostBridge); err == nil {

@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -134,17 +135,40 @@ type Current struct {
 	Rules      BridgeRules
 	// NoBeaconDrop is a kernel that cannot drop beacons heard on LAN ports.
 	NoBeaconDrop bool
+	// NoTunnelFilter is a kernel whose tunnel devices each take only their own peer's traffic.
+	NoTunnelFilter bool
 }
 
-// BridgeRules are the host bridge's nftables drop rules.
+// TunnelPeer is the one source address allowed to send on a tunnel number.
+type TunnelPeer struct {
+	Address netip.Addr
+	VNI     int
+}
+
+// TunnelFilter drops all VXLAN traffic to this computer except what arrives on Interface from Peers.
+type TunnelFilter struct{ Peers []TunnelPeer }
+
+func normaliseTunnelPeers(p []TunnelPeer) []TunnelPeer {
+	slices.SortFunc(p, func(x, y TunnelPeer) int {
+		return cmp.Or(x.Address.Compare(y.Address), cmp.Compare(x.VNI, y.VNI))
+	})
+	return slices.Compact(p)
+}
+
+// BridgeRules are this node's firewall rules.
 type BridgeRules struct {
 	DHCP []DHCPBlock
 	// DropLANBeacons stops a loop guard beacon heard on a LAN port going round the loop again, which would flood it.
 	DropLANBeacons bool
+	// Tunnel is nil where the tunnel port is unfiltered.
+	Tunnel *TunnelFilter
+	// Damaged is set when the kernel's rules are not exactly those the other fields need.
+	Damaged bool
 }
 
 func (r BridgeRules) Equal(o BridgeRules) bool {
-	return r.DropLANBeacons == o.DropLANBeacons && slices.Equal(r.DHCP, o.DHCP)
+	return r.DropLANBeacons == o.DropLANBeacons && r.Damaged == o.Damaged && slices.Equal(r.DHCP, o.DHCP) &&
+		(r.Tunnel == nil) == (o.Tunnel == nil) && (r.Tunnel == nil || slices.Equal(r.Tunnel.Peers, o.Tunnel.Peers))
 }
 
 type Action interface{ action() }
@@ -184,7 +208,7 @@ type (
 	}
 	DeletePort struct{ Port Port }
 
-	// SetBridgeRules replaces every drop rule at once.
+	// SetBridgeRules replaces every firewall rule at once.
 	SetBridgeRules struct{ Rules BridgeRules }
 )
 
@@ -210,6 +234,8 @@ func (SetBridgeRules) action()  {}
 // Kernel is the reconciler's port to the OS: one implementation per kernel and an in-memory fake.
 type Kernel interface {
 	Current() (Current, error)
+	// Peers lists the WireGuard peers alone, so they can be removed when the rest of Current cannot be read.
+	Peers() ([]wgtypes.Key, error)
 	Apply(Action) error
 }
 
@@ -224,7 +250,8 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules, NoBeaconDrop: cur.NoBeaconDrop}
+		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules,
+			NoBeaconDrop: cur.NoBeaconDrop, NoTunnelFilter: cur.NoTunnelFilter}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -265,6 +292,8 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	if !cur.Up {
 		acts = append(acts, LinkUp{})
 	}
+	// Before the tunnel devices, so they never come up unfiltered.
+	acts = append(acts, planRules(cfg, d, cur)...)
 	if d.Remote != nil {
 		if cur.VXLAN.Exists {
 			acts = append(acts, DeleteVXLAN{})
@@ -272,12 +301,23 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	} else {
 		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
 	}
-	acts = append(acts, planRules(cfg, d, cur.Rules, !cur.NoBeaconDrop)...)
 	return append(acts, planPorts(cfg, d, cur.Ports)...)
 }
 
-func planRules(cfg Config, d Desired, cur BridgeRules, dropBeacons bool) []Action {
+func planRules(cfg Config, d Desired, cur Current) []Action {
 	var want BridgeRules
+	dropBeacons := !cur.NoBeaconDrop
+	if !cur.NoTunnelFilter {
+		want.Tunnel = &TunnelFilter{}
+		for _, p := range d.Peers {
+			vni := vxlan.VNI
+			if p.Link != nil {
+				vni = p.Link.portVNI()
+			}
+			want.Tunnel.Peers = append(want.Tunnel.Peers, TunnelPeer{p.Address, vni})
+		}
+		want.Tunnel.Peers = normaliseTunnelPeers(want.Tunnel.Peers)
+	}
 	for _, p := range d.Peers {
 		switch l := p.Link.(type) {
 		case RemoteBridgeLink:
@@ -293,7 +333,7 @@ func planRules(cfg Config, d Desired, cur BridgeRules, dropBeacons bool) []Actio
 		}
 	}
 	want.DHCP = normaliseDHCPBlocks(want.DHCP)
-	if want.Equal(cur) {
+	if want.Equal(cur.Rules) {
 		return nil
 	}
 	return []Action{SetBridgeRules{want}}
@@ -402,6 +442,28 @@ func Health(k Kernel, cfg Config, d Desired) error {
 		return fmt.Errorf("kernel state differs from desired: %d pending actions, first %T", len(acts), acts[0])
 	}
 	return nil
+}
+
+// RemoveStalePeers removes the peers d does not list and returns how many went. Run it before any step that can fail
+// for another reason, so a revoked Device is always disconnected.
+func RemoveStalePeers(k Kernel, d Desired) (int, error) {
+	keys, err := k.Peers()
+	if err != nil {
+		return 0, fmt.Errorf("listing peers: %w", err)
+	}
+	removed := 0
+	var errs []error
+	for _, key := range keys {
+		if slices.ContainsFunc(d.Peers, func(p Peer) bool { return p.Key == key }) {
+			continue
+		}
+		if err := k.Apply(RemovePeer{key}); err != nil {
+			errs = append(errs, fmt.Errorf("removing peer %s: %w", key, err))
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(errs...)
 }
 
 // Reconcile applies Plan and returns the actions taken (none when converged).
