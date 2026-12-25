@@ -60,6 +60,9 @@ function daemonMissing(s) {
     );
   }
   const failed = s.install.phase === "failed" ? alert(s.install.message) : "";
+  if (s.daemon === "not_installed" && s.os === "linux") {
+    return centre(card(`<h1>Service not installed</h1><p class="ae-help">Install the LANRoam .deb or .rpm package.</p>${checkBtn}`), "", true);
+  }
   if (s.daemon === "not_installed") {
     return centre(
       card(
