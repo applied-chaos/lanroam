@@ -53,9 +53,8 @@ func parseLinks(out string) map[string][]string {
 	return vals
 }
 
-// silenceLinks takes the DNS servers from every interface outside the tunnel. systemd-resolved asks the interface with
-// the most specific domain, so a local network's search domain would otherwise win over the tunnel; without a server it
-// ignores the interface.
+// silenceLinks takes the DNS servers from every interface outside the tunnel, or systemd-resolved would send names under
+// a local network's search domains there: the most specific domain wins.
 func (s *session) silenceLinks(ctx context.Context) (contested bool, err error) {
 	out, err := runResolvectl(ctx, "dns")
 	if err != nil {

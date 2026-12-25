@@ -145,9 +145,8 @@ func bypassesResolved(path string) bool {
 	return filepath.Dir(realPath(path)) != filepath.Dir(resolvedUplinks) && len(nameserversIn(path)) > 0
 }
 
-// keepResolvConf writes /etc/resolv.conf, first saving what other software last put there. It reports true, and leaves
-// the file, when that software has changed it too often lately. Only a full-tunnel resolver fits there: it cannot route
-// by domain.
+// keepResolvConf writes /etc/resolv.conf, first saving what other software last put there. It leaves the file contested
+// when that software has changed it too often lately.
 func (s *session) keepResolvConf(d plan.DNS) (contested bool, err error) {
 	path, backup := s.b.resolvConfPath(), filepath.Join(s.b.StateDir, "resolv.conf.backup")
 	want := resolvConfText(d.Servers, d.Search)
