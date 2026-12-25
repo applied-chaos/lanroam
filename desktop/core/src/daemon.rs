@@ -553,8 +553,7 @@ mod tests {
     #[test]
     fn a_preview_carries_the_approver_and_tolerates_its_absence() {
         let p: SignInPreview =
-            serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat","approver_email":"pat@example.com"}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat","approver_email":"pat@example.com"}"#).unwrap();
         assert_eq!(p.approver_email, "pat@example.com");
         let p: SignInPreview = serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat"}"#).unwrap();
         assert_eq!(p.approver_email, "");
