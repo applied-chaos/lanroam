@@ -57,6 +57,9 @@ func loadRemotePSK(dir string, d Desired) (remotePSK, psk.Key, error) {
 		return remotePSK{}, psk.Key{}, fmt.Errorf("%w: %w: %w", ErrNoRemotePSK, errRemotePSKCorrupt, err)
 	}
 	key, err := psk.ParseKey(saved.PSK)
+	if err == nil && key == (psk.Key{}) {
+		err = errors.New("empty key")
+	}
 	if err != nil {
 		return remotePSK{}, psk.Key{}, fmt.Errorf("%w: %w: %w", ErrNoRemotePSK, errRemotePSKCorrupt, err)
 	}
