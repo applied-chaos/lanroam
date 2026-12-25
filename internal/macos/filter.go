@@ -28,6 +28,8 @@ func (s *session) sessionRules(ifs []localInterface) string {
 	b.WriteString(alwaysOpen)
 	ep := s.cfg.Endpoint
 	fmt.Fprintf(&b, "pass out quick proto udp from any to %s port %d no state\n", ep.Addr().Unmap().WithZone(""), ep.Port())
+	// AirDrop's own radio link to nearby Apple devices, which no router can use.
+	b.WriteString("pass out quick on { awdl0 llw0 } from any to { fe80::/10 ff02::/16 } no state\n")
 	fmt.Fprintf(&b, "block drop out quick proto { udp tcp } from any to any port { %s }\n", names)
 	if s.localDNS {
 		b.WriteString("pass out quick proto { udp tcp } from any to any port 53 no state\n")

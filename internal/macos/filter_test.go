@@ -22,7 +22,8 @@ const blockNames = "block drop out quick proto { udp tcp } from any to any port 
 func TestFullModeBlocksTrafficOutsideTheTunnel(t *testing.T) {
 	r := newRig(t)
 	r.connect(plan.Full)
-	want := openToAll + "pass out quick proto udp from any to 203.0.113.9 port 51820 no state\n" + blockNames + `pass out quick on { utun4 } no state
+	want := openToAll + "pass out quick proto udp from any to 203.0.113.9 port 51820 no state\n" +
+		"pass out quick on { awdl0 llw0 } from any to { fe80::/10 ff02::/16 } no state\n" + blockNames + `pass out quick on { utun4 } no state
 block drop out quick from any to 192.168.160.0/22
 pass out quick from any to { 169.254.0.0/16 fe80::/10 172.20.10.0/28 } no state
 block drop out quick all
@@ -94,8 +95,14 @@ func TestTheNextStartRemovesACrashedSessionsRulesWithoutTheJournal(t *testing.T)
 func TestFullModeFailsWhenPFIgnoresOurRules(t *testing.T) {
 	r := newRig(t)
 	r.pf.main = "pass all flags any\n"
-	if _, err := r.b.Connect(t.Context(), r.spec(plan.Full)); err == nil {
+	_, err := r.b.Connect(t.Context(), r.spec(plan.Full))
+	if err == nil {
 		t.Fatal("connected with rules that are never evaluated")
+	}
+	for _, part := range []string{`anchor "com.apple/*"`, "/etc/pf.conf", "Subnet mode"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("%q does not mention %s", err, part)
+		}
 	}
 	if err := r.undoAll(); err != nil || len(r.pf.refs) != 0 {
 		t.Fatalf("references %v, %v", r.pf.refs, err)
