@@ -6,7 +6,7 @@
 - The daemon reads and writes raw Ethernet frames on `feth101` through BPF, wraps them in IPv4/UDP/VXLAN (VNI 10, port 4789), encrypts them with WireGuard and sends them to the Bridge endpoint over its own UDP socket. There is no utun.
 - The Bridge endpoint may be an IPv4 or IPv6 address. An IPv6 endpoint is pinned to the physical IPv6 router before the IPv6 default routes go in; the VXLAN tunnel addresses stay IPv4.
 - The feth MTU is the Profile's WireGuard MTU (default 1420) minus 50 bytes of VXLAN overhead.
-- Full mode routes `0.0.0.0/1` and `128.0.0.0/1` through the LAN router and pins the Bridge endpoint to the physical gateway. Subnet mode routes only the LAN subnet and any `--routes`.
+- Full mode routes `0.0.0.0/1` and `128.0.0.0/1` through the LAN router and pins the Bridge endpoint to the physical gateway. Subnet mode pins it too, and routes only the LAN subnet and any `--routes`: macOS also installs routes the home LAN announces (DHCP option 121, IPv6 route information), so the Client removes those. Add the ones you want with `--routes`.
 - DNS goes in as an `scutil` service: the primary resolver in Full mode, a supplemental one for the lease's domain in Subnet mode.
 - Every change is journalled before it is made. After a crash the daemon undoes the journal on start; `lanroam down` and a clean shutdown undo it too.
 
