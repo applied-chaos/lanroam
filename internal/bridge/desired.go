@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -270,18 +271,21 @@ func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
 }
 
 func saveDesired(dir string, data []byte) error {
-	path := filepath.Join(dir, cacheFile)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.Write(filepath.Join(dir, cacheFile), data, 0o600)
 }
 
 func deleteDesired(dir string) error {
-	path := filepath.Join(dir, cacheFile)
-	for _, p := range []string{path, path + ".tmp"} {
-		if err := atomicfile.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+	names := []string{cacheFile}
+	// A crash while saving leaves a copy; versions before atomicfile named theirs without the dot.
+	for _, pattern := range []string{"." + cacheFile + ".tmp-*", cacheFile + ".tmp"} {
+		left, err := fs.Glob(os.DirFS(dir), pattern)
+		if err != nil {
+			return err
+		}
+		names = append(names, left...)
+	}
+	for _, n := range names {
+		if err := atomicfile.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("deleting the saved desired state: %w", err)
 		}
 	}
