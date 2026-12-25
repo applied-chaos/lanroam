@@ -35,7 +35,9 @@ func (f *fakeAdmin) server(t *testing.T) *httptest.Server {
 	})
 	mux.HandleFunc("GET /api/v1/bridge/me", func(w http.ResponseWriter, r *http.Request) {
 		if f.revoked || r.Header.Get("Authorization") != "Bearer lrb_secret" {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"unauthorized","message":"sign in required"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"network_id":"00000000-0000-0000-0000-000000000001"}`))

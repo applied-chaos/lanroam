@@ -41,3 +41,5 @@ func TestRemoteBridgeRealFreeBSD(t *testing.T) {
 		t.Fatalf("pf anchor not loaded:\n%s", out)
 	}
 }
+
+func TestRevocationRealFreeBSD(t *testing.T) { revocationSuite(t, realBSD(t)()) }
