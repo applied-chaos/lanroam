@@ -93,7 +93,9 @@ func (s *session) setup(ctx context.Context) error {
 	if err := s.applyLease(ctx, vx, lease); err != nil {
 		return err
 	}
-	s.routeIPv6()
+	if err := s.routeIPv6(); err != nil && s.spec.LocalIPv6 != plan.AllowIPv6 {
+		return err
+	}
 	s.routeSubnet6()
 	s.startRenewing()
 	return nil
