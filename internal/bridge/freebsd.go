@@ -99,7 +99,6 @@ func (f *FreeBSD) Peers() ([]wgtypes.Key, error) {
 	return slices.Collect(maps.Keys(c.Peers)), nil
 }
 
-// readWG sets c's peers, port and key from the WireGuard interface wg.
 func (f *FreeBSD) readWG(wg *ifInfo, c *Current) error {
 	if !wg.inGroup("wg") {
 		return fmt.Errorf("%s exists but is not a WireGuard device, refusing to touch it", Interface)
@@ -120,7 +119,7 @@ func (f *FreeBSD) Current() (Current, error) {
 		return Current{}, err
 	}
 	// FreeBSD's bridge drops non-IP frames only with pf ether rules, which OPNsense's ruleset cannot anchor.
-	c := Current{NoBeaconDrop: true}
+	c := Current{NoBeaconDrop: true, NoTunnelFilter: true}
 	if hb := ifs[f.hostBridge]; hb != nil {
 		c.HostBridge = hb.inGroup("bridge")
 		c.LAN = hb.addrs

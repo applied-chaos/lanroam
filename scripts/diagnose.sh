@@ -3,7 +3,6 @@
 # Run with sudo for the full picture.
 set -u
 
-OUT=${LANROAM_DIAG_OUT:-/tmp/lanroam-diagnostics.txt}
 LOG_LINES=${LANROAM_DIAG_LOG_LINES:-500}
 
 redact() {
@@ -80,9 +79,10 @@ collect_linux() {
   if have journalctl; then journalctl -u lanroamd -n "$LOG_LINES" --no-pager 2>&1; else echo "(journalctl not installed)"; fi
 }
 
-rm -f "$OUT"
-( set -C; : > "$OUT" ) || { echo "cannot create $OUT" >&2; exit 1; }
-chmod 600 "$OUT"
+# A new folder, mode 0700: nobody else can plant or read a file in it. Under sudo /tmp is one the user can reach.
+dir=$(mktemp -d /tmp/lanroam-diagnostics.XXXXXX) || exit 1
+OUT=$dir/lanroam-diagnostics.txt
+umask 077
 {
   collect_common
   case "$(uname -s)" in
@@ -90,8 +90,9 @@ chmod 600 "$OUT"
     Linux) collect_linux ;;
     *) echo "unsupported OS: $(uname -s)" ;;
   esac
-} 2>&1 | redact >> "$OUT"
-[ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$OUT" 2>/dev/null
+} 2>&1 | redact > "$OUT"
+# The file goes first: once the folder is the user's, they could swap what is in it.
+[ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$OUT" "$dir"
 
 echo "Diagnostics written to $OUT"
 echo "Secrets (keys, tokens) are redacted; IP addresses and host names are not. Review before sharing."

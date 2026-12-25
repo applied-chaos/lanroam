@@ -26,7 +26,6 @@ import (
 
 var errInjected = errors.New("injected")
 
-// faultyKernel is a Fake whose reads and actions can be made to fail.
 type faultyKernel struct {
 	*Fake
 	mu          sync.Mutex
@@ -114,8 +113,7 @@ func bridgeState(t *testing.T, devices ...wgtypes.Key) []byte {
 	return b
 }
 
-// runOffline runs s in a synctest bubble with Admin unreachable.
-func runOffline(t *testing.T, s *Syncer) {
+func runInBubble(t *testing.T, s *Syncer) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -137,7 +135,7 @@ func offline(cfg *SyncConfig) {
 func TestSyncerRetriesAFailedApplyWithBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, k := newApplySyncer(t, offline)
-		runOffline(t, s)
+		runInBubble(t, s)
 		kept, revoked := newDevice(t), newDevice(t)
 		s.applyState(bridgeState(t, kept, revoked))
 		if !k.has(revoked) {
@@ -178,7 +176,7 @@ func TestSyncerRetriesAFailedApplyWithBackoff(t *testing.T) {
 func TestSyncerRetriesTheNewestState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, k := newApplySyncer(t, offline)
-		runOffline(t, s)
+		runInBubble(t, s)
 		older, newer := newDevice(t), newDevice(t)
 
 		k.set(func() error { return errInjected }, nil)
@@ -198,7 +196,7 @@ func TestSyncerRetriesTheNewestState(t *testing.T) {
 func TestSyncerRetriesSavingTheState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, k := newApplySyncer(t, offline)
-		runOffline(t, s)
+		runInBubble(t, s)
 		revoked := newDevice(t)
 		s.applyState(bridgeState(t, revoked))
 
@@ -238,7 +236,7 @@ func TestSyncerRetriesSavingPresharedKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		runOffline(t, s)
+		runInBubble(t, s)
 		ct, key, err := psk.Encapsulate(kemPub, psk.Peers{Device: dev, Bridge: bridgeKey})
 		if err != nil {
 			t.Fatal(err)

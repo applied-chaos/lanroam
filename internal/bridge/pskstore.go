@@ -54,9 +54,9 @@ type PSKStore struct {
 	Grace  time.Duration
 	now    func() time.Time
 
-	mu      sync.Mutex
-	unsaved bool // peers differs from the file
-	peers   map[wgtypes.Key]pskEntry
+	mu         sync.Mutex
+	peersDirty bool
+	peers      map[wgtypes.Key]pskEntry
 }
 
 // OpenPSKStore loads the saved keys from dir; kem is the Bridge's ML-KEM private key and bridge its WireGuard public key.
@@ -90,7 +90,7 @@ func (s *PSKStore) Resolve(d Desired) (Desired, error) {
 	defer s.mu.Unlock()
 	d, next, changed := s.resolveLocked(d)
 	s.peers = next
-	s.unsaved = s.unsaved || changed
+	s.peersDirty = s.peersDirty || changed
 	return d, s.saveLocked()
 }
 
@@ -154,12 +154,12 @@ func (s *PSKStore) Tick(handshakes map[wgtypes.Key]time.Time) (bool, error) {
 		}
 		s.peers[k] = e
 	}
-	s.unsaved = s.unsaved || changed
+	s.peersDirty = s.peersDirty || changed
 	return swapped, s.saveLocked()
 }
 
 func (s *PSKStore) saveLocked() error {
-	if !s.unsaved {
+	if !s.peersDirty {
 		return nil
 	}
 	raw := make(map[string]pskEntry, len(s.peers))
@@ -176,7 +176,7 @@ func (s *PSKStore) saveLocked() error {
 	if err := atomicfile.Write(filepath.Join(s.dir, pskFile), b, 0o600); err != nil {
 		return err
 	}
-	s.unsaved = false
+	s.peersDirty = false
 	return nil
 }
 

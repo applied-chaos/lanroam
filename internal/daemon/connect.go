@@ -247,7 +247,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 }
 
 // resolveEndpoint turns a host:port Bridge endpoint into an IP literal, preferring IPv4.
-func resolveEndpoint(ctx context.Context, s string) (string, error) {
+func (d *Daemon) resolveEndpoint(ctx context.Context, s string) (string, error) {
 	h, err := endpoint.Parse(s)
 	if err != nil {
 		return "", err
@@ -256,12 +256,13 @@ func resolveEndpoint(ctx context.Context, s string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	d.resolvedBridges.Store(ap.Addr(), nil)
 	return ap.String(), nil
 }
 
 // connectLocked parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
 func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, state.Connection, error) {
-	ep, err := resolveEndpoint(ctx, r.Profile.Endpoint)
+	ep, err := d.resolveEndpoint(ctx, r.Profile.Endpoint)
 	if err != nil {
 		return nil, state.Connection{}, err
 	}
@@ -672,7 +673,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 }
 
 func (d *Daemon) connectionOf(ctx context.Context, r state.Device) (state.Connection, error) {
-	ep, err := resolveEndpoint(ctx, r.Profile.Endpoint)
+	ep, err := d.resolveEndpoint(ctx, r.Profile.Endpoint)
 	if err != nil {
 		return state.Connection{}, err
 	}

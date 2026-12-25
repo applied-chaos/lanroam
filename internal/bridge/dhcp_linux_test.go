@@ -21,11 +21,13 @@ import (
 
 type dhcpRig struct {
 	home, rlan netns.NsHandle
-	bridgeK    bridge.Kernel
-	bridgeCfg  bridge.Config
-	bridgeD    bridge.Desired
-	ledger     *bridge.DHCPLedger
-	rlanMAC    net.HardwareAddr
+	// bridge and remote are the Bridge computers themselves.
+	bridge, remote netns.NsHandle
+	bridgeK        bridge.Kernel
+	bridgeCfg      bridge.Config
+	bridgeD        bridge.Desired
+	ledger         *bridge.DHCPLedger
+	rlanMAC        net.HardwareAddr
 }
 
 func newDHCPRig(t *testing.T, bridgeBlocks, remoteBlocks, remoteLocal bool) dhcpRig {
@@ -91,7 +93,7 @@ func newDHCPRig(t *testing.T, bridgeBlocks, remoteBlocks, remoteLocal bool) dhcp
 	defer rh.Close()
 	eth, err := rh.LinkByName("eth0")
 	must(t, err)
-	return dhcpRig{home: home, rlan: rlan, bridgeK: k, bridgeCfg: cfg, bridgeD: d, ledger: ledger, rlanMAC: eth.Attrs().HardwareAddr}
+	return dhcpRig{home: home, rlan: rlan, bridge: ns, remote: rns, bridgeK: k, bridgeCfg: cfg, bridgeD: d, ledger: ledger, rlanMAC: eth.Attrs().HardwareAddr}
 }
 
 func serverReachesV4(t *testing.T, from, to netns.NsHandle) bool {
@@ -277,6 +279,82 @@ func TestNetlinkDHCPFromTheRemoteLANHonoursBlocking(t *testing.T) {
 					t.Fatal("offer still blocked after the setting was turned off")
 				}
 			}
+		})
+	}
+}
+
+func addBridgeAddrs(t *testing.T, ns netns.NsHandle, cidrs ...string) {
+	t.Helper()
+	h, err := netlink.NewHandleAt(ns)
+	must(t, err)
+	defer h.Close()
+	br, err := h.LinkByName("br0")
+	must(t, err)
+	for _, c := range cidrs {
+		a, err := netlink.ParseAddr(c)
+		must(t, err)
+		if a.IP.To4() == nil {
+			a.Flags = unix.IFA_F_NODAD
+		}
+		must(t, h.AddrAdd(br, a))
+	}
+}
+
+// addTaggedAddr puts cidr on VLAN 100 of the namespace's br0, or of eth0 on a LAN host.
+func addTaggedAddr(t *testing.T, ns netns.NsHandle, cidr string) {
+	t.Helper()
+	h, err := netlink.NewHandleAt(ns)
+	must(t, err)
+	defer h.Close()
+	parent, err := h.LinkByName("br0")
+	if err != nil {
+		parent, err = h.LinkByName("eth0")
+	}
+	must(t, err)
+	vl := &netlink.Vlan{LinkAttrs: netlink.LinkAttrs{Name: "vl", ParentIndex: parent.Attrs().Index}, VlanId: 100, VlanProtocol: netlink.VLAN_PROTOCOL_8021Q}
+	must(t, h.LinkAdd(vl))
+	must(t, h.LinkSetUp(vl))
+	a, err := netlink.ParseAddr(cidr)
+	must(t, err)
+	must(t, h.AddrAdd(vl, a))
+}
+
+func TestNetlinkDHCPBlockingCoversTheBridgeComputers(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		bridgeBlocks, remoteBlocks bool
+		ends                       func(dhcpRig) (from, to netns.NsHandle)
+	}{
+		{"to the Bridge computer", true, false, func(r dhcpRig) (_, _ netns.NsHandle) { return r.rlan, r.bridge }},
+		{"from the Remote bridge computer", false, true, func(r dhcpRig) (_, _ netns.NsHandle) { return r.remote, r.home }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newDHCPRig(t, tc.bridgeBlocks, tc.remoteBlocks, false)
+			addBridgeAddrs(t, r.bridge, "192.168.77.1/24", "fd77::1/64")
+			addBridgeAddrs(t, r.remote, "192.168.77.2/24", "fd77::2/64")
+			from, to := tc.ends(r)
+			dst6 := "fd77::1"
+			if to == r.home {
+				dst6 = "fd77::10"
+			}
+			if !udpArrives(t, from, to, "udp4", 9999, "192.168.77.255:68", 68, []byte("x")) ||
+				!udpArrives(t, from, to, "udp6", 9999, "["+dst6+"]:546", 546, []byte("x")) {
+				t.Fatal("other UDP must pass")
+			}
+			for i, ns := range []netns.NsHandle{r.bridge, r.remote, r.home, r.rlan} {
+				addTaggedAddr(t, ns, "192.168.78."+strconv.Itoa(i+1)+"/24")
+			}
+			if !udpArrives(t, from, to, "udp4", 9999, "192.168.78.255:68", 68, []byte("x")) {
+				t.Fatal("other tagged UDP must pass")
+			}
+			if !serverReachesV4(t, r.bridge, r.rlan) || !serverReachesV4(t, r.home, r.remote) {
+				t.Fatal("blocking is one way: the home LAN's DHCP must reach the remote LAN")
+			}
+			b := newBlockedProbes(t, from, to)
+			b.udp("IPv4 offer", "udp4", 67, "192.168.77.255:68", 68, bootp(2, 2), nil)
+			b.udp("tagged IPv4 offer", "udp4", 67, "192.168.78.255:68", 68, bootp(2, 2), nil)
+			b.udp("IPv6 advertise", "udp6", 547, "["+dst6+"]:546", 546, []byte{2, 0, 0, 1}, nil)
+			b.assertNoneArrived()
 		})
 	}
 }
