@@ -101,8 +101,8 @@ func TestRestartFinishesAnInterruptedRevocationWithoutAdmin(t *testing.T) {
 		go func() { done <- s.Run(ctx) }()
 		time.Sleep(time.Hour)
 		kill()
-		if err := <-done; !errors.Is(err, errInjected) {
-			t.Fatalf("Run = %v, want the failed removal", err)
+		if err := <-done; !errors.Is(err, errInjected) || errors.Is(err, ErrRevoked) {
+			t.Fatalf("Run = %v, want the failed removal and not ErrRevoked", err)
 		}
 		if !k.has(dev) {
 			t.Fatal("nothing left to finish")

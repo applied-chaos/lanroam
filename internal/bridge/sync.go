@@ -106,28 +106,34 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 }
 
 // Run applies the cached state, then syncs until ctx ends or Admin revokes the
-// credential (ErrRevoked). Other failures are retried. On ErrRevoked no peer and
-// no cached state is left.
+// credential. Other failures are retried. ErrRevoked means every peer and the
+// cached state are gone; ctx ending first gives the clean-up's error instead.
 func (s *Syncer) Run(ctx context.Context) error {
-	err := s.sync(ctx)
+	err := s.syncUntilStopped(ctx)
 	if !errors.Is(err, ErrRevoked) {
 		return err
 	}
 	s.log.Warn("Admin revoked this Bridge; disconnecting every peer")
 	for wait := s.cfg.Retry; ; wait = min(wait*2, s.cfg.RetryMax) {
-		ferr := Forget(s.cfg.Kernel, s.cfg.DataDir)
+		ferr := s.forget()
 		if ferr == nil {
 			return err
 		}
 		s.log.Error("disconnecting a revoked Bridge failed", "err", ferr, "retry_in", wait)
 		if clock.Sleep(ctx, wait) != nil {
-			return errors.Join(err, ferr)
+			return fmt.Errorf("the Bridge was revoked but its clean-up did not finish: %w", ferr)
 		}
 	}
 }
 
-// sync is Run without the clean-up. Nothing touches the kernel or the cache once it returns.
-func (s *Syncer) sync(ctx context.Context) error {
+func (s *Syncer) forget() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retryTimer.Stop()
+	return Forget(s.cfg.Kernel, s.cfg.DataDir)
+}
+
+func (s *Syncer) syncUntilStopped(ctx context.Context) error {
 	if d, err := LoadCachedDesired(s.cfg.DataDir); err == nil {
 		s.reconcile(d, nil, "cached", s.wsSessions.Load())
 	}
@@ -524,7 +530,7 @@ func (s *Syncer) pollOnce(ctx context.Context, session uint64) error {
 	return err
 }
 
-// adminDo calls the Admin API with the Bridge credential. Admin not knowing the credential is ErrRevoked.
+// adminDo calls the Admin API with the Bridge credential.
 func (s *Syncer) adminDo(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, apiURL(s.cfg.AdminURL, path), bytes.NewReader(body))
 	if err != nil {

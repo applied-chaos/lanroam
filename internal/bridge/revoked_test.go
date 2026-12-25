@@ -29,7 +29,6 @@ func answer(status int, contentType, body string) http.HandlerFunc {
 	}
 }
 
-// Admin's answers to a credential it does not know, over the WebSocket and when polled.
 var (
 	revokedSocket = answer(http.StatusUnauthorized, "application/json", `{"code":"unauthorized","message":"invalid or revoked bridge credential"}`+"\n")
 	revokedPoll   = answer(http.StatusUnauthorized, "application/json", `{"code":"unauthorized","message":"sign in required"}`+"\n")
@@ -54,8 +53,7 @@ func publicKey(t *testing.T) wgtypes.Key {
 	return k.PublicKey()
 }
 
-// savedStates are desired states with a peer, as each kind of Bridge caches them.
-func savedStates(t *testing.T) map[string][]byte {
+func savedStatesByBridgeKind(t *testing.T) map[string][]byte {
 	t.Helper()
 	_, kem, err := psk.Generate()
 	if err != nil {
@@ -145,7 +143,7 @@ func isSaved(t *testing.T, dir string) bool {
 func revocationSuite(t *testing.T, k bridge.Kernel) {
 	t.Helper()
 	down := answer(http.StatusServiceUnavailable, "text/plain", "down")
-	for role, saved := range savedStates(t) {
+	for role, saved := range savedStatesByBridgeKind(t) {
 		for via, url := range map[string]string{
 			"socket": adminServer(t, revokedSocket, down),
 			"poll":   adminServer(t, down, revokedPoll),
@@ -178,7 +176,7 @@ func TestOtherRefusalsKeepTheBridgeConnected(t *testing.T) {
 		return func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target+r.URL.Path, http.StatusFound) }
 	}
 	hangUp := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
-	saved := savedStates(t)["bridge"]
+	saved := savedStatesByBridgeKind(t)["bridge"]
 	for name, h := range map[string]http.HandlerFunc{
 		"connection lost":             hangUp,
 		"proxy 401 page":              answer(http.StatusUnauthorized, "text/html", "<h1>401 Authorization Required</h1>"),

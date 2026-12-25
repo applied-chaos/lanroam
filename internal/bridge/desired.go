@@ -278,7 +278,6 @@ func saveDesired(dir string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// deleteDesired deletes the saved desired state, and any half-written one.
 func deleteDesired(dir string) error {
 	path := filepath.Join(dir, cacheFile)
 	for _, p := range []string{path, path + ".tmp"} {
