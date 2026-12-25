@@ -89,11 +89,7 @@ func TestNetlinkSubnetIPv6RoutesFollowTheAdvertisedRouterWithoutADefault(t *test
 	prefix := netip.MustParsePrefix("2001:db8:5::/48")
 	s := subnetSession(t, h, prefix)
 	s.v6Prefixes = []netip.Prefix{prefix}
-	s.acceptRouterAdverts()
-	var err error
-	if s.ra, err = watchRouterAdverts(vx.Attrs().Index); err != nil {
-		t.Fatal(err)
-	}
+	s.followRouterAdverts(vx)
 	defer func() { _ = s.ra.Close() }()
 	for _, l := range []netlink.Link{vx, lan} {
 		if err := h.LinkSetUp(l); err != nil {
@@ -155,11 +151,7 @@ func TestNetlinkSubnetIPv6RoutesGoPendingWhenTheRouterExpires(t *testing.T) {
 	prefix := netip.MustParsePrefix("2001:db8:5::/48")
 	s := subnetSession(t, h, prefix)
 	s.v6Prefixes = []netip.Prefix{prefix}
-	s.acceptRouterAdverts()
-	var err error
-	if s.ra, err = watchRouterAdverts(vx.Attrs().Index); err != nil {
-		t.Fatal(err)
-	}
+	s.followRouterAdverts(vx)
 	defer func() { _ = s.ra.Close() }()
 	for _, l := range []netlink.Link{vx, lan} {
 		if err := h.LinkSetUp(l); err != nil {

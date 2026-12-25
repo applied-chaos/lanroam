@@ -3,6 +3,7 @@ package plan_test
 import (
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
@@ -98,7 +99,7 @@ func TestLeaseSubnetAndDomainValidation(t *testing.T) {
 	if got, ok := plan.LeaseSubnet(ip("192.168.161.50"), ip("255.255.252.0")); !ok || got != pfx("192.168.160.0/22") {
 		t.Fatalf("valid subnet: %v ok=%v", got, ok)
 	}
-	for _, m := range []string{"0.0.0.0", "255.0.255.0", "128.0.0.0", "255.255.255.254", "255.255.255.255"} {
+	for _, m := range []string{"0.0.0.0", "255.0.255.0", "255.255.255.254", "255.255.255.255"} {
 		if _, ok := plan.LeaseSubnet(ip("192.168.161.50"), ip(m)); ok {
 			t.Errorf("mask %s accepted", m)
 		}
@@ -109,6 +110,35 @@ func TestLeaseSubnetAndDomainValidation(t *testing.T) {
 	for _, d := range []string{"x.test nameserver 192.0.2.1", ".", "a.test com", "~.", "a..test"} {
 		if got, ok := plan.LeaseDomain(d); ok || got != "" {
 			t.Errorf("domain %q accepted as %q", d, got)
+		}
+	}
+}
+
+func TestMakeRefusesPublicAndOversizedLeases(t *testing.T) {
+	for _, c := range []struct{ addr, subnet, refusal string }{
+		{"192.168.1.20", "192.168.1.0/24", ""},
+		{"192.168.161.50", "192.168.160.0/22", ""},
+		{"10.20.1.5", "10.20.1.0/24", ""},
+		{"10.20.1.5", "10.20.0.0/16", ""},
+		{"172.31.4.5", "172.31.0.0/16", ""},
+		{"100.96.0.20", "100.96.0.0/16", ""},
+		{"10.20.1.5", "10.0.0.0/8", "larger than /16"},
+		{"10.20.1.5", "10.20.0.0/15", "larger than /16"},
+		{"192.168.1.20", "128.0.0.0/1", "larger than /16"},
+		{"8.8.8.20", "8.8.8.0/24", "not a private"},
+		{"172.32.0.5", "172.32.0.0/24", "not a private"},
+		{"100.128.0.5", "100.128.0.0/24", "not a private"},
+	} {
+		for _, mode := range []plan.Mode{plan.Subnet, plan.Full} {
+			l := testLease()
+			l.Address, l.Subnet = ip(c.addr), pfx(c.subnet)
+			_, err := plan.Make(plan.Input{Mode: mode, Lease: l, HostInterface: "feth100"})
+			switch {
+			case c.refusal == "" && err != nil:
+				t.Errorf("%s in %s refused: %v", c.subnet, mode, err)
+			case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal) || !strings.Contains(err.Error(), c.subnet)):
+				t.Errorf("%s in %s: error %v, want %q", c.subnet, mode, err, c.refusal)
+			}
 		}
 	}
 }

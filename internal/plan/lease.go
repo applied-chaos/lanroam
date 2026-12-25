@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
@@ -15,22 +16,35 @@ type Lease struct {
 	Domain  string
 }
 
-// Prefix bounds a lease subnet must fall within; anything shorter could swallow existing routes.
 const (
-	MinLeasePrefix = 8
+	// MinLeasePrefix is the largest home LAN accepted: 65,534 hosts, as 192.168.0.0/16 set-ups use.
+	MinLeasePrefix = 16
 	MaxLeasePrefix = 30
 )
 
-// LeaseSubnet returns the subnet of addr under a dotted-quad mask, or false if the mask is not contiguous, its
-// prefix is outside MinLeasePrefix..MaxLeasePrefix, or addr cannot be a host address in that subnet.
+var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
+
+// CheckLease refuses a lease subnet no home LAN needs, so a rogue DHCP server cannot draw in other traffic.
+func CheckLease(subnet netip.Prefix) error {
+	if subnet.Bits() < MinLeasePrefix {
+		return fmt.Errorf("the home LAN's DHCP server gave the range %s, which is larger than /%d", subnet, MinLeasePrefix)
+	}
+	if a := subnet.Addr(); !a.IsPrivate() && !sharedAddresses.Contains(a) {
+		return fmt.Errorf("the home LAN's DHCP server gave the range %s, which is not a private range", subnet)
+	}
+	return nil
+}
+
+// LeaseSubnet returns the subnet of addr under a dotted-quad mask, or false if the mask is empty, not contiguous or
+// longer than MaxLeasePrefix, or addr cannot be a host address in that subnet. CheckLease says if it is acceptable.
 func LeaseSubnet(addr, mask netip.Addr) (netip.Prefix, bool) {
 	if !addr.Is4() || !mask.Is4() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() ||
 		addr.IsLinkLocalUnicast() || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return netip.Prefix{}, false
 	}
 	m := mask.As4()
-	ones, size := net.IPMask(m[:]).Size()
-	if size == 0 || ones < MinLeasePrefix || ones > MaxLeasePrefix {
+	ones, _ := net.IPMask(m[:]).Size()
+	if ones == 0 || ones > MaxLeasePrefix {
 		return netip.Prefix{}, false
 	}
 	p := netip.PrefixFrom(addr, ones).Masked()
