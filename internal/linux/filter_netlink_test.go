@@ -209,6 +209,24 @@ func TestNetlinkFullModeKeepsTheOnlyRouteToTheBridge(t *testing.T) {
 	f.wantFlows(t, false, flow{"udp", 0, netip.MustParseAddrPort("203.0.113.10:4000")})
 }
 
+func TestNetlinkFullModeRemovesAWideRouteOverTheRouterAndTheBridge(t *testing.T) {
+	f := newVisitor(t, plan.BlockIPv6)
+	wide := []string{"0.0.0.0/2", "192.0.0.0/2"}
+	for _, d := range wide {
+		f.addRoute(t, f.phys, netlink.Route{Dst: prefixNet(netip.MustParsePrefix(d)), Scope: netlink.SCOPE_LINK})
+	}
+	f.healthy(t)
+	for _, d := range wide {
+		if f.hasRoute(t, d) {
+			t.Errorf("%s kept", d)
+		}
+	}
+	f.wantFlows(t, true, flow{"udp", 0, f.s.p.Endpoint}, flow{"udp", 0, netip.AddrPortFrom(visitedRouter, 4000)})
+	if !f.leavesAt(t, f.homeLAN, "udp", 0, netip.MustParseAddrPort("198.51.100.8:4000")) {
+		t.Error("the diverted traffic does not use the tunnel")
+	}
+}
+
 func TestNetlinkFullModeOpensLocalSubnetsOnlyWhenPrivateAndNotHome(t *testing.T) {
 	f := newVisitor(t, plan.BlockIPv6)
 	for _, a := range []string{"203.0.113.2/24", "192.168.160.77/25"} {

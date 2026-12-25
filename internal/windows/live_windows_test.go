@@ -472,7 +472,7 @@ func TestWatchReportsRouteChangesLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		if err := (winSystem{}).DeleteRoute(r); err != nil {
+		if _, err := (winSystem{}).DeleteRoute(r); err != nil {
 			t.Error(err)
 		}
 	}()
@@ -669,7 +669,7 @@ func TestShadowedRouteLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := (winSystem{}).DeleteRoute(inside); err != nil {
+		if _, err := (winSystem{}).DeleteRoute(inside); err != nil {
 			t.Error(err)
 		}
 	})

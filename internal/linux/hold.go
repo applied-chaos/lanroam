@@ -17,6 +17,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 const (
@@ -62,8 +63,7 @@ func alwaysOpen() [][]expr.Any {
 		leavingBy("lo"), leavingBy(WGInterface), leavingBy(VXLANInterface),
 		dhcpTo(unix.NFPROTO_IPV4, 68, 67), dhcpTo(unix.NFPROTO_IPV6, 546, 547),
 	}
-	// Multicast listener reports (131, 143) let switches deliver neighbour solicitations to this host.
-	for _, t := range []byte{131, 133, icmp6NeighbourSolicit, icmp6NeighbourAdvert, 143} {
+	for _, t := range plan.NeighbourDiscovery {
 		let = append(let, append(isMeta(expr.MetaKeyL4PROTO, unix.IPPROTO_ICMPV6), isPayload(expr.PayloadBaseTransportHeader, 0, []byte{t})...))
 	}
 	return let

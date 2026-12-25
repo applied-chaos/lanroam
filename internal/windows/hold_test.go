@@ -23,18 +23,18 @@ func TestHoldBlocksAllButReconnecting(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []windows.Pass{
-		{V4: true, V6: true, Loopback: true},
-		{V4: true, Protocol: windows.UDP, LocalPort: 68, RemotePort: 67},
-		{V6: true, Protocol: windows.UDP, LocalPort: 546, RemotePort: 547},
-		{V4: true, V6: true, Adapter: tapGUID},
-		{V6: true, Protocol: windows.ICMPv6, LocalPort: 131},
-		{V6: true, Protocol: windows.ICMPv6, LocalPort: 133},
-		{V6: true, Protocol: windows.ICMPv6, LocalPort: 135},
-		{V6: true, Protocol: windows.ICMPv6, LocalPort: 136},
-		{V6: true, Protocol: windows.ICMPv6, LocalPort: 143},
-		{V4: true, Daemon: true, Protocol: windows.UDP, Remote: addr("203.0.113.9"), RemotePort: 51820},
-		{V6: true, Daemon: true, Protocol: windows.TCP, Remote: addr("2001:db8::5"), RemotePort: 443},
-		{V6: true, Daemon: true, Remote: addr("fe80::1"), RemotePort: 53},
+		{Loopback: true},
+		{Family: windows.V4, Protocol: windows.UDP, LocalPort: 68, RemotePort: 67},
+		{Family: windows.V6, Protocol: windows.UDP, LocalPort: 546, RemotePort: 547},
+		{Adapter: tapGUID},
+		{Family: windows.V6, ICMPv6Type: 131},
+		{Family: windows.V6, ICMPv6Type: 133},
+		{Family: windows.V6, ICMPv6Type: 135},
+		{Family: windows.V6, ICMPv6Type: 136},
+		{Family: windows.V6, ICMPv6Type: 143},
+		{Family: windows.V4, Daemon: true, Protocol: windows.UDP, Remote: addr("203.0.113.9"), RemotePort: 51820},
+		{Family: windows.V6, Daemon: true, Protocol: windows.TCP, Remote: addr("2001:db8::5"), RemotePort: 443},
+		{Family: windows.V6, Daemon: true, Remote: addr("fe80::1"), RemotePort: 53},
 	}
 	if len(r.sys.blocks) != 1 || !slices.Equal(r.sys.blocks[0], want) {
 		t.Fatalf("blocks %+v", r.sys.blocks)
@@ -79,7 +79,9 @@ func TestHoldWithoutTheAdapterStillBlocks(t *testing.T) {
 	if err := r.b.Hold(t.Context(), daemon.Hold{}, r.j); err != nil || len(r.sys.blocks) != 1 {
 		t.Fatalf("%v, blocks %+v", err, r.sys.blocks)
 	}
-	if slices.ContainsFunc(r.sys.blocks[0], func(p windows.Pass) bool { return p == windows.Pass{V4: true, V6: true} }) {
+	if slices.ContainsFunc(r.sys.blocks[0], func(p windows.Pass) bool {
+		return p.Adapter == "" && !p.Loopback && p.Protocol == 0 && p.ICMPv6Type == 0 && !p.Remote.IsValid()
+	}) {
 		t.Fatal("an exception with no condition lets everything through")
 	}
 }

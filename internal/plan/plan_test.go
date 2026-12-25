@@ -39,7 +39,7 @@ func TestSubnetMode(t *testing.T) {
 		{Dest: pfx("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: pfx("10.20.0.0/16"), Via: plan.NextHop{Gateway: ip("192.168.160.1")}},
 	}
-	if !reflect.DeepEqual(p.Routes, want) || len(p.Pins) != 0 {
+	if !reflect.DeepEqual(p.Routes, want) {
 		t.Fatalf("%+v", p)
 	}
 	if p.DNS == nil || p.DNS.Primary || !reflect.DeepEqual(p.DNS.Domains, []string{"home.lan"}) {
@@ -47,7 +47,7 @@ func TestSubnetMode(t *testing.T) {
 	}
 }
 
-func TestFullModeRoutesEverythingAndPinsEndpoint(t *testing.T) {
+func TestFullModeRoutesEverything(t *testing.T) {
 	p, err := plan.Make(plan.Input{
 		Mode: plan.Full, Lease: testLease(), HostInterface: "feth100",
 		Endpoints: []netip.Addr{ip("203.0.113.9")}, PhysicalGateway: ip("172.20.10.1"),
@@ -62,28 +62,24 @@ func TestFullModeRoutesEverythingAndPinsEndpoint(t *testing.T) {
 	if !reflect.DeepEqual(dests, pfxs("192.168.160.0/22", "0.0.0.0/1", "128.0.0.0/1")) {
 		t.Fatalf("routes %v", dests)
 	}
-	if !reflect.DeepEqual(p.Pins, []plan.Route{{Dest: pfx("203.0.113.9/32"), Via: plan.NextHop{Gateway: ip("172.20.10.1")}}}) {
-		t.Fatalf("pins %+v", p.Pins)
-	}
 	if p.DNS == nil || !p.DNS.Primary || !reflect.DeepEqual(p.DNS.Search, []string{"home.lan"}) {
 		t.Fatalf("dns %+v", p.DNS)
 	}
 }
 
-func TestFullModeNeedsPhysicalGateway(t *testing.T) {
-	_, err := plan.Make(plan.Input{Mode: plan.Full, Lease: testLease(), HostInterface: "feth100", Endpoints: []netip.Addr{ip("203.0.113.9")}})
-	if err != plan.ErrNoPhysicalGateway {
-		t.Fatalf("err %v", err)
-	}
-}
-
-func TestSubnetModeRouteCoveringEndpointIsPinned(t *testing.T) {
-	p, err := plan.Make(plan.Input{
-		Mode: plan.Subnet, Routes: pfxs("203.0.113.0/24"), Lease: testLease(), HostInterface: "feth100",
-		Endpoints: []netip.Addr{ip("203.0.113.9")}, PhysicalGateway: ip("172.20.10.1"),
-	})
-	if err != nil || len(p.Pins) != 1 {
-		t.Fatalf("%+v %v", p, err)
+func TestABridgeInsideThePlannedRoutesNeedsAPhysicalGateway(t *testing.T) {
+	for name, in := range map[string]plan.Input{
+		"Full mode":              {Mode: plan.Full},
+		"Subnet mode with route": {Mode: plan.Subnet, Routes: pfxs("203.0.113.0/24")},
+	} {
+		in.Lease, in.HostInterface, in.Endpoints = testLease(), "feth100", []netip.Addr{ip("203.0.113.9")}
+		if _, err := plan.Make(in); err != plan.ErrNoPhysicalGateway {
+			t.Errorf("%s without a gateway: %v", name, err)
+		}
+		in.PhysicalGateway = ip("172.20.10.1")
+		if _, err := plan.Make(in); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -217,7 +213,7 @@ func TestCheckLeaseHoldsALeaseToTheReportedSubnets(t *testing.T) {
 	if !errors.As(err, &outside) || outside.Subnet != netip.MustParsePrefix("10.6.0.0/24") {
 		t.Fatalf("%v", err)
 	}
-	for _, want := range []string{"10.6.0.0/24", "192.168.0.0/22, 10.5.0.0/24", "Remote bridge"} {
+	for _, want := range []string{"10.6.0.0/24", "192.168.0.0/22, 10.5.0.0/24", "remote bridge"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("message lacks %q: %v", want, err)
 		}

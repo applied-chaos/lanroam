@@ -339,8 +339,10 @@ func (s *session) shadowRoute(r Route) error {
 	if err != nil {
 		return err
 	}
-	if err := s.b.System.DeleteRoute(r); err != nil {
+	if existed, err := s.b.System.DeleteRoute(r); err != nil {
 		return err
+	} else if !existed {
+		return j.Complete(id)
 	}
 	old, again := s.shadowed[r]
 	if s.shadowed == nil {
@@ -407,7 +409,7 @@ func (s *session) repin(table []Route) bool {
 	}
 	if s.pinned && (moved || !slices.ContainsFunc(table, path.same)) {
 		if moved {
-			if err := s.b.System.DeleteRoute(s.path); err != nil {
+			if _, err := s.b.System.DeleteRoute(s.path); err != nil {
 				s.b.log().Warn("cannot remove old route to bridge", "err", err)
 			}
 		}
@@ -468,7 +470,7 @@ func (s *session) route6(router netip.Addr) error {
 	}
 	for _, p := range s.v6.wanted {
 		if s.v6.router.IsValid() {
-			if err := s.b.System.DeleteRoute(Route{Dest: p, Iface: s.adapter.GUID, Gateway: s.v6.router}); err != nil {
+			if _, err := s.b.System.DeleteRoute(Route{Dest: p, Iface: s.adapter.GUID, Gateway: s.v6.router}); err != nil {
 				return err
 			}
 		}

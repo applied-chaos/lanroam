@@ -623,6 +623,27 @@ func TestSubnetModeDoesNotSendAPublicSuffixHome(t *testing.T) {
 	}
 }
 
+func TestAHomeDomainFixedDuringASessionIsTakenUp(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease = strings.Replace(getpacket, "domain_name (string): home.lan", "domain_name (string): com", 1)
+	s := r.connect(plan.Subnet)
+	r.sys.lease = getpacket
+	for range 2 {
+		if h := s.Health(t.Context()); h.RefusedDomain != "" {
+			t.Fatalf("refused %q", h.RefusedDomain)
+		}
+	}
+	n := 0
+	for _, c := range r.sys.commands() {
+		if c == "/usr/sbin/scutil" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("DNS set %d times", n)
+	}
+}
+
 func TestLocalDNSIsReportedUntilTheHomeGivesAServer(t *testing.T) {
 	ctx := context.Background()
 	noDNS := strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
@@ -1384,6 +1405,56 @@ func TestBridgeNeverRoutesThroughTheTunnel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAHomeRouteCannotTakeABridgeThatHasNoPin(t *testing.T) {
+	const home = "172.20.10.0/29 192.168.160.1 UGSc feth100\n"
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.endpoint = bridgeRouter
+			r.sys.base += home
+			s := r.connect(mode)
+			if r.sys.find("172.20.10.0/29", false) {
+				t.Error("kept the route on connect")
+			}
+			r.sys.base += home
+			s.Health(t.Context())
+			if r.sys.find("172.20.10.0/29", false) {
+				t.Error("kept a later route")
+			}
+		})
+	}
+}
+
+func TestAHomeLANEqualToTheLocalSubnetSaysSo(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "192.168.160.1:51820"
+	r.sys.base = "default 192.168.160.1 UGScg en0\n192.168.160/22 link#15 UCS en0\n"
+	_, err := r.b.Connect(t.Context(), r.spec(plan.Full))
+	if err == nil || !strings.Contains(err.Error(), "another network already uses 192.168.160.0/22") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestSubnetModeRemovesALaterRouteIntoTheHomeLAN(t *testing.T) {
+	r := newRig(t)
+	const route = "192.168.161.0/24 172.20.10.1 UGSc en0\n"
+	s := r.connect(plan.Subnet)
+	r.sys.base += route
+	if h := s.Health(t.Context()); h.State != daemon.SessionConnected || r.sys.find("192.168.161.0/24", false) {
+		t.Fatalf("%s %s, routes:\n%s", h.State, h.Reason, r.sys.base)
+	}
+	for range 6 {
+		r.sys.base = defaultRoutes + route
+		if h := s.Health(t.Context()); h.State == daemon.SessionLost {
+			if !strings.Contains(h.Reason, "192.168.161.0/24") {
+				t.Fatalf("%s", h.Reason)
+			}
+			return
+		}
+	}
+	t.Fatal("a route that keeps coming back went unreported")
 }
 
 func TestSubnetModeLeavesABridgeOnTheLocalNetworkUnpinned(t *testing.T) {
