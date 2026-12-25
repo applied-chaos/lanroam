@@ -166,34 +166,35 @@ type dnsConfig struct{ out string }
 func (d dnsConfig) Run(context.Context, string, string, ...string) (string, error) { return d.out, nil }
 
 func TestNameserversAreThePhysicalNetworks(t *testing.T) {
-	b := &macos.Backend{Runner: dnsConfig{`DNS configuration
+	config := strings.ReplaceAll(`DNS configuration
 
-resolver #1
+resolver @1
   search domain[0] : example.com
   nameserver[0] : 192.0.2.1
   nameserver[1] : 127.0.0.1
   if_index : 15 (en0)
 
-resolver #2
+resolver @2
   domain   : local
   options  : mdns
   timeout  : 5
 
-resolver #3
+resolver @3
   domain   : corp.example
   nameserver[0] : 10.9.9.9
 
 DNS configuration (for scoped queries)
 
-resolver #1
+resolver @1
   nameserver[0] : 192.0.2.1
   nameserver[1] : fe80::1%en0
   if_index : 15 (en0)
 
-resolver #2
+resolver @2
   nameserver[0] : 192.168.160.1
   if_index : 20 (feth100)
-`}}
+`, "@", "#")
+	b := &macos.Backend{Runner: dnsConfig{config}}
 	if got, want := fmt.Sprint(b.Nameservers(t.Context())), "[192.0.2.1:53 [fe80::1%en0]:53]"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
