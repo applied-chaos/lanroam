@@ -27,7 +27,12 @@ type session struct {
 	pinnedGateway netip.Addr
 	pf            pfRef
 	filterID      uint64 // journal entry of the packet filter rules
-	v6            struct {
+	visited       struct {
+		contest plan.Contest
+		warned  bool
+		removed map[plan.SystemRoute]uint64 // journal entries
+	}
+	v6 struct {
 		addr          string
 		routes        bool
 		routeIDs      []uint64
@@ -53,6 +58,9 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	h.RxBytes, h.TxBytes = s.plane.Stats()
 	routes := s.routeTable(ctx)
 	if s.repin(ctx, routes) {
+		routes = s.routeTable(ctx)
+	}
+	if s.dropVisitedRoutes(ctx, routes) {
 		routes = s.routeTable(ctx)
 	}
 	s.repin6(ctx)
@@ -81,7 +89,11 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	h.Lease = lease.Address.String()
 	s.followDNS(ctx, lease)
 	h.LocalDNS = s.localDNS
+	open := s.openLocalIPv6()
 	s.syncIPv6(ctx)
+	if open != s.openLocalIPv6() {
+		_ = s.applyFilter(ctx) // the next check reports the session lost
+	}
 	h.IPv6 = s.v6.addr
 	_ = s.routeSubnet6(ctx)
 	h.Routes = s.installedRoutes()

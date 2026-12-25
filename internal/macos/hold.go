@@ -27,17 +27,19 @@ type pfRef struct {
 	journalID uint64
 }
 
+// alwaysOpen is what every rule set lets out first: our own interfaces, DHCP and neighbour discovery.
+// Multicast listener reports (131, 143) let switches deliver neighbour solicitations to this Mac.
+const alwaysOpen = "pass out quick on { lo0 " + hostIface + " " + peerIface + " } no state\n" + `pass out quick inet proto udp from any port 68 to any port 67 no state
+pass out quick inet6 proto udp from any port 546 to any port 547 no state
+pass out quick inet6 proto icmp6 all icmp6-type { 131, 133, 135, 136, 143 } no state allow-opts
+`
+
 // holdRules are evaluated first to last, and each decides at once. "no state" stops an exception outliving its rule.
 func holdRules(h daemon.Hold) string {
 	var b strings.Builder
-	pass := func(format string, args ...any) { fmt.Fprintf(&b, "pass out quick "+format+"\n", args...) }
-	pass("on { lo0 %s %s } no state", hostIface, peerIface)
-	pass("inet proto udp from any port 68 to any port 67 no state")
-	pass("inet6 proto udp from any port 546 to any port 547 no state")
-	// Multicast listener reports (131, 143) let switches deliver neighbour solicitations to this Mac.
-	pass("inet6 proto icmp6 all icmp6-type { 131, 133, 135, 136, 143 } no state allow-opts")
+	b.WriteString(alwaysOpen)
 	to := func(protos string, ep netip.AddrPort, user string) {
-		pass("proto %s from any to %s port %d%s no state", protos, ep.Addr().Unmap().WithZone(""), ep.Port(), user)
+		fmt.Fprintf(&b, "pass out quick proto %s from any to %s port %d%s no state\n", protos, ep.Addr().Unmap().WithZone(""), ep.Port(), user)
 	}
 	if h.Bridge.IsValid() {
 		to("udp", h.Bridge, "")

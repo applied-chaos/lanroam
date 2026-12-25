@@ -11,14 +11,22 @@ import (
 
 const sessionAnchor = "com.apple/lanroam.session"
 
+const openToAll = `pass out quick on { lo0 feth100 feth101 } no state
+pass out quick inet proto udp from any port 68 to any port 67 no state
+pass out quick inet6 proto udp from any port 546 to any port 547 no state
+pass out quick inet6 proto icmp6 all icmp6-type { 131, 133, 135, 136, 143 } no state allow-opts
+`
+
 const blockNames = "block drop out quick proto { udp tcp } from any to any port { 53 5353 5355 137 }\n"
 
-func TestFullModeBlocksNameLookupsOutsideTheTunnel(t *testing.T) {
+func TestFullModeBlocksTrafficOutsideTheTunnel(t *testing.T) {
 	r := newRig(t)
 	r.connect(plan.Full)
-	want := `pass out quick on { lo0 feth100 feth101 } no state
-pass out quick proto udp from any to 203.0.113.9 port 51820 no state
-` + blockNames
+	want := openToAll + "pass out quick proto udp from any to 203.0.113.9 port 51820 no state\n" + blockNames + `pass out quick on { utun4 } no state
+block drop out quick from any to 192.168.160.0/22
+pass out quick from any to { 169.254.0.0/16 fe80::/10 172.20.10.0/28 } no state
+block drop out quick all
+`
 	if got := r.pf.anchors[sessionAnchor]; got != want {
 		t.Fatalf("rules:\n%s\nwant:\n%s", got, want)
 	}
@@ -46,12 +54,13 @@ func TestAHomeLANWithoutDNSLeavesLocalDNSOpenUntilItOffersSome(t *testing.T) {
 	r := newRig(t)
 	r.sys.lease = strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
 	s := r.connect(plan.Full)
-	if got, want := r.pf.anchors[sessionAnchor], strings.Replace(blockNames, "53 ", "", 1); !strings.HasSuffix(got, want) {
-		t.Fatalf("rules:\n%s\nwant them to end:\n%s", got, want)
+	want := strings.Replace(blockNames, "53 ", "", 1) + "pass out quick proto { udp tcp } from any to any port 53 no state\n"
+	if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, want) {
+		t.Fatalf("rules:\n%s\nwant among them:\n%s", got, want)
 	}
 	r.sys.lease = getpacket
 	s.Health(t.Context())
-	if got := r.pf.anchors[sessionAnchor]; !strings.HasSuffix(got, blockNames) {
+	if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, blockNames) || strings.Contains(got, "any port 53 no") {
 		t.Fatalf("DNS still open:\n%s", got)
 	}
 }
@@ -104,4 +113,141 @@ func TestHealthRestoresTheRulesOrReportsTheSessionLost(t *testing.T) {
 	if h := s.Health(t.Context()); h.State != daemon.SessionLost {
 		t.Fatalf("%s while pf ignores the rules", h.State)
 	}
+}
+
+func TestOnlyPrivateLocalSubnetsStayReachable(t *testing.T) {
+	r := newRig(t)
+	r.sys.all = `en0: flags=8863<UP> mtu 1500
+	inet 198.51.100.9 netmask 0xffffff00 broadcast 198.51.100.255
+	inet 8.0.0.9 netmask 0xf8000000 broadcast 15.255.255.255
+	inet 192.168.1.9 netmask 0xff000000 broadcast 192.255.255.255
+en5: flags=8863<UP> mtu 1500
+	inet 10.1.2.3 netmask 0xffff0000 broadcast 10.1.255.255
+`
+	r.connect(plan.Full)
+	want := "to { 169.254.0.0/16 fe80::/10 10.1.0.0/16 } no state\n"
+	if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, want) {
+		t.Fatalf("rules:\n%s\nwant among them:\n%s", got, want)
+	}
+}
+
+func TestLocalIPv6IsOpenOnlyWhileAllowedAndTheHomeLANHasNone(t *testing.T) {
+	const open = "pass out quick inet6 all no state\n"
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LocalIPv6 = plan.AllowIPv6
+	s, err := r.b.Connect(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, open) {
+		t.Fatalf("local IPv6 blocked:\n%s", got)
+	}
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	s.Health(t.Context())
+	if got := r.pf.anchors[sessionAnchor]; strings.Contains(got, open) {
+		t.Fatalf("local IPv6 open beside the home LAN's:\n%s", got)
+	}
+}
+
+const (
+	visitedRoutes = "198.51.100 172.20.10.1 UGSc en0\n192.168.160.1 172.20.10.1 UGHS en0\n64/2 172.20.10.1 UGSc en0\n10.99/16 link#15 UCS en0\n"
+	keptRoutes    = "169.254 link#15 UCS en0\n172.20.10.1/32 link#15 UCS en0\n224.0.0/4 link#15 UmCS en0\n10.8/16 10.8.0.1 UGSc utun4\n"
+)
+
+func TestVisitedRoutesAreRemovedInFullMode(t *testing.T) {
+	for name, before := range map[string]bool{"before connecting": true, "during the session": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			if before {
+				r.sys.base += visitedRoutes + keptRoutes
+			}
+			s := r.connect(plan.Full)
+			if !before {
+				r.sys.base += visitedRoutes + keptRoutes
+			}
+			for range 2 {
+				if h := s.Health(t.Context()); h.State != daemon.SessionConnected {
+					t.Fatalf("%s: %s", h.State, h.Reason)
+				}
+			}
+			if r.sys.base != defaultRoutes+keptRoutes {
+				t.Fatalf("routes left:\n%s", r.sys.base)
+			}
+			if err := r.undoAll(); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{"198.51.100.0/24", "64.0.0.0/2", "10.99.0.0/16"} {
+				if !r.sys.find(d, false) {
+					t.Errorf("%s not restored", d)
+				}
+			}
+			if !r.sys.find("192.168.160.1/32", true) {
+				t.Error("the host route was not restored")
+			}
+		})
+	}
+}
+
+func TestSubnetModeLeavesVisitedRoutes(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(plan.Subnet)
+	r.sys.base += visitedRoutes
+	s.Health(t.Context())
+	if r.sys.base != defaultRoutes+visitedRoutes {
+		t.Fatalf("routes left:\n%s", r.sys.base)
+	}
+}
+
+func TestOnlyRoutesTheVisitedNetworkStillOffersAreRestored(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += "198.51.100 172.20.10.1 UGSc en0\n192.168.160.1 172.20.10.1 UGHS en0\n"
+	r.sys.offer = offerOf("198.51.100.0/24", "192.168.160.1/32")
+	s := r.connect(plan.Full)
+	r.sys.offer = offerOf("198.51.100.0/24")
+	s.Health(t.Context())
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.find("198.51.100.0/24", false) || r.sys.find("192.168.160.1/32", true) {
+		t.Fatalf("restored:\n%s", r.sys.table)
+	}
+}
+
+func TestARouteThatKeepsComingBackIsLeftBlocked(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(plan.Full)
+	const route = "198.51.100 172.20.10.1 UGSc en0\n"
+	for range 6 {
+		r.sys.base = defaultRoutes + route
+		if h := s.Health(t.Context()); h.State != daemon.SessionConnected {
+			t.Fatalf("%s: %s", h.State, h.Reason)
+		}
+	}
+	if r.sys.base != defaultRoutes+route {
+		t.Fatal("still fighting over the route")
+	}
+	n := 0
+	for _, k := range r.kinds() {
+		if k == "shadow" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d journal entries for one route", n)
+	}
+}
+
+// offerOf is what `ipconfig getpacket` prints for a lease with classless static routes.
+func offerOf(dests ...string) string {
+	var b strings.Builder
+	b.WriteString("op = BOOTREPLY\nyiaddr = 172.20.10.2\noptions:\nrouter (ip_mult): {172.20.10.1}\nclassless_static_route (classless_route): {")
+	for i, d := range dests {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(d + " 172.20.10.1")
+	}
+	return b.String() + "}\nend (none): \n"
 }

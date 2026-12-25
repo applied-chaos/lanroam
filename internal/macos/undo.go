@@ -29,6 +29,7 @@ type undoOp struct {
 	name  string
 	dest  netip.Prefix
 	host  bool
+	dhcp  string // the interface whose DHCP lease brought the route
 	dest6 string
 	gw6   string
 	hop   hop
@@ -52,7 +53,7 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		if u.dest, err = netip.ParsePrefix(a["dest"]); err != nil {
 			return u, fmt.Errorf("journal %s dest %q: %w", u.kind, a["dest"], err)
 		}
-		u.host = a["type"] == "host"
+		u.host, u.dhcp = a["type"] == "host", a["dhcp"]
 		if gw := a["gateway"]; gw != "" {
 			u.hop.gateway, err = netip.ParseAddr(gw)
 		} else {
@@ -121,6 +122,9 @@ func (b *Backend) Undo(ctx context.Context, op journal.Op) error {
 	}
 	if u.kind == opFilter {
 		return b.flushSessionRules(ctx)
+	}
+	if u.dhcp != "" && !b.leaseOffers(ctx, u.dhcp, u.dest) {
+		return nil
 	}
 	c := u.command()
 	out, err := b.run(ctx, c)
