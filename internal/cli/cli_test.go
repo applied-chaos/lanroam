@@ -26,9 +26,9 @@ import (
 )
 
 type noopOS struct {
-	lease    string
-	localDNS bool
-	connErr  error
+	lease               string
+	localDNS, contested bool
+	connErr             error
 }
 
 func (*noopOS) Hold(context.Context, daemon.Hold, *journal.Journal) error { return nil }
@@ -44,16 +44,16 @@ func (o *noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, e
 		return nil, o.connErr
 	}
 	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
-	return noopSession{lease: o.lease, localDNS: o.localDNS}, err
+	return noopSession{lease: o.lease, localDNS: o.localDNS, contested: o.contested}, err
 }
 
 type noopSession struct {
-	lease    string
-	localDNS bool
+	lease               string
+	localDNS, contested bool
 }
 
 func (s noopSession) Health(context.Context) daemon.Health {
-	return daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, Lease: s.lease, IPv6: "2001:db8:1::57", Routes: []plan.Route{
+	return daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, DNSContested: s.contested, Lease: s.lease, IPv6: "2001:db8:1::57", Routes: []plan.Route{
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
@@ -270,6 +270,17 @@ func TestUpAndStatusWarnWhenTheHomeGivesNoDNS(t *testing.T) {
 	if _, out, _ := r.run("up"); !strings.Contains(out, "Warning: "+warning) {
 		t.Errorf("up:\n%s", out)
 	}
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Warning      "+warning) {
+		t.Errorf("status:\n%s", out)
+	}
+}
+
+func TestStatusSaysWhenAnotherProgramKeepsChangingDNS(t *testing.T) {
+	const warning = "Another program keeps changing the DNS settings: names may not resolve."
+	r := newRig(t)
+	r.run("login")
+	r.os.contested = true
+	r.run("up")
 	if _, out, _ := r.run("status"); !strings.Contains(out, "Warning      "+warning) {
 		t.Errorf("status:\n%s", out)
 	}

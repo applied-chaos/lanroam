@@ -112,6 +112,8 @@ type NetworkInfo struct {
 	TrafficBlocked bool `json:"traffic_blocked,omitempty"`
 	// LocalDNS means the LAN gave no DNS server in Full mode, so lookups still use the local network's. Connected only.
 	LocalDNS bool `json:"local_dns,omitempty"`
+	// DNSContested means another program keeps changing the DNS settings in Full mode, so names may not resolve. Connected only.
+	DNSContested bool `json:"dns_contested,omitempty"`
 	// MACAddress is the Device's MAC on the Network's LAN, stable across connects. Connected only.
 	MACAddress   string        `json:"mac_address,omitempty"`
 	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`
