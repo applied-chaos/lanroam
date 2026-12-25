@@ -25,6 +25,8 @@ type session struct {
 	routes        []plan.Route
 	endpointPins  []plan.Route
 	pinnedGateway netip.Addr
+	contest       plan.Contest // home LAN routes we remove
+	contested     bool
 	v6            struct {
 		addr          string
 		routes        bool
@@ -54,6 +56,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		routes = s.routeTable(ctx)
 	}
 	s.repin6(ctx)
+	s.dropHomeRoutes(ctx, routes)
 	if s.plane.SourceAddressStale() {
 		s.b.log().Info("local address changed; reconnecting WireGuard socket")
 		if err := s.plane.Reconnect(); err != nil {

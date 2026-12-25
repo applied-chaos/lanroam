@@ -219,6 +219,9 @@ func (s *session) establish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.pinInSubnetMode(&p, table, gateway)
+	s.routes, s.v6.prefixes = p.Routes, p.IPv6
+	s.dropHomeRoutes(ctx, table)
 	for _, r := range p.Pins {
 		if err := s.addRoute(ctx, r); err != nil {
 			return err
@@ -233,8 +236,6 @@ func (s *session) establish(ctx context.Context) error {
 			return err
 		}
 	}
-	s.routes = p.Routes
-	s.v6.prefixes = p.IPv6
 	s.localDNS = s.spec.Mode == plan.Full && p.DNS == nil
 	if p.DNS != nil {
 		if err := s.applyDNS(ctx, *p.DNS); err != nil {
@@ -242,7 +243,11 @@ func (s *session) establish(ctx context.Context) error {
 		}
 	}
 	s.pinnedGateway = gateway
-	return s.establishIPv6(ctx)
+	if err := s.establishIPv6(ctx); err != nil {
+		return err
+	}
+	s.dropHomeRoutes(ctx, s.routeTable(ctx))
+	return nil
 }
 
 func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {

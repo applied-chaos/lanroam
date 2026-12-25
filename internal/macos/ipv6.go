@@ -75,6 +75,12 @@ func (s *session) establishIPv6(ctx context.Context) error {
 	if err := s.installBlock6(ctx); err != nil {
 		return err
 	}
+	if s.spec.Mode != plan.Full {
+		rs, _ := s.tool(ctx, cmdNdp, "-rn")
+		if err := s.pinEndpoint6(ctx, rs); err != nil {
+			s.b.log().Warn("cannot pin IPv6 bridge endpoint", "err", err)
+		}
+	}
 	if _, err := s.tool(ctx, cmdIpconfig, "set", hostIface, "AUTOMATIC-V6"); err != nil {
 		return err
 	}
