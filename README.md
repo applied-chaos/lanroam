@@ -25,7 +25,7 @@ Layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
 
 ## Troubleshooting
 
-Run `sudo scripts/diagnose.sh` (macOS and Linux) and attach `/tmp/lanroam-diagnostics.txt`. It collects routes, DNS configuration, network interfaces, the `lanroamd` service status and the last 500 daemon log lines, then prints the file path. Keys and tokens are redacted; IP addresses and host names are not, so check the file before sharing it. Without `sudo` it still runs but skips the sections that need root. `LANROAM_DIAG_OUT` changes the output path. `sh scripts/diagnose-test.sh` tests the redaction.
+Run `sudo scripts/diagnose.sh` (macOS and Linux) and attach the file whose path it prints. It collects routes, DNS configuration, network interfaces, the `lanroamd` service status and the last 500 daemon log lines into `lanroam-diagnostics.txt` in a new folder under `/tmp` that only you can read. Keys and tokens are redacted; IP addresses and host names are not, so check the file before sharing it. Without `sudo` it still runs but skips the sections that need root. `sh scripts/diagnose-test.sh` tests the script.
 
 ## Releases
 
