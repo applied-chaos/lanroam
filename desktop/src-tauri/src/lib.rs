@@ -507,6 +507,9 @@ pub(crate) mod tests {
         fn login_confirm(&self, _: &str) -> Result<NetworkInfo, DaemonError> {
             unimplemented!()
         }
+        fn login_cancel(&self, _: &str) -> Result<(), DaemonError> {
+            Ok(())
+        }
         fn login_decline(&self, confirm_id: &str) -> Result<(), DaemonError> {
             self.declined.lock().unwrap().push(confirm_id.into());
             Ok(())
