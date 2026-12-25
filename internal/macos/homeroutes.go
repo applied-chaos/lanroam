@@ -61,19 +61,3 @@ func (s *session) unrequested(r plan.SystemRoute) bool {
 	}
 	return !slices.ContainsFunc(s.routes, func(ours plan.Route) bool { return ours.Dest == r.Dest && ours.Via.Gateway == r.Gateway })
 }
-
-// pinInSubnetMode keeps the Bridge on the physical network whatever the home LAN announces. On the local network it
-// already has a closer route than any of those.
-func (s *session) pinInSubnetMode(p *plan.Plan, table []plan.SystemRoute, gateway netip.Addr) {
-	ep := s.cfg.Endpoint.Addr()
-	if s.spec.Mode == plan.Full || len(p.Pins) > 0 || !ep.Is4() || !gateway.IsValid() || onLink(table, ep) {
-		return
-	}
-	p.Pins = []plan.Route{{Dest: netip.PrefixFrom(ep, 32), Via: plan.NextHop{Gateway: gateway}}}
-}
-
-func onLink(table []plan.SystemRoute, a netip.Addr) bool {
-	return slices.ContainsFunc(table, func(r plan.SystemRoute) bool {
-		return !strings.HasPrefix(r.Interface, "feth") && !r.Gateway.IsValid() && r.Dest.Contains(a)
-	})
-}

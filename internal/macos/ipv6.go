@@ -229,7 +229,7 @@ func (s *session) addRoute6(ctx context.Context, dest netip.Prefix, gateway, pro
 		if got, _ := s.tool(ctx, cmdRoute, "-n", "get", "-inet6", probe); strings.Contains(got, expect) {
 			return id, nil
 		}
-		return 0, routeConflict(dest, err, s.spec.Journal.Complete(id))
+		return 0, routeConflict(dest, err)
 	}
 	return id, err
 }

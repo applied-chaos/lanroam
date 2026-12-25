@@ -15,19 +15,19 @@ import (
 
 type session struct {
 	// localDNS: Full mode and the LAN has given no DNS server.
-	localDNS      bool
-	b             *Backend
-	spec          daemon.Spec
-	cfg           PlaneConfig
-	mtu           int
-	plane         Plane
-	lease         plan.Lease
-	routes        []plan.Route
-	endpointPins  []plan.Route
-	pinnedGateway netip.Addr
-	contest       plan.Contest // home LAN routes we remove
-	contested     bool
-	v6            struct {
+	localDNS     bool
+	b            *Backend
+	spec         daemon.Spec
+	cfg          PlaneConfig
+	mtu          int
+	plane        Plane
+	lease        plan.Lease
+	routes       []plan.Route
+	endpointPins []plan.Route
+	pinID        uint64
+	contest      plan.Contest // home LAN routes we remove
+	contested    bool
+	v6           struct {
 		addr          string
 		routes        bool
 		routeIDs      []uint64
