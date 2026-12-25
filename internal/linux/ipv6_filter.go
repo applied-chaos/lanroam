@@ -52,7 +52,6 @@ func neighbourDiscovery() []expr.Any {
 	}
 }
 
-// ipv6FilterRules drop plan.IPv6BlockPrefixes on every interface but loopback and the home LAN's.
 func ipv6FilterRules(endpoint netip.Addr) [][]expr.Any {
 	accept, drop := &expr.Verdict{Kind: expr.VerdictAccept}, &expr.Verdict{Kind: expr.VerdictDrop}
 	rules := [][]expr.Any{
@@ -70,8 +69,7 @@ func ipv6FilterRules(endpoint netip.Addr) [][]expr.Any {
 	return rules
 }
 
-// hostHasIPv6 is false when the kernel has no IPv6, so there is nothing to filter.
-func hostHasIPv6() bool {
+func kernelHasIPv6() bool {
 	_, err := os.Stat("/proc/net/if_inet6")
 	return err == nil
 }
@@ -97,8 +95,7 @@ func applyIPv6Filter(endpoint netip.Addr) error {
 	return c.Flush()
 }
 
-// ipv6FilterIntact is false when another tool has flushed the rules.
-func ipv6FilterIntact(endpoint netip.Addr) bool {
+func ipv6FilterHasAllRules(endpoint netip.Addr) bool {
 	c, err := nftables.New()
 	if err != nil {
 		return false
