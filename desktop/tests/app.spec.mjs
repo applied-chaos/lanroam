@@ -146,6 +146,15 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.locator(".ae-card b")).toHaveCount(0);
     });
 
+    test("a sign-in cleans the Network and Account names", async ({ page }) => {
+      const signin = { phase: "confirm", network: "Ho\u202eme\u0007", account: "Pat\u2066 Lee\n", approver_email: "" };
+      await open(page, { ...base, signed_in: false, signin }, scheme);
+      const card = await page.locator(".ae-card").textContent();
+      expect(card).not.toMatch(/[\p{Cc}\p{Bidi_Control}]/u);
+      expect(card).toContain("joined this computer to Home, owned by Pat Lee.");
+      await expect(page.getByRole("button", { name: "Join Home", exact: true })).toBeVisible();
+    });
+
     test("a sign-in says when the approver was not named", async ({ page }) => {
       for (const approver_email of ["", "\u202e "]) {
         await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee", approver_email } }, scheme);
