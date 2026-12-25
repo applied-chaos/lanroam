@@ -62,6 +62,7 @@ pub struct NetworkView {
     pub lan_ipv4: String,
     pub lan_ipv6: String,
     pub local_dns: bool,
+    pub dns_contested: bool,
     pub traffic_blocked: bool,
     pub mac_address: String,
     pub active_routes: Vec<ActiveRoute>,
@@ -139,6 +140,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
         local_dns: n.local_dns,
+        dns_contested: n.dns_contested,
         traffic_blocked: n.traffic_blocked,
         mac_address: n.mac_address.clone(),
         active_routes: n.active_routes.clone(),
@@ -870,6 +872,14 @@ mod tests {
         assert!(tray_menu(&v)
             .iter()
             .any(|i| matches!(i, Action { id, enabled: false, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn contested_dns_reaches_the_view() {
+        let mut n = net("a", "Home LAN", true);
+        n.dns_contested = true;
+        let v = view(st(vec![n], false));
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["dns_contested"], true);
     }
 
     #[test]

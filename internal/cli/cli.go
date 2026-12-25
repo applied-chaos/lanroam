@@ -92,6 +92,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			if n.LocalDNS {
 				fmt.Fprintf(stdout, "Warning: %s\n", localDNSWarning)
 			}
+			if n.DNSContested {
+				fmt.Fprintf(stdout, "Warning: %s\n", contestedDNSWarning)
+			}
 		}
 	case "down":
 		if err = c.Down(ctx); err == nil {
@@ -401,8 +404,9 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 }
 
 const (
-	localDNSWarning = "No home DNS server: lookups use the local network's DNS."
-	blockedWarning  = "Traffic is blocked: run lanroam down to go online without LANRoam."
+	localDNSWarning     = "No home DNS server: lookups use the local network's DNS."
+	contestedDNSWarning = "Another program keeps changing the DNS settings: names may not resolve."
+	blockedWarning      = "Traffic is blocked: run lanroam down to go online without LANRoam."
 )
 
 func details(out io.Writer, n ipc.NetworkInfo) {
@@ -421,6 +425,9 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 	}
 	if n.LocalDNS {
 		fmt.Fprintf(out, "  Warning      %s\n", localDNSWarning)
+	}
+	if n.DNSContested {
+		fmt.Fprintf(out, "  Warning      %s\n", contestedDNSWarning)
 	}
 	if n.LANIPv4 != "" {
 		fmt.Fprintf(out, "  LAN IPv4     %s\n", clean(n.LANIPv4))

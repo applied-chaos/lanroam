@@ -117,6 +117,8 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub local_dns: bool,
     #[serde(default)]
+    pub dns_contested: bool,
+    #[serde(default)]
     pub traffic_blocked: bool,
     #[serde(default)]
     pub mac_address: String,

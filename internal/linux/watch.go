@@ -13,8 +13,8 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 )
 
-// Watch reports the physical network now and after each change to it, until ctx ends.
-func Watch(ctx context.Context) <-chan daemon.Underlay {
+// Watch reports the physical network now, after each change to it and after each change of DNS settings, until ctx ends.
+func (b *Backend) Watch(ctx context.Context) <-chan daemon.Underlay {
 	routes, addrs := make(chan netlink.RouteUpdate), make(chan netlink.AddrUpdate)
 	if err := netlink.RouteSubscribe(routes, ctx.Done()); err != nil {
 		slog.Warn("cannot watch for route changes", "err", err)
@@ -24,11 +24,15 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 		slog.Warn("cannot watch for address changes", "err", err)
 		addrs = nil
 	}
+	files, err := watchFiles(ctx, b.resolvConfPath(), realPath(b.resolvConfPath()), resolvedUplinks)
+	if err != nil {
+		slog.Warn("cannot watch for DNS changes", "err", err)
+	}
 	raw := make(chan struct{}, 1)
 	go func() {
 		defer close(raw)
 		// Reads until both close, even after ctx ends: a subscription blocked on sending would never exit.
-		for routes != nil || addrs != nil {
+		for routes != nil || addrs != nil || files != nil {
 			var ok bool
 			select {
 			case _, ok = <-routes:
@@ -38,6 +42,10 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 			case _, ok = <-addrs:
 				if !ok {
 					addrs = nil
+				}
+			case _, ok = <-files:
+				if !ok {
+					files = nil
 				}
 			}
 			if ok {
