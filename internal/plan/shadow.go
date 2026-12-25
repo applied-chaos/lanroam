@@ -8,6 +8,7 @@ type SystemRoute struct {
 	Interface string
 	Gateway   netip.Addr // zero for link routes
 	Metric    int
+	Host      bool // macOS keeps routes to a single address apart from /32 networks
 }
 
 // Shadow returns the existing routes that would take traffic meant for the home LAN: those at or inside lan,
