@@ -18,7 +18,7 @@ import (
 
 func toProfile(p admin.Profile) state.Profile {
 	out := state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
-		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
+		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), LANIPv4Prefixes: p.LANIPv4Prefixes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 	if p.User != nil {
 		out.UserName, out.UserEmail = p.User.Name, p.User.Email
 	}

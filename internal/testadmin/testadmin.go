@@ -70,6 +70,8 @@ type Admin struct {
 	LocalIPv6   string
 	RoutingPuts []string // JSON body of each accepted PUT /client/route-mode
 	NoRouteMode bool     // answer PUT /client/route-mode 404, as an Admin that predates it
+	// LANPrefixes are the home LAN subnets the Profile carries; nil leaves the field out.
+	LANPrefixes []string
 
 	MinClient, RecClient string
 	Versions             []string // X-Client-Version of each Client call, in order
@@ -338,6 +340,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25, "route_mode": a.RouteMode, "routes": a.Routes,
 			"device": map[string]string{"id": a.DeviceID},
 		}
+		if a.LANPrefixes != nil {
+			p["lan_ipv4_prefixes"] = a.LANPrefixes
+		}
 		if a.LocalIPv6 != "" {
 			p["local_ipv6"] = a.LocalIPv6
 		}
@@ -456,6 +461,13 @@ func (a *Admin) Enrolments() []url.Values {
 func (a *Admin) SetRouting(mode string, routes ...string) {
 	a.mu.Lock()
 	a.RouteMode, a.Routes = mode, append([]string{}, routes...)
+	a.mu.Unlock()
+}
+
+// SetLANPrefixes renumbers the home LAN the Profile reports.
+func (a *Admin) SetLANPrefixes(prefixes ...string) {
+	a.mu.Lock()
+	a.LANPrefixes = append([]string{}, prefixes...)
 	a.mu.Unlock()
 }
 

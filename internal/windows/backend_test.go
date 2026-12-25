@@ -1174,3 +1174,29 @@ func TestHealthReportsBridgeLatency(t *testing.T) {
 		t.Fatalf("expected nil latency when underlay down, got %+v", h)
 	}
 }
+
+func TestConnectRefusesALeaseOutsideTheReportedSubnets(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LANs = []netip.Prefix{pfx("10.0.0.0/24")}
+	_, err := r.b.Connect(context.Background(), spec)
+	var outside *plan.OutsideLANsError
+	if !errors.As(err, &outside) || r.plane.stopped == 0 {
+		t.Fatalf("err %v, plane stopped %d", err, r.plane.stopped)
+	}
+	r.undoAll()
+	if routes := r.sys.routes(); len(r.j.Pending()) != 0 || slices.ContainsFunc(routes, func(s string) bool { return strings.Contains(s, "192.168.160.") && strings.Contains(s, tapGUID) }) {
+		t.Fatalf("pending %v, routes %v", r.j.Pending(), routes)
+	}
+}
+
+func TestARenewalOutsideTheReportedSubnetsLosesTheSession(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LANs = []netip.Prefix{pfx("192.168.160.0/22")}
+	s := r.connect(spec)
+	r.sys.lease.Subnet = pfx("192.168.160.0/20")
+	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "192.168.160.0/20") {
+		t.Fatalf("%+v", h)
+	}
+}

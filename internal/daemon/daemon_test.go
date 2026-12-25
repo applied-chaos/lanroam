@@ -42,14 +42,20 @@ type fakeOS struct {
 	connects int
 	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
 	routes   []plan.Route
+	// subnet, when valid, is the lease Connect gets and checks as a backend does.
+	subnet    netip.Prefix
+	onConnect func()
 }
 
 func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session, error) {
 	f.mu.Lock()
 	f.connects++
 	f.specs = append(f.specs, spec)
-	gate := f.gate
+	gate, onConnect := f.gate, f.onConnect
 	f.mu.Unlock()
+	if onConnect != nil {
+		onConnect()
+	}
 	if gate != nil {
 		spec.Report("waiting for the WireGuard handshake")
 		select {
@@ -72,6 +78,11 @@ func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session,
 	}
 	if f.connErr != nil {
 		return nil, f.connErr
+	}
+	if f.subnet.IsValid() {
+		if err := plan.CheckLease(f.subnet, spec.LANs); err != nil {
+			return nil, err
+		}
 	}
 	return &fakeSession{f}, nil
 }
