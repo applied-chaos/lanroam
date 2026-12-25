@@ -27,7 +27,9 @@ Layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
 
 ## Troubleshooting
 
-If `lanroamd` crashed on macOS and cannot start again, traffic can stay blocked. Restart the Mac, or run `sudo pfctl -a com.apple/lanroam.hold -F rules`.
+If `lanroamd` crashed on macOS and cannot start again, traffic can stay blocked. Restart the Mac, or run `sudo pfctl -a com.apple/lanroam.hold -F rules` and `sudo pfctl -a com.apple/lanroam.session -F rules`.
+
+If connecting in Full mode on macOS fails with an error about `/etc/pf.conf`, the Mac's packet filter no longer runs the rules that keep traffic in the tunnel. Put the stock line `anchor "com.apple/*"` back in `/etc/pf.conf`, before any `quick` rule, then run `sudo pfctl -f /etc/pf.conf` or restart. Subnet mode works without it.
 
 Run `sudo scripts/diagnose.sh` (macOS and Linux) and attach the file whose path it prints. It collects routes, DNS configuration, network interfaces, the `lanroamd` service status and the last 500 daemon log lines into `lanroam-diagnostics.txt` in a new folder under `/tmp` that only you can read. Keys and tokens are redacted; IP addresses and host names are not, so check the file before sharing it. Without `sudo` it still runs but skips the sections that need root. `sh scripts/diagnose-test.sh` tests the script.
 

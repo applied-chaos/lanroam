@@ -76,7 +76,7 @@ func (b *Backend) loadRules(ctx context.Context, anchor, rules string, ref *pfRe
 		return err
 	}
 	if !evaluatesAnchor(main) {
-		return errors.New("the packet filter's main rules do not reach " + parentAnchor)
+		return errors.New(`the line anchor "com.apple/*" is missing from /etc/pf.conf, or a rule before it decides first; restore it, or use Subnet mode`)
 	}
 	return nil
 }

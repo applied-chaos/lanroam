@@ -18,6 +18,7 @@ func TestFullModeBlocksNameLookupsOutsideTheTunnel(t *testing.T) {
 	r.connect(plan.Full)
 	want := `pass out quick on { lo0 feth100 feth101 } no state
 pass out quick proto udp from any to 203.0.113.9 port 51820 no state
+pass out quick on { awdl0 llw0 } from any to { fe80::/10 ff02::/16 } no state
 ` + blockNames
 	if got := r.pf.anchors[sessionAnchor]; got != want {
 		t.Fatalf("rules:\n%s\nwant:\n%s", got, want)
@@ -85,8 +86,14 @@ func TestTheNextStartRemovesACrashedSessionsRulesWithoutTheJournal(t *testing.T)
 func TestFullModeFailsWhenPFIgnoresOurRules(t *testing.T) {
 	r := newRig(t)
 	r.pf.main = "pass all flags any\n"
-	if _, err := r.b.Connect(t.Context(), r.spec(plan.Full)); err == nil {
+	_, err := r.b.Connect(t.Context(), r.spec(plan.Full))
+	if err == nil {
 		t.Fatal("connected with rules that are never evaluated")
+	}
+	for _, part := range []string{`anchor "com.apple/*"`, "/etc/pf.conf", "Subnet mode"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("%q does not mention %s", err, part)
+		}
 	}
 	if err := r.undoAll(); err != nil || len(r.pf.refs) != 0 {
 		t.Fatalf("references %v, %v", r.pf.refs, err)
