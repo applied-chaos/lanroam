@@ -485,6 +485,11 @@ func RemoveUnsavedPeers(k Kernel, dir string) error {
 
 // Reconcile applies Plan and returns the actions taken (none when converged).
 func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
+	for _, p := range d.Peers {
+		if _, dials := p.Link.(BridgeLink); dials && p.PSK == (wgtypes.Key{}) {
+			return nil, errors.New("refusing to connect to the Bridge without a preshared key")
+		}
+	}
 	acts, err := Check(k, cfg, d)
 	if err != nil {
 		return nil, err

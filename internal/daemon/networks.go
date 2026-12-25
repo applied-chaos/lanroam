@@ -55,6 +55,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	}
 	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
 		n.LANIPv4, n.LANIPv6, n.MACAddress = v.h.Lease, v.h.IPv6, vxlan.MAC(r.MACSeed).String()
+		n.LocalDNS = v.h.LocalDNS
 		if v.h.Latency != nil {
 			ms := max(0, int(v.h.Latency.Round(time.Millisecond)/time.Millisecond))
 			n.LatencyMS = &ms
