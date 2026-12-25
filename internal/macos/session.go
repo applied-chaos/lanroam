@@ -25,6 +25,8 @@ type session struct {
 	routes        []plan.Route
 	endpointPins  []plan.Route
 	pinnedGateway netip.Addr
+	pf            pfRef
+	filterID      uint64 // journal entry of the packet filter rules
 	v6            struct {
 		addr          string
 		routes        bool
@@ -66,6 +68,10 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	lease, reason := s.lostReason(ctx, routes)
 	if reason != "" {
 		h.State, h.Reason = daemon.SessionLost, reason
+		return h
+	}
+	if err := s.applyFilter(ctx); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
 	}
 	if !ok || age > daemon.HandshakeStaleAfter {

@@ -21,6 +21,7 @@ const (
 	opDNS    opKind = "dns"
 	opDHCP   opKind = "dhcp"
 	opPF     opKind = "pf" // token of a reference that keeps pf enabled
+	opFilter opKind = "filter"
 )
 
 type undoOp struct {
@@ -46,6 +47,7 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		u.name, err = need(a, "interface")
 	case opPF:
 		u.name, err = need(a, "token")
+	case opFilter:
 	case opRoute, opShadow:
 		if u.dest, err = netip.ParsePrefix(a["dest"]); err != nil {
 			return u, fmt.Errorf("journal %s dest %q: %w", u.kind, a["dest"], err)
@@ -100,7 +102,7 @@ func (u undoOp) command() command {
 	case opDHCP:
 		return command{name: cmdIpconfig, args: []string{"set", u.name, "NONE"}}
 	}
-	panic("unreachable: decodeOp rejects unknown kinds")
+	panic("unreachable: Undo handles the rest")
 }
 
 // route prints "bad address" when the interface or zone it names has been destroyed.
@@ -116,6 +118,9 @@ func (b *Backend) Undo(ctx context.Context, op journal.Op) error {
 	u, err := decodeOp(op)
 	if err != nil {
 		return err
+	}
+	if u.kind == opFilter {
+		return b.flushSessionRules(ctx)
 	}
 	c := u.command()
 	out, err := b.run(ctx, c)

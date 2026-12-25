@@ -20,8 +20,8 @@ const (
 	parentAnchor = `anchor "com.apple/*" all`
 )
 
-// pfHold is the reference that keeps pf enabled for us.
-type pfHold struct {
+// pfRef is a reference that keeps pf enabled for one of our anchors.
+type pfRef struct {
 	token     string
 	journal   *journal.Journal
 	journalID uint64
@@ -54,15 +54,20 @@ func holdRules(h daemon.Hold) string {
 
 // Hold implements daemon.OS.
 func (b *Backend) Hold(ctx context.Context, h daemon.Hold, j *journal.Journal) error {
-	if _, err := b.Runner.Run(ctx, holdRules(h), cmdPfctl, "-a", holdAnchor, "-f", "-"); err != nil {
+	return b.loadRules(ctx, holdAnchor, holdRules(h), &b.pf, j, "")
+}
+
+// loadRules replaces an anchor's rules and fails unless pf is evaluating them.
+func (b *Backend) loadRules(ctx context.Context, anchor, rules string, ref *pfRef, j *journal.Journal, network string) error {
+	if _, err := b.Runner.Run(ctx, rules, cmdPfctl, "-a", anchor, "-f", "-"); err != nil {
 		return err
 	}
 	info, err := b.Runner.Run(ctx, "", cmdPfctl, "-s", "info")
 	if err != nil {
 		return err
 	}
-	if b.pf.token == "" || !strings.Contains(info, "Status: Enabled") {
-		if err := b.enablePF(ctx, j); err != nil {
+	if ref.token == "" || !strings.Contains(info, "Status: Enabled") {
+		if err := b.enablePF(ctx, ref, j, network); err != nil {
 			return err
 		}
 	}
@@ -92,8 +97,8 @@ func evaluatesAnchor(main string) bool {
 
 var pfToken = regexp.MustCompile(`Token : (\d+)`)
 
-func (b *Backend) enablePF(ctx context.Context, j *journal.Journal) error {
-	if err := b.releasePF(ctx); err != nil {
+func (b *Backend) enablePF(ctx context.Context, ref *pfRef, j *journal.Journal, network string) error {
+	if err := b.releasePF(ctx, ref); err != nil {
 		return err
 	}
 	out, err := b.Runner.Run(ctx, "", cmdPfctl, "-E")
@@ -105,21 +110,21 @@ func (b *Backend) enablePF(ctx context.Context, j *journal.Journal) error {
 		return fmt.Errorf("pfctl -E gave no token: %s", strings.TrimSpace(out))
 	}
 	// Only known now, so a crash in between leaves pf on, with the system's own rules.
-	id, err := j.Record(journal.Op{Kind: string(opPF), Args: map[string]string{"token": m[1]}})
-	b.pf = pfHold{token: m[1], journal: j, journalID: id}
+	id, err := j.Record(journal.Op{Kind: string(opPF), Network: network, Args: map[string]string{"token": m[1]}})
+	*ref = pfRef{token: m[1], journal: j, journalID: id}
 	return err
 }
 
-func (b *Backend) releasePF(ctx context.Context) error {
-	if b.pf.token == "" {
+func (b *Backend) releasePF(ctx context.Context, ref *pfRef) error {
+	if ref.token == "" {
 		return nil
 	}
-	if err := b.Undo(ctx, journal.Op{Kind: string(opPF), Args: map[string]string{"token": b.pf.token}}); err != nil {
+	if err := b.Undo(ctx, journal.Op{Kind: string(opPF), Args: map[string]string{"token": ref.token}}); err != nil {
 		return err
 	}
-	pf := b.pf
-	b.pf = pfHold{}
-	return pf.journal.Complete(pf.journalID)
+	old := *ref
+	*ref = pfRef{}
+	return old.journal.Complete(old.journalID)
 }
 
 // Release implements daemon.OS.
@@ -127,7 +132,12 @@ func (b *Backend) Release(ctx context.Context) error {
 	if _, err := b.Runner.Run(ctx, "", cmdPfctl, "-a", holdAnchor, "-F", "rules"); err != nil {
 		return err
 	}
-	return b.releasePF(ctx)
+	if !b.filtering.Load() {
+		if err := b.flushSessionRules(ctx); err != nil {
+			return err
+		}
+	}
+	return b.releasePF(ctx, &b.pf)
 }
 
 // Nameservers implements daemon.OS.

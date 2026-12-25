@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/clock"
@@ -71,7 +72,9 @@ type Backend struct {
 	Sleep    func(context.Context, time.Duration) error
 	Log      *slog.Logger
 
-	pf pfHold
+	pf pfRef // the hold's
+	// filtering: a session's rules are loaded or about to be, so Release must leave them.
+	filtering atomic.Bool
 }
 
 // New returns the production backend.
@@ -236,6 +239,9 @@ func (s *session) establish(ctx context.Context) error {
 	s.routes = p.Routes
 	s.v6.prefixes = p.IPv6
 	s.localDNS = s.spec.Mode == plan.Full && p.DNS == nil
+	if err := s.applyFilter(ctx); err != nil {
+		return err
+	}
 	if p.DNS != nil {
 		if err := s.applyDNS(ctx, *p.DNS); err != nil {
 			return err
@@ -259,6 +265,9 @@ func (s *session) followDNS(ctx context.Context, l plan.Lease) {
 		return
 	}
 	s.localDNS = false
+	if err := s.applyFilter(ctx); err != nil {
+		s.b.log().Warn("cannot block local DNS", "err", err) // the next check reports the session lost
+	}
 }
 
 // waitFor polls once a second, up to tries times.

@@ -245,6 +245,7 @@ func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
 type rig struct {
 	t     *testing.T
 	sys   *system
+	pf    *pf
 	plane *fakePlane
 	b     *macos.Backend
 	j     *journal.Journal
@@ -260,8 +261,9 @@ func newRig(t *testing.T) *rig {
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	r := &rig{t: t, sys: newSystem(), plane: &fakePlane{handshook: true, age: time.Second}, j: j}
+	r.pf = newPF(r)
 	r.b = &macos.Backend{
-		Runner:   r.sys,
+		Runner:   r.pf,
 		NewPlane: func(cfg macos.PlaneConfig) (macos.Plane, error) { r.plane.cfg = cfg; return r.plane, nil },
 		Sleep:    func(context.Context, time.Duration) error { return nil },
 		Log:      slog.New(slog.DiscardHandler),

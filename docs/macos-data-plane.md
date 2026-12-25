@@ -8,6 +8,7 @@
 - The feth MTU is the Profile's WireGuard MTU (default 1420) minus 50 bytes of VXLAN overhead.
 - Full mode routes `0.0.0.0/1` and `128.0.0.0/1` through the LAN router and pins the Bridge endpoint to the physical gateway. Subnet mode routes only the LAN subnet and any `--routes`.
 - DNS goes in as an `scutil` service: the primary resolver in Full mode, a supplemental one for the lease's domain in Subnet mode.
+- In Full mode, `pf` rules in the anchor `com.apple/lanroam.session` block ports 53, 5353, 5355 and 137 outside the tunnel, so `.local` discovery on the local network, AirDrop and AirPlay may not find devices while connected. If the home LAN offers no DNS server, port 53 stays open. Connecting fails if `/etc/pf.conf` no longer has the stock `anchor "com.apple/*"` line. `sudo pfctl -a com.apple/lanroam.session -s rules` shows the rules.
 - Every change is journalled before it is made. After a crash the daemon undoes the journal on start; `lanroam down` and a clean shutdown undo it too.
 
 `lanroam up` fails if another network on the Mac already has a route to the home LAN's subnet, for example when both use `192.168.1.0/24`: its traffic would not reach the home LAN.
