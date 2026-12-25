@@ -54,6 +54,8 @@ type system struct {
 	stdin    map[string]string
 	base     string   // routes the Mac had before we connected
 	base6    string   // the same for IPv6
+	scoped   []string // routes only a socket bound to that interface uses
+	arp      string   // what `arp -an -i feth100` prints
 	readds   string   // a route the system puts back each time we delete it
 	table    []string // "dest gateway|link iface" added since
 	lease    string
@@ -132,6 +134,16 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		return s.ndpR, nil
 	case cmd == "/usr/sbin/ndp -pn":
 		return s.ndpP, nil
+	case strings.HasPrefix(cmd, "/usr/sbin/arp -an -i feth100"):
+		return s.arp, nil
+	case strings.HasPrefix(cmd, "/sbin/route -n add -net ") && slices.Contains(args, "-ifscope"):
+		s.scoped = append(s.scoped, strings.Join(args[3:], " "))
+	case strings.HasPrefix(cmd, "/sbin/route -n delete -net ") && slices.Contains(args, "-ifscope"):
+		i := slices.Index(s.scoped, strings.Join(args[3:], " "))
+		if i < 0 {
+			return routeError("not in table"), nil
+		}
+		s.scoped = slices.Delete(s.scoped, i, i+1)
 	case strings.HasPrefix(cmd, "/sbin/route -n add -net "), strings.HasPrefix(cmd, "/sbin/route -n add -host "):
 		if args[3] == args[4]+"/32" {
 			return routeError("Can't assign requested address"), nil
@@ -143,14 +155,13 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		if args[2] == "-host" {
 			flags = "HS"
 		}
-		if via == "-interface" {
+		if via == "-interface" && strings.HasSuffix(args[3], "/32") && !slices.Contains(args, "-cloning") {
+			// Without -cloning macOS makes the Mac's own hardware address the next hop, and nothing answers.
+			s.table = append(s.table, args[3]+" "+args[5]+":62.0.0.0.0.1 ULSc "+args[5])
+		} else if via == "-interface" {
 			s.table = append(s.table, args[3]+" link#9 UC"+flags+" "+args[5])
 		} else {
-			iface := "en0"
-			if strings.HasPrefix(via, "192.168.16") {
-				iface = "feth100"
-			}
-			s.table = append(s.table, args[3]+" "+via+" UG"+flags+" "+iface)
+			s.table = append(s.table, args[3]+" "+via+" UG"+flags+" "+s.reaches(netip.MustParseAddr(via)))
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "), strings.HasPrefix(cmd, "/sbin/route -n delete -host "):
 		if args[3] == s.vanish {
@@ -214,6 +225,17 @@ func isRoute(dest string, host bool) func(string) bool {
 	}
 }
 
+// reaches is the interface macOS picks for a gateway: the closest on-link route to it, when the route is added.
+func (s *system) reaches(gw netip.Addr) string {
+	iface, bits := "en0", -1
+	for _, r := range macos.ParseRoutes(s.base + "\n" + strings.Join(s.table, "\n")) {
+		if !r.Gateway.IsValid() && r.Dest.Contains(gw) && r.Dest.Bits() > bits {
+			iface, bits = r.Interface, r.Dest.Bits()
+		}
+	}
+	return iface
+}
+
 func (s *system) find(dest string, host bool) bool {
 	return slices.ContainsFunc(slices.Concat(s.table, strings.Split(s.base, "\n")), isRoute(dest, host))
 }
@@ -244,6 +266,7 @@ type fakePlane struct {
 	started    bool
 	stopped    int
 	reconnects int
+	bound      string
 	stale      bool
 	age        time.Duration
 	handshook  bool
@@ -265,6 +288,12 @@ func (p *fakePlane) Reconnect() error {
 	defer p.mu.Unlock()
 	p.reconnects++
 	p.stale = false
+	return nil
+}
+func (p *fakePlane) Bind(iface string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.bound = iface
 	return nil
 }
 func (p *fakePlane) SourceAddressStale() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.stale }

@@ -31,6 +31,8 @@ const (
 	cmdNetstat  = "/usr/sbin/netstat"
 	cmdNdp      = "/usr/sbin/ndp"
 	cmdScutil   = "/usr/sbin/scutil"
+	cmdArp      = "/usr/sbin/arp"
+	cmdPing     = "/sbin/ping"
 )
 
 // Runner runs a system command, returning its combined output.
@@ -103,6 +105,7 @@ type command struct {
 type hop struct {
 	gateway netip.Addr
 	iface   string
+	scope   string // only sockets bound to this interface use the route
 }
 
 // target is how route names a destination: -net does not match a host route.
@@ -114,10 +117,14 @@ func target(dest netip.Prefix, host bool) []string {
 }
 
 func (h hop) args() []string {
+	args := []string{"-interface", h.iface}
 	if h.gateway.IsValid() {
-		return []string{h.gateway.String()}
+		args = []string{h.gateway.String()}
 	}
-	return []string{"-interface", h.iface}
+	if h.scope != "" {
+		args = append(args, "-ifscope", h.scope)
+	}
+	return args
 }
 
 // Connect brings a Network up: feth pair, data plane, DHCP, routes, DNS and IPv6.
@@ -221,11 +228,15 @@ func (s *session) establish(ctx context.Context) error {
 	}
 	table := ParseRoutes(out)
 	gateway := PhysicalGateway(table)
+	s.shared, _ = s.findShared(ctx, table)
 	p, err := plan.Make(plan.Input{
 		Mode: s.spec.Mode, Routes: s.spec.Routes, LANs: s.spec.LANs, Lease: s.lease, HostInterface: hostIface,
 		Endpoints: s.pinnedEndpoints(table), PhysicalGateway: gateway,
 	})
 	if err != nil {
+		return err
+	}
+	if err := s.planShared(ctx, &p); err != nil {
 		return err
 	}
 	s.routes, s.v6.prefixes = p.Routes, p.IPv6
@@ -236,6 +247,10 @@ func (s *session) establish(ctx context.Context) error {
 	if err := s.removeShadowedRoutes(ctx, table, gateway); err != nil {
 		return err
 	}
+	if err := s.holdLocalRouter(ctx); err != nil {
+		return err
+	}
+	s.takeRouterAddress(ctx, table)
 	s.dropVisitedRoutes(ctx, s.routeTable(ctx))
 	for _, r := range p.Routes {
 		if err := s.addRoute(ctx, r); err != nil {
@@ -366,9 +381,12 @@ func (s *session) addRoute(ctx context.Context, r plan.Route) error {
 
 func (s *session) addRouteID(ctx context.Context, r plan.Route) (uint64, error) {
 	h := hop{gateway: r.Via.Gateway}
+	if s.routerMAC != "" && r.Via.Gateway == s.lease.Router {
+		h.gateway = routerStandIn
+	}
 	args := map[string]string{"dest": r.Dest.String()}
-	if r.Via.Gateway.IsValid() {
-		args["gateway"] = r.Via.Gateway.String()
+	if h.gateway.IsValid() {
+		args["gateway"] = h.gateway.String()
 	} else {
 		args["interface"] = r.Via.Interface
 		h.iface = r.Via.Interface
@@ -377,13 +395,28 @@ func (s *session) addRouteID(ctx context.Context, r plan.Route) (uint64, error) 
 	if err != nil && strings.Contains(out, "File exists") {
 		// The kernel already added the connected subnet route for the feth.
 		if slices.ContainsFunc(s.routeTable(ctx), func(t plan.SystemRoute) bool {
-			return t.Dest == r.Dest && (t.Gateway == r.Via.Gateway && t.Gateway.IsValid() || t.Interface == r.Via.Interface)
+			return t.Dest == r.Dest && (t.Gateway == h.gateway && t.Gateway.IsValid() || t.Interface == h.iface)
 		}) {
 			return id, nil
 		}
 		return id, routeConflict(r.Dest, err)
 	}
 	return id, err
+}
+
+func (s *session) addScopedRoute(ctx context.Context, r plan.Route, scope string) error {
+	h := hop{gateway: r.Via.Gateway, iface: r.Via.Interface, scope: scope}
+	args := map[string]string{"dest": r.Dest.String(), "scope": scope}
+	if h.gateway.IsValid() {
+		args["gateway"] = h.gateway.String()
+	} else {
+		args["interface"] = h.iface
+	}
+	_, out, err := s.applyID(ctx, journal.Op{Kind: string(opRoute), Args: args}, command{name: cmdRoute, args: slices.Concat([]string{"-n", "add", "-net", args["dest"]}, h.args())})
+	if strings.Contains(out, "File exists") {
+		return nil
+	}
+	return err
 }
 
 func routeConflict(dest netip.Prefix, err error) error {
@@ -398,7 +431,8 @@ func (s *session) routeTable(ctx context.Context) []plan.SystemRoute {
 // pinnedEndpoints is the Bridge's address if it needs its own route: closer than any of ours, and by the physical network.
 func (s *session) pinnedEndpoints(table []plan.SystemRoute) []netip.Addr {
 	ep := s.cfg.Endpoint.Addr()
-	if !ep.Is4() || ep.IsLoopback() || s.onLink(table, ep) {
+	// A socket bound to the local interface needs no route of its own.
+	if !ep.Is4() || ep.IsLoopback() || s.shared.iface != "" || s.onLink(table, ep) {
 		return nil
 	}
 	return []netip.Addr{ep}

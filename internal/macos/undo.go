@@ -53,7 +53,7 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		if u.dest, err = netip.ParsePrefix(a["dest"]); err != nil {
 			return u, fmt.Errorf("journal %s dest %q: %w", u.kind, a["dest"], err)
 		}
-		u.host, u.dhcp = a["type"] == "host", a["dhcp"]
+		u.host, u.dhcp, u.hop.scope = a["type"] == "host", a["dhcp"], a["scope"]
 		if gw := a["gateway"]; gw != "" {
 			u.hop.gateway, err = netip.ParseAddr(gw)
 		} else {
@@ -91,7 +91,11 @@ func (u undoOp) command() command {
 	case opRoute:
 		return command{name: cmdRoute, args: append([]string{"-n", "delete", "-net", u.dest.String()}, u.hop.args()...)}
 	case opShadow:
-		return command{name: cmdRoute, args: slices.Concat([]string{"-n", "add"}, target(u.dest, u.host), u.hop.args())}
+		args := slices.Concat([]string{"-n", "add"}, target(u.dest, u.host), u.hop.args())
+		if u.dest.IsSingleIP() && !u.host && u.hop.iface != "" {
+			args = append(args, "-cloning") // without it, macOS makes the Mac itself the next hop
+		}
+		return command{name: cmdRoute, args: args}
 	case opRoute6:
 		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest6, u.gw6}}
 	case opBlock6:

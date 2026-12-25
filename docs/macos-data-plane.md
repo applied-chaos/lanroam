@@ -13,7 +13,20 @@
 - In Full mode, ports 53, 5353, 5355 and 137 are blocked even to the local subnet, so `.local` discovery on the local network, such as AirPlay, does not work while connected. AirDrop's peer-to-peer interfaces, `awdl0` and `llw0`, stay open to link-local addresses. If the home LAN offers no DNS server, port 53 stays open. Connecting fails if `/etc/pf.conf` no longer has the stock `anchor "com.apple/*"` line; the README's Troubleshooting section has the fix. `sudo pfctl -a com.apple/lanroam.session -s rules` shows the rules.
 - Every change is journalled before it is made. After a crash the daemon undoes the journal on start; `lanroam down` and a clean shutdown undo it too.
 
-`lanroam up` fails if another network on the Mac already has a route to the home LAN's subnet, for example when both use `192.168.1.0/24`: its traffic would not reach the home LAN.
+## When the local network uses the home LAN's addresses
+
+Many networks use `192.168.1.0/24`, so the one the Mac is on may overlap the home LAN, wholly or in part. While connected, home addresses win in both Route modes, and a device on the local network with an address in the home subnet cannot be reached.
+
+- The Client routes the two halves of the overlapping local subnet through the tunnel. They are more specific than the local network's own route, which stays in place.
+- If the local router's address is in the home subnet, the WireGuard socket is bound to the local interface, so the Bridge is still reached by way of the local router.
+- **The local router's own address** depends on the Route mode:
+  - **Full:** it belongs to the home LAN, so `192.168.1.1` is the home router. The Client removes the Mac's route to the local router and adds routes that only sockets bound to the local interface use, for the Bridge and DHCP.
+  - **Subnet:** it stays with the local router, which the Mac needs for the internet. A home device with that address, often the home router, cannot be reached by address. If it is also the home DNS server, home names are asked of the local network's DNS server instead, which usually does not know them, and the log says so. `--routes` still go through the home router: the Client gives it the stand-in address `169.254.77.1` on the tunnel interface.
+- A home device with the same address as the Mac's own local one is reached like any other.
+- If the Mac moves to a network that overlaps differently, the session is rebuilt.
+- This covers IPv4. On IPv6, two networks share addresses only when they are the same network.
+
+On the home LAN itself, connecting works like any other shared subnet: traffic goes to the Bridge and back, which is slower than using the LAN directly. The Client does not detect this. Disconnect while at home if you do not need the tunnel.
 
 ## Building
 

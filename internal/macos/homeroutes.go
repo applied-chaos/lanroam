@@ -59,5 +59,7 @@ func (s *session) unrequested(r plan.SystemRoute) bool {
 		onLink := !r.Gateway.IsValid() && r.Dest.Bits() >= 64
 		return !onLink && !slices.Contains(s.v6.prefixes, r.Dest)
 	}
-	return !slices.ContainsFunc(s.routes, func(ours plan.Route) bool { return ours.Dest == r.Dest && ours.Via.Gateway == r.Gateway })
+	return !slices.ContainsFunc(s.routes, func(ours plan.Route) bool {
+		return ours.Dest == r.Dest && (ours.Via.Gateway == r.Gateway || r.Gateway == routerStandIn)
+	})
 }

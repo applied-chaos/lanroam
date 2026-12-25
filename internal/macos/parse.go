@@ -162,6 +162,10 @@ func parseDest(s string) (netip.Prefix, bool) {
 	return p, err == nil
 }
 
+func isPhysicalDefault(r plan.SystemRoute) bool {
+	return r.Dest.Bits() == 0 && r.Gateway.IsValid() && !strings.HasPrefix(r.Interface, "feth")
+}
+
 // PhysicalGateway is the default gateway that is not one of our feth interfaces.
 func PhysicalGateway(rs []plan.SystemRoute) netip.Addr {
 	for _, r := range rs {
