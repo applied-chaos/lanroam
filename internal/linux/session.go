@@ -4,6 +4,7 @@ package linux
 
 import (
 	"context"
+	"log/slog"
 	"net/netip"
 	"sync"
 	"time"
@@ -108,7 +109,9 @@ func (s *session) handshakeAge() time.Duration {
 
 func (s *session) Health(ctx context.Context) daemon.Health {
 	s.repin()
-	s.routeIPv6()
+	if err := s.routeIPv6(); err != nil {
+		slog.Warn("cannot keep IPv6 inside the tunnel", "err", err)
+	}
 	s.routeSubnet6()
 	s.mu.Lock()
 	lost, lease := s.lost, s.lease

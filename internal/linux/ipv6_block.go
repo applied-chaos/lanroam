@@ -15,6 +15,9 @@ type fullIPv6Ops interface {
 	DeleteDefault(dst netip.Prefix, router netip.Addr, journalID uint64) error
 	AddBlock(dst netip.Prefix) (uint64, error)
 	RemoveBlock(dst netip.Prefix, journalID uint64) error
+	// KeepFilter puts the firewall rules in place if they are missing. journalID is 0 until it has recorded them.
+	KeepFilter(journalID uint64) (uint64, error)
+	RemoveFilter(journalID uint64) error
 }
 
 type fullIPv6 struct {
@@ -23,6 +26,7 @@ type fullIPv6 struct {
 	router     netip.Addr
 	defaultIDs map[netip.Prefix]uint64
 	blockIDs   map[netip.Prefix]uint64
+	filterID   uint64
 }
 
 func newFullIPv6(mode plan.Mode, localIPv6 plan.LocalIPv6) *fullIPv6 {
@@ -34,11 +38,27 @@ func newFullIPv6(mode plan.Mode, localIPv6 plan.LocalIPv6) *fullIPv6 {
 	}
 }
 
-func (f *fullIPv6) sync(ops fullIPv6Ops) {
+// sync keeps IPv6 in the tunnel, or blocked. The routes give applications an immediate error; the filter holds when
+// the local network advertises more specific ones.
+func (f *fullIPv6) sync(ops fullIPv6Ops) error {
 	if f.mode != plan.Full {
-		return
+		return nil
 	}
 	gw := ops.LANRouter()
+	var err error
+	if gw.IsValid() || f.localIPv6 != plan.AllowIPv6 {
+		f.filterID, err = ops.KeepFilter(f.filterID)
+	}
+	f.syncRoutes(ops, gw)
+	if !gw.IsValid() && f.localIPv6 == plan.AllowIPv6 && f.filterID != 0 {
+		if err = ops.RemoveFilter(f.filterID); err == nil {
+			f.filterID = 0
+		}
+	}
+	return err
+}
+
+func (f *fullIPv6) syncRoutes(ops fullIPv6Ops, gw netip.Addr) {
 	if gw.IsValid() {
 		if gw != f.router {
 			nextIDs := make(map[netip.Prefix]uint64, len(plan.IPv6Default))

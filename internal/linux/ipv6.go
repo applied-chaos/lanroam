@@ -4,6 +4,7 @@ package linux
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -30,18 +31,18 @@ func (s *session) acceptRouterAdverts() {
 	_ = os.WriteFile(conf+"accept_ra_defrtr", []byte(defrtr), 0o644)
 }
 
-func (s *session) routeIPv6() {
+func (s *session) routeIPv6() error {
 	if s.spec.Mode != plan.Full {
-		return
+		return nil
 	}
 	if s.v6 == nil {
 		s.v6 = newFullIPv6(s.spec.Mode, s.spec.LocalIPv6)
 	}
 	vx, err := s.nl.LinkByName(VXLANInterface)
 	if err != nil {
-		return
+		return nil
 	}
-	s.v6.sync(&netlinkIPv6Ops{s: s, vx: vx})
+	return s.v6.sync(&netlinkIPv6Ops{s: s, vx: vx})
 }
 
 type netlinkIPv6Ops struct {
@@ -116,6 +117,29 @@ func (o *netlinkIPv6Ops) RemoveBlock(dst netip.Prefix, id uint64) error {
 		_ = o.s.spec.Journal.Complete(id)
 	}
 	return nil
+}
+
+func (o *netlinkIPv6Ops) KeepFilter(id uint64) (uint64, error) {
+	if !hostHasIPv6() || (id != 0 && ipv6FilterIntact(o.s.endpoint)) {
+		return id, nil
+	}
+	if id == 0 {
+		var err error
+		if id, err = o.s.spec.Journal.Record(journal.Op{Kind: string(opFilter6), Network: o.s.spec.Network}); err != nil {
+			return 0, err
+		}
+	}
+	if err := applyIPv6Filter(o.s.endpoint); err != nil {
+		return id, fmt.Errorf("block IPv6 outside the tunnel with nftables: %w", err)
+	}
+	return id, nil
+}
+
+func (o *netlinkIPv6Ops) RemoveFilter(id uint64) error {
+	if err := removeIPv6Filter(); err != nil {
+		return err
+	}
+	return o.s.spec.Journal.Complete(id)
 }
 
 // routeSubnet6 sends the Subnet-mode IPv6 prefixes through the router the RAs name, following it when it changes

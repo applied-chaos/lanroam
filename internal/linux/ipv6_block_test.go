@@ -19,6 +19,7 @@ type fakeIPv6Table struct {
 	opsLog         []string
 	failBlock      bool
 	failRouter     bool
+	filtered       bool
 }
 
 func newFakeIPv6Table(t *testing.T) *fakeIPv6Table {
@@ -81,6 +82,22 @@ func (f *fakeIPv6Table) RemoveBlock(dst netip.Prefix, id uint64) error {
 	return nil
 }
 
+func (f *fakeIPv6Table) KeepFilter(id uint64) (uint64, error) {
+	if id == 0 {
+		var err error
+		if id, err = f.j.Record(journal.Op{Kind: "filter6", Network: "n1"}); err != nil {
+			return 0, err
+		}
+	}
+	f.filtered = true
+	return id, nil
+}
+
+func (f *fakeIPv6Table) RemoveFilter(id uint64) error {
+	f.filtered = false
+	return f.j.Complete(id)
+}
+
 func (f *fakeIPv6Table) lookup(addr netip.Addr) string {
 	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() {
 		return "exempt"
@@ -112,10 +129,12 @@ func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
 		f := newFakeIPv6Table(t)
 		f.pinnedEndpoint = netip.MustParseAddr("2001:db8:113::1")
 		c := newFullIPv6(plan.Full, plan.BlockIPv6)
-		c.sync(f)
+		if err := c.sync(f); err != nil {
+			t.Fatal(err)
+		}
 
-		if len(f.blocks) != len(plan.IPv6BlockPrefixes) {
-			t.Fatalf("blocks=%v", f.blocks)
+		if len(f.blocks) != len(plan.IPv6BlockPrefixes) || !f.filtered {
+			t.Fatalf("blocks=%v filtered=%v", f.blocks, f.filtered)
 		}
 		if got := f.lookup(netip.MustParseAddr("2606:4700:4700::1111")); got != "unreachable" {
 			t.Errorf("global IPv6: %s", got)
@@ -136,6 +155,9 @@ func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
 		}
 
 		if err := f.j.Replay(func(op journal.Op) error {
+			if op.Kind != kindBlock6 {
+				return nil
+			}
 			p, err := decodeBlock6(op.Args)
 			if err != nil {
 				return err
@@ -161,9 +183,11 @@ func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				f := newFakeIPv6Table(t)
 				c := newFullIPv6(tc.mode, tc.policy)
-				c.sync(f)
-				if len(f.blocks) != 0 || len(f.j.Pending()) != 0 {
-					t.Fatalf("unexpected blocks=%v pending=%v", f.blocks, f.j.Pending())
+				if err := c.sync(f); err != nil {
+					t.Fatal(err)
+				}
+				if len(f.blocks) != 0 || f.filtered || len(f.j.Pending()) != 0 {
+					t.Fatalf("unexpected blocks=%v filtered=%v pending=%v", f.blocks, f.filtered, f.j.Pending())
 				}
 			})
 		}
@@ -174,16 +198,20 @@ func TestFullIPv6TransitionsWhenHomeIPv6AppearsAndDisappears(t *testing.T) {
 	f := newFakeIPv6Table(t)
 	c := newFullIPv6(plan.Full, plan.BlockIPv6)
 
-	c.sync(f)
+	if err := c.sync(f); err != nil {
+		t.Fatal(err)
+	}
 	if len(f.blocks) != len(plan.IPv6BlockPrefixes) {
 		t.Fatalf("initial blocks=%v", f.blocks)
 	}
 
 	f.opsLog = nil
 	f.lanRouter = netip.MustParseAddr("fe80::1")
-	c.sync(f)
-	if len(f.blocks) != 0 || len(f.defaults) != 2 || c.router != f.lanRouter {
-		t.Fatalf("after appear: blocks=%v defaults=%v router=%v", f.blocks, f.defaults, c.router)
+	if err := c.sync(f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.blocks) != 0 || len(f.defaults) != 2 || c.router != f.lanRouter || !f.filtered {
+		t.Fatalf("after appear: blocks=%v defaults=%v router=%v filtered=%v", f.blocks, f.defaults, c.router, f.filtered)
 	}
 	if di, bi := slices.Index(f.opsLog, "default+ ::/1 fe80::1"), slices.Index(f.opsLog, "block- 2000::/3"); di < 0 || bi < 0 || di > bi {
 		t.Fatalf("home defaults must install before block removal: %v", f.opsLog)
@@ -196,7 +224,9 @@ func TestFullIPv6TransitionsWhenHomeIPv6AppearsAndDisappears(t *testing.T) {
 
 	f.opsLog = nil
 	f.lanRouter = netip.Addr{}
-	c.sync(f)
+	if err := c.sync(f); err != nil {
+		t.Fatal(err)
+	}
 	if len(f.blocks) != len(plan.IPv6BlockPrefixes) || len(f.defaults) != 0 || c.router.IsValid() {
 		t.Fatalf("after disappear: blocks=%v defaults=%v router=%v", f.blocks, f.defaults, c.router)
 	}
@@ -209,14 +239,18 @@ func TestFullIPv6AllowRemovesStaleHomeDefaultsWithoutBlocking(t *testing.T) {
 	f := newFakeIPv6Table(t)
 	f.lanRouter = netip.MustParseAddr("fe80::1")
 	c := newFullIPv6(plan.Full, plan.AllowIPv6)
-	c.sync(f)
-	if len(f.defaults) != 2 || len(f.blocks) != 0 {
-		t.Fatalf("defaults=%v blocks=%v", f.defaults, f.blocks)
+	if err := c.sync(f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.defaults) != 2 || len(f.blocks) != 0 || !f.filtered {
+		t.Fatalf("defaults=%v blocks=%v filtered=%v", f.defaults, f.blocks, f.filtered)
 	}
 	f.lanRouter = netip.Addr{}
-	c.sync(f)
-	if len(f.defaults) != 0 || len(f.blocks) != 0 || c.router.IsValid() {
-		t.Fatalf("after disappear in allow mode: defaults=%v blocks=%v router=%v", f.defaults, f.blocks, c.router)
+	if err := c.sync(f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.defaults) != 0 || len(f.blocks) != 0 || c.router.IsValid() || f.filtered || len(f.j.Pending()) != 0 {
+		t.Fatalf("after disappear in allow mode: defaults=%v blocks=%v router=%v filtered=%v pending=%v", f.defaults, f.blocks, c.router, f.filtered, f.j.Pending())
 	}
 }
 
