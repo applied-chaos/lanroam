@@ -4,6 +4,7 @@ package linux
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/netip"
 	"sync"
@@ -89,7 +90,9 @@ func (s *session) renewLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if time.Now().After(expires) || (err == nil && nl.Address != lease.Address) {
+			// Outside the reported subnets may mean a renumbered home LAN, which only a rebuild can tell.
+			var outside *plan.OutsideLANsError
+			if time.Now().After(expires) || (err == nil && nl.Address != lease.Address) || errors.As(err, &outside) {
 				s.mu.Lock()
 				s.lost = "DHCP lease could not be renewed"
 				if err != nil {
@@ -110,7 +113,7 @@ func (s *session) renew(ctx context.Context, held dhcp.Lease) (dhcp.Lease, error
 	if err != nil {
 		return dhcp.Lease{}, err
 	}
-	return l, plan.CheckLease(l.Subnet)
+	return l, plan.CheckLease(l.Subnet, s.spec.LANs)
 }
 
 // handshakeAge is the time since the Bridge last answered, or -1 if it never has.

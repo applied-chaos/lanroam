@@ -40,6 +40,8 @@ type Profile struct {
 	Routes    []netip.Prefix `json:"routes,omitempty"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 
+	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes,omitempty"`
+
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
 

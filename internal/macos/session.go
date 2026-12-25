@@ -98,7 +98,7 @@ func (s *session) lostReason(ctx context.Context, table []plan.SystemRoute) (pla
 	case lease.Address != s.lease.Address:
 		return lease, fmt.Sprintf("DHCP address changed from %s to %s", s.lease.Address, lease.Address)
 	}
-	if err := plan.CheckLease(lease.Subnet); err != nil {
+	if err := plan.CheckLease(lease.Subnet, s.spec.LANs); err != nil {
 		return lease, err.Error()
 	}
 	if missing := s.missingRoutes(table); len(missing) > 0 {

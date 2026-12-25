@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -24,13 +25,34 @@ const (
 
 var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
 
+// OutsideLANsError is a lease that is in none of the home LAN subnets the Bridge reports.
+type OutsideLANsError struct {
+	Subnet netip.Prefix
+	LANs   []netip.Prefix
+}
+
+func (e *OutsideLANsError) Error() string {
+	lans := make([]string, len(e.LANs))
+	for i, p := range e.LANs {
+		lans[i] = p.String()
+	}
+	return fmt.Sprintf("the home LAN's DHCP server gave the range %s, which is not in a subnet the bridge reports (%s): "+
+		"check that no other DHCP server, such as a router at a Remote bridge site, is answering, "+
+		"or try again in a minute if the home LAN was just renumbered", e.Subnet, strings.Join(lans, ", "))
+}
+
 // CheckLease refuses a lease subnet no home LAN needs, so a rogue DHCP server cannot draw in other traffic.
-func CheckLease(subnet netip.Prefix) error {
+// lans are the home LAN subnets the Bridge reports; none means they are not known.
+func CheckLease(subnet netip.Prefix, lans []netip.Prefix) error {
 	if subnet.Bits() < MinLeasePrefix {
 		return fmt.Errorf("the home LAN's DHCP server gave the range %s, which is larger than /%d", subnet, MinLeasePrefix)
 	}
 	if a := subnet.Addr(); !a.IsPrivate() && !sharedAddresses.Contains(a) {
 		return fmt.Errorf("the home LAN's DHCP server gave the range %s, which is not a private range", subnet)
+	}
+	within := func(p netip.Prefix) bool { return p.Bits() <= subnet.Bits() && p.Contains(subnet.Addr()) }
+	if len(lans) > 0 && !slices.ContainsFunc(lans, within) {
+		return &OutsideLANsError{subnet, lans}
 	}
 	return nil
 }

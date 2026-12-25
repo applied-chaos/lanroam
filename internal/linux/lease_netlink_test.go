@@ -4,6 +4,7 @@ package linux
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/vishvananda/netlink"
 
+	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/dhcp"
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
@@ -55,5 +57,37 @@ func TestRenewalRefusesAnOversizedLease(t *testing.T) {
 		if (err == nil) != (c.refusal == "") || (err != nil && !strings.Contains(err.Error(), c.refusal)) {
 			t.Errorf("mask %v: %v", c.mask, err)
 		}
+	}
+}
+
+func TestNetlinkLeaseOutsideTheReportedSubnetsLeavesNoAddress(t *testing.T) {
+	r := newHomeLAN(t, plan.Subnet)
+	r.s.spec.LANs = []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}
+	lease := dhcp.Lease{Address: netip.MustParseAddr("10.1.2.3"), Subnet: netip.MustParsePrefix("10.1.2.0/24"), Router: netip.MustParseAddr("10.1.2.1")}
+	var outside *plan.OutsideLANsError
+	if err := r.s.applyLease(context.Background(), r.vx, lease); !errors.As(err, &outside) {
+		t.Errorf("err %v", err)
+	}
+	if as, _ := r.h.AddrList(r.vx, netlink.FAMILY_V4); len(as) != 0 {
+		t.Errorf("addresses %v", as)
+	}
+}
+
+// A renumbered home LAN must not wait for the old lease to expire.
+func TestRenewalOutsideTheReportedSubnetsLosesTheSessionAtOnce(t *testing.T) {
+	s := &session{
+		dhcp:  &dhcp.Client{Conn: &ackServer{mask: [4]byte{255, 255, 255, 0}}, MAC: make(net.HardwareAddr, 6)},
+		spec:  daemon.Spec{LANs: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}},
+		lease: dhcp.Lease{Address: netip.MustParseAddr("10.1.2.3"), Renew: time.Millisecond}, expires: time.Now().Add(time.Hour),
+	}
+	s.startRenewing()
+	defer s.cancel()
+	select {
+	case <-s.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still renewing")
+	}
+	if !strings.Contains(s.lost, "10.1.2.0/24") {
+		t.Errorf("lost %q", s.lost)
 	}
 }

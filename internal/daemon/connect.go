@@ -171,6 +171,10 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		_ = d.store.ClearLast()
 	}
 	sess, conn, err := d.connectLocked(ctx, r)
+	// Connecting may have read the Profile again, which rotates the refresh token.
+	if fresh, ok, _ := d.store.Get(r.NetworkID); ok {
+		r = fresh
+	}
 	if err != nil {
 		d.log().Error("up failed", "network", r.NetworkName, "err", err)
 		return ipc.NetworkInfo{}, err
@@ -260,8 +264,26 @@ func (d *Daemon) resolveEndpoint(ctx context.Context, s string) (string, error) 
 	return ap.String(), nil
 }
 
-// connectLocked parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
+// connectLocked is connectOnce, reading the Profile again before it accepts that a lease is outside the home LAN.
 func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, state.Connection, error) {
+	sess, conn, err := d.connectOnce(ctx, r)
+	var outside *plan.OutsideLANsError
+	if !errors.As(err, &outside) || ctx.Err() != nil || len(d.journal.PendingFor(r.NetworkID)) > 0 {
+		return sess, conn, err
+	}
+	// The home LAN may just have been renumbered. An unreachable Admin leaves the cached list in force.
+	fresh, ferr := d.refreshProfile(ctx, r)
+	if ferr != nil {
+		return nil, conn, ferr
+	}
+	if plan.CheckLease(outside.Subnet, fresh.Profile.LANIPv4Prefixes) != nil {
+		return nil, conn, err
+	}
+	return d.connectOnce(ctx, fresh)
+}
+
+// connectOnce parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
+func (d *Daemon) connectOnce(ctx context.Context, r state.Device) (Session, state.Connection, error) {
 	ep, err := d.resolveEndpoint(ctx, r.Profile.Endpoint)
 	if err != nil {
 		return nil, state.Connection{}, err
@@ -276,7 +298,7 @@ func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, st
 	defer d.phase.Store(nil)
 	rt := routingOf(r)
 	connect := func(conn state.Connection) (Session, error) {
-		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, Journal: d.journal, Progress: progress})
+		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, LANs: r.Profile.LANIPv4Prefixes, Journal: d.journal, Progress: progress})
 	}
 	sess, err := connect(conn)
 	if ctx.Err() == nil && errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {

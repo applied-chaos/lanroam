@@ -262,7 +262,7 @@ func (s *session) acquire(ctx context.Context, vx netlink.Link) (dhcp.Lease, err
 
 func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Lease) error {
 	pl, err := plan.Make(plan.Input{
-		Mode: s.spec.Mode, Routes: s.spec.Routes, Lease: toPlanLease(lease), HostInterface: VXLANInterface,
+		Mode: s.spec.Mode, Routes: s.spec.Routes, LANs: s.spec.LANs, Lease: toPlanLease(lease), HostInterface: VXLANInterface,
 	})
 	if err != nil {
 		return err
