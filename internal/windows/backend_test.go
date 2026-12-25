@@ -788,9 +788,25 @@ func TestFailedConnectReleasesDNS(t *testing.T) {
 func TestFullModeWithoutLANDNSKeepsLocalDNS(t *testing.T) {
 	r := newRig(t)
 	r.sys.lease.DNS = nil
-	r.connect(r.spec(plan.Full))
+	s := r.connect(r.spec(plan.Full))
 	if r.sys.onlyDNS || r.sys.routed != nil {
 		t.Errorf("DNS blocked %v, rules %v, with no LAN DNS server to use", r.sys.onlyDNS, r.sys.routed)
+	}
+	if h := s.Health(context.Background()); !h.LocalDNS {
+		t.Error("local DNS not reported")
+	}
+	r.sys.edit(func() { l := *r.sys.lease; l.DNS = []netip.Addr{addr("192.168.160.2")}; r.sys.lease = &l })
+	if h := s.Health(context.Background()); h.LocalDNS || !r.sys.onlyDNS || !slices.Equal(r.sys.rules(), []string{"[.] -> [127.83.0.1]"}) {
+		t.Errorf("after a DNS server arrived: local %v, blocked %v, rules %v", h.LocalDNS, r.sys.onlyDNS, r.sys.rules())
+	}
+}
+
+func TestSubnetModeNeverReportsLocalDNS(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease.DNS = nil
+	s := r.connect(r.spec(plan.Subnet))
+	if h := s.Health(context.Background()); h.LocalDNS {
+		t.Error("subnet mode reported local DNS")
 	}
 }
 

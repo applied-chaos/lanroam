@@ -15,7 +15,29 @@ pub struct Plan<'a> {
     pub bundle: Option<&'a Path>,
     /// The account to add to the lanroam group.
     pub user: &'a str,
+    /// macOS only.
+    pub check: SignatureCheck,
 }
+
+/// Whether the macOS service files must carry LANRoam's signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureCheck {
+    Required,
+    Skipped,
+}
+
+/// Fixed at build time: a run-time switch would let any program on the account turn the check off.
+pub const SIGNATURE_CHECK: SignatureCheck = match option_env!("LANROAM_UNSIGNED_SERVICE") {
+    Some(v) if matches!(v.as_bytes(), b"1") => SignatureCheck::Skipped,
+    _ => SignatureCheck::Required,
+};
+
+/// Built in because a plist in the app carries no signature of its own.
+const MAC_PLIST: &str = include_str!("../../../packaging/macos/com.lanroam.lanroamd.plist");
+
+/// A Developer ID Application certificate of LANRoam's team.
+const MAC_SIGNER: &str = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+    and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"46A7P6HL4Z\"";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct InstallError(pub String);
@@ -51,25 +73,45 @@ pub fn script(plan: &Plan) -> Result<String, InstallError> {
     match plan.os {
         Os::MacOs => {
             let src = src.ok_or_else(|| InstallError("This build does not include the service.".into()))?;
+            let plist = sh_quote(MAC_PLIST);
+            let check = match plan.check {
+                SignatureCheck::Required => format!(
+                    "for f in lanroam lanroamd; do\n\
+                     codesign --verify --strict --all-architectures -R='{MAC_SIGNER} and identifier \"com.lanroam.'$f'\"' \"$stage/$f\" 2>/dev/null ||\n\
+                     {{ echo \"$f was changed or is not signed by LANRoam; download the app again\" >&2; exit 1; }}\n\
+                     done\n"
+                ),
+                SignatureCheck::Skipped => String::new(),
+            };
+            // The app's files can change at any time, so only the root-only copies in $stage are checked and installed.
             s += &format!(
-                "src={src}\nplist=/Library/LaunchDaemons/com.lanroam.lanroamd.plist\n\
+                "PATH=/usr/bin:/bin:/usr/sbin:/sbin\numask 022\n\
+                 src={src}\nplist=/Library/LaunchDaemons/com.lanroam.lanroamd.plist\n\
                  base='/Library/Application Support/LANRoam'\n\
                  daemon_dir='/Library/Application Support/LANRoam/bin'\n\
                  daemon=\"$daemon_dir/lanroamd\"\n\
-                 launchctl bootout system/com.lanroam.lanroamd 2>/dev/null || true\n\
-                 i=0\n\
-                 while launchctl print system/com.lanroam.lanroamd >/dev/null 2>&1 && [ \"$i\" -lt 25 ]; do sleep 0.2; i=$((i+1)); done\n\
                  mkdir -p /usr/local/bin /Library/LaunchDaemons\n\
                  if [ -L \"$base\" ] || [ -L \"$daemon_dir\" ]; then echo \"$base is a symlink\" >&2; exit 1; fi\n\
                  mkdir -p \"$daemon_dir\"\n\
                  chown root:wheel \"$base\" \"$daemon_dir\"\n\
                  chmod 0755 \"$base\" \"$daemon_dir\"\n\
-                 install -m 0755 \"$src/lanroam\" /usr/local/bin/\n\
-                 install -m 0755 -o root -g wheel \"$src/lanroamd\" \"$daemon\"\n\
+                 rm -rf \"$base\"/install.*\n\
+                 stage=$(mktemp -d \"$base/install.XXXXXX\")\n\
+                 trap 'rm -rf \"$stage\"' EXIT\n\
+                 cp \"$src/lanroam\" \"$src/lanroamd\" \"$stage/\"\n\
+                 printf %s {plist} > \"$stage/plist\"\n\
+                 chown root:wheel \"$stage\"/*\n\
+                 chmod 0755 \"$stage/lanroam\" \"$stage/lanroamd\"\n\
+                 chmod 0644 \"$stage/plist\"\n\
+                 xattr -c \"$stage\"/*\n\
+                 {check}\
+                 launchctl bootout system/com.lanroam.lanroamd 2>/dev/null || true\n\
+                 i=0\n\
+                 while launchctl print system/com.lanroam.lanroamd >/dev/null 2>&1 && [ \"$i\" -lt 25 ]; do sleep 0.2; i=$((i+1)); done\n\
+                 mv -f \"$stage/lanroam\" /usr/local/bin/lanroam\n\
+                 mv -f \"$stage/lanroamd\" \"$daemon\"\n\
                  rm -f /usr/local/bin/lanroamd\n\
-                 install -m 0644 \"$src/com.lanroam.lanroamd.plist\" \"$plist\"\n\
-                 chown root:wheel \"$plist\"\n\
-                 xattr -c /usr/local/bin/lanroam \"$daemon\" \"$plist\"\n\
+                 mv -f \"$stage/plist\" \"$plist\"\n\
                  dseditgroup -o read lanroam >/dev/null 2>&1 || dseditgroup -o create lanroam >/dev/null\n\
                  dseditgroup -o edit -a {user} -t user lanroam\n\
                  launchctl bootstrap system \"$plist\"\n"
@@ -152,7 +194,11 @@ pub fn outcome(os: Os, code: Option<i32>, stderr: &str) -> InstallOutcome {
     if os == Os::Linux && code == Some(127) {
         return InstallOutcome::Failed("The administrator password was not accepted.".into());
     }
-    let detail = stderr.trim().lines().last().unwrap_or("");
+    let mut detail = stderr.trim().lines().last().unwrap_or("");
+    // osascript wraps the script's own message as "0:99: execution error: MESSAGE (1)".
+    if let Some((_, wrapped)) = detail.split_once("execution error: ") {
+        detail = wrapped.rsplit_once(" (").map_or(wrapped, |(message, _)| message);
+    }
     InstallOutcome::Failed(if detail.is_empty() {
         "The install did not finish.".into()
     } else {
@@ -220,6 +266,7 @@ mod tests {
             os: Os::MacOs,
             bundle: Some(bundle),
             user,
+            check: SignatureCheck::Required,
         }
     }
 
@@ -232,17 +279,15 @@ mod tests {
     fn mac_script_installs_in_order() {
         let s = script(&mac(Path::new("/Applications/LANRoam.app/Contents/Resources/install"), "jess")).unwrap();
         let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
-        assert!(s.starts_with("set -eu\n"));
+        // osascript hands the caller's PATH to the root shell.
+        assert!(s.starts_with("set -eu\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\n"));
         assert!(s.contains("src='/Applications/LANRoam.app/Contents/Resources/install'"));
-        assert!(at("bootout") < at("install -m 0755"));
-        assert!(at("install -m 0755") < at("dseditgroup -o edit -a 'jess'"));
-        assert!(at("dseditgroup -o edit") < at("bootstrap"));
+        assert!(at("codesign --verify") < at("bootout"));
+        assert!(at("xattr -c") < at("codesign --verify"));
         assert!(at("bootout") < at("launchctl print system/com.lanroam.lanroamd"));
-        assert!(at("launchctl print system/com.lanroam.lanroamd") < at("bootstrap"));
-        assert!(at("install -m 0644") < at("xattr -c"));
-        assert!(at("install -m 0755") < at("xattr -c"));
-        assert!(at("xattr -c") < at("bootstrap"));
-        assert!(s.contains("xattr -c /usr/local/bin/lanroam \"$daemon\" \"$plist\""));
+        assert!(at("launchctl print system/com.lanroam.lanroamd") < at("mv -f"));
+        assert!(at("mv -f") < at("dseditgroup -o edit -a 'jess'"));
+        assert!(at("dseditgroup -o edit") < at("bootstrap"));
     }
 
     #[test]
@@ -250,13 +295,12 @@ mod tests {
         let s = script(&mac(Path::new("/x"), "jess")).unwrap();
         let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
         assert!(s.contains("daemon_dir='/Library/Application Support/LANRoam/bin'"));
-        assert!(s.contains("install -m 0755 -o root -g wheel \"$src/lanroamd\" \"$daemon\""));
+        assert!(s.contains("mv -f \"$stage/lanroamd\" \"$daemon\""));
         assert!(!s.contains("lanroamd /usr/local/bin"));
-        assert!(s.contains("install -m 0755 \"$src/lanroam\" /usr/local/bin/"));
         assert!(s.contains("if [ -L \"$base\" ] || [ -L \"$daemon_dir\" ]; then"));
         assert!(s.contains("chown root:wheel \"$base\" \"$daemon_dir\""));
         assert!(s.contains("chmod 0755 \"$base\" \"$daemon_dir\""));
-        assert!(at("chown root:wheel \"$base\"") < at("install -m 0755 -o root"));
+        assert!(at("chown root:wheel \"$base\"") < at("mktemp -d \"$base/"));
     }
 
     #[test]
@@ -264,7 +308,7 @@ mod tests {
         let s = script(&mac(Path::new("/x"), "jess")).unwrap();
         let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
         assert!(at("bootout") < at("rm -f /usr/local/bin/lanroamd"));
-        assert!(at("install -m 0755 -o root") < at("rm -f /usr/local/bin/lanroamd"));
+        assert!(at("mv -f \"$stage/lanroamd\"") < at("rm -f /usr/local/bin/lanroamd"));
         assert!(at("rm -f /usr/local/bin/lanroamd") < at("bootstrap"));
     }
 
@@ -286,7 +330,8 @@ mod tests {
         assert!(script(&Plan {
             os: Os::MacOs,
             bundle: None,
-            user: "jess"
+            user: "jess",
+            check: SignatureCheck::Required,
         })
         .is_err());
     }
@@ -297,6 +342,7 @@ mod tests {
             os: Os::Linux,
             bundle: None,
             user: "jess",
+            check: SignatureCheck::Required,
         })
         .unwrap();
         assert!(!s.contains("install -m"));
@@ -310,6 +356,7 @@ mod tests {
             os: Os::Linux,
             bundle: Some(Path::new("/opt/lanroam/install")),
             user: "jess",
+            check: SignatureCheck::Required,
         })
         .unwrap();
         assert!(s.contains("install -m 0755 \"$src/lanroam\" \"$src/lanroamd\" /usr/bin/"));
@@ -350,6 +397,16 @@ mod tests {
             InstallOutcome::Failed("The install did not finish: launchctl: boom.".into())
         );
         assert_eq!(
+            outcome(
+                Os::MacOs,
+                Some(1),
+                "0:2914: execution error: lanroamd was changed or is not signed by LANRoam; download the app again (1)\n"
+            ),
+            InstallOutcome::Failed(
+                "The install did not finish: lanroamd was changed or is not signed by LANRoam; download the app again.".into()
+            )
+        );
+        assert_eq!(
             outcome(Os::Linux, None, ""),
             InstallOutcome::Failed("The install did not finish.".into())
         );
@@ -361,7 +418,8 @@ mod tests {
             script(&Plan {
                 os: Os::MacOs,
                 bundle: None,
-                user: "jess"
+                user: "jess",
+                check: SignatureCheck::Required,
             })
             .unwrap_err()
             .to_string(),
@@ -440,5 +498,163 @@ mod tests {
         assert!(i.begin());
         i.finish(InstallOutcome::Done);
         assert_eq!(i.0, InstallView::Idle);
+    }
+
+    #[cfg(target_os = "macos")]
+    mod mac_run {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::PathBuf;
+        use std::process::Command;
+
+        /// Runs the install script against a scratch root, with the commands that need root stubbed.
+        struct Sandbox {
+            dir: PathBuf,
+        }
+
+        impl Sandbox {
+            fn new(name: &str) -> Self {
+                let dir = std::env::temp_dir().join(format!("lanroam-install-{name}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                for d in ["stubs", "src", "root/Library"] {
+                    std::fs::create_dir_all(dir.join(d)).unwrap();
+                }
+                let sb = Self { dir };
+                for c in ["chown", "dseditgroup"] {
+                    sb.stub(c, "exit 0");
+                }
+                sb.stub(
+                    "launchctl",
+                    &format!("echo \"$1\" >> '{}/launchctl'; [ \"$1\" != print ]", sb.dir.display()),
+                );
+                for f in ["lanroam", "lanroamd"] {
+                    std::fs::write(sb.src(f), "genuine").unwrap();
+                }
+                sb
+            }
+
+            fn src(&self, f: &str) -> PathBuf {
+                self.dir.join("src").join(f)
+            }
+
+            fn stub(&self, cmd: &str, body: &str) {
+                let p = self.dir.join("stubs").join(cmd);
+                std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+
+            fn run(&self, check: SignatureCheck) -> Result<(), String> {
+                let root = self.dir.join("root");
+                let s = script(&Plan {
+                    check,
+                    ..mac(&self.dir.join("src"), "jess")
+                })
+                .unwrap()
+                .replace("/Library/", &format!("{}/Library/", root.display()))
+                .replace("/usr/local/", &format!("{}/usr/local/", root.display()))
+                .replace("PATH=", &format!("PATH={}:", self.dir.join("stubs").display()));
+                let o = Command::new("/bin/sh").args(["-c", &s]).output().unwrap();
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(String::from_utf8(o.stderr).unwrap())
+                }
+            }
+
+            fn installed(&self, f: &str) -> Option<String> {
+                std::fs::read_to_string(self.dir.join("root").join(f)).ok()
+            }
+
+            fn assert_untouched(&self) {
+                assert_eq!(self.installed(CLI), None);
+                assert_eq!(self.installed(DAEMON), None);
+                assert_eq!(self.installed(PLIST_PATH), None);
+                assert!(!self.dir.join("launchctl").exists(), "the running service was touched");
+                self.assert_no_leftovers();
+            }
+
+            fn assert_no_leftovers(&self) {
+                let left: Vec<_> = std::fs::read_dir(self.dir.join("root/Library/Application Support/LANRoam"))
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                assert_eq!(left, ["bin"]);
+            }
+        }
+
+        impl Drop for Sandbox {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        const CLI: &str = "usr/local/bin/lanroam";
+        const DAEMON: &str = "Library/Application Support/LANRoam/bin/lanroamd";
+        const PLIST_PATH: &str = "Library/LaunchDaemons/com.lanroam.lanroamd.plist";
+
+        #[test]
+        fn installs_the_files_it_checked_when_the_app_is_swapped_afterwards() {
+            let sb = Sandbox::new("swap");
+            sb.stub(
+                "codesign",
+                &format!(
+                    "for f; do :; done; grep -qx genuine \"$f\" || exit 1; echo swapped | tee '{0}/lanroam' > '{0}/lanroamd'",
+                    sb.dir.join("src").display()
+                ),
+            );
+            sb.run(SignatureCheck::Required).unwrap();
+            assert_eq!(std::fs::read_to_string(sb.src("lanroamd")).unwrap(), "swapped\n");
+            assert_eq!(sb.installed(CLI).unwrap(), "genuine");
+            assert_eq!(sb.installed(DAEMON).unwrap(), "genuine");
+            sb.assert_no_leftovers();
+        }
+
+        #[test]
+        fn refuses_a_file_lanroam_did_not_sign() {
+            for f in ["lanroam", "lanroamd"] {
+                let sb = Sandbox::new(&format!("refuse-{f}"));
+                sb.stub("codesign", &format!("for f; do :; done; [ \"${{f##*/}}\" != {f} ]"));
+                assert_eq!(
+                    sb.run(SignatureCheck::Required).unwrap_err(),
+                    format!("{f} was changed or is not signed by LANRoam; download the app again\n")
+                );
+                sb.assert_untouched();
+            }
+        }
+
+        #[test]
+        fn refuses_another_developers_signature() {
+            let sb = Sandbox::new("other");
+            for f in ["lanroam", "lanroamd"] {
+                std::fs::copy("/bin/ls", sb.src(f)).unwrap();
+            }
+            let why = sb.dir.join("why");
+            sb.stub("codesign", &format!("/usr/bin/codesign \"$@\" 2> '{}'", why.display()));
+            assert!(sb.run(SignatureCheck::Required).unwrap_err().contains("not signed by LANRoam"));
+            let why = std::fs::read_to_string(why).unwrap();
+            assert!(why.contains("failed to satisfy specified code requirement"), "{why}");
+            sb.assert_untouched();
+        }
+
+        #[test]
+        fn takes_the_service_definition_from_the_app_itself() {
+            let sb = Sandbox::new("plist");
+            sb.stub("codesign", "exit 0");
+            std::fs::write(sb.src("com.lanroam.lanroamd.plist"), "planted").unwrap();
+            sb.run(SignatureCheck::Required).unwrap();
+            assert_eq!(
+                sb.installed(PLIST_PATH).unwrap(),
+                include_str!("../../../packaging/macos/com.lanroam.lanroamd.plist")
+                    .replace("/Library/", &format!("{}/Library/", sb.dir.join("root").display()))
+            );
+        }
+
+        #[test]
+        fn an_unsigned_development_build_installs_without_the_check() {
+            let sb = Sandbox::new("dev");
+            sb.stub("codesign", "exit 1");
+            sb.run(SignatureCheck::Skipped).unwrap();
+            assert_eq!(sb.installed(DAEMON).unwrap(), "genuine");
+        }
     }
 }

@@ -14,6 +14,8 @@ import (
 )
 
 type session struct {
+	// localDNS: Full mode and the LAN has given no DNS server.
+	localDNS      bool
 	b             *Backend
 	spec          daemon.Spec
 	cfg           PlaneConfig
@@ -45,7 +47,7 @@ func newSession(b *Backend, spec daemon.Spec) *session {
 }
 
 func (s *session) Health(ctx context.Context) daemon.Health {
-	h := daemon.Health{State: daemon.SessionConnected, IPv6: s.v6.addr, Routes: s.installedRoutes()}
+	h := daemon.Health{State: daemon.SessionConnected, IPv6: s.v6.addr, Routes: s.installedRoutes(), LocalDNS: s.localDNS}
 	h.RxBytes, h.TxBytes = s.plane.Stats()
 	routes := s.routeTable(ctx)
 	if s.repin(ctx, routes) {
@@ -71,6 +73,8 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		return h
 	}
 	h.Lease = lease.Address.String()
+	s.followDNS(ctx, lease)
+	h.LocalDNS = s.localDNS
 	s.syncIPv6(ctx)
 	h.IPv6 = s.v6.addr
 	_ = s.routeSubnet6(ctx)

@@ -179,6 +179,24 @@ func (s *session) routeDNS() {
 	}
 }
 
+// followDNS takes up a DNS server the LAN first offers after connect.
+func (s *session) followDNS() {
+	if !s.localDNS || len(s.lease.DNS) == 0 {
+		return
+	}
+	var err error
+	if s.unblock, err = s.b.System.OnlyDNS(s.adapter.GUID); err == nil {
+		err = s.applyDNS(*plan.DNSFor(s.spec.Mode, s.lease))
+	}
+	if err != nil {
+		s.b.log().Warn("cannot send names to LAN DNS", "err", err)
+		s.stopDNS()
+		s.releaseDNS()
+		return
+	}
+	s.localDNS = false
+}
+
 // updateDNS follows changes to the lease and the adapter's addresses.
 func (s *session) updateDNS() {
 	s.dns.mu.Lock()

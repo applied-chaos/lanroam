@@ -86,6 +86,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			} else {
 				fmt.Fprintf(stdout, "Connected to %s (%s mode)\n", clean(n.Network), clean(n.Mode))
 			}
+			if n.LocalDNS {
+				fmt.Fprintf(stdout, "Warning: %s\n", localDNSWarning)
+			}
 		}
 	case "down":
 		if err = c.Down(ctx); err == nil {
@@ -358,6 +361,8 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 	return nil
 }
 
+const localDNSWarning = "No home DNS server: lookups use the local network's DNS."
+
 func details(out io.Writer, n ipc.NetworkInfo) {
 	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" {
 		return
@@ -368,6 +373,9 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 		if t, err := time.Parse(time.RFC3339, n.NextAttempt); err == nil {
 			fmt.Fprintf(out, "  Retry at     %s\n", t.Local().Format(time.TimeOnly))
 		}
+	}
+	if n.LocalDNS {
+		fmt.Fprintf(out, "  Warning      %s\n", localDNSWarning)
 	}
 	if n.LANIPv4 != "" {
 		fmt.Fprintf(out, "  LAN IPv4     %s\n", clean(n.LANIPv4))
