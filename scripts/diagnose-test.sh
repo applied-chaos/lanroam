@@ -1,5 +1,4 @@
 #!/bin/sh
-# Tests the redaction filter of scripts/diagnose.sh. Run: sh scripts/diagnose-test.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 bad=0
@@ -51,4 +50,26 @@ case $darwin in
   */var/lib/lanroam*) echo "FAIL collect_darwin still inspects /var/lib/lanroam"; bad=1 ;;
 esac
 
-if [ "$bad" = 0 ]; then echo "ok   redaction"; else exit 1; fi
+tmp=$(mktemp -d)
+printf '#!/bin/sh\necho Test\n' > "$tmp/uname"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/chowned"\n' "$tmp" > "$tmp/chown"
+chmod +x "$tmp/uname" "$tmp/chown"
+report() { PATH="$tmp:$PATH" SUDO_USER=someone sh "$here/diagnose.sh" | sed -n 's/^Diagnostics written to //p'; }
+mode() { ls -ld "$1" | cut -c1-10; }
+first=$(report)
+second=$(report)
+dir=$(dirname "$first")
+case $first in
+  /tmp/lanroam-diagnostics.??????/lanroam-diagnostics.txt) ;;
+  *) echo "FAIL output not in a private folder: $first"; bad=1 ;;
+esac
+[ "$first" != "$second" ] || { echo "FAIL output path reused: $first"; bad=1; }
+[ "$(mode "$dir")" = drwx------ ] || { echo "FAIL folder mode $(mode "$dir")"; bad=1; }
+[ "$(mode "$first")" = -rw------- ] || { echo "FAIL file mode $(mode "$first")"; bad=1; }
+[ "$(cat "$tmp/chowned" 2>/dev/null)" = "$(printf 'someone\n%s\n%s' "$second" "$(dirname "$second")")" ] || { echo "FAIL not handed to the sudo user: $(cat "$tmp/chowned" 2>/dev/null)"; bad=1; }
+for f in "$first" "$second"; do
+  case $f in /tmp/lanroam-diagnostics.??????/*) rm -rf "$(dirname "$f")" ;; esac
+done
+rm -rf "$tmp"
+
+if [ "$bad" = 0 ]; then echo "ok   diagnostics"; else exit 1; fi

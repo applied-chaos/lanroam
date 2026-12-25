@@ -99,6 +99,9 @@ func reconcileSuite(t *testing.T, k bridge.Kernel, hostBridge string) {
 		return c
 	}
 
+	if keys, err := k.Peers(); err != nil || len(keys) != 0 {
+		t.Fatalf("peers before the interface exists: %v, %v", keys, err)
+	}
 	if len(reconcile(d)) == 0 {
 		t.Fatal("first reconcile changed nothing")
 	}
@@ -169,6 +172,25 @@ func reconcileSuite(t *testing.T, k bridge.Kernel, hostBridge string) {
 	}
 	if acts := reconcile(d2); len(acts) != 0 {
 		t.Fatalf("not idempotent: %v", acts)
+	}
+
+	peers := func() []wgtypes.Key {
+		t.Helper()
+		keys, err := k.Peers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	if got := peers(); len(got) != 2 {
+		t.Fatalf("peers %v, want 2", got)
+	}
+	d2.Peers = d2.Peers[:1]
+	if n, err := bridge.RemoveStalePeers(k, d2); n != 1 || err != nil {
+		t.Fatalf("removed %d, %v", n, err)
+	}
+	if got := peers(); len(got) != 1 || got[0] != d2.Peers[0].Key {
+		t.Fatalf("peers left %v", got)
 	}
 
 	d2.Peers = nil

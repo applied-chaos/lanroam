@@ -35,6 +35,12 @@ func (f *Fake) Current() (Current, error) {
 	return c, nil
 }
 
+func (f *Fake) Peers() ([]wgtypes.Key, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Collect(maps.Keys(f.cur.Peers)), nil
+}
+
 // SetStats sets a peer's counters, as WireGuard would after traffic.
 func (f *Fake) SetStats(key wgtypes.Key, handshake time.Time, rx, tx uint64) {
 	f.mu.Lock()

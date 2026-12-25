@@ -41,6 +41,7 @@ type fakeOS struct {
 	closed   int
 	connects int
 	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
+	routes   []plan.Route
 }
 
 func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session, error) {
@@ -91,6 +92,7 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
+	h.Routes = append(h.Routes, s.f.routes...)
 	if s.f.latency != nil {
 		d := *s.f.latency
 		h.Latency = &d
@@ -831,6 +833,7 @@ func TestBrowserLoginCodeStoresNothingUntilConfirmed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.CodeNonce = "no"
+	e.authorize("no")
 	pv, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
 	if err != nil {
 		t.Fatal(err)
@@ -866,6 +869,7 @@ func TestDecliningABrowserLoginStoresNothingAndRevokesTheDevice(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.CodeNonce = "no"
+	e.authorize("no")
 	pv, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
 	if err != nil {
 		t.Fatal(err)
@@ -899,6 +903,7 @@ func TestBrowserLoginCodeRefusesWrongNonceAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.CodeNonce = "other"
+	e.authorize("no")
 	_, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
 	if err == nil {
 		t.Fatal("nonce mismatch accepted")
@@ -912,6 +917,7 @@ func TestBrowserLoginCodeReportsExpiredCode(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
 	e.admin.CodeError = "invalid_grant"
+	e.authorize("no")
 	_, err := e.client.LoginCode(context.Background(), ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
 	if err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("%v", err)

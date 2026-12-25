@@ -60,11 +60,16 @@ impl Loopback {
 /// Some(result) ends the wait.
 fn handle(s: &mut TcpStream, state: &str) -> Option<Result<String, Error>> {
     let _ = s.set_nonblocking(false);
-    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    // One limit for the whole request, not per read, so a slow sender cannot hold off cancel or the deadline.
+    let read_by = Instant::now() + Duration::from_secs(2);
     let mut buf = [0u8; 4096];
     let mut n = 0;
     // Read the whole header block: closing with unread bytes makes the OS reset the connection before the browser sees the reply.
     while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = read_by.saturating_duration_since(Instant::now());
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
         match s.read(&mut buf[n..]) {
             Ok(0) | Err(_) => break,
             Ok(k) => n += k,
@@ -127,12 +132,12 @@ fn decode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                Ok(v) => {
+            b'%' if i + 2 < b.len() => match s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                Some(v) => {
                     out.push(v);
                     i += 2;
                 }
-                Err(_) => out.push(b'%'),
+                None => out.push(b'%'),
             },
             c => out.push(c),
         }
@@ -194,6 +199,35 @@ mod tests {
         let h = wait(lb, "st");
         get(&uri, "/callback?error=access_denied&state=st");
         assert_eq!(h.join().unwrap(), Err(Error::Denied("access_denied".into())));
+    }
+
+    #[test]
+    fn percent_before_non_ascii_bytes_does_not_end_the_wait() {
+        let lb = Loopback::bind().unwrap();
+        let uri = lb.redirect_uri();
+        let h = wait(lb, "st");
+        assert!(get(&uri, "/callback?state=%a\u{e9}").contains("400"));
+        assert!(get(&uri, "/callback?code=%\u{20ac}&error=%\u{1f600}").contains("400"));
+        get(&uri, "/callback?code=good&state=st");
+        assert_eq!(h.join().unwrap(), Ok("good".to_string()));
+    }
+
+    #[test]
+    fn a_trickling_connection_cannot_hold_off_the_deadline() {
+        let lb = Loopback::bind().unwrap();
+        let mut c = TcpStream::connect(lb.listener.local_addr().unwrap()).unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                if c.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let start = Instant::now();
+        let r = lb.wait_for_code("s", start + Duration::from_secs(1), &AtomicBool::new(false));
+        assert_eq!(r, Err(Error::TimedOut));
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     #[test]

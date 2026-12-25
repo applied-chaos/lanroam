@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
@@ -80,6 +83,33 @@ func (f *FreeBSD) checkBridgeFilter() error {
 	return nil
 }
 
+func (f *FreeBSD) Peers() ([]wgtypes.Key, error) {
+	ifs, err := f.ifconfigAll()
+	if err != nil {
+		return nil, err
+	}
+	wg := ifs[Interface]
+	if wg == nil {
+		return nil, nil
+	}
+	var c Current
+	if err := f.readWG(wg, &c); err != nil {
+		return nil, err
+	}
+	return slices.Collect(maps.Keys(c.Peers)), nil
+}
+
+func (f *FreeBSD) readWG(wg *ifInfo, c *Current) error {
+	if !wg.inGroup("wg") {
+		return fmt.Errorf("%s exists but is not a WireGuard device, refusing to touch it", Interface)
+	}
+	dump, err := f.run(nil, wgCmd, "show", Interface, "dump")
+	if err != nil {
+		return err
+	}
+	return parseWGDump(dump, c)
+}
+
 func (f *FreeBSD) Current() (Current, error) {
 	if err := f.checkBridgeFilter(); err != nil {
 		return Current{}, err
@@ -107,8 +137,8 @@ func (f *FreeBSD) Current() (Current, error) {
 	if wg == nil {
 		return c, nil
 	}
-	if !wg.inGroup("wg") {
-		return Current{}, fmt.Errorf("%s exists but is not a WireGuard device, refusing to touch it", Interface)
+	if err := f.readWG(wg, &c); err != nil {
+		return Current{}, err
 	}
 	c.Exists, c.Up, c.MTU = true, wg.up, wg.mtu
 	if c.VXLAN.Exists {
@@ -118,13 +148,6 @@ func (f *FreeBSD) Current() (Current, error) {
 	}
 	if a := wg.inet4(); len(a) == 1 {
 		c.Address = a[0]
-	}
-	dump, err := f.run(nil, wgCmd, "show", Interface, "dump")
-	if err != nil {
-		return Current{}, err
-	}
-	if err := parseWGDump(dump, &c); err != nil {
-		return Current{}, err
 	}
 	return c, nil
 }
