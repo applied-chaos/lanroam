@@ -180,23 +180,25 @@ func (s *Syncer) applyLocked(d Desired, source string) error {
 		s.log.Info("removed peers", "source", source, "peers", removed)
 	}
 	saveErr := s.saveLocked()
+	if s.cfg.Loop != nil {
+		s.cfg.Loop.SetRole(d.Role())
+		s.cfg.Loop.SetPeers(d)
+	}
 	var err error
 	if d.Remote == nil {
 		s.remotePSKOffer = pskOffer{}
 	}
 	switch {
 	case d.Remote != nil:
-		d, err = s.resolveRemotePSK(d)
+		if d, err = s.resolveRemotePSK(d); err != nil {
+			return errors.Join(removeErr, saveErr, fmt.Errorf("preshared key with the Bridge: %w", err))
+		}
 	case s.cfg.PSKs != nil:
 		d, err = s.cfg.PSKs.Resolve(d)
 	}
 	var pskErr error
 	if err != nil {
 		pskErr = fmt.Errorf("saving preshared keys: %w", err)
-	}
-	if s.cfg.Loop != nil {
-		s.cfg.Loop.SetRole(d.Role())
-		s.cfg.Loop.SetPeers(d)
 	}
 	acts, err := Reconcile(s.cfg.Kernel, s.cfg.Config, d)
 	if err == nil && len(acts) > 0 {
