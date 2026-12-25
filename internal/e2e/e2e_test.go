@@ -36,7 +36,7 @@ type rig struct {
 	admin     *testadmin.Admin
 	state     string
 	sock      string
-	resolv    string
+	resolv    string // default a file only lanroamd uses
 	conf      string // what resolv holds before connecting; default originalResolv
 	daemon    *proc
 }
@@ -190,11 +190,15 @@ func (r *rig) adminInClient(bridgeKey, bridgeKEM string) {
 	r.admin.Approve()
 }
 
-func (r *rig) startDaemon() {
-	r.daemon = start(r.t, nsClient, []string{
+func (r *rig) daemonEnv() []string {
+	return []string{
 		"LANROAM_STATE_DIR=" + r.state, "LANROAM_SOCKET=" + r.sock, "LANROAM_SERVER=" + r.admin.URL,
 		"LANROAM_DNS=resolvconf", "LANROAM_RESOLV_CONF=" + r.resolv,
-	}, filepath.Join(r.bins, "lanroamd"))
+	}
+}
+
+func (r *rig) startDaemon() {
+	r.daemon = start(r.t, nsClient, r.daemonEnv(), filepath.Join(r.bins, "lanroamd"))
 	eventually(r.t, "lanroamd to answer", func() bool { _, err := r.cli("status"); return err == nil })
 }
 
@@ -237,7 +241,7 @@ func (r *rig) read(path string) string {
 // enrol starts lanroamd, joins it to a Network and starts that Network's Bridge.
 func (r *rig) enrol() {
 	t := r.t
-	r.state, r.sock, r.resolv = filepath.Join(r.dir, "state"), filepath.Join(r.dir, "lanroamd.sock"), filepath.Join(r.dir, "resolv.conf")
+	r.state, r.sock, r.resolv = filepath.Join(r.dir, "state"), filepath.Join(r.dir, "lanroamd.sock"), cmp.Or(r.resolv, filepath.Join(r.dir, "resolv.conf"))
 	if err := os.WriteFile(r.resolv, []byte(cmp.Or(r.conf, originalResolv)), 0o644); err != nil {
 		t.Fatal(err)
 	}

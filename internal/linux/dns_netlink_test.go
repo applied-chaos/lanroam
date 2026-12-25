@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vishvananda/netlink"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
@@ -32,6 +35,31 @@ func (f *fullIPv6Host) rewriteResolvConf(t *testing.T, text string) {
 	t.Helper()
 	if err := os.WriteFile(f.s.b.ResolvConf, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNetlinkHealthReportsNoHomeDNSUntilALeaseBringsAServer(t *testing.T) {
+	f := newVisitor(t, plan.BlockIPv6)
+	withDNS := f.s.lease
+	without := withDNS
+	without.DNS = nil
+	f.s.setLease(without)
+	addrs, err := f.h.AddrList(f.vx, netlink.FAMILY_V4)
+	if err != nil || len(addrs) != 1 {
+		t.Fatalf("addresses %v, %v", addrs, err)
+	}
+	if err := f.h.AddrDel(f.vx, &addrs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.applyLease(t.Context(), f.vx, without); err != nil {
+		t.Fatal(err)
+	}
+	if h := f.s.Health(t.Context()); h.State != daemon.SessionConnected || !h.LocalDNS {
+		t.Fatalf("lease without a DNS server: %+v", h)
+	}
+	f.s.setLease(withDNS)
+	if h := f.s.Health(t.Context()); h.State != daemon.SessionConnected || h.LocalDNS {
+		t.Fatalf("lease with a DNS server: %+v", h)
 	}
 }
 

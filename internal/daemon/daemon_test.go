@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -422,6 +423,68 @@ func TestStartReplaysJournalNewestFirstAndRetriesAfterFailure(t *testing.T) {
 	t.Cleanup(func() { _ = j2.Close() })
 	if len(j2.Pending()) != 0 {
 		t.Fatal("journal not cleared")
+	}
+}
+
+type brokenRouteOS struct{ *fakeOS }
+
+func (b brokenRouteOS) Undo(ctx context.Context, op journal.Op) error {
+	if op.Kind == "route" {
+		return errors.New("cannot remove the route")
+	}
+	return b.fakeOS.Undo(ctx, op)
+}
+
+func TestUnblockUndoesAllItCan(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "journal")
+	j, err := journal.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"iface", "route", "dns"} {
+		if _, err := j.Record(journal.Op{Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = j.Close()
+
+	f := &fakeOS{}
+	if err := daemon.Unblock(t.Context(), dir, brokenRouteOS{f}); err == nil {
+		t.Error("the failed undo was not reported")
+	}
+	if got := f.Undone(); !slices.Equal(got, []string{"dns", "iface"}) || !slices.Equal(f.events, []string{"unblock"}) {
+		t.Errorf("undone %v, events %v", got, f.events)
+	}
+	if j, err = journal.Open(path); err != nil {
+		t.Fatal(err)
+	}
+	left := j.Pending()
+	_ = j.Close()
+	if len(left) != 1 || left[0].Kind != "route" {
+		t.Errorf("left for the next start: %+v", left)
+	}
+}
+
+func TestUnblockWorksWithoutAReadableJournal(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		journal string
+		fails   bool
+	}{"never connected": {"", false}, "damaged": {"damaged\n{}\n", true}} {
+		dir, f := t.TempDir(), &fakeOS{}
+		if tc.journal != "" {
+			if err := os.WriteFile(filepath.Join(dir, "journal"), []byte(tc.journal), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := daemon.Unblock(t.Context(), dir, f); (err != nil) != tc.fails {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !slices.Equal(f.events, []string{"unblock"}) {
+			t.Errorf("%s: events %v", name, f.events)
+		}
 	}
 }
 

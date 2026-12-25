@@ -58,6 +58,34 @@ func TestLocalFileRemovesPeersWhenItsCacheCannotBeSaved(t *testing.T) {
 	}
 }
 
+func TestStartRemovesARevokedBridgesPeersWhateverElseFails(t *testing.T) {
+	for name, damage := range map[string]func(dir string, k *bridge.Fake) error{
+		"damaged preshared keys": func(dir string, _ *bridge.Fake) error {
+			return os.WriteFile(filepath.Join(dir, "psk-state.json"), []byte("{"), 0o600)
+		},
+		"damaged private key": func(dir string, _ *bridge.Fake) error {
+			return os.WriteFile(filepath.Join(dir, "wg.key"), []byte("x"), 0o600)
+		},
+		"no host bridge": func(_ string, k *bridge.Fake) error {
+			k.NoHostBridge = true
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, k := t.TempDir(), bridge.NewFake()
+			if err := errors.Join(k.Apply(bridge.CreateLink{}), k.Apply(bridge.SetPeer{Key: wgtypes.Key{1}}), damage(dir, k)); err != nil {
+				t.Fatal(err)
+			}
+			if err := serve(k, settings{dataDir: dir, hostBridge: "br0", adminURL: "http://127.0.0.1:0", port: 51820}); err == nil {
+				t.Fatal("started")
+			}
+			if peers, err := k.Peers(); err != nil || len(peers) != 0 {
+				t.Fatalf("peers %v, err %v: want none", peers, err)
+			}
+		})
+	}
+}
+
 func TestVersionLine(t *testing.T) {
 	if got := versionLine(); got != "lanroam-bridge dev" {
 		t.Fatalf("versionLine() = %q", got)

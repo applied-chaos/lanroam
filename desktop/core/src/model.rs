@@ -365,7 +365,7 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         m.push(Text("Update required to connect".into()));
         m.push(Head(format!("Installed {}, minimum {}", s.version, s.min_version)));
         m.push(action(MENU_UPDATE, "Update LANRoam…"));
-        if blocked {
+        if blocked || s.connected().is_some() {
             m.push(action(MENU_DISCONNECT, "Disconnect"));
         }
     } else if let Some(n) = s.connecting() {
@@ -783,6 +783,14 @@ mod tests {
                 "✓ Home LAN"
             ]
         );
+    }
+
+    #[test]
+    fn update_required_still_offers_to_disconnect() {
+        let m = tray_menu(&view(st(vec![net("a", "Home LAN", true)], true)));
+        assert!(m
+            .iter()
+            .any(|i| matches!(i, Action { id, enabled: true, .. } if id == MENU_DISCONNECT)));
     }
 
     #[test]

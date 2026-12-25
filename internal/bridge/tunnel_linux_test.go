@@ -194,7 +194,7 @@ func TestNetlinkFirewallHoldsALargeNetwork(t *testing.T) {
 	for i := range 2500 {
 		want.Tunnel.Peers = append(want.Tunnel.Peers, bridge.TunnelPeer{Address: netip.AddrFrom4([4]byte{10, 200, byte(i >> 8), byte(i)}), VNI: vxlan.VNI})
 	}
-	for i := range 20 {
+	for i := range 253 {
 		want.DHCP = append(want.DHCP, bridge.DHCPBlock{VNI: 1001 + i, Dir: bridge.DHCPFromPort})
 	}
 	must(t, k.Apply(bridge.SetBridgeRules{Rules: want}))

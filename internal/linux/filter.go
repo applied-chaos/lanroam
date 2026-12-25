@@ -17,10 +17,24 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
+// table is an nftables table the Client owns. Only one listed here can be written, and Release removes every one.
+type table int
+
 const (
-	sessionTable = "lanroam_session"
-	sessionChain = "outside_tunnel"
+	holdTable table = iota
+	sessionTable
+	ipv6Table
+	tableCount
 )
+
+var tables = [tableCount]struct {
+	family      nftables.TableFamily
+	name, chain string
+}{
+	holdTable:    {nftables.TableFamilyINet, "lanroam_hold", "block"},
+	sessionTable: {nftables.TableFamilyINet, "lanroam_session", "outside_tunnel"},
+	ipv6Table:    {nftables.TableFamilyIPv6, "lanroam_client", "ipv6_block"},
+}
 
 // linkRole is where traffic leaving by an interface goes.
 type linkRole int
@@ -196,7 +210,7 @@ func (s *session) keepFilter(links map[int]localLink, home netip.Prefix) error {
 		return nil
 	}
 	rules := s.sessionRules(links, home)
-	if reflect.DeepEqual(rules, s.filter.rules) && tableHasRules(nftables.TableFamilyINet, sessionTable, sessionChain, len(rules)) {
+	if reflect.DeepEqual(rules, s.filter.rules) && tableHasRules(sessionTable, len(rules)) {
 		return nil
 	}
 	if !s.filter.recorded {
@@ -206,7 +220,7 @@ func (s *session) keepFilter(links map[int]localLink, home netip.Prefix) error {
 		s.filter.recorded = true
 	}
 	s.b.filtering.Store(true)
-	if err := replaceTable(nftables.TableFamilyINet, sessionTable, sessionChain, rules); err != nil {
+	if err := replaceTable(sessionTable, rules); err != nil {
 		return fmt.Errorf("keep traffic in the tunnel with nftables: %w", err)
 	}
 	s.filter.rules = rules
@@ -214,7 +228,7 @@ func (s *session) keepFilter(links map[int]localLink, home netip.Prefix) error {
 }
 
 func (b *Backend) removeSessionFilter() error {
-	if err := removeTable(nftables.TableFamilyINet, sessionTable); err != nil {
+	if err := removeTable(sessionTable); err != nil {
 		return err
 	}
 	b.filtering.Store(false)
@@ -223,18 +237,18 @@ func (b *Backend) removeSessionFilter() error {
 
 // replaceTable swaps the whole table in one transaction, so there is never a gap. Postrouting sees forwarded traffic,
 // such as a container's, as well as the host's own.
-func replaceTable(family nftables.TableFamily, name, chain string, rules [][]expr.Any) error {
+func replaceTable(id table, rules [][]expr.Any) error {
 	c, err := nftables.New()
 	if err != nil {
 		return err
 	}
-	table := &nftables.Table{Family: family, Name: name}
+	table := &nftables.Table{Family: tables[id].family, Name: tables[id].name}
 	// Adding first makes the delete succeed when there is no table yet.
 	c.AddTable(table)
 	c.DelTable(table)
 	c.AddTable(table)
 	policy := nftables.ChainPolicyAccept
-	ch := c.AddChain(&nftables.Chain{Name: chain, Table: table, Type: nftables.ChainTypeFilter,
+	ch := c.AddChain(&nftables.Chain{Name: tables[id].chain, Table: table, Type: nftables.ChainTypeFilter,
 		Hooknum: nftables.ChainHookPostrouting, Priority: nftables.ChainPriorityFilter, Policy: &policy})
 	for _, r := range rules {
 		c.AddRule(&nftables.Rule{Table: table, Chain: ch, Exprs: r})
@@ -242,32 +256,33 @@ func replaceTable(family nftables.TableFamily, name, chain string, rules [][]exp
 	return c.Flush()
 }
 
-func tableHasRules(family nftables.TableFamily, name, chain string, n int) bool {
+func tableHasRules(id table, n int) bool {
 	c, err := nftables.New()
 	if err != nil {
 		return false
 	}
-	rules, err := c.GetRules(&nftables.Table{Family: family, Name: name}, &nftables.Chain{Name: chain})
+	rules, err := c.GetRules(&nftables.Table{Family: tables[id].family, Name: tables[id].name}, &nftables.Chain{Name: tables[id].chain})
 	return err == nil && len(rules) == n
 }
 
-func removeTable(family nftables.TableFamily, name string) error {
+func removeTable(id table) error {
 	c, err := nftables.New()
 	if err != nil {
 		return err
 	}
-	tables, err := c.ListTablesOfFamily(family)
+	name := tables[id].name
+	found, err := c.ListTablesOfFamily(tables[id].family)
 	if noNFTables(err) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("list nftables tables: %w", err)
 	}
-	i := slices.IndexFunc(tables, func(t *nftables.Table) bool { return t.Name == name })
+	i := slices.IndexFunc(found, func(t *nftables.Table) bool { return t.Name == name })
 	if i < 0 {
 		return nil
 	}
-	c.DelTable(tables[i])
+	c.DelTable(found[i])
 	if err := c.Flush(); err != nil && !errors.Is(err, unix.ENOENT) {
 		return fmt.Errorf("remove nftables table %s: %w", name, err)
 	}

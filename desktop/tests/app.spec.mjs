@@ -633,6 +633,56 @@ test("warns while the home network gives no DNS server", async ({ page }) => {
   await expect(warning).toHaveCount(0);
 });
 
+const shownBanners = (page) => page.locator(".ae-alert strong").allTextContents();
+
+test("a banner's title and text do not run together", async ({ page }) => {
+  const outdated = { ...base, app_version: "1.1.0", service_outdated: true, networks: [home] };
+  for (const [state, text] of [
+    [{ ...base, update: "required", networks: [{ ...home, state: "offline" }] }, "Home LAN needs 1.1.0 or later. You have 1.0.2."],
+    [outdated, "The service is 1.0.2 and this app is 1.1.0."],
+    [{ ...outdated, install: { phase: "failed", message: "Cancelled." } }, "The service is 1.0.2 and this app is 1.1.0. Cancelled."],
+    [{ ...outdated, install: { phase: "reboot_required" } }, "Restart Windows to finish installing the service."],
+  ]) {
+    await open(page, state);
+    const title = await page.locator(".ae-alert__body > strong").evaluate((e) => {
+      const next = document.createRange();
+      next.selectNodeContents(e.nextElementSibling);
+      return { right: e.getBoundingClientRect().right, textLeft: next.getClientRects()[0].left };
+    });
+    expect(title.textLeft - title.right).toBeGreaterThan(3);
+    await expect(page.locator(".ae-alert__body > p")).toHaveText(text);
+  }
+});
+
+test("banners that show together come in order and never contradict", async ({ page }) => {
+  const blocked = { ...home, state: "connecting", traffic_blocked: true };
+  const outdated = { app_version: "1.1.0", service_outdated: true };
+  for (const [state, want] of [
+    [{ update: "required", networks: [blocked] }, ["Traffic is blocked", "Update required to connect"]],
+    [{ ...outdated, update: "required", networks: [blocked] }, ["Traffic is blocked", "Service update needed"]],
+    [{ update: "required", networks: [{ ...home, dns_contested: true }] }, ["Update required to reconnect", "DNS settings keep changing"]],
+    [{ networks: [{ ...home, local_dns: true, dns_contested: true }] }, ["No home DNS server"]],
+  ]) {
+    await open(page, { ...base, ...state });
+    await expect(page.getByRole("heading", { name: "Networks" })).toBeVisible();
+    expect(await shownBanners(page)).toEqual(want);
+  }
+});
+
+test("an update waits until blocked traffic is let out", async ({ page }) => {
+  await open(page, { ...base, update: "required", networks: [{ ...home, state: "connecting", traffic_blocked: true }] });
+  const banner = page.getByRole("alert").filter({ hasText: "Update required" });
+  await expect(banner).toContainText("Disconnect before you update.");
+  await expect(banner.getByRole("button", { name: "Update LANRoam…" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Disconnect", exact: true })).toBeEnabled();
+});
+
+test("a connected network can be disconnected when an update is required", async ({ page }) => {
+  await open(page, { ...base, update: "required", networks: [home] });
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  expect((await calls(page)).map(([c]) => c)).toEqual(["disconnect"]);
+});
+
 test("update required shows what to do and offers the update", async ({ page }) => {
   await open(page, { ...base, update: "required", networks: [{ ...home, state: "offline" }] });
   await expect(page.getByRole("alert")).toContainText("Home LAN needs 1.1.0 or later. You have 1.0.2.");

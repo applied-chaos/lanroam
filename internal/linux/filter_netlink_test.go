@@ -318,6 +318,29 @@ func TestNetlinkReleaseRemovesASessionFilterACrashLeft(t *testing.T) {
 	f.wantFlows(t, true, lookup)
 }
 
+func TestNetlinkReleaseLeavesNoTableOfOurs(t *testing.T) {
+	netnsHandle(t)
+	for id := range tables {
+		if err := replaceTable(table(id), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (&Backend{}).Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := c.ListTables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range left {
+		t.Errorf("left %s", l.Name)
+	}
+}
+
 func TestNetlinkSubnetModeFiltersNothing(t *testing.T) {
 	f := newVisitor(t, plan.BlockIPv6)
 	f.s.spec.Mode = plan.Subnet
