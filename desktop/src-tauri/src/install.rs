@@ -40,12 +40,15 @@ fn elevated_install(bundle: Option<PathBuf>) -> InstallOutcome {
         Ok(u) => String::from_utf8_lossy(&u.stdout).trim().to_string(),
         Err(e) => return InstallOutcome::Failed(e.to_string()),
     };
-    let script = match core_install::script(&Plan {
-        os: OS,
-        bundle: bundle.as_deref(),
-        user: &user,
-        check: core_install::SIGNATURE_CHECK,
-    }) {
+    let plan = match (OS, bundle.as_deref()) {
+        (Os::Linux, _) => Plan::Linux,
+        (Os::MacOs, Some(bundle)) => Plan::MacOs {
+            bundle,
+            check: core_install::SIGNATURE_CHECK,
+        },
+        (Os::MacOs, None) => return InstallOutcome::Failed("This build does not include the service.".into()),
+    };
+    let script = match core_install::script(&plan, &user) {
         Ok(s) => s,
         Err(e) => return InstallOutcome::Failed(e.to_string()),
     };
