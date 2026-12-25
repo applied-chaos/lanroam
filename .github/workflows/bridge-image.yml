@@ -1,6 +1,6 @@
 name: Bridge image
-# Final vX.Y.Z tags test and build release images. A manual dispatch from any branch tests and builds
-# X.Y.Z-rc.N images, also tagged develop. Branch pushes run nothing.
+# Final vX.Y.Z tags test and build release images. A manual dispatch on develop tests and builds
+# X.Y.Z-rc.N images, also tagged develop; on any other ref it pushes nothing. Branch pushes run nothing.
 on:
   push:
     tags: ['v*', '!v*-rc*']
@@ -34,25 +34,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: scripts/go-latest.sh go.mod Dockerfile
-      # vX.Y.Z tags must be on main. Dispatch takes X.Y.Z-rc.N from any branch; a final version is refused.
+      # scripts/image-tags.sh holds the tag rules.
       - id: tags
         env:
           REPO: ghcr.io/${{ github.repository_owner }}/lanroam-bridge
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          name=$GITHUB_REF_NAME on_main=0
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || { echo "bad rc version: $VERSION" >&2; exit 1; }
-            tags="$REPO:$VERSION,$REPO:develop"; version=$VERSION
-          elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            git fetch origin main
-            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
-            tags="$REPO:${GITHUB_REF_NAME#v},$REPO:latest"; version=${GITHUB_REF_NAME#v}
+            name=$VERSION
           else
-            echo "bad tag name: $GITHUB_REF_NAME" >&2; exit 1
+            git fetch origin main
+            if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then on_main=1; fi
           fi
+          list=$(REF=$GITHUB_REF ON_MAIN=$on_main scripts/image-tags.sh "$GITHUB_EVENT_NAME" "$name")
+          tags=
+          for tag in $list; do tags+=${tags:+,}$REPO:$tag; done
           echo "tags=${tags,,}" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version=${name#v}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
