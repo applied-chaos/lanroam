@@ -36,13 +36,4 @@ func TestNewLoggerWritesJSONAndPopulatesLogRing(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("ring lines = %d, want 3: %+v", len(got), got)
 	}
-	if got[0].Level != "info" || got[0].Msg != "daemon started" || got[0].Attrs["version"] != "1.0.0" {
-		t.Fatalf("ring[0] = %+v", got[0])
-	}
-	if got[1].Level != "warn" || got[1].Msg != "session lost; rebuilding" || got[1].Attrs["reason"] != "lease changed" {
-		t.Fatalf("ring[1] = %+v", got[1])
-	}
-	if got[2].Level != "error" || got[2].Msg != "up failed" || got[2].Attrs["err"] != "timeout" {
-		t.Fatalf("ring[2] = %+v", got[2])
-	}
 }

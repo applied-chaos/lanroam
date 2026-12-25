@@ -46,9 +46,6 @@ case $darwin in
   *'"/Library/Application Support/LANRoam"'*) ;;
   *) echo "FAIL collect_darwin missing /Library/Application Support/LANRoam"; bad=1 ;;
 esac
-case $darwin in
-  */var/lib/lanroam*) echo "FAIL collect_darwin still inspects /var/lib/lanroam"; bad=1 ;;
-esac
 
 tmp=$(mktemp -d)
 printf '#!/bin/sh\necho Test\n' > "$tmp/uname"

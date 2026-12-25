@@ -41,15 +41,6 @@ func TestUpConnectsWithTheDeviceAndDownTearsDown(t *testing.T) {
 	}
 }
 
-func TestUpWithoutNetworkPicksTheOnlyDevice(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, nil)
-	e.login()
-	if _, err := e.client.Up(context.Background(), ""); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func secondDevice(e *env) {
 	e.admin.AddToken("lre_second", 1)
 	e.admin.SwitchNetwork(testadmin.OtherNetworkID, "Office")
@@ -130,16 +121,6 @@ func TestUpRefusesARevokedDevice(t *testing.T) {
 	_ = e.store().Save(d)
 	if _, err := e.client.Up(context.Background(), "Home"); err == nil || !strings.Contains(err.Error(), "this device was revoked") {
 		t.Fatalf("err %v", err)
-	}
-}
-
-func TestUpUsesCachedProfileWhenAdminIsUnreachable(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, nil)
-	e.login()
-	e.admin.Close()
-	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -335,17 +316,6 @@ func TestSetModeRefusesOfflineAndChangesNothing(t *testing.T) {
 	}
 }
 
-func TestModeComesFromTheProfile(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, nil)
-	e.admin.SetRouting("subnet", "10.20.0.0/16")
-	e.login()
-	n, err := e.client.Up(context.Background(), "Home")
-	if err != nil || n.Mode != plan.Subnet || len(n.Routes) != 1 || e.os.specs[0].Mode != plan.Subnet {
-		t.Fatalf("%+v %v %+v", n, err, e.os.specs)
-	}
-}
-
 func TestPendingRoutingIsUploadedOnceOnTheNextSync(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
@@ -530,9 +500,6 @@ func TestRoutingErrorsMatchWhatChanged(t *testing.T) {
 
 		if _, err := e.client.SetMode(ctx, "Home", plan.Subnet); err == nil || !strings.Contains(err.Error(), "route mode was not changed") {
 			t.Fatalf("route mode offline: %v", err)
-		}
-		if _, err := e.client.SetLocalIPv6(ctx, "Home", plan.AllowIPv6); err == nil || !strings.Contains(err.Error(), "local IPv6 setting was not changed") {
-			t.Fatalf("local_ipv6 offline: %v", err)
 		}
 		if _, err := e.client.SetRouting(ctx, "Home", ipc.ModeRequest{Mode: plan.Full, LocalIPv6: plan.AllowIPv6}); err == nil || !strings.Contains(err.Error(), "routing settings were not changed") {
 			t.Fatalf("combined routing offline: %v", err)

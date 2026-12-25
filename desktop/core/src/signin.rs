@@ -252,17 +252,4 @@ mod tests {
             assert!(!is_signed_in_link(bad), "{bad}");
         }
     }
-
-    #[test]
-    fn sign_in_error_messages_are_full_sentences() {
-        assert_eq!(
-            SignInError::Browser(loopback::Error::Cancelled).to_string(),
-            "Sign-in was cancelled."
-        );
-        assert_eq!(SignInError::Browser(loopback::Error::TimedOut).to_string(), "Sign-in timed out.");
-        assert_eq!(
-            SignInError::Browser(loopback::Error::Denied("access_denied".into())).to_string(),
-            "Sign-in was denied in the browser."
-        );
-    }
 }

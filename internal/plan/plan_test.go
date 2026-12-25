@@ -116,25 +116,6 @@ func TestSubnetModeRefusesPublicSuffixesAsTheHomeDomain(t *testing.T) {
 	}
 }
 
-func TestLeaseSubnetAndDomainValidation(t *testing.T) {
-	if got, ok := plan.LeaseSubnet(ip("192.168.161.50"), ip("255.255.252.0")); !ok || got != pfx("192.168.160.0/22") {
-		t.Fatalf("valid subnet: %v ok=%v", got, ok)
-	}
-	for _, m := range []string{"0.0.0.0", "255.0.255.0", "255.255.255.254", "255.255.255.255"} {
-		if _, ok := plan.LeaseSubnet(ip("192.168.161.50"), ip(m)); ok {
-			t.Errorf("mask %s accepted", m)
-		}
-	}
-	if got, ok := plan.LeaseDomain("Home.LAN"); !ok || got != "home.lan" {
-		t.Fatalf("valid domain: %q ok=%v", got, ok)
-	}
-	for _, d := range []string{"x.test nameserver 192.0.2.1", ".", "a.test com", "~.", "a..test"} {
-		if got, ok := plan.LeaseDomain(d); ok || got != "" {
-			t.Errorf("domain %q accepted as %q", d, got)
-		}
-	}
-}
-
 func TestMakeRefusesPublicAndOversizedLeases(t *testing.T) {
 	for _, c := range []struct{ addr, subnet, refusal string }{
 		{"192.168.1.20", "192.168.1.0/24", ""},

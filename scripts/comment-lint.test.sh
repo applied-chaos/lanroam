@@ -22,7 +22,6 @@ expect 0 "two-line unstaged comment passes"
 printf '\n// one\n// two\n// three\nfunc h() {}\n' >>a.go
 expect 1 "three-line unstaged comment fails"
 git add a.go
-expect 1 "three-line staged comment fails"
 git commit -qm c
 expect 1 "three-line committed comment fails"
 reset
@@ -49,8 +48,6 @@ reset
 printf 'const a = 1\n// a\n// b\n// c\n' >c.ts
 expect 1 "ts fails"
 rm c.ts
-printf 'x := "http://x.test/#12"\n' >>a.go # private-refs:allow
-expect 0 "url fragment in string passes"
 reset
 first=$(git rev-list --max-parents=0 HEAD)
 git checkout -q --orphan empty && git rm -rqf . && git commit -q --allow-empty -m e

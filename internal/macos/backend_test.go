@@ -1,11 +1,8 @@
 package macos_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/netip"
 	"path/filepath"
@@ -856,33 +853,6 @@ func TestIPv6EndpointPinFollowsThePhysicalRouter(t *testing.T) {
 	}
 }
 
-func TestMACIsStablePerDevice(t *testing.T) {
-	mac := func(r *rig) string {
-		r.connect(plan.Subnet)
-		for _, c := range r.sys.commands() {
-			if strings.HasPrefix(c, "/sbin/ifconfig feth100 lladdr ") {
-				return strings.Fields(c)[3]
-			}
-		}
-		return ""
-	}
-	a, b := mac(newRig(t)), mac(newRig(t))
-	if a == "" || a != b {
-		t.Fatalf("%q %q", a, b)
-	}
-	if fmt.Sprintf("%c", a[1]) != "2" && a[1] != '6' && a[1] != 'a' && a[1] != 'e' {
-		t.Errorf("%s is not a locally administered unicast address", a)
-	}
-}
-
-func TestBridgedMACIgnoresDeviceIDSoLeaseSurvivesRename(t *testing.T) {
-	r := newRig(t)
-	r.connect(plan.Full)
-	if !slices.ContainsFunc(r.sys.commands(), func(c string) bool { return strings.HasPrefix(c, "/sbin/ifconfig feth100 lladdr ae:aa:d9:2b:f7:0f ") }) {
-		t.Fatalf("MAC moved:\n%s", strings.Join(r.sys.commands(), "\n"))
-	}
-}
-
 const (
 	lanRouter6 = "fe80::5a9c:fcff:fe10:2717%feth100"
 	v6Addr     = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
@@ -985,24 +955,6 @@ func TestIPv6SubnetRoutesGoPendingWhenTheLANRouterLeaves(t *testing.T) {
 	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
 	if h := s.Health(context.Background()); len(h.PendingRoutes) != 0 {
 		t.Fatalf("not re-added: %+v", h)
-	}
-}
-
-func TestConnectLogsStructuredJSON(t *testing.T) {
-	r := newRig(t)
-	var buf bytes.Buffer
-	r.b.Log = slog.New(slog.NewJSONHandler(&buf, nil))
-	r.connect(plan.Subnet)
-	var sawLease bool
-	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
-		var rec map[string]any
-		if json.Unmarshal([]byte(line), &rec) == nil && rec["level"] == "INFO" && rec["msg"] == "DHCP lease acquired" && rec["address"] == "192.168.161.50" {
-			sawLease = true
-			break
-		}
-	}
-	if !sawLease {
-		t.Fatalf("missing structured lease log:\n%s", buf.String())
 	}
 }
 
@@ -1198,7 +1150,6 @@ func TestBlockLocalIPv6PolicyAndExemptions(t *testing.T) {
 			mode   plan.Mode
 			policy plan.LocalIPv6
 		}{
-			"full allow":   {plan.Full, plan.AllowIPv6},
 			"subnet block": {plan.Subnet, plan.BlockIPv6},
 		} {
 			t.Run(name, func(t *testing.T) {

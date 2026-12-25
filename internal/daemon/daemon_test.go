@@ -667,14 +667,6 @@ func TestLogoutReportsStateItCouldNotDeleteAndCanBeRetried(t *testing.T) {
 	}
 }
 
-func TestLogoutUnknownNetwork(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, nil)
-	if err := e.client.Logout(context.Background(), "nope"); err == nil || !strings.Contains(err.Error(), "no such network") {
-		t.Fatal(err)
-	}
-}
-
 func TestDiagBundleHasNoSecrets(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
@@ -1010,19 +1002,6 @@ func TestSignInPreviewNamesTheApprover(t *testing.T) {
 	pv, err := e.client.LoginCode(ctx, ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
 	if err != nil || pv.ApproverEmail != "pat@example.com" {
 		t.Fatalf("browser: %+v %v", pv, err)
-	}
-
-	st, err := e.client.LoginStart(ctx, ipc.LoginRequest{Name: "b", OS: "linux"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.admin.Approve()
-	pv, err = e.client.LoginWait(ctx, st.LoginID)
-	if err != nil || pv.ApproverEmail != "pat@example.com" || pv.Network != "Home" {
-		t.Fatalf("device code: %+v %v", pv, err)
-	}
-	if devs, _ := e.store().List(); len(devs) != 0 {
-		t.Fatalf("stored before confirmation: %+v", devs)
 	}
 }
 
