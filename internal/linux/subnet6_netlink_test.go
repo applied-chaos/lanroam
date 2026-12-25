@@ -17,6 +17,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv6"
+	"golang.org/x/sys/unix"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/journal"
@@ -185,18 +186,20 @@ func TestNetlinkSubnetIPv6RoutesGoPendingWhenTheRouterExpires(t *testing.T) {
 	}
 }
 
+// linkLocal waits for l's link-local address; even with duplicate address detection off it starts out tentative,
+// and nothing can be sent from it until that ends.
 func linkLocal(t *testing.T, h *netlink.Handle, l netlink.Link) netip.Addr {
 	t.Helper()
 	for range 100 {
 		as, _ := h.AddrList(l, netlink.FAMILY_V6)
 		for _, a := range as {
-			if ip := netipAddr(a.IP); ip.IsLinkLocalUnicast() {
+			if ip := netipAddr(a.IP); ip.IsLinkLocalUnicast() && a.Flags&unix.IFA_F_TENTATIVE == 0 {
 				return ip
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("no link-local address")
+	t.Fatal("no usable link-local address")
 	return netip.Addr{}
 }
 
