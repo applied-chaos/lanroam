@@ -118,7 +118,7 @@ func TestRestartFinishesAnInterruptedRevocationWithoutAdmin(t *testing.T) {
 		cfg := s.cfg
 		cfg.HTTP = nil
 		offline(&cfg)
-		runOffline(t, NewSyncer(cfg))
+		runInBubble(t, NewSyncer(cfg))
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		if k.has(dev) {
