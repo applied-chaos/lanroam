@@ -103,7 +103,7 @@ jobs:
     needs: check
     # The only macOS job: both CLI tarballs and the universal desktop app. macOS runners are scarce.
     # amd64 is cross-compiled on arm64; the daemon links boringtun through cgo.
-    runs-on: macos-latest
+    runs-on: macos-26
     # The signing secrets live in this environment, which only admits v* tags; other builds are unsigned.
     environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     steps:
