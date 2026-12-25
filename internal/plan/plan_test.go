@@ -96,6 +96,30 @@ func TestNoDNSWithoutServers(t *testing.T) {
 	}
 }
 
+func TestSubnetModeRefusesPublicSuffixesAsTheHomeDomain(t *testing.T) {
+	dns := func(mode plan.Mode, domain string) (*plan.DNS, string) {
+		l := testLease()
+		l.Domain = domain
+		return plan.DNSFor(mode, l), plan.RefusedDomain(mode, l)
+	}
+	for _, d := range []string{"com", "co.uk", "org", "dev", "arpa", "in-addr.arpa", "github.io", "example.ck"} {
+		if got, refused := dns(plan.Subnet, d); got != nil || refused != d {
+			t.Errorf("%s: dns %+v, refused %q", d, got, refused)
+		}
+		if got, refused := dns(plan.Full, d); got == nil || !got.Primary || refused != "" {
+			t.Errorf("%s in full mode: dns %+v, refused %q", d, got, refused)
+		}
+	}
+	for _, d := range []string{"home.lan", "lan", "home", "local", "internal", "localdomain", "home.arpa", "fritz.box", "example.com", "smith.co.uk", "me.github.io"} {
+		if got, refused := dns(plan.Subnet, d); got == nil || !reflect.DeepEqual(got.Domains, []string{d}) || refused != "" {
+			t.Errorf("%s: dns %+v, refused %q", d, got, refused)
+		}
+	}
+	if got, refused := dns(plan.Subnet, ""); got != nil || refused != "" {
+		t.Errorf("no domain: dns %+v, refused %q", got, refused)
+	}
+}
+
 func TestLeaseSubnetAndDomainValidation(t *testing.T) {
 	if got, ok := plan.LeaseSubnet(ip("192.168.161.50"), ip("255.255.252.0")); !ok || got != pfx("192.168.160.0/22") {
 		t.Fatalf("valid subnet: %v ok=%v", got, ok)

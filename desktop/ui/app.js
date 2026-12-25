@@ -266,6 +266,13 @@ const serviceOutdated = (s) => {
   );
 };
 
+const refusedDomain = (s) => {
+  const n = s.networks.find((n) => n.state === "connected" && n.refused_domain);
+  return n
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>Home names may not resolve</strong><p>The home network uses the public domain ${esc(n.refused_domain)}: change it on the home router.</p>`)
+    : "";
+};
+
 const noHomeDNS = (s) =>
   s.networks.some((n) => n.state === "connected" && n.local_dns)
     ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>No home DNS server</strong><p>Lookups use the local network's DNS.</p>`)
@@ -303,7 +310,7 @@ const networkList = (nets) => {
 
 function networks(s) {
   const body = s.networks.length
-    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${serviceOutdated(s)}${updateRequired(s)}${trafficBlocked(s)}${noHomeDNS(s)}${contestedDNS(s)}${alert(error)}${networkList(s.networks)}${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
+    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${serviceOutdated(s)}${updateRequired(s)}${refusedDomain(s)}${trafficBlocked(s)}${noHomeDNS(s)}${contestedDNS(s)}${alert(error)}${networkList(s.networks)}${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
     : `${header("Networks")}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
   return shell(s, body);
 }

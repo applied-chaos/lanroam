@@ -114,6 +114,9 @@ type NetworkInfo struct {
 	LocalDNS bool `json:"local_dns,omitempty"`
 	// DNSContested means another program keeps changing the DNS settings in Full mode, so names may not resolve. Connected only.
 	DNSContested bool `json:"dns_contested,omitempty"`
+	// RefusedDomain is the home LAN's domain when Subnet mode does not look its names up at home, because it is a public
+	// suffix such as com. Connected only.
+	RefusedDomain string `json:"refused_domain,omitempty"`
 	// MACAddress is the Device's MAC on the Network's LAN, stable across connects. Connected only.
 	MACAddress   string        `json:"mac_address,omitempty"`
 	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`

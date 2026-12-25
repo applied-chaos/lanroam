@@ -93,6 +93,8 @@ type Health struct {
 	Reason string
 	Lease  string
 	IPv6   string
+	// RefusedDomain is a home domain that Subnet mode does not look up at home, as it is a public suffix.
+	RefusedDomain string
 	// LocalDNS means a Full mode session has no LAN DNS server, so lookups still use the local network's.
 	LocalDNS bool
 	// DNSContested means another program keeps changing the DNS settings of a Full mode session. Names may not resolve.

@@ -89,6 +89,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			} else {
 				fmt.Fprintf(stdout, "Connected to %s (%s mode)\n", clean(n.Network), clean(n.Mode))
 			}
+			if n.RefusedDomain != "" {
+				fmt.Fprintf(stdout, "Warning: %s\n", refusedDomainWarning(n))
+			}
 			if n.LocalDNS {
 				fmt.Fprintf(stdout, "Warning: %s\n", localDNSWarning)
 			}
@@ -409,6 +412,10 @@ const (
 	blockedWarning      = "Traffic is blocked: run lanroam down to go online without LANRoam."
 )
 
+func refusedDomainWarning(n ipc.NetworkInfo) string {
+	return fmt.Sprintf("Home names may not resolve: the home network uses the public domain %q. Change it on the home router.", clean(n.RefusedDomain))
+}
+
 func details(out io.Writer, n ipc.NetworkInfo) {
 	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked {
 		return
@@ -425,6 +432,9 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 	}
 	if n.LocalDNS {
 		fmt.Fprintf(out, "  Warning      %s\n", localDNSWarning)
+	}
+	if n.RefusedDomain != "" {
+		fmt.Fprintf(out, "  Warning      %s\n", refusedDomainWarning(n))
 	}
 	if n.DNSContested {
 		fmt.Fprintf(out, "  Warning      %s\n", contestedDNSWarning)

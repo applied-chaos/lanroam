@@ -511,7 +511,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	s.followDNS()
 	s.updateDNS()
-	h.LocalDNS = s.localDNS
+	h.LocalDNS, h.RefusedDomain = s.localDNS, plan.RefusedDomain(s.spec.Mode, s.lease)
 	h.IPv6, h.Routes = s.v6.addr, s.installedRoutes()
 	if !s.v6.router.IsValid() && s.spec.Mode != plan.Full {
 		h.PendingRoutes = s.v6.wanted

@@ -66,6 +66,7 @@ mod tests {
             local_dns: false,
             dns_contested: false,
             traffic_blocked: false,
+            refused_domain: String::new(),
             mac_address: String::new(),
             active_routes: vec![],
             connect_phase: String::new(),

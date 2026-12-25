@@ -121,6 +121,8 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub traffic_blocked: bool,
     #[serde(default)]
+    pub refused_domain: String,
+    #[serde(default)]
     pub mac_address: String,
     #[serde(default)]
     pub active_routes: Vec<ActiveRoute>,

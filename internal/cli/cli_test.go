@@ -29,6 +29,7 @@ type noopOS struct {
 	lease               string
 	localDNS, contested bool
 	connErr             error
+	refused             string
 }
 
 func (*noopOS) Hold(context.Context, daemon.Hold, *journal.Journal) error { return nil }
@@ -44,16 +45,17 @@ func (o *noopOS) Connect(_ context.Context, spec daemon.Spec) (daemon.Session, e
 		return nil, o.connErr
 	}
 	_, err := spec.Journal.Record(journal.Op{Kind: "iface", Network: spec.Network})
-	return noopSession{lease: o.lease, localDNS: o.localDNS, contested: o.contested}, err
+	return noopSession{lease: o.lease, localDNS: o.localDNS, contested: o.contested, refused: o.refused}, err
 }
 
 type noopSession struct {
 	lease               string
 	localDNS, contested bool
+	refused             string
 }
 
 func (s noopSession) Health(context.Context) daemon.Health {
-	return daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, DNSContested: s.contested, Lease: s.lease, IPv6: "2001:db8:1::57", Routes: []plan.Route{
+	return daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, DNSContested: s.contested, Lease: s.lease, IPv6: "2001:db8:1::57", RefusedDomain: s.refused, Routes: []plan.Route{
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
@@ -299,6 +301,19 @@ func TestStatusSaysThatTrafficIsBlockedAndHowToDisconnect(t *testing.T) {
 	r.run("down")
 	if _, out, _ := r.run("status"); strings.Contains(out, "Traffic is blocked") {
 		t.Errorf("status after down:\n%s", out)
+	}
+}
+
+func TestUpAndStatusSayWhyHomeNamesDoNotResolve(t *testing.T) {
+	const warning = `Home names may not resolve: the home network uses the public domain "co.uk". Change it on the home router.`
+	r := newRig(t)
+	r.run("login")
+	r.os.refused = "co.uk"
+	if _, out, _ := r.run("up"); !strings.Contains(out, "Warning: "+warning) {
+		t.Errorf("up:\n%s", out)
+	}
+	if _, out, _ := r.run("status"); !strings.Contains(out, "Warning      "+warning) {
+		t.Errorf("status:\n%s", out)
 	}
 }
 

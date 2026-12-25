@@ -54,6 +54,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 		}
 	}
 	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
+		n.RefusedDomain = v.h.RefusedDomain
 		n.LANIPv4, n.LANIPv6, n.MACAddress = v.h.Lease, v.h.IPv6, vxlan.MAC(r.MACSeed).String()
 		n.LocalDNS, n.DNSContested = v.h.LocalDNS, v.h.DNSContested
 		if v.h.Latency != nil {

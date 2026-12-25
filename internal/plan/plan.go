@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // Mode is how much traffic goes through the Network.
@@ -113,6 +116,24 @@ func Make(in Input) (Plan, error) {
 	return p, nil
 }
 
+// RefusedDomain is the home domain when Subnet mode must not send its names home, or "". Anything on the home LAN that
+// answers DHCP could otherwise claim every name under com.
+func RefusedDomain(mode Mode, l Lease) string {
+	if mode == Full || len(l.DNS) == 0 || !isPublicSuffix(l.Domain) {
+		return ""
+	}
+	return l.Domain
+}
+
+func isPublicSuffix(domain string) bool {
+	if domain == "" || domain == "home.arpa" { // listed as a suffix, but reserved for home networks
+		return false
+	}
+	suffix, icann := publicsuffix.PublicSuffix(domain)
+	// An unlisted name such as lan counts as its own suffix, and is the only kind outside ICANN's without a dot.
+	return suffix == domain && (icann || strings.Contains(domain, "."))
+}
+
 // DNSFor is the resolver a lease gives in mode, or nil when names stay with the local network.
 func DNSFor(mode Mode, l Lease) *DNS {
 	if len(l.DNS) == 0 {
@@ -125,7 +146,7 @@ func DNSFor(mode Mode, l Lease) *DNS {
 	switch {
 	case mode == Full:
 		return &DNS{Primary: true, Servers: l.DNS, Search: domains}
-	case len(domains) > 0:
+	case len(domains) > 0 && RefusedDomain(mode, l) == "":
 		return &DNS{Servers: l.DNS, Domains: domains}
 	}
 	return nil
