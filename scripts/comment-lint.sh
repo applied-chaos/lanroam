@@ -1,11 +1,13 @@
 #!/bin/sh
 # Fails on added comments over two lines or citing a ticket (#123). private-refs:allow
 # Checks lines added since merge-base with $COMMENT_LINT_BASE, else the PR base, else develop.
+# A release PR into main compares with develop, where its lines were checked.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 
 ref=${COMMENT_LINT_BASE:-}
 [ -z "$ref" ] && [ -n "${GITHUB_BASE_REF:-}" ] && ref=origin/$GITHUB_BASE_REF
+[ "$ref" = origin/main ] && ref=origin/develop
 base=
 for r in ${ref:-develop origin/develop}; do
 	base=$(git merge-base HEAD "$r" 2>/dev/null) && break || base=

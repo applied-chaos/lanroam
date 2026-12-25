@@ -52,5 +52,15 @@ rm c.ts
 printf 'x := "http://x.test/#12"\n' >>a.go # private-refs:allow
 expect 0 "url fragment in string passes"
 reset
+first=$(git rev-list --max-parents=0 HEAD)
+git checkout -q --orphan empty && git rm -rqf . && git commit -q --allow-empty -m e
+git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
+git checkout -q -f work && git update-ref refs/remotes/origin/develop "$first"
+export GITHUB_BASE_REF=main
+expect 0 "release PR ignores comments already on develop"
+printf '\n// one\n// two\n// three\nfunc h() {}\n' >>a.go
+expect 1 "release PR checks lines that develop lacks"
+unset GITHUB_BASE_REF
+reset
 COMMENT_LINT_BASE=nope "$here/comment-lint.sh" >/dev/null 2>&1 && { echo "FAIL: bad base must error"; fail=1; }
 exit $fail
