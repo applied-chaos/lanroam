@@ -1,0 +1,74 @@
+#!/bin/sh
+#
+# PROVIDE: lanroam
+# REQUIRE: NETWORKING pf
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=lanroam
+rcvar=lanroam_enable
+extra_commands="health"
+health_cmd=lanroam_health
+start_precmd=lanroam_prestart
+start_postcmd=lanroam_poststart
+
+load_rc_config $name
+
+: ${lanroam_enable:=NO}
+: ${lanroam_admin_url:=https://admin.lanroam.com}
+: ${lanroam_host_bridge:=bridge0}
+: ${lanroam_listen_port:=51820}
+: ${lanroam_block_dhcp:=false}
+: ${lanroam_data_dir:=/usr/local/etc/lanroam}
+
+pidfile=/var/run/${name}.pid
+procname=/usr/sbin/daemon
+command=/usr/sbin/daemon
+command_args="-r -R 5 -P ${pidfile} -S -T ${name} /usr/local/bin/lanroam-bridge"
+token_file=${lanroam_data_dir}/join_token
+
+lanroam_prestart()
+{
+	join_token=$(cat "${token_file}" 2>/dev/null)
+	if [ -z "${join_token}" ] && [ ! -s "${lanroam_data_dir}/credential" ]; then
+		echo "not enrolled: set a join token, then restart"
+		return 1
+	fi
+	install -d -m 700 "${lanroam_data_dir}"
+	# daemon(8) passes its environment on; arguments would show the token in ps
+	export LANROAM_DATA_DIR="${lanroam_data_dir}" LANROAM_ADMIN_URL="${lanroam_admin_url}" \
+		LANROAM_JOIN_TOKEN="${join_token}" LANROAM_HOST_BRIDGE="${lanroam_host_bridge}" \
+		LANROAM_WG_LISTEN_PORT="${lanroam_listen_port}" LANROAM_BLOCK_DHCP="${lanroam_block_dhcp}" \
+		LANROAM_INSTALL_MODE=opnsense
+	kldload -n if_wg if_vxlan if_bridge
+	/usr/local/opnsense/scripts/OPNsense/LANRoam/set_tunables.php
+	sysctl net.link.bridge.pfil_member=1 net.link.bridge.pfil_onlyip=0 >/dev/null
+}
+
+# The token is single use; once the credential is saved, it is cleared so it is not left in config backups.
+lanroam_clear_join_token_once_enrolled()
+{
+	for _ in $(seq 300); do
+		if [ -s "${lanroam_data_dir}/credential" ]; then
+			/usr/local/opnsense/scripts/OPNsense/LANRoam/clear_join_token.php &&
+				/usr/local/sbin/configctl template reload OPNsense/LANRoam
+			return
+		fi
+		sleep 1
+	done
+}
+
+lanroam_poststart()
+{
+	[ -z "${join_token}" ] || lanroam_clear_join_token_once_enrolled </dev/null >/dev/null 2>&1 &
+}
+
+lanroam_health()
+{
+	LANROAM_DATA_DIR=${lanroam_data_dir} LANROAM_HOST_BRIDGE=${lanroam_host_bridge} \
+		LANROAM_WG_LISTEN_PORT=${lanroam_listen_port} LANROAM_BLOCK_DHCP=${lanroam_block_dhcp} \
+		/usr/local/bin/lanroam-bridge health
+}
+
+run_rc_command "$1"

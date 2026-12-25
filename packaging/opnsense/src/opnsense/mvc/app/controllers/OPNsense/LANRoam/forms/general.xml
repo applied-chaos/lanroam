@@ -1,0 +1,37 @@
+<form>
+    <field>
+        <id>general.enabled</id>
+        <label>Enabled</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>general.join_token</id>
+        <label>Join token</label>
+        <type>password</type>
+        <help>From Admin. Used once to enrol; the role comes with it.</help>
+    </field>
+    <field>
+        <id>general.host_bridge</id>
+        <label>Host bridge</label>
+        <type>dropdown</type>
+        <help>The bridge holding the LAN interface.</help>
+    </field>
+    <field>
+        <id>general.listen_port</id>
+        <label>WireGuard port</label>
+        <type>text</type>
+        <help>As the bridge, allow it in on WAN.</help>
+    </field>
+    <field>
+        <id>general.block_dhcp</id>
+        <label>Block DHCP</label>
+        <type>checkbox</type>
+        <help>As a remote bridge, keep this LAN's DHCP servers off the network.</help>
+    </field>
+    <field>
+        <id>general.admin_url</id>
+        <label>Admin URL</label>
+        <type>text</type>
+        <advanced>true</advanced>
+    </field>
+</form>

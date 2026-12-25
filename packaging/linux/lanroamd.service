@@ -1,0 +1,21 @@
+[Unit]
+Description=LANRoam daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/lanroamd
+# Also runs after a crash, so a stopped service never leaves traffic blocked.
+ExecStopPost=/usr/bin/lanroamd unblock
+Restart=on-failure
+StateDirectory=lanroam
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+
+[Install]
+WantedBy=multi-user.target

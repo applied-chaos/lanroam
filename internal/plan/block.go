@@ -1,0 +1,51 @@
+package plan
+
+import (
+	"net/netip"
+	"slices"
+)
+
+// NamePorts carry names in the clear: DNS, multicast DNS, LLMNR and NetBIOS. No network but the home LAN may see them.
+var NamePorts = []uint16{DNSPort, 5353, 5355, 137}
+
+// DNSPort is the one name port left open when the home LAN has no DNS server.
+const DNSPort = 53
+
+// NeighbourDiscovery are the ICMPv6 types every block lets through. Multicast listener reports (131, 143) let switches
+// deliver neighbour solicitations to this computer.
+var NeighbourDiscovery = []uint8{131, 133, 135, 136, 143}
+
+var privateRanges = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16")}
+
+// IsPrivate wants the whole of p private: a visited network chooses its own mask, and could claim public addresses to
+// receive their traffic.
+func IsPrivate(p netip.Prefix) bool {
+	return slices.ContainsFunc(privateRanges, func(r netip.Prefix) bool { return r.Bits() <= p.Bits() && r.Contains(p.Addr()) })
+}
+
+// LimitedBroadcast reaches only the local link, whatever the routes say.
+var LimitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+// GatewayFirst sorts routes for removal. Undo runs newest first, and a gateway may need an on-link route restored before
+// its own.
+func GatewayFirst[T any](rs []T, gateway func(T) netip.Addr) {
+	slices.SortStableFunc(rs, func(a, b T) int {
+		switch av, bv := gateway(a).IsValid(), gateway(b).IsValid(); {
+		case av == bv:
+			return 0
+		case av:
+			return -1
+		}
+		return 1
+	})
+}
+
+// NeededOnLink reports whether an on-link route outside own, the interface's subnets, must stay in Full mode: it is the
+// way to the physical gateway, or to the Bridge on a route no wider than a real network.
+func NeededOnLink(r netip.Prefix, own []netip.Prefix, gateway, bridge netip.Addr) bool {
+	has := func(a netip.Addr) bool {
+		return slices.ContainsFunc(own, func(p netip.Prefix) bool { return p.Contains(a) })
+	}
+	return r.Contains(gateway) && !has(gateway) ||
+		r.Contains(bridge) && !has(bridge) && r.Bits() >= MinLeasePrefix
+}

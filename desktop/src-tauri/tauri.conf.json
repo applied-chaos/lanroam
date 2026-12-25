@@ -1,0 +1,93 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LANRoam",
+  "version": "0.0.0",
+  "identifier": "net.lanroam.desktop",
+  "build": {
+    "frontendDist": "../ui",
+    "beforeDevCommand": "npm run ae",
+    "beforeBuildCommand": "npm run ae"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "LANRoam",
+        "width": 920,
+        "height": 640,
+        "minWidth": 480,
+        "minHeight": 420,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'sha256-4om/1w0CFePYIORDgTvl+Tji7yeCay3RKJTkHqzKnlQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "deb",
+      "rpm"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "conflicts": [
+          "lanroam"
+        ],
+        "replaces": [
+          "lanroam"
+        ],
+        "files": {
+          "/usr/bin/lanroam": "../../dist/desktop-bin/lanroam",
+          "/usr/bin/lanroamd": "../../dist/desktop-bin/lanroamd",
+          "/usr/lib/systemd/system/lanroamd.service": "../../packaging/linux/lanroamd.service"
+        },
+        "postInstallScript": "../../packaging/linux/postinst.sh",
+        "preRemoveScript": "../../packaging/linux/prerm.sh"
+      },
+      "rpm": {
+        "conflicts": [
+          "lanroam"
+        ],
+        "obsoletes": [
+          "lanroam"
+        ],
+        "files": {
+          "/usr/bin/lanroam": "../../dist/desktop-bin/lanroam",
+          "/usr/bin/lanroamd": "../../dist/desktop-bin/lanroamd",
+          "/usr/lib/systemd/system/lanroamd.service": "../../packaging/linux/lanroamd.service"
+        },
+        "postInstallScript": "../../packaging/linux/postinst.sh",
+        "preRemoveScript": "../../packaging/linux/prerm.sh"
+      }
+    },
+    "shortDescription": "LANRoam desktop app"
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "lanroam"
+        ]
+      }
+    },
+    "updater": {
+      "requireSignedVersion": true,
+      "allowDowngrades": false,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBQjVCRTJEOUYzQzg3NTgKUldSWWh6eWZMYjYxR3ZMUkZkWDBQektOQTFZUVhTYlRCVElmcWZkanlLd1EwNllqY0U3a0RMVVUK",
+      "endpoints": [
+        "https://github.com/applied-chaos/lanroam/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

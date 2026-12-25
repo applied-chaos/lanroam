@@ -2,6 +2,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,33 +12,53 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       prerelease: ${{ steps.tag.outputs.prerelease }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Tag rules per ADR 0017: vX.Y.Z on main, vX.Y.Z-rc.N on develop.
+      - run: scripts/go-latest.sh go.mod Dockerfile
+      # Tag rules: vX.Y.Z on main, vX.Y.Z-rc.N on develop or a release/* branch. Other triggers build 0.0.0-dev.
       - id: tag
         run: |
           set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "version=v0.0.0-dev" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --quiet origin
           if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            branch=main; pre=false
+            branches="main"; pre=false
           elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
-            branch=develop; pre=true
+            branches="develop $(git for-each-ref --format='%(refname:strip=3)' refs/remotes/origin/release/)"; pre=true
           else
             echo "bad tag name: $GITHUB_REF_NAME" >&2; exit 1
           fi
-          git fetch origin "$branch"
-          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch" || { echo "$GITHUB_REF_NAME is not on $branch" >&2; exit 1; }
+          ok=
+          for b in $branches; do
+            git merge-base --is-ancestor "$GITHUB_SHA" "origin/$b" && ok=1 && break
+          done
+          [ -n "$ok" ] || { echo "$GITHUB_REF_NAME is not on: $branches" >&2; exit 1; }
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
-  build:
+  linux:
     needs: check
-    runs-on: ubuntu-latest
+    # Native runners, so each arch's OpenWRT packages are checked on that CPU.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        goos: [linux, darwin]
-        goarch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            openwrt_2410: openwrt/rootfs:x86-64-openwrt-24.10@sha256:b52032e8a396123b22c61ad805af0dd998e35ba957afba1d5a6e3fe04135517c
+            openwrt_2512: openwrt/rootfs:x86-64-openwrt-25.12@sha256:317b24c93ec99de794259b927df713a80eba23c4c36602c7f0990ebb5f1f8525
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            openwrt_2410: openwrt/rootfs:armsr-armv8-openwrt-24.10@sha256:32cc3d9a6e416fd64232ac01f1c91970dee2da20bce06ef5bd5983d3aa33b9ce
+            openwrt_2512: openwrt/rootfs:armsr-armv8-openwrt-25.12@sha256:dc542425b48e0b0f064be14f611d3b538d83196662d899926c7a66eb1f9aa90f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,50 +66,349 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
+      - name: Build tarball, Bridge binary, deb and rpm
+        run: scripts/release-build.sh linux "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+      - name: Check the deb installs and removes
+        if: matrix.arch == 'amd64'
         run: |
-          set -euo pipefail
-          name="lanroam_${GITHUB_REF_NAME}_${GOOS}_${GOARCH}"
-          mkdir -p "dist/$name"
-          go build -trimpath -ldflags "-s -w -X github.com/applied-chaos/lanroam/internal/version.Version=${GITHUB_REF_NAME#v}" -o "dist/$name/lanroam" ./cmd/lanroam
-          cp LICENSE README.md "dist/$name/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          rm -rf "dist/$name"
+          set -euxo pipefail
+          sudo dpkg -i dist/lanroam_*_amd64.deb
+          getent group lanroam
+          test -x /usr/bin/lanroam && test -x /usr/bin/lanroamd
+          systemctl cat lanroamd > /dev/null
+          lanroam version
+          sudo dpkg -r lanroam
+          ! test -e /usr/bin/lanroamd
+      - name: Check the rpm installs on Fedora
+        if: matrix.arch == 'amd64'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:41@sha256:f1a3fab47bcb3c3ddf3135d5ee7ba8b7b25f2e809a47440936212a3a50957f3d sh -euxc '
+            rpm -qp --scripts /dist/lanroam-*.x86_64.rpm
+            rpm -i /dist/lanroam-*.x86_64.rpm
+            getent group lanroam
+            lanroam version
+            rpm -e lanroam
+            ! test -e /usr/bin/lanroamd'
+      - name: Check the OpenWRT packages install, enrol and remove
+        run: |
+          set -euxo pipefail
+          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.ipk" "${{ matrix.openwrt_2410 }}"
+          scripts/openwrt-check.sh "dist/lanroam-bridge_linux_${{ matrix.arch }}.apk" "${{ matrix.openwrt_2512 }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/*.tar.gz
+          name: dist-linux-${{ matrix.arch }}
+          path: dist/lanroam*
+
+  darwin:
+    needs: check
+    # The only macOS job: both CLI tarballs and the universal desktop app. macOS runners are scarce.
+    # amd64 is cross-compiled on arm64; the daemon links boringtun through cgo.
+    runs-on: macos-latest
+    # The signing secrets live in this environment, which only admits v* tags; other builds are unsigned.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            wg
+            desktop
+          key: darwin-universal
+      # Each signing input reaches the build only when its secret is set, so a fork or a fresh repo builds unsigned.
+      - name: Signing inputs
+        if: github.ref_type == 'tag'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          apple=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REPOSITORY" = applied-chaos/lanroam ]; then
+            for v in "${apple[@]}"; do [ -n "${!v}" ] || { echo "::error::$v is not set; releases must be signed"; exit 1; }; done
+          fi
+          keep() { if [ -n "${!1}" ]; then echo "::add-mask::${!1}"; printf '%s<<EOF\n%s\nEOF\n' "$1" "${!1}" >> "$GITHUB_ENV"; fi; }
+          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do keep "$v"; done
+          [ -n "$APPLE_CERTIFICATE" ] || exit 0
+          keep APPLE_SIGNING_IDENTITY
+          keychain=$RUNNER_TEMP/signing.keychain-db pw=$(uuidgen)
+          base64 -D <<< "$APPLE_CERTIFICATE" > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pw" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pw" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security find-identity -v -p codesigning "$keychain" | grep -F "$APPLE_SIGNING_IDENTITY"
+      - name: Build and check both tarballs
+        run: |
+          set -euxo pipefail
+          for arch in arm64 amd64; do
+            target=aarch64-apple-darwin want=arm64
+            [ "$arch" = amd64 ] && target=x86_64-apple-darwin want=x86_64
+            rustup target add "$target"
+            make -B boringtun CARGO_TARGET="$target"
+            scripts/release-build.sh darwin "$arch" "${{ needs.check.outputs.version }}"
+            tar -tzf dist/lanroam_*_darwin_"$arch".tar.gz > "$RUNNER_TEMP/list"
+            grep -q com.lanroam.lanroamd.plist "$RUNNER_TEMP/list"
+            x="$RUNNER_TEMP/x-$arch"; mkdir "$x"
+            tar -C "$x" -xzf dist/lanroam_*_darwin_"$arch".tar.gz
+            d=$(echo "$x"/lanroam_*_darwin_"$arch")
+            [ "$(lipo -archs "$d/lanroamd")" = "$want" ]
+            # A cgo link without boringtun would still build; the symbols prove it is linked in.
+            nm "$d/lanroamd" > "$RUNNER_TEMP/syms"
+            grep -q " _new_tunnel$" "$RUNNER_TEMP/syms"
+            if [ "$arch" = arm64 ]; then "$d/lanroam" version; fi
+            if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then codesign --verify --strict -R='notarized' --check-notarization "$d/lanroam" "$d/lanroamd"; fi
+          done
+      - name: Build the desktop app
+        run: scripts/desktop-build.sh darwin universal "${{ needs.check.outputs.version }}"
+      - name: Check the app bundle
+        run: |
+          set -euxo pipefail
+          mkdir "$RUNNER_TEMP/app"
+          tar -C "$RUNNER_TEMP/app" -xzf dist/lanroam-desktop_*_darwin_universal.app.tar.gz
+          archs=$(lipo -archs "$RUNNER_TEMP/app/LANRoam.app/Contents/MacOS/lanroam-desktop")
+          [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+          i="$RUNNER_TEMP/app/LANRoam.app/Contents/Resources/install"
+          for b in lanroam lanroamd; do
+            archs=$(lipo -archs "$i/$b")
+            [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+          done
+      - name: Check the disk image
+        run: |
+          set -euxo pipefail
+          dmg=$(echo dist/lanroam-desktop_*_darwin_universal.dmg)
+          mnt="$RUNNER_TEMP/mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          test -d "$mnt/LANRoam.app"
+          [ "$(readlink "$mnt/Applications")" = /Applications ]
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            xcrun stapler validate "$dmg"
+            spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+            for app in "$mnt/LANRoam.app" "$RUNNER_TEMP/app/LANRoam.app"; do
+              codesign --verify --deep --strict "$app"
+              xcrun stapler validate "$app"
+              spctl --assess --type execute --verbose "$app"
+            done
+          fi
+          hdiutil detach "$mnt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-darwin
+          path: dist/lanroam*
+
+  freebsd:
+    name: OPNsense plugin on FreeBSD ${{ matrix.arch }}
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, vm: amd64 }
+          - { arch: arm64, vm: aarch64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the Bridge and the backend's kernel tests
+        run: |
+          set -euxo pipefail
+          scripts/release-build.sh freebsd "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+          GOOS=freebsd GOARCH=${{ matrix.arch }} CGO_ENABLED=0 go test -c -o dist/bridge.test ./internal/bridge
+      - name: Package, test on the FreeBSD kernel, install and remove
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: "14.3"
+          arch: ${{ matrix.vm }}
+          prepare: pkg install -y wireguard-tools
+          run: |
+            set -eux
+            scripts/opnsense-package.sh "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+            (cd internal/bridge && LANROAM_FREEBSD_TESTS=1 ../../dist/bridge.test -test.run RealFreeBSD -test.v)
+            rm dist/bridge.test
+            pkg add "dist/os-lanroam_freebsd_${{ matrix.arch }}.pkg"
+            /usr/local/bin/lanroam-bridge version
+            test -f /usr/local/opnsense/mvc/app/models/OPNsense/LANRoam/General.xml
+            test "$(stat -f %Lp /usr/local/etc/lanroam)" = 700
+            sh -n /usr/local/etc/rc.d/lanroam
+            if service lanroam onestatus > /tmp/status 2>&1; then echo "running before enrolment" >&2; exit 1; fi
+            grep -q "lanroam is not running" /tmp/status
+            pkg delete -y os-lanroam
+            test ! -e /usr/local/bin/lanroam-bridge
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-freebsd-${{ matrix.arch }}
+          path: |
+            dist/lanroam-bridge_freebsd_*
+            dist/os-lanroam_freebsd_*.pkg
+
+  # The Linux Tauri desktop app; the macOS one is built in the darwin job. Never signed.
+  desktop:
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          key: desktop-linux-${{ matrix.arch }}
+      - name: Tauri build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - name: Build
+        run: scripts/desktop-build.sh linux "${{ matrix.arch }}" "${{ needs.check.outputs.version }}"
+      - name: Check the deb installs the service
+        if: matrix.arch == 'amd64'
+        run: |
+          set -euxo pipefail
+          # The package must not share the CLI package's name, which it conflicts with and replaces.
+          [ "$(dpkg-deb -f dist/lanroam-desktop_*_amd64.deb Package)" != lanroam ]
+          dpkg-deb -c dist/lanroam-desktop_*_amd64.deb > "$RUNNER_TEMP/list"
+          grep -q usr/bin/lanroamd "$RUNNER_TEMP/list"
+          grep -q usr/lib/systemd/system/lanroamd.service "$RUNNER_TEMP/list"
+          sudo apt-get install -y ./dist/lanroam-desktop_*_amd64.deb
+          getent group lanroam
+          test -x /usr/bin/lanroam && test -x /usr/bin/lanroamd
+          systemctl cat lanroamd > /dev/null
+          lanroam version
+          sudo apt-get remove -y "$(dpkg-deb -f dist/lanroam-desktop_*_amd64.deb Package)"
+          ! test -e /usr/bin/lanroamd
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-desktop-linux-${{ matrix.arch }}
+          path: dist/lanroam*
+
+  # The Windows installer: the desktop app, lanroamd, lanroam and the TAP driver. Unsigned unless the signing secret exists.
+  windows:
+    needs: check
+    runs-on: windows-latest
+    # As for darwin: the signing secrets live here.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          key: desktop-windows-installer
+      - name: Signing inputs
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keep() { if [ -n "${!1}" ]; then echo "::add-mask::${!1}"; printf '%s<<EOF\n%s\nEOF\n' "$1" "${!1}" >> "$GITHUB_ENV"; fi; }
+          keep WINDOWS_CERTIFICATE
+          keep WINDOWS_CERTIFICATE_PASSWORD
+          [ -n "$WINDOWS_CERTIFICATE" ] || echo "::notice::WINDOWS_CERTIFICATE is not set, so the Windows installer is unsigned"
+      - name: Build
+        shell: bash
+        run: scripts/desktop-build.sh windows amd64 "${{ needs.check.outputs.version }}"
+      - name: Install, upgrade and uninstall
+        shell: powershell
+        run: .\scripts\windows-installer-check.ps1 -Installer (Get-Item dist\lanroam-desktop_*_windows_amd64.exe).FullName
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-desktop-windows-amd64
+          path: dist/lanroam*
 
   release:
-    needs: [check, build]
+    needs: [check, linux, darwin, desktop, windows, freebsd]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.check.result == 'success' && needs.linux.result == 'success' &&
+      needs.darwin.result == 'success' && needs.desktop.result == 'success' &&
+      needs.windows.result == 'success'
     runs-on: ubuntu-latest
+    # The signing secrets live in this environment, which only admits v* tags.
+    environment: release
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: Updater manifest
+        run: scripts/updater-manifest.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+      - name: OPNsense plugin missing
+        if: needs.freebsd.result != 'success'
+        run: echo "::warning::the FreeBSD job did not succeed; this release has no OPNsense plugin"
       - name: Checksums
+        run: sh scripts/checksums.sh "$GITHUB_REF_NAME" dist
+      - name: Sign checksums
         working-directory: dist
-        run: sha256sum -- *.tar.gz > SHA256SUMS
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            if [ "$GITHUB_REPOSITORY" = applied-chaos/lanroam ]; then
+              echo "::error::MINISIGN_SECRET_KEY is not set; releases must be signed"
+              exit 1
+            fi
+            echo "::notice::MINISIGN_SECRET_KEY is not set; SHA256SUMS will not be signed"
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+          key=$(mktemp "$RUNNER_TEMP/minisign.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          case "$MINISIGN_SECRET_KEY" in
+            "untrusted comment:"*) printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key" ;;
+            *) printf 'untrusted comment: minisign secret key\n%s\n' "$MINISIGN_SECRET_KEY" > "$key" ;;
+          esac
+          minisign -S -s "$key" -m SHA256SUMS -x SHA256SUMS.minisig < /dev/null
+          if [ "$GITHUB_REPOSITORY" = applied-chaos/lanroam ]; then
+            minisign -V -H -P RWRYcyVzqBin6GOZ5qoOl/moTwwM9qMYGQMU0m5u50v762mEFDy1+q9b -m SHA256SUMS -x SHA256SUMS.minisig
+          fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/SHA256SUMS
+          subject-path: dist/*
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRERELEASE: ${{ needs.check.outputs.prerelease }}
         run: |
-          flags=()
-          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+          # rc tags never become "latest", which installers and `lanroam update` resolve.
+          flags=(--latest)
+          [ "$PRERELEASE" = true ] && flags=(--prerelease --latest=false)
+          [ -f dist/latest.json ] && flags+=(dist/latest.json)
+          [ -f dist/SHA256SUMS.minisig ] && flags+=(dist/SHA256SUMS.minisig)
+          shopt -s nullglob
+          gh release create "$GITHUB_REF_NAME" dist/lanroam* dist/os-lanroam* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"

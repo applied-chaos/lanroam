@@ -1,0 +1,261 @@
+// Package daemon implements lanroamd: the root-owned socket API, per-Device state and crash replay.
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/admin"
+	"github.com/applied-chaos/lanroam/internal/clock"
+	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/state"
+	"github.com/applied-chaos/lanroam/internal/version"
+)
+
+// DefaultAdminURL is the hosted Admin.
+const DefaultAdminURL = "https://admin.lanroam.com"
+
+// ServerURL returns the LANROAM_SERVER override, or the hosted Admin.
+func ServerURL(override string) string {
+	if override != "" {
+		return override
+	}
+	return DefaultAdminURL
+}
+
+// Group is the system group whose members may use the socket.
+const Group = "lanroam"
+
+// Config wires the daemon. Zero Cred, Allowed and Sleep get production defaults.
+type Config struct {
+	StateDir string
+	AdminURL string
+	OS       OS
+	Version  string
+	Cred     func(net.Conn) (Cred, error)
+	Allowed  func(Cred) bool
+	Sleep    func(context.Context, time.Duration) error
+	// HealthInterval is how often a connected Network is checked (default 10s).
+	HealthInterval time.Duration
+	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
+	ProfileInterval time.Duration
+	// BridgeSilence is how long a Full mode session may be SessionUnderlayDown before it counts as lost. The default, 90s,
+	// is how long WireGuard itself keeps trying one handshake.
+	BridgeSilence time.Duration
+	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
+	Watch func(ctx context.Context) <-chan Underlay
+	// RetryBase is the first wait after a failed rebuild; it doubles up to five minutes (default 5s).
+	RetryBase time.Duration
+	// Logs, when set, is served at /v1/logs.
+	Logs *LogRing
+	// Log, when set, receives daemon log records instead of slog.Default().
+	Log *slog.Logger
+	// LANIP returns the Client's LAN address, or the zero Addr when it has none (default DefaultLANIP). bridge is the
+	// connected Bridge's address, or zero when not connected.
+	LANIP func(bridge netip.Addr) netip.Addr
+	// IdleTimeout closes a socket connection with no request in flight (default 60s).
+	IdleTimeout time.Duration
+	// MaxConns and MaxConnsPerUID cap open socket connections (defaults 256 and 32).
+	MaxConns, MaxConnsPerUID int
+}
+
+// Daemon owns the state, journal and socket API.
+type Daemon struct {
+	cfg     Config
+	admin   atomic.Pointer[admin.Client]
+	store   *state.Store
+	journal *journal.Journal
+
+	mu         sync.Mutex // serialises changes to Device state; held across Admin calls
+	logins     map[string]*login
+	confirms   map[string]*awaiting      // browser sign-ins waiting for the user to confirm the Network
+	browser    map[string]*browserSignIn // browser sign-ins waiting for their code, by nonce
+	signingIn  int                       // sign-in requests being served
+	active     *active
+	lastReport atomic.Pointer[reported] // what Admin last answered for
+	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
+	reportRetryAt   atomic.Int64
+	sess            atomic.Pointer[sessionView]
+	phase           atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
+	lastErr         atomic.Pointer[connectError]
+	resolvedBridges sync.Map
+	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
+	unsaved map[string]string
+	server  atomic.Pointer[string] // Admin URL in use
+	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
+	// reconnecting is the ID of the live Network while its session is not up, whether being rebuilt or out of contact.
+	reconnecting atomic.Pointer[string]
+	hold         hold
+	// stopActive ends the supervision of active, and with it a reconnect in progress, without d.mu.
+	stopActive atomic.Pointer[context.CancelFunc]
+
+	vmu              sync.Mutex
+	seenMin, seenRec string
+}
+
+// New opens state, then undoes whatever a previous run left in the journal. A failed undo is returned so the caller retries.
+func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
+	if cfg.Cred == nil {
+		cfg.Cred = connCred
+	}
+	if cfg.Allowed == nil {
+		cfg.Allowed = defaultAllowed()
+	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = clock.Sleep
+	}
+	if cfg.IdleTimeout == 0 {
+		cfg.IdleTimeout = time.Minute
+	}
+	if cfg.MaxConns == 0 {
+		cfg.MaxConns = 256
+	}
+	if cfg.MaxConnsPerUID == 0 {
+		cfg.MaxConnsPerUID = 32
+	}
+	if cfg.LANIP == nil {
+		cfg.LANIP = DefaultLANIP
+	}
+	if cfg.RetryBase == 0 {
+		cfg.RetryBase = 5 * time.Second
+	}
+	if cfg.HealthInterval == 0 {
+		cfg.HealthInterval = 10 * time.Second
+	}
+	if cfg.ProfileInterval == 0 {
+		cfg.ProfileInterval = 10 * time.Minute
+	}
+	if cfg.BridgeSilence == 0 {
+		cfg.BridgeSilence = 90 * time.Second
+	}
+	// First, so that nothing else that fails here can leave the computer blocked.
+	if err := cfg.OS.Release(ctx); err != nil {
+		return nil, fmt.Errorf("remove the traffic block: %w", err)
+	}
+	st, err := state.Open(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	j, err := journal.Open(filepath.Join(cfg.StateDir, "journal"))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = j.Close()
+		}
+	}()
+	if err := finishInterruptedRekeys(st, j); err != nil {
+		return nil, fmt.Errorf("finish moving a device to its new ID: %w", err)
+	}
+	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
+		return nil, fmt.Errorf("replay journal: %w", err)
+	}
+	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, unsaved: map[string]string{}}
+	d.hold.os, d.hold.journal, d.hold.log = cfg.OS, j, d.log()
+	saved, err := st.Server()
+	if err != nil {
+		return nil, err
+	}
+	d.useServer(saved)
+	return d, nil
+}
+
+// useServer points the Admin client at url, or at the configured default when url is empty.
+func (d *Daemon) useServer(url string) {
+	if url == "" {
+		url = d.cfg.AdminURL
+	}
+	c := admin.New(url, &http.Client{Timeout: 30 * time.Second, Transport: d.hold.transport()})
+	if version.Valid(d.cfg.Version) {
+		c = c.WithVersion(version.Bare(d.cfg.Version))
+	}
+	d.admin.Store(c)
+	d.server.Store(&url)
+}
+
+func (d *Daemon) adm() *admin.Client { return d.admin.Load() }
+
+var serverURL = regexp.MustCompile(`^https?://[A-Za-z0-9][A-Za-z0-9.:_-]*(/[A-Za-z0-9._/-]*)?$`)
+
+// setServer saves the Admin URL. Enrolled Devices and enrolments in flight belong to one Admin, so it is refused while any exist.
+func (d *Daemon) setServer(ctx context.Context, url string) error {
+	url = strings.TrimRight(url, "/")
+	if url != "" && !serverURL.MatchString(url) {
+		return fail(http.StatusBadRequest, "the Admin server must be a plain http or https URL")
+	}
+	d.dropStaleConfirms(ctx)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	devs, err := d.store.List()
+	if err != nil {
+		return err
+	}
+	if len(devs) > 0 {
+		return fail(http.StatusConflict, "sign out of your networks before changing the Admin server")
+	}
+	now := time.Now()
+	d.pruneLogins(now)
+	d.pruneBrowser(now)
+	pending, err := d.store.HasPending()
+	if err != nil {
+		return err
+	}
+	if d.signingIn > 0 || len(d.logins) > 0 || len(d.browser) > 0 || pending {
+		return fail(http.StatusConflict, "finish or wait out the sign-in in progress before changing the Admin server")
+	}
+	if err := d.store.SetServer(url); err != nil {
+		return err
+	}
+	d.useServer(url)
+	return nil
+}
+
+// undoer finishes the undo even when ctx, and so the connect it cleans up after, was cancelled.
+func (d *Daemon) undoer(ctx context.Context) func(journal.Op) error {
+	ctx = context.WithoutCancel(ctx)
+	return func(op journal.Op) error { return d.cfg.OS.Undo(ctx, op) }
+}
+
+func (d *Daemon) log() *slog.Logger {
+	if d.cfg.Log != nil {
+		return d.cfg.Log
+	}
+	return slog.Default()
+}
+
+// Journal exposes the change journal for the data plane to record into.
+func (d *Daemon) Journal() *journal.Journal { return d.journal }
+
+// Serve answers socket API requests on ln until ctx ends.
+func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler:           d.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       d.cfg.IdleTimeout,
+	}
+	ln = newGate(ln, d)
+	go func() { <-ctx.Done(); _ = srv.Close() }()
+	go d.restore()
+	err := srv.Serve(ln)
+	d.unblockNow(ctx)
+	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {
+		d.log().Error("shutdown failed", "err", derr)
+	}
+	if !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

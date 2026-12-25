@@ -1,0 +1,33 @@
+<model>
+    <mount>//OPNsense/lanroam/general</mount>
+    <description>LANRoam</description>
+    <version>1.0.0</version>
+    <items>
+        <enabled type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </enabled>
+        <join_token type="TextField">
+            <Mask>/^(lrj_[A-Za-z0-9_-]{43})?$/</Mask>
+            <ValidationMessage>Paste the join token exactly as Admin shows it.</ValidationMessage>
+        </join_token>
+        <admin_url type="UrlField">
+            <Default>https://admin.lanroam.com</Default>
+            <Required>Y</Required>
+        </admin_url>
+        <host_bridge type="InterfaceField">
+            <Required>Y</Required>
+            <Filters>
+                <if>/^bridge/</if>
+            </Filters>
+        </host_bridge>
+        <listen_port type="PortField">
+            <Default>51820</Default>
+            <Required>Y</Required>
+        </listen_port>
+        <block_dhcp type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </block_dhcp>
+    </items>
+</model>

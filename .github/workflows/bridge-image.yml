@@ -1,0 +1,78 @@
+name: Bridge image
+# Final vX.Y.Z tags test and build release images. A manual dispatch on develop tests and builds
+# X.Y.Z-rc.N images, also tagged develop; on any other ref it pushes nothing. Branch pushes run nothing.
+on:
+  push:
+    tags: ['v*', '!v*-rc*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release candidate version, X.Y.Z-rc.N
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/go-latest.sh go.mod Dockerfile
+      # scripts/image-tags.sh holds the tag rules.
+      - id: tags
+        env:
+          REPO: ghcr.io/${{ github.repository_owner }}/lanroam-bridge
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          name=$GITHUB_REF_NAME on_main=0
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            name=$VERSION
+          else
+            git fetch origin main
+            if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then on_main=1; fi
+          fi
+          list=$(REF=$GITHUB_REF ON_MAIN=$on_main scripts/image-tags.sh "$GITHUB_EVENT_NAME" "$name")
+          tags=
+          for tag in $list; do tags+=${tags:+,}$REPO:$tag; done
+          echo "tags=${tags,,}" >> "$GITHUB_OUTPUT"
+          echo "version=${name#v}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: bridge
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: VERSION=${{ steps.tags.outputs.version }}
+          provenance: mode=max
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/lanroam-bridge
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
