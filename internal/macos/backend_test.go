@@ -49,12 +49,13 @@ type system struct {
 	ndpR     string
 	ndpP     string
 	fail     map[string]string // command prefix -> error output
-	existing map[string]string // route dest that already "exists" in add
-	routeGet string            // what `route get` says about an existing route
+	refuse   map[string]string // command prefix -> route error, printed with exit status 0
+	vanish   string            // a route that goes away just before we delete it
+	get6     string            // what `route get -inet6` says, when set
 }
 
 func newSystem() *system {
-	return &system{stdin: map[string]string{}, routeGet: "interface: feth100\ngateway: 192.168.160.1", lease: getpacket, base: defaultRoutes, fail: map[string]string{}, existing: map[string]string{}}
+	return &system{stdin: map[string]string{}, lease: getpacket, base: defaultRoutes, fail: map[string]string{}, refuse: map[string]string{}}
 }
 
 func (s *system) Run(_ context.Context, stdin, name string, args ...string) (string, error) {
@@ -68,6 +69,11 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 	for prefix, out := range s.fail {
 		if strings.HasPrefix(cmd, prefix) {
 			return out, errors.New("exit status 1")
+		}
+	}
+	for prefix, why := range s.refuse {
+		if strings.HasPrefix(cmd, prefix) {
+			return routeError(why), nil
 		}
 	}
 	switch {
@@ -91,50 +97,36 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		return s.ndpR, nil
 	case cmd == "/usr/sbin/ndp -pn":
 		return s.ndpP, nil
-	case strings.HasPrefix(cmd, "/sbin/route -n add -net "):
-		dest := args[3]
-		if out, ok := s.existing[dest]; ok {
-			return out, errors.New("exit status 1")
+	case strings.HasPrefix(cmd, "/sbin/route -n add -net "), strings.HasPrefix(cmd, "/sbin/route -n add -host "):
+		if s.find(args[3], args[2] == "-host") {
+			return routeError("File exists"), nil
 		}
-		hop := args[4]
-		if hop == "-interface" {
-			s.table = append(s.table, dest+" link#9 UCS "+args[5])
+		flags, via := "S", args[4]
+		if args[2] == "-host" {
+			flags = "HS"
+		}
+		if via == "-interface" {
+			s.table = append(s.table, args[3]+" link#9 UC"+flags+" "+args[5])
 		} else {
-			s.table = append(s.table, dest+" "+hop+" UGSc utun9")
+			s.table = append(s.table, args[3]+" "+via+" UG"+flags+" utun9")
 		}
-	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "):
-		dest := args[3]
-		removed := false
-		s.table = slices.DeleteFunc(s.table, func(r string) bool {
-			if strings.HasPrefix(r, dest+" ") {
-				removed = true
-				return true
-			}
-			return false
-		})
-		if !removed {
-			var kept []string
-			for _, line := range strings.Split(s.base, "\n") {
-				if rs := macos.ParseRoutes(line); len(rs) == 1 && rs[0].Dest.String() == dest {
-					removed = true
-					continue
-				}
-				kept = append(kept, line)
-			}
-			s.base = strings.Join(kept, "\n")
+	case strings.HasPrefix(cmd, "/sbin/route -n delete -net "), strings.HasPrefix(cmd, "/sbin/route -n delete -host "):
+		if args[3] == s.vanish {
+			s.remove(args[3], args[2] == "-host")
 		}
-		if !removed {
-			return "route: writing to routing socket: not in table", errors.New("exit status 1")
+		if !s.remove(args[3], args[2] == "-host") {
+			return routeError("not in table"), nil
 		}
 	case strings.HasPrefix(cmd, "/sbin/route -n get -inet6"):
+		if s.get6 != "" {
+			return s.get6, nil
+		}
 		for _, r := range s.table {
 			if strings.HasPrefix(r, "v6 ") && strings.Contains(r, "%feth100") {
 				return "interface: feth100", nil
 			}
 		}
 		return "interface: en0", nil
-	case strings.HasPrefix(cmd, "/sbin/route -n get "):
-		return s.routeGet, nil
 	case strings.HasPrefix(cmd, "/sbin/route -n add -inet6"):
 		s.table = append(s.table, "v6 "+args[3]+" "+args[4])
 	case strings.HasPrefix(cmd, "/sbin/route -n delete -inet6"):
@@ -148,7 +140,7 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 			return false
 		})
 		if !removed {
-			return "route: writing to routing socket: not in table", errors.New("exit status 1")
+			return routeError("not in table"), nil
 		}
 	case strings.HasPrefix(cmd, "/sbin/ifconfig ") && args[len(args)-1] == "destroy":
 		if strings.Contains(cmd, "gone") {
@@ -156,6 +148,40 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 	}
 	return "", nil
+}
+
+// routeError is what macOS route prints when the kernel refuses a change. It still exits 0.
+func routeError(why string) string {
+	return "route: writing to routing socket: " + why + "\nadd net 192.0.2.0: gateway 192.0.2.1: " + why + "\n"
+}
+
+// isRoute matches a netstat line. As in macOS, a host route and a /32 network are different routes.
+func isRoute(dest string, host bool) func(string) bool {
+	if !strings.Contains(dest, "/") {
+		dest += "/32"
+	}
+	return func(line string) bool {
+		rs := macos.ParseRoutes(line)
+		return len(rs) == 1 && rs[0].Dest == netip.MustParsePrefix(dest) && strings.Contains(strings.Fields(line)[2], "H") == host
+	}
+}
+
+func (s *system) find(dest string, host bool) bool {
+	return slices.ContainsFunc(slices.Concat(s.table, strings.Split(s.base, "\n")), isRoute(dest, host))
+}
+
+// remove drops the first route to dest, looking at what we added before what was there.
+func (s *system) remove(dest string, host bool) bool {
+	if i := slices.IndexFunc(s.table, isRoute(dest, host)); i >= 0 {
+		s.table = slices.Delete(s.table, i, i+1)
+		return true
+	}
+	lines := strings.Split(s.base, "\n")
+	i := slices.IndexFunc(lines, isRoute(dest, host))
+	if i >= 0 {
+		s.base = strings.Join(slices.Delete(lines, i, i+1), "\n")
+	}
+	return i >= 0
 }
 
 func (s *system) commands() []string { s.mu.Lock(); defer s.mu.Unlock(); return slices.Clone(s.cmds) }
@@ -484,19 +510,21 @@ func TestConnectFullModeWithoutPhysicalGateway(t *testing.T) {
 
 func TestConnectedSubnetRouteAlreadyAddedByKernel(t *testing.T) {
 	r := newRig(t)
-	r.sys.existing["192.168.160.0/22"] = "route: writing to routing socket: File exists"
+	r.sys.base += "192.168.160/22 link#20 UCS feth100\n"
 	r.connect(plan.Subnet)
-	if !r.sys.saw("/sbin/route -n get 192.168.160.0") {
-		t.Error("existing route not verified")
-	}
 }
 
-func TestExistingRouteOnWrongInterfaceIsAnError(t *testing.T) {
+func TestConflictingRouteIsAnErrorAndSurvivesUndo(t *testing.T) {
 	r := newRig(t)
-	r.sys.existing["10.20.0.0/16"] = "route: writing to routing socket: File exists"
-	r.sys.routeGet = "interface: en0\ngateway: 172.20.10.1"
-	if _, err := r.b.Connect(context.Background(), r.spec(plan.Subnet, "10.20.0.0/16")); err == nil {
-		t.Fatal("conflicting route accepted")
+	r.sys.base += "10.20/16 172.20.10.1 UGSc en0\n"
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Subnet, "10.20.0.0/16")); err == nil || !strings.Contains(err.Error(), "10.20.0.0/16") {
+		t.Fatalf("conflicting route: err %v", err)
+	}
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sys.find("10.20.0.0/16", false) {
+		t.Error("undo removed the other network's route")
 	}
 }
 
@@ -773,6 +801,31 @@ func TestIPv6SubnetRoutesGoThroughTheLANRouterAndNoDefault(t *testing.T) {
 	}
 }
 
+func TestIPv6SubnetRouteThatAlreadyExists(t *testing.T) {
+	for name, tc := range map[string]struct {
+		iface string
+		ok    bool
+	}{
+		"on the home LAN":    {"feth100", true},
+		"on another network": {"en0", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.sys.ifconfig = v6Addr
+			r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+			r.sys.refuse["/sbin/route -n add -inet6 2001:db8:77::/48"] = "File exists"
+			r.sys.get6 = "interface: " + tc.iface
+			_, err := r.b.Connect(context.Background(), r.spec(plan.Subnet, "2001:db8:77::/48"))
+			if (err == nil) != tc.ok {
+				t.Fatalf("err %v", err)
+			}
+			if !tc.ok && slices.Contains(r.kinds(), "route6") {
+				t.Error("undo would remove the other network's route")
+			}
+		})
+	}
+}
+
 func TestIPv6SubnetRoutesStayPendingWithoutALANRouter(t *testing.T) {
 	r := newRig(t)
 	s := r.connect(plan.Subnet, "2001:db8:5::/48")
@@ -869,6 +922,47 @@ func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
 				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
 			)
 		})
+	}
+}
+
+func TestShadowRemovesHostRoutesAndUndoRestoresThemAsHostRoutes(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.sys.base += "192.168.160.1 172.20.10.1 UGHS en0\n"
+			r.connect(mode).Close()
+			if r.sys.find("192.168.160.1", true) {
+				t.Fatal("host route inside the home LAN still there while connected")
+			}
+			if err := r.undoAll(); err != nil {
+				t.Fatal(err)
+			}
+			if !r.sys.find("192.168.160.1", true) || r.sys.find("192.168.160.1/32", false) {
+				t.Error("host route not restored as it was")
+			}
+		})
+	}
+}
+
+func TestShadowNoticesARouteItCannotRemove(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += "192.168.161/24 172.20.10.2 UGSc en0\n"
+	r.sys.refuse["/sbin/route -n delete -net 192.168.161.0/24"] = "not in table"
+	if _, err := r.b.Connect(context.Background(), r.spec(plan.Full)); err == nil {
+		t.Fatal("connected with a home LAN route still on the physical network")
+	}
+}
+
+func TestShadowDoesNotRestoreARouteThatWasAlreadyGone(t *testing.T) {
+	r := newRig(t)
+	r.sys.base += "192.168.161/24 172.20.10.2 UGSc en0\n"
+	r.sys.vanish = "192.168.161.0/24"
+	r.connect(plan.Full).Close()
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if r.sys.find("192.168.161.0/24", false) {
+		t.Error("undo added a route that had gone before we removed it")
 	}
 }
 

@@ -69,7 +69,7 @@ func TestParseRoutes(t *testing.T) {
 		{Dest: pfx("0.0.0.0/0"), Interface: "en0", Gateway: ip("172.20.10.1")},
 		{Dest: pfx("172.20.10.0/28"), Interface: "en0"},
 		{Dest: pfx("192.168.175.0/24"), Interface: "utun17"},
-		{Dest: pfx("192.168.175.3/32"), Interface: "utun17", Gateway: ip("192.168.175.3")},
+		{Dest: pfx("192.168.175.3/32"), Interface: "utun17", Gateway: ip("192.168.175.3"), Host: true},
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("missing %+v", want)

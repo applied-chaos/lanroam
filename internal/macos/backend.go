@@ -100,6 +100,14 @@ type hop struct {
 	iface   string
 }
 
+// target is how route names a destination: -net does not match a host route.
+func target(dest netip.Prefix, host bool) []string {
+	if host {
+		return []string{"-host", dest.Addr().String()}
+	}
+	return []string{"-net", dest.String()}
+}
+
 func (h hop) args() []string {
 	if h.gateway.IsValid() {
 		return []string{h.gateway.String()}
@@ -117,23 +125,23 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 	return s, nil
 }
 
-func (s *session) run(ctx context.Context, c command) (string, error) {
-	return s.b.Runner.Run(ctx, c.stdin, c.name, c.args...)
+func (b *Backend) run(ctx context.Context, c command) (string, error) {
+	out, err := b.Runner.Run(ctx, c.stdin, c.name, c.args...)
+	// route exits 0 even when the kernel refuses the change.
+	if err == nil && c.name == cmdRoute && strings.Contains(out, "route: writing to routing socket: ") {
+		err = &CommandError{Cmd: strings.Join(append([]string{c.name}, c.args...), " "), Output: out, Err: errors.New("route change refused")}
+	}
+	return out, err
 }
 
 func (s *session) tool(ctx context.Context, name string, args ...string) (string, error) {
-	return s.b.Runner.Run(ctx, "", name, args...)
+	return s.b.run(ctx, command{name: name, args: args})
 }
 
 // apply journals the change before making it, so a crash in between still gets undone.
 func (s *session) apply(ctx context.Context, op journal.Op, do command) error {
-	_, err := s.applyOut(ctx, op, do)
+	_, _, err := s.applyID(ctx, op, do)
 	return err
-}
-
-func (s *session) applyOut(ctx context.Context, op journal.Op, do command) (string, error) {
-	_, out, err := s.applyID(ctx, op, do)
-	return out, err
 }
 
 func (s *session) applyID(ctx context.Context, op journal.Op, do command) (uint64, string, error) {
@@ -142,7 +150,7 @@ func (s *session) applyID(ctx context.Context, op journal.Op, do command) (uint6
 	if err != nil {
 		return 0, "", err
 	}
-	out, err := s.run(ctx, do)
+	out, err := s.b.run(ctx, do)
 	return id, out, err
 }
 
@@ -291,8 +299,15 @@ func (s *session) removeShadowedRoutes(ctx context.Context, table []plan.SystemR
 			args["interface"] = sh.Interface
 			h.iface = sh.Interface
 		}
+		if sh.Host {
+			args["type"] = "host"
+		}
 		op := journal.Op{Kind: string(opShadow), Args: args}
-		if err := s.apply(ctx, op, command{name: cmdRoute, args: append([]string{"-n", "delete", "-net", args["dest"]}, h.args()...)}); err != nil {
+		id, out, err := s.applyID(ctx, op, command{name: cmdRoute, args: slices.Concat([]string{"-n", "delete"}, target(sh.Dest, sh.Host), h.args())})
+		if strings.Contains(out, "not in table") && !slices.Contains(s.routeTable(ctx), sh) {
+			err = s.spec.Journal.Complete(id)
+		}
+		if err != nil {
 			return fmt.Errorf("shadow %s: %w", sh.Dest, err)
 		}
 	}
@@ -302,23 +317,28 @@ func (s *session) removeShadowedRoutes(ctx context.Context, table []plan.SystemR
 func (s *session) addRoute(ctx context.Context, r plan.Route) error {
 	h := hop{gateway: r.Via.Gateway}
 	args := map[string]string{"dest": r.Dest.String()}
-	expect := "interface: " + r.Via.Interface
 	if r.Via.Gateway.IsValid() {
 		args["gateway"] = r.Via.Gateway.String()
-		expect = "gateway: " + args["gateway"]
 	} else {
 		args["interface"] = r.Via.Interface
 		h.iface = r.Via.Interface
 	}
-	out, err := s.applyOut(ctx, journal.Op{Kind: string(opRoute), Args: args}, command{name: cmdRoute, args: append([]string{"-n", "add", "-net", args["dest"]}, h.args()...)})
+	id, out, err := s.applyID(ctx, journal.Op{Kind: string(opRoute), Args: args}, command{name: cmdRoute, args: append([]string{"-n", "add", "-net", args["dest"]}, h.args()...)})
 	if err != nil && strings.Contains(out, "File exists") {
 		// The kernel already added the connected subnet route for the feth.
-		got, gerr := s.tool(ctx, cmdRoute, "-n", "get", r.Dest.Addr().String())
-		if gerr == nil && strings.Contains(got, expect) {
+		if slices.ContainsFunc(s.routeTable(ctx), func(t plan.SystemRoute) bool {
+			return t.Dest == r.Dest && (t.Gateway == r.Via.Gateway && t.Gateway.IsValid() || t.Interface == r.Via.Interface)
+		}) {
 			return nil
 		}
+		return routeConflict(r.Dest, err, s.spec.Journal.Complete(id))
 	}
 	return err
+}
+
+// routeConflict reports a route that is not ours. Callers complete its journal op first: undoing it would remove theirs.
+func routeConflict(dest netip.Prefix, err, journalErr error) error {
+	return errors.Join(fmt.Errorf("another network already uses %s: %w", dest, err), journalErr)
 }
 
 func (s *session) routeTable(ctx context.Context) []plan.SystemRoute {
