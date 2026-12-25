@@ -82,9 +82,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 		var n ipc.NetworkInfo
 		if n, err = c.Up(ctx, argAt(args, 1)); err == nil {
 			if n.LANIPv4 != "" {
-				fmt.Fprintf(stdout, "Connected to %s (%s, %s mode)\n", n.Network, n.LANIPv4, n.Mode)
+				fmt.Fprintf(stdout, "Connected to %s (%s, %s mode)\n", clean(n.Network), clean(n.LANIPv4), clean(n.Mode))
 			} else {
-				fmt.Fprintf(stdout, "Connected to %s (%s mode)\n", n.Network, n.Mode)
+				fmt.Fprintf(stdout, "Connected to %s (%s mode)\n", clean(n.Network), clean(n.Mode))
 			}
 		}
 	case "down":
@@ -106,7 +106,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			}
 			var n ipc.NetworkInfo
 			if n, err = c.SetLocalIPv6(ctx, args[2], plan.LocalIPv6(args[3])); err == nil {
-				fmt.Fprintf(stdout, "%s local IPv6 is set to %s\n", n.Network, n.LocalIPv6)
+				fmt.Fprintf(stdout, "%s local IPv6 is set to %s\n", clean(n.Network), clean(n.LocalIPv6))
 			}
 		default:
 			fmt.Fprint(stderr, usage)
@@ -131,7 +131,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "lanroam:", err)
+		fmt.Fprintln(stderr, "lanroam:", clean(err.Error()))
 		return 1
 	}
 	return 0
@@ -171,7 +171,7 @@ func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) e
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s is in %s mode", n.Network, n.Mode)
+	fmt.Fprintf(out, "%s is in %s mode", clean(n.Network), clean(n.Mode))
 	if len(n.Routes) > 0 {
 		ss := make([]string, len(n.Routes))
 		for i, r := range n.Routes {
@@ -180,7 +180,7 @@ func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) e
 		fmt.Fprintf(out, " (%s)", strings.Join(ss, ", "))
 	}
 	if *localIPv6 != "" && n.LocalIPv6 != "" {
-		fmt.Fprintf(out, " (local IPv6: %s)", n.LocalIPv6)
+		fmt.Fprintf(out, " (local IPv6: %s)", clean(n.LocalIPv6))
 	}
 	fmt.Fprintln(out)
 	return nil
@@ -214,7 +214,7 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Logged in to %s\n", n.Network)
+		fmt.Fprintf(out, "Logged in to %s\n", clean(n.Network))
 		return nil
 	}
 	st, err := c.LoginStart(ctx, ipc.LoginRequest{Name: *name, OS: env.OS})
@@ -222,19 +222,31 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 		return err
 	}
 	fmt.Fprintf(out, "Open %s\nand enter the code %s (expires in %s)\nWaiting for approval...\n",
-		st.VerificationURIComplete, st.UserCode, (time.Duration(st.ExpiresIn) * time.Second).String())
+		clean(st.VerificationURIComplete), clean(st.UserCode), (time.Duration(st.ExpiresIn) * time.Second).String())
 	n, err := c.LoginWait(ctx, st.LoginID)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Logged in to %s\n", n.Network)
+	fmt.Fprintf(out, "Logged in to %s\n", clean(n.Network))
 	return nil
 }
 
 func printJSON(out io.Writer, v any) error {
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", "  ")
-	return enc.Encode(v)
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	// The encoder leaves some unsafe runes raw; escaping them keeps the values intact.
+	var s strings.Builder
+	for _, r := range string(b) {
+		if r != '\n' && unsafe(r) {
+			fmt.Fprintf(&s, "\\u%04x", r)
+		} else {
+			s.WriteRune(r)
+		}
+	}
+	_, err = fmt.Fprintln(out, s.String())
+	return err
 }
 
 func networks(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
@@ -277,7 +289,7 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE\tLOCAL IPV6")
 	for i, n := range ns {
 		if byAccount {
-			acct := n.Account
+			acct := clean(n.Account)
 			switch {
 			case acct == "":
 				acct = "-"
@@ -293,7 +305,7 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		case n.Suspended:
 			s = "suspended"
 		case n.ConnectPhase != "":
-			s = "connecting: " + n.ConnectPhase
+			s = "connecting: " + clean(n.ConnectPhase)
 		case n.Reconnecting:
 			s = "reconnecting"
 		case n.Connected:
@@ -301,15 +313,15 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		case n.Degraded:
 			s = "disconnected (cleanup pending)"
 		}
-		addr := n.LANIPv4
+		addr := clean(n.LANIPv4)
 		if addr == "" {
 			addr = "-"
 		}
 		v6 := "-"
 		if n.Mode == plan.Full && n.LocalIPv6 != "" {
-			v6 = string(n.LocalIPv6)
+			v6 = clean(n.LocalIPv6)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", n.Network, addr, s, n.Mode, v6)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", clean(n.Network), addr, s, clean(n.Mode), v6)
 	}
 	return tw.Flush()
 }
@@ -330,12 +342,12 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 		}
 		return printJSON(out, st)
 	}
-	fmt.Fprintf(out, "lanroamd %s\n", st.Version)
+	fmt.Fprintf(out, "lanroamd %s\n", clean(st.Version))
 	switch {
 	case st.UpdateRequired:
-		fmt.Fprintf(out, "Update required: Admin needs %s or newer\n", st.MinVersion)
+		fmt.Fprintf(out, "Update required: Admin needs %s or newer\n", clean(st.MinVersion))
 	case st.UpdateAvailable:
-		fmt.Fprintf(out, "Update available: %s\n", st.RecommendedVersion)
+		fmt.Fprintf(out, "Update available: %s\n", clean(st.RecommendedVersion))
 	}
 	if err := table(out, st.Networks); err != nil {
 		return err
@@ -350,21 +362,21 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" {
 		return
 	}
-	fmt.Fprintf(out, "\n%s\n", n.Network)
+	fmt.Fprintf(out, "\n%s\n", clean(n.Network))
 	if n.LastError != "" {
-		fmt.Fprintf(out, "  Error        %s\n", n.LastError)
+		fmt.Fprintf(out, "  Error        %s\n", clean(n.LastError))
 		if t, err := time.Parse(time.RFC3339, n.NextAttempt); err == nil {
 			fmt.Fprintf(out, "  Retry at     %s\n", t.Local().Format(time.TimeOnly))
 		}
 	}
 	if n.LANIPv4 != "" {
-		fmt.Fprintf(out, "  LAN IPv4     %s\n", n.LANIPv4)
+		fmt.Fprintf(out, "  LAN IPv4     %s\n", clean(n.LANIPv4))
 	}
 	if n.LANIPv6 != "" {
-		fmt.Fprintf(out, "  LAN IPv6     %s\n", n.LANIPv6)
+		fmt.Fprintf(out, "  LAN IPv6     %s\n", clean(n.LANIPv6))
 	}
 	if n.MACAddress != "" {
-		fmt.Fprintf(out, "  MAC address  %s\n", n.MACAddress)
+		fmt.Fprintf(out, "  MAC address  %s\n", clean(n.MACAddress))
 	}
 	for i, r := range n.ActiveRoutes {
 		label, hop := "               ", "dev "+r.Via
@@ -377,7 +389,7 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 		if r.Pending {
 			hop = "pending: no IPv6 router on the home LAN yet"
 		}
-		fmt.Fprintf(out, "%s%s %s\n", label, r.Dest, hop)
+		fmt.Fprintf(out, "%s%s %s\n", label, clean(r.Dest), clean(hop))
 	}
 }
 
