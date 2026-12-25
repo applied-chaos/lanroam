@@ -99,7 +99,6 @@ func (f *FreeBSD) Peers() ([]wgtypes.Key, error) {
 	return slices.Collect(maps.Keys(c.Peers)), nil
 }
 
-// readWG sets c's peers, port and key from the WireGuard interface wg.
 func (f *FreeBSD) readWG(wg *ifInfo, c *Current) error {
 	if !wg.inGroup("wg") {
 		return fmt.Errorf("%s exists but is not a WireGuard device, refusing to touch it", Interface)

@@ -67,12 +67,12 @@ type Syncer struct {
 	mu             sync.Mutex // serialises kernel access
 	last           *Desired   // the latest desired state, before preshared keys are resolved
 	resolved       Desired    // last with the Bridge endpoint looked up, as last applied
-	unsaved        []byte     // last as Admin sent it, until it is cached
+	uncachedRaw    []byte
 	remotePSKOffer pskOffer
-	retry          *time.Timer // set while the latest apply has failed
+	retryTimer     *time.Timer
 	retryWait      time.Duration
 
-	sessions atomic.Uint64 // WebSocket sessions opened; a poll reply from before the latest is stale
+	wsSessions atomic.Uint64
 
 	probes probeWindow
 }
@@ -102,14 +102,14 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 	}
 	retry := time.NewTimer(0)
 	retry.Stop()
-	return &Syncer{cfg: cfg, log: log, retry: retry, retryWait: cfg.Retry}
+	return &Syncer{cfg: cfg, log: log, retryTimer: retry, retryWait: cfg.Retry}
 }
 
 // Run applies the cached state, then syncs until ctx ends or Admin revokes the
 // credential (ErrRevoked). Other failures are retried.
 func (s *Syncer) Run(ctx context.Context) error {
 	if d, err := LoadCachedDesired(s.cfg.DataDir); err == nil {
-		s.reconcile(d, nil, "cached", s.sessions.Load())
+		s.reconcile(d, nil, "cached", s.wsSessions.Load())
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -135,19 +135,18 @@ func (s *Syncer) Run(ctx context.Context) error {
 	return err
 }
 
-// reconcile applies d as the latest state unless a WebSocket session opened after session; raw is cached, if set.
-// It looks up the Bridge endpoint before taking the lock, so a slow resolver holds up neither status nor the kernel.
-func (s *Syncer) reconcile(d Desired, raw []byte, source string, session uint64) {
+// reconcile looks up the Bridge endpoint before taking the lock, so a slow resolver holds up neither status nor the kernel.
+func (s *Syncer) reconcile(d Desired, uncachedRaw []byte, source string, asOfSession uint64) {
 	r := s.resolveEndpoint(d)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sessions.Load() != session {
+	if s.wsSessions.Load() != asOfSession {
 		s.log.Info("dropping a desired state older than the current connection", "source", source)
 		return
 	}
-	s.last, s.unsaved = &d, raw
+	s.last, s.uncachedRaw = &d, uncachedRaw
 	s.retryWait = s.cfg.Retry
-	s.reconcileLocked(r, source)
+	s.applyOrRetryLocked(r, source)
 }
 
 func (s *Syncer) resolveEndpoint(d Desired) Desired {
@@ -160,17 +159,15 @@ func (s *Syncer) resolveEndpoint(d Desired) Desired {
 	return r
 }
 
-// reconcileLocked applies d, the last desired state with its Bridge endpoint looked up, and schedules a retry if any
-// step fails.
-func (s *Syncer) reconcileLocked(d Desired, source string) {
-	s.resolved = d
-	if err := s.applyLocked(d, source); err != nil {
+func (s *Syncer) applyOrRetryLocked(resolved Desired, source string) {
+	s.resolved = resolved
+	if err := s.applyLocked(resolved, source); err != nil {
 		s.log.Error("reconcile failed", "source", source, "err", err, "retry_in", s.retryWait)
-		s.retry.Reset(s.retryWait)
+		s.retryTimer.Reset(s.retryWait)
 		s.retryWait = min(s.retryWait*2, s.cfg.RetryMax)
 		return
 	}
-	s.retry.Stop()
+	s.retryTimer.Stop()
 	s.retryWait = s.cfg.Retry
 }
 
@@ -206,26 +203,25 @@ func (s *Syncer) applyLocked(d Desired, source string) error {
 }
 
 func (s *Syncer) saveLocked() error {
-	if s.unsaved == nil {
+	if s.uncachedRaw == nil {
 		return nil
 	}
-	if err := saveDesired(s.cfg.DataDir, s.unsaved); err != nil {
+	if err := saveDesired(s.cfg.DataDir, s.uncachedRaw); err != nil {
 		return fmt.Errorf("saving the desired state: %w", err)
 	}
-	s.unsaved = nil
+	s.uncachedRaw = nil
 	return nil
 }
 
-// retryLoop applies the latest state again after a failure.
 func (s *Syncer) retryLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.retry.C:
+		case <-s.retryTimer.C:
 		}
 		s.mu.Lock()
-		s.reconcileLocked(s.resolved, "retry")
+		s.applyOrRetryLocked(s.resolved, "retry")
 		s.mu.Unlock()
 	}
 }
@@ -245,8 +241,7 @@ func (s *Syncer) resolveRemotePSK(d Desired) (Desired, error) {
 	return d, nil
 }
 
-// applyState validates, caches and reconciles one full desired state from the current session.
-func (s *Syncer) applyState(raw []byte) { s.applyStateFrom(raw, s.sessions.Load()) }
+func (s *Syncer) applyState(raw []byte) { s.applyStateFrom(raw, s.wsSessions.Load()) }
 
 func (s *Syncer) applyStateFrom(raw []byte, session uint64) {
 	d, err := ParseDesired(raw)
@@ -276,7 +271,7 @@ func (s *Syncer) resolveLoop(ctx context.Context) {
 		r := s.resolveEndpoint(*last)
 		s.mu.Lock()
 		if s.last == last {
-			s.reconcileLocked(r, "endpoint")
+			s.applyOrRetryLocked(r, "endpoint")
 		}
 		s.mu.Unlock()
 	}
@@ -298,7 +293,7 @@ func (s *Syncer) pskLoop(ctx context.Context) {
 			s.log.Warn("settling preshared keys failed", "err", err)
 		}
 		if swapped && s.last != nil {
-			s.reconcileLocked(s.resolved, "psk fallback")
+			s.applyOrRetryLocked(s.resolved, "psk fallback")
 		}
 		s.mu.Unlock()
 	}
@@ -396,8 +391,8 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 	if err := writeTimeout(ctx, conn, hello); err != nil {
 		return fmt.Errorf("hello: %w", err)
 	}
-	s.wsUp.Store(true) // before sessions, so a poll that sees the new session also sees it is up
-	s.sessions.Add(1)
+	s.wsUp.Store(true) // before wsSessions, so a poll that sees the new session also sees it is up
+	s.wsSessions.Add(1)
 	defer s.wsUp.Store(false)
 	s.log.Info("connected to Admin", "protocol_version", s.cfg.ProtocolVersion)
 
@@ -481,7 +476,7 @@ func (s *Syncer) pollLoop(ctx context.Context) error {
 			return nil
 		case <-t.C:
 		}
-		session := s.sessions.Load()
+		session := s.wsSessions.Load()
 		if s.wsUp.Load() {
 			continue
 		}
