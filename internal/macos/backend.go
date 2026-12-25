@@ -70,6 +70,8 @@ type Backend struct {
 	NewPlane func(PlaneConfig) (Plane, error)
 	Sleep    func(context.Context, time.Duration) error
 	Log      *slog.Logger
+
+	pf pfHold
 }
 
 // New returns the production backend.

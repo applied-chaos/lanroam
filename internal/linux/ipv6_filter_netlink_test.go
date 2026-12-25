@@ -3,7 +3,9 @@
 package linux
 
 import (
+	"bytes"
 	"errors"
+	"math/bits"
 	"net"
 	"net/netip"
 	"os"
@@ -108,7 +110,11 @@ func (f *fullIPv6Host) veth(t *testing.T, name, peer string) (netlink.Link, netl
 
 func (f *fullIPv6Host) neighbour(t *testing.T, dev netlink.Link, ip netip.Addr, at netlink.Link) {
 	t.Helper()
-	if err := f.h.NeighSet(&netlink.Neigh{LinkIndex: dev.Attrs().Index, Family: netlink.FAMILY_V6, State: netlink.NUD_PERMANENT,
+	family := netlink.FAMILY_V6
+	if ip.Is4() {
+		family = netlink.FAMILY_V4
+	}
+	if err := f.h.NeighSet(&netlink.Neigh{LinkIndex: dev.Attrs().Index, Family: family, State: netlink.NUD_PERMANENT,
 		IP: ip.AsSlice(), HardwareAddr: at.Attrs().HardwareAddr}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,8 +142,12 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 
 func captures(t *testing.T, at netlink.Link, dst netip.Addr, nextHeader byte, send func()) bool {
 	t.Helper()
-	const proto = unix.ETH_P_IPV6&0xff<<8 | unix.ETH_P_IPV6>>8 // network byte order
-	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, proto)
+	ethertype, header, protoAt, dstAt := uint16(unix.ETH_P_IPV6), 40, 6, 24
+	if dst.Is4() {
+		ethertype, header, protoAt, dstAt = unix.ETH_P_IP, 20, 9, 16
+	}
+	proto := bits.ReverseBytes16(ethertype) // network byte order
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, int(proto))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +168,7 @@ func captures(t *testing.T, at netlink.Link, dst netip.Addr, nextHeader byte, se
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n >= 40 && buf[6] == nextHeader && netip.AddrFrom16([16]byte(buf[24:40])) == dst {
+		if n >= header && buf[protoAt] == nextHeader && bytes.Equal(buf[dstAt:header], dst.AsSlice()) {
 			return true
 		}
 	}

@@ -20,6 +20,7 @@ const (
 	opBlock6 opKind = "block6"
 	opDNS    opKind = "dns"
 	opDHCP   opKind = "dhcp"
+	opPF     opKind = "pf" // token of a reference that keeps pf enabled
 )
 
 type undoOp struct {
@@ -43,6 +44,8 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		u.name, err = need(a, "key")
 	case opDHCP:
 		u.name, err = need(a, "interface")
+	case opPF:
+		u.name, err = need(a, "token")
 	case opRoute, opShadow:
 		if u.dest, err = netip.ParsePrefix(a["dest"]); err != nil {
 			return u, fmt.Errorf("journal %s dest %q: %w", u.kind, a["dest"], err)
@@ -92,6 +95,8 @@ func (u undoOp) command() command {
 		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest.String(), "::1"}}
 	case opDNS:
 		return command{name: cmdScutil, stdin: "remove " + u.name + "\n"}
+	case opPF:
+		return command{name: cmdPfctl, args: []string{"-X", u.name}}
 	case opDHCP:
 		return command{name: cmdIpconfig, args: []string{"set", u.name, "NONE"}}
 	}
@@ -100,7 +105,7 @@ func (u undoOp) command() command {
 
 // route prints "bad address" when the interface or zone it names has been destroyed.
 var alreadyUndoneOutput = map[opKind][]string{
-	opFeth: {"does not exist"}, opDHCP: {"does not exist"}, opDNS: {"No such key"},
+	opFeth: {"does not exist"}, opDHCP: {"does not exist", "doesn't exist"}, opDNS: {"No such key"}, opPF: {"token invalid", "pf not enabled"},
 	opRoute: {"not in table", "bad address"}, opRoute6: {"not in table", "bad address"},
 	opBlock6: {"not in table", "bad address"},
 	opShadow: {"File exists", "bad address", "Network is unreachable"},

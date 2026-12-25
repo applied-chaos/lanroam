@@ -1,10 +1,11 @@
 // Package e2e drives the built lanroam CLI and lanroamd against a real Bridge in network namespaces.
 //
-// It needs root, iproute2, dnsmasq and ping, so it only runs when LANROAM_E2E=1.
+// It needs root, iproute2, dnsmasq, ping, tcpdump and nft, so it only runs when LANROAM_E2E=1.
 package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -36,6 +37,7 @@ type rig struct {
 	state     string
 	sock      string
 	resolv    string
+	conf      string // what resolv holds before connecting; default originalResolv
 	daemon    *proc
 }
 
@@ -109,7 +111,7 @@ func eventually(t *testing.T, what string, f func() bool) {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	if os.Getenv("LANROAM_E2E") == "" {
-		t.Skip("set LANROAM_E2E=1 (root, iproute2, dnsmasq and ping needed)")
+		t.Skip("set LANROAM_E2E=1 (root, iproute2, dnsmasq, ping, tcpdump and nft needed)")
 	}
 	r := &rig{t: t, dir: t.TempDir(), bins: filepath.Join(t.TempDir(), "bin")}
 	for _, c := range []string{"lanroam", "lanroamd", "lanroam-bridge"} {
@@ -232,10 +234,11 @@ func (r *rig) read(path string) string {
 	return string(b)
 }
 
-func TestClientAgainstRealBridge(t *testing.T) {
-	r := newRig(t)
+// enrol starts lanroamd, joins it to a Network and starts that Network's Bridge.
+func (r *rig) enrol() {
+	t := r.t
 	r.state, r.sock, r.resolv = filepath.Join(r.dir, "state"), filepath.Join(r.dir, "lanroamd.sock"), filepath.Join(r.dir, "resolv.conf")
-	if err := os.WriteFile(r.resolv, []byte(originalResolv), 0o644); err != nil {
+	if err := os.WriteFile(r.resolv, []byte(cmp.Or(r.conf, originalResolv)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -277,6 +280,11 @@ func TestClientAgainstRealBridge(t *testing.T) {
 		_, err := try("ip", "-n", nsBridge, "link", "show", "vxlan10")
 		return err == nil
 	})
+}
+
+func TestClientAgainstRealBridge(t *testing.T) {
+	r := newRig(t)
+	r.enrol()
 
 	// an existing local route inside the home LAN, which the tunnel must shadow
 	sh(t, "ip", "-n", nsClient, "link", "add", "dummy0", "type", "dummy")

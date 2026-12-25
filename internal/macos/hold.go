@@ -1,0 +1,159 @@
+package macos
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/applied-chaos/lanroam/internal/daemon"
+	"github.com/applied-chaos/lanroam/internal/journal"
+)
+
+const (
+	cmdPfctl = "/sbin/pfctl"
+	// holdAnchor is under com.apple because the system's own rules already evaluate every anchor there.
+	holdAnchor   = "com.apple/lanroam.hold"
+	parentAnchor = `anchor "com.apple/*" all`
+)
+
+// pfHold is the reference that keeps pf enabled for us.
+type pfHold struct {
+	token     string
+	journal   *journal.Journal
+	journalID uint64
+}
+
+// holdRules are evaluated first to last, and each decides at once. "no state" stops an exception outliving its rule.
+func holdRules(h daemon.Hold) string {
+	var b strings.Builder
+	pass := func(format string, args ...any) { fmt.Fprintf(&b, "pass out quick "+format+"\n", args...) }
+	pass("on { lo0 %s %s } no state", hostIface, peerIface)
+	pass("inet proto udp from any port 68 to any port 67 no state")
+	pass("inet6 proto udp from any port 546 to any port 547 no state")
+	// Multicast listener reports (131, 143) let switches deliver neighbour solicitations to this Mac.
+	pass("inet6 proto icmp6 all icmp6-type { 131, 133, 135, 136, 143 } no state allow-opts")
+	to := func(protos string, ep netip.AddrPort, user string) {
+		pass("proto %s from any to %s port %d%s no state", protos, ep.Addr().Unmap().WithZone(""), ep.Port(), user)
+	}
+	if h.Bridge.IsValid() {
+		to("udp", h.Bridge, "")
+	}
+	for _, a := range h.Admin {
+		to("tcp", a, " user root")
+	}
+	for _, n := range h.Nameservers {
+		to("{ udp tcp }", n, " user root")
+	}
+	b.WriteString("block drop out quick all\n")
+	return b.String()
+}
+
+// Hold implements daemon.OS.
+func (b *Backend) Hold(ctx context.Context, h daemon.Hold, j *journal.Journal) error {
+	if _, err := b.Runner.Run(ctx, holdRules(h), cmdPfctl, "-a", holdAnchor, "-f", "-"); err != nil {
+		return err
+	}
+	info, err := b.Runner.Run(ctx, "", cmdPfctl, "-s", "info")
+	if err != nil {
+		return err
+	}
+	if b.pf.token == "" || !strings.Contains(info, "Status: Enabled") {
+		if err := b.enablePF(ctx, j); err != nil {
+			return err
+		}
+	}
+	main, err := b.Runner.Run(ctx, "", cmdPfctl, "-s", "rules")
+	if err != nil {
+		return err
+	}
+	if !evaluatesAnchor(main) {
+		return errors.New("the packet filter's main rules do not reach " + parentAnchor)
+	}
+	return nil
+}
+
+// evaluatesAnchor is false when the main rules lack the anchor, or a quick rule may decide before it.
+func evaluatesAnchor(main string) bool {
+	for line := range strings.Lines(main) {
+		line = strings.TrimSpace(line)
+		if line == parentAnchor {
+			return true
+		}
+		if strings.HasPrefix(line, "pass ") && strings.Contains(line, " quick ") {
+			return false
+		}
+	}
+	return false
+}
+
+var pfToken = regexp.MustCompile(`Token : (\d+)`)
+
+func (b *Backend) enablePF(ctx context.Context, j *journal.Journal) error {
+	if err := b.releasePF(ctx); err != nil {
+		return err
+	}
+	out, err := b.Runner.Run(ctx, "", cmdPfctl, "-E")
+	if err != nil {
+		return err
+	}
+	m := pfToken.FindStringSubmatch(out)
+	if m == nil {
+		return fmt.Errorf("pfctl -E gave no token: %s", strings.TrimSpace(out))
+	}
+	// Only known now, so a crash in between leaves pf on, with the system's own rules.
+	id, err := j.Record(journal.Op{Kind: string(opPF), Args: map[string]string{"token": m[1]}})
+	b.pf = pfHold{token: m[1], journal: j, journalID: id}
+	return err
+}
+
+func (b *Backend) releasePF(ctx context.Context) error {
+	if b.pf.token == "" {
+		return nil
+	}
+	if err := b.Undo(ctx, journal.Op{Kind: string(opPF), Args: map[string]string{"token": b.pf.token}}); err != nil {
+		return err
+	}
+	pf := b.pf
+	b.pf = pfHold{}
+	return pf.journal.Complete(pf.journalID)
+}
+
+// Release implements daemon.OS.
+func (b *Backend) Release(ctx context.Context) error {
+	if _, err := b.Runner.Run(ctx, "", cmdPfctl, "-a", holdAnchor, "-F", "rules"); err != nil {
+		return err
+	}
+	return b.releasePF(ctx)
+}
+
+// Nameservers implements daemon.OS.
+func (b *Backend) Nameservers(ctx context.Context) []netip.AddrPort {
+	out, err := b.Runner.Run(ctx, "", cmdScutil, "--dns")
+	if err != nil {
+		return nil
+	}
+	return parseNameservers(out)
+}
+
+var nameserverLine = regexp.MustCompile(`(?m)^\s*nameserver\[\d+\] : (\S+)`)
+
+// parseNameservers reads `scutil --dns`, skipping resolvers for one domain only and our own interface's.
+func parseNameservers(out string) []netip.AddrPort {
+	var found []netip.AddrPort
+	for _, r := range strings.Split(out, "resolver #")[1:] {
+		if strings.Contains(r, "\n  domain ") || strings.Contains(r, "("+hostIface+")") {
+			continue
+		}
+		for _, m := range nameserverLine.FindAllStringSubmatch(r, -1) {
+			a, err := netip.ParseAddr(m[1])
+			if s := netip.AddrPortFrom(a, 53); err == nil && !a.IsLoopback() && !slices.Contains(found, s) {
+				found = append(found, s)
+			}
+		}
+	}
+	return found
+}

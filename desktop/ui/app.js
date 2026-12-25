@@ -171,7 +171,9 @@ const attempt = (n) => {
 };
 
 const connectBtn = (n) =>
-  n.state === "connecting"
+  n.traffic_blocked
+    ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="disconnect" data-id="${esc(n.id)}">Disconnect</button>`
+    : n.state === "connecting"
     ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" disabled>Connecting…</button>`
     : `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" ${netStatus(n).blocked || state.update === "required" ? "disabled" : ""} data-act="${n.state === "connected" ? "disconnect" : "connect"}" data-id="${esc(n.id)}">${n.state === "connected" ? "Disconnect" : "Connect"}</button>`;
 
@@ -269,6 +271,11 @@ const noHomeDNS = (s) =>
     ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>No home DNS server</strong><p>Lookups use the local network's DNS.</p>`)
     : "";
 
+const trafficBlocked = (s) =>
+  s.networks.some((n) => n.traffic_blocked)
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>Traffic is blocked</strong><p>Disconnect to go online without LANRoam.</p>`)
+    : "";
+
 const addrRow = (term, value) => (value ? `<div><dt>${term}</dt><dd><code>${esc(value)}</code></dd></div>` : "");
 
 const connection = (n) => {
@@ -291,7 +298,7 @@ const networkList = (nets) => {
 
 function networks(s) {
   const body = s.networks.length
-    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${serviceOutdated(s)}${updateRequired(s)}${noHomeDNS(s)}${alert(error)}${networkList(s.networks)}${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
+    ? `${header("Networks", "Connect to one network at a time.", `<button class="ae-btn ae-btn--ghost" type="button" data-act="sign-in">${icon("plus")}Join another network</button>`)}${serviceOutdated(s)}${updateRequired(s)}${trafficBlocked(s)}${noHomeDNS(s)}${alert(error)}${networkList(s.networks)}${s.networks.filter((n) => n.state === "connected").map(connection).join("")}`
     : `${header("Networks")}${serviceOutdated(s)}${updateRequired(s)}${alert(error)}<div class="ae-empty ae-empty--boxed"><span class="ae-empty__icon">${icon("network")}</span><p class="ae-empty__title">No networks yet</p><p class="ae-empty__text">You pick one in your browser.</p><div class="ae-empty__actions"><button class="ae-btn ae-btn--primary" type="button" data-act="sign-in">Join a network</button></div></div>`;
   return shell(s, body);
 }

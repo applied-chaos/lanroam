@@ -40,19 +40,46 @@ type fakeOS struct {
 	latency  *time.Duration
 	closed   int
 	connects int
+	stuck    chan struct{} // when set, Connect ignores its context and waits for it to close
 	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
 	routes   []plan.Route
+	events   []string      // what happened to the traffic, in order
+	holds    []daemon.Hold // every block asked for
+	holdErr  error
 	// subnet, when valid, is the lease Connect gets and checks as a backend does.
 	subnet    netip.Prefix
 	onConnect func()
 }
 
+func (f *fakeOS) Hold(_ context.Context, h daemon.Hold, _ *journal.Journal) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.holdErr != nil {
+		return f.holdErr
+	}
+	f.events, f.holds = append(f.events, "block"), append(f.holds, h)
+	return nil
+}
+
+func (f *fakeOS) Release(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, "unblock")
+	return nil
+}
+
+func (f *fakeOS) Nameservers(context.Context) []netip.AddrPort { return nil }
+
 func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session, error) {
 	f.mu.Lock()
 	f.connects++
+	f.events = append(f.events, "connect")
 	f.specs = append(f.specs, spec)
-	gate, onConnect := f.gate, f.onConnect
+	gate, stuck, onConnect := f.gate, f.stuck, f.onConnect
 	f.mu.Unlock()
+	if stuck != nil {
+		<-stuck
+	}
 	if onConnect != nil {
 		onConnect()
 	}
@@ -114,7 +141,12 @@ func (s *fakeSession) Health(context.Context) daemon.Health {
 	return h
 }
 
-func (s *fakeSession) Close() { s.f.mu.Lock(); s.f.closed++; s.f.mu.Unlock() }
+func (s *fakeSession) Close() {
+	s.f.mu.Lock()
+	s.f.closed++
+	s.f.events = append(s.f.events, "close")
+	s.f.mu.Unlock()
+}
 
 func (f *fakeOS) Undo(ctx context.Context, op journal.Op) error {
 	if err := ctx.Err(); err != nil {
@@ -140,6 +172,7 @@ type env struct {
 	client *ipc.Client
 	sock   string
 	sleeps []time.Duration
+	stop   func() // ends the daemon as the service manager does, and waits
 }
 
 func rootCred(net.Conn) (daemon.Cred, error) { return daemon.Cred{UID: 0}, nil }
@@ -183,6 +216,7 @@ func (e *env) start(mod func(*daemon.Config)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = d.Serve(ctx, ln); close(done) }()
+	e.stop = func() { cancel(); <-done }
 	e.t.Cleanup(func() { cancel(); <-done; _ = d.Journal().Close() })
 	e.sock = sock
 	e.client = ipc.Dial(sock)

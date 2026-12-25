@@ -41,7 +41,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	rt := routingOf(r)
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
-		Connected: live && !reconnecting && !d.connecting(r.NetworkID), Reconnecting: reconnecting, Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
+		Connected: live && !reconnecting && !d.connecting(r.NetworkID), Reconnecting: reconnecting, TrafficBlocked: live && d.hold.blocking.Load(), Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
 		Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, Revoked: r.Revoked, Suspended: r.Suspended,
 	}
 	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {

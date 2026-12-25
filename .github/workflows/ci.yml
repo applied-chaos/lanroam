@@ -88,7 +88,7 @@ jobs:
           sudo -E env "PATH=$PATH" LANROAM_NETLINK_TESTS=1 go test -race -count=1 -v -run Netlink ./internal/bridge ./internal/linux | tee out.txt
           grep -q -e '--- PASS: TestReconcileNetlink' out.txt
           grep -q -e '--- PASS: TestNetlinkUndoRemovesOurLink' out.txt
-  # Client against a real Bridge in network namespaces: needs root, iproute2 and dnsmasq.
+  # Client against a real Bridge in network namespaces: needs root, iproute2, dnsmasq, nftables and tcpdump.
   e2e:
     runs-on: ubuntu-latest
     steps:
@@ -98,7 +98,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dnsmasq iproute2 iputils-ping
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dnsmasq iproute2 iputils-ping nftables tcpdump
       - name: Namespace end-to-end
         run: |
           set -o pipefail

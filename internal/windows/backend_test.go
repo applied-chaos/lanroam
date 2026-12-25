@@ -44,9 +44,11 @@ type system struct {
 	table   []windows.Route
 	addrs   map[string][]windows.Address
 	lease   *plan.Lease
-	onlyDNS bool       // DNS is held to the adapter
-	routed  []string   // "domain -> servers"
-	held6   netip.Addr // the one IPv6 address still allowed while the rest is blocked
+	onlyDNS bool             // DNS is held to the adapter
+	routed  []string         // "domain -> servers"
+	held6   netip.Addr       // the one IPv6 address still allowed while the rest is blocked
+	blocks  [][]windows.Pass // blocks of all traffic now in place
+	servers map[string][]netip.Addr
 	log     []string
 	t       *testing.T
 	crashIn int // the change to crash after, 0 for never
@@ -174,6 +176,19 @@ func (s *system) OnlyDNS(string) (func(), error) {
 		})
 	}, nil
 }
+
+func (s *system) BlockAll(except []windows.Pass) (func(), error) {
+	s.edit(func() { s.blocks = append(s.blocks, except) })
+	return func() {
+		s.edit(func() {
+			if s.blocks = s.blocks[1:]; len(s.blocks) == 0 {
+				s.log = append(s.log, "unblock all")
+			}
+		})
+	}, nil
+}
+
+func (s *system) Nameservers(guid string) []netip.Addr { return s.servers[guid] }
 
 func (s *system) BlockIPv6(_ string, endpoint netip.Addr) (func(), error) {
 	s.edit(func() {

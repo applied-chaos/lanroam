@@ -400,10 +400,13 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 	return nil
 }
 
-const localDNSWarning = "No home DNS server: lookups use the local network's DNS."
+const (
+	localDNSWarning = "No home DNS server: lookups use the local network's DNS."
+	blockedWarning  = "Traffic is blocked: run lanroam down to go online without LANRoam."
+)
 
 func details(out io.Writer, n ipc.NetworkInfo) {
-	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" {
+	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked {
 		return
 	}
 	fmt.Fprintf(out, "\n%s\n", clean(n.Network))
@@ -412,6 +415,9 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 		if t, err := time.Parse(time.RFC3339, n.NextAttempt); err == nil {
 			fmt.Fprintf(out, "  Retry at     %s\n", t.Local().Format(time.TimeOnly))
 		}
+	}
+	if n.TrafficBlocked {
+		fmt.Fprintf(out, "  Warning      %s\n", blockedWarning)
 	}
 	if n.LocalDNS {
 		fmt.Fprintf(out, "  Warning      %s\n", localDNSWarning)
