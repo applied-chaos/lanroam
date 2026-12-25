@@ -108,6 +108,11 @@ func connect(t *testing.T, cfg bridge.SyncConfig) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.Remote != nil {
+		if d, _, _, err = bridge.ResolveRemotePSK(cfg.DataDir, cfg.Config.PrivateKey.PublicKey(), d); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if d, err = d.ResolveEndpoint(t.Context()); err != nil {
 		t.Fatal(err)
 	}
