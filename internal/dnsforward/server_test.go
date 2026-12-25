@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -410,60 +411,80 @@ func TestLiesAreIgnoredAndTheRealAnswerStillAccepted(t *testing.T) {
 	}
 }
 
-func TestALostQueryIsSentAgainWithAFreshIDAndPort(t *testing.T) {
+func TestALostQueryIsSentAgainWithAFreshID(t *testing.T) {
 	t.Parallel()
-	for lost := range 3 {
-		var n atomic.Int32
-		up := newUpstream(t, func(q []byte, _ bool) [][]byte {
-			if int(n.Add(1)) <= lost {
-				return nil
-			}
-			return [][]byte{respond(q, success)}
+	const never = -1
+	for name, tc := range map[string]struct {
+		answers []time.Duration // how long the server takes to answer each attempt
+		queries int
+		took    time.Duration
+		err     error
+	}{
+		"none lost":                  {[]time.Duration{0}, 1, 0, nil},
+		"one lost":                   {[]time.Duration{never, 0}, 2, 400 * time.Millisecond, nil},
+		"two lost":                   {[]time.Duration{never, never, 0}, 3, time.Second, nil},
+		"all lost":                   {[]time.Duration{never, never, never}, 3, 2500 * time.Millisecond, errNoServer},
+		"a late answer to the first": {[]time.Duration{700 * time.Millisecond, never}, 2, 700 * time.Millisecond, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				var seen [][]byte
+				s := &Server{connect: func(context.Context, string, string) (net.Conn, error) {
+					ours, theirs := net.Pipe()
+					go func() {
+						defer func() { _ = theirs.Close() }()
+						b := make([]byte, maxMessage)
+						n, err := theirs.Read(b)
+						if err != nil {
+							return
+						}
+						mu.Lock()
+						wait := tc.answers[len(seen)]
+						seen = append(seen, b[:n])
+						mu.Unlock()
+						if wait == never {
+							_, _ = theirs.Read(b) // until the attempt ends
+							return
+						}
+						time.Sleep(wait)
+						_, _ = theirs.Write(respond(b[:n], success))
+					}()
+					return ours, nil
+				}}
+				raw := query(t, "example.com.", typeA)
+				q, err := parseQuestion(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				begin := time.Now()
+				_, err = s.forward(t.Context(), &Network{Servers: []netip.AddrPort{loopbackPort()}}, raw, q, false)
+				if took := time.Since(begin); !errors.Is(err, tc.err) || took != tc.took {
+					t.Errorf("%v after %v", err, took)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				ids := map[string]bool{}
+				for _, q := range seen {
+					ids[string(q[:2])] = true
+				}
+				if len(seen) != tc.queries || len(ids) != tc.queries {
+					t.Errorf("%d queries with %d IDs", len(seen), len(ids))
+				}
+			})
 		})
-		s := run(t, &Network{Servers: servers(up)}, nil)
-		begin := time.Now()
-		if m := lookup(t, s, "udp", "example.com.", typeA); m.RCode != success {
-			t.Errorf("%d lost: %v", lost, m.RCode)
-		}
-		if d, most := time.Since(begin), []time.Duration{300, 900, 1500}[lost]*time.Millisecond; d > most {
-			t.Errorf("%d lost: took %v", lost, d)
-		}
-		up.mu.Lock()
-		ids := map[string]bool{}
-		for _, q := range up.seen {
-			ids[string(q[:2])] = true
-		}
-		if len(up.seen) != lost+1 || len(ids) != lost+1 || len(up.ports) != lost+1 {
-			t.Errorf("%d lost: %d queries with %d IDs from %d ports", lost, len(up.seen), len(ids), len(up.ports))
-		}
-		up.mu.Unlock()
 	}
 }
 
-func TestALateAnswerToTheFirstAttemptCounts(t *testing.T) {
-	t.Parallel()
-	var n atomic.Int32
-	up := newUpstream(t, func(q []byte, _ bool) [][]byte {
-		if n.Add(1) > 1 {
-			return nil
-		}
-		time.Sleep(700 * time.Millisecond)
-		return [][]byte{respond(q, success)}
-	})
-	s := run(t, &Network{Servers: servers(up)}, nil)
-	if m := lookup(t, s, "udp", "example.com.", typeA); m.RCode != success || up.count() != 2 {
-		t.Fatalf("%v after %d attempts", m.RCode, up.count())
-	}
-}
-
-func TestADeadServerFailsWithinTheLimit(t *testing.T) {
+func TestADeadServerIsAskedFromAFreshPortEachTime(t *testing.T) {
 	t.Parallel()
 	up := newUpstream(t, silent)
 	s := run(t, &Network{Servers: servers(up)}, nil)
-	begin := time.Now()
 	m := lookup(t, s, "udp", "example.com.", typeA)
-	if d := time.Since(begin); m.RCode != servFail || d > 3*time.Second || up.count() != 3 {
-		t.Fatalf("%v after %v and %d attempts", m.RCode, d, up.count())
+	up.mu.Lock()
+	defer up.mu.Unlock()
+	if m.RCode != servFail || len(up.seen) != 3 || len(up.ports) != 3 {
+		t.Fatalf("%v after %d attempts from %d ports", m.RCode, len(up.seen), len(up.ports))
 	}
 }
 

@@ -136,9 +136,9 @@ func (s *Server) forwardUDP(ctx context.Context, n *Network, query []byte, q que
 }
 
 // dial connects, so the system drops packets from anyone else and picks a fresh source port.
-func dial(ctx context.Context, network string, server netip.AddrPort) (net.Conn, func(), error) {
+func (s *Server) dial(ctx context.Context, network string, server netip.AddrPort) (net.Conn, func(), error) {
 	ctx, cancel := context.WithTimeout(ctx, serverWait)
-	c, err := (&net.Dialer{}).DialContext(ctx, network, server.String())
+	c, err := s.connect(ctx, network, server.String())
 	if err != nil {
 		cancel()
 		return nil, nil, err
@@ -166,7 +166,7 @@ func accept(answer []byte, id uint16, query []byte, q question) bool {
 }
 
 func (s *Server) askUDP(ctx context.Context, server netip.AddrPort, query []byte, q question) ([]byte, error) {
-	c, done, err := dial(ctx, "udp", server)
+	c, done, err := s.dial(ctx, "udp", server)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +191,7 @@ func (s *Server) askUDP(ctx context.Context, server netip.AddrPort, query []byte
 }
 
 func (s *Server) askTCP(ctx context.Context, server netip.AddrPort, query []byte, q question) ([]byte, error) {
-	c, done, err := dial(ctx, "tcp", server)
+	c, done, err := s.dial(ctx, "tcp", server)
 	if err != nil {
 		return nil, err
 	}
