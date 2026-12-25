@@ -51,6 +51,9 @@ type system struct {
 	t       *testing.T
 	crashIn int // the change to crash after, 0 for never
 	onAdd   func(windows.Route) error
+
+	onDelete  func(windows.Route) error
+	routesErr error
 }
 
 func newSystem() *system {
@@ -96,7 +99,7 @@ func (s *system) Reset(guid string) error {
 func (s *system) Routes() ([]windows.Route, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.table), nil
+	return slices.Clone(s.table), s.routesErr
 }
 
 func sameRoute(r windows.Route) func(windows.Route) bool {
@@ -131,6 +134,11 @@ func (s *system) DeleteRoute(r windows.Route) error {
 	defer s.changed()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.onDelete != nil {
+		if err := s.onDelete(r); err != nil {
+			return err
+		}
+	}
 	s.log = append(s.log, "delete "+show(r))
 	s.table = slices.DeleteFunc(s.table, sameRoute(r))
 	return nil
@@ -846,6 +854,62 @@ func TestHealthRestoresAMissingPin(t *testing.T) {
 	s.Health(context.Background())
 	if !r.has(show(pin)) || len(r.plane.bound) != 1 {
 		t.Errorf("routes %v, bound %v", r.sys.routes(), r.plane.bound)
+	}
+}
+
+func TestHealthRemovesARouteAddedWhileConnected(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Subnet))
+	late := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")}
+	r.sys.edit(func() { r.sys.table = append(r.sys.table, late) })
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || r.has(show(late)) {
+		t.Fatalf("health %+v, routes %v", h, r.sys.routes())
+	}
+	r.undoAll()
+	if !r.has(show(late)) {
+		t.Error("the removed route did not come back")
+	}
+}
+
+func TestHealthStopsFightingOverARoute(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(r.spec(plan.Subnet))
+	before := len(r.j.Pending())
+	late := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")}
+	var h daemon.Health
+	checks := 0
+	for ; h.State != daemon.SessionLost && checks < 10; checks++ {
+		r.sys.edit(func() {
+			r.sys.table = append(slices.DeleteFunc(r.sys.table, sameRoute(late)), late)
+		})
+		h = s.Health(context.Background())
+	}
+	if checks < 3 || !strings.Contains(h.Reason, "192.168.161.0/24") || !r.has(show(late)) {
+		t.Fatalf("after %d checks: health %+v, routes %v", checks, h, r.sys.routes())
+	}
+	if n := len(r.j.Pending()) - before; n != 1 {
+		t.Errorf("%d journal entries for one route", n)
+	}
+}
+
+func TestHealthIsLostWhenACompetingRouteStays(t *testing.T) {
+	late := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")}
+	for name, set := range map[string]func(*rig){
+		"it cannot be deleted": func(r *rig) { r.sys.onDelete = func(windows.Route) error { return errors.New("boom") } },
+		"no physical path": func(r *rig) {
+			r.sys.table = slices.DeleteFunc(r.sys.table, func(ro windows.Route) bool { return ro.Dest.Bits() == 0 })
+		},
+		"unreadable table": func(r *rig) { r.sys.routesErr = errors.New("boom") },
+	} {
+		r := newRig(t)
+		s := r.connect(r.spec(plan.Subnet))
+		r.sys.edit(func() { r.sys.table = append(r.sys.table, late); set(r) })
+		if h := s.Health(context.Background()); h.State != daemon.SessionLost || h.Reason == "" {
+			t.Errorf("%s: health %+v", name, h)
+		}
+		if !r.has(show(late)) {
+			t.Errorf("%s: route gone", name)
+		}
 	}
 }
 

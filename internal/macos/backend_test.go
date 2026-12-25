@@ -844,8 +844,8 @@ func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
 			s := r.connect(mode)
 			cmds := r.sys.commands()
 			inOrder(t, cmds,
-				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
 				"/sbin/route -n delete -net 192.168.161.0/24 172.20.10.2",
+				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
 				"/sbin/route -n add -net 192.168.160.0/22 -interface feth100",
 			)
 			for _, kept := range []string{"192.168.160.50", "192.168.0.0/16"} {
@@ -865,8 +865,8 @@ func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
 			undo := r.sys.commands()[beforeUndo:]
 			inOrder(t, undo,
 				"/sbin/route -n delete -net 192.168.160.0/22 -interface feth100",
-				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
 				"/sbin/route -n add -net 192.168.160.128/25 -interface en0",
+				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
 			)
 		})
 	}
