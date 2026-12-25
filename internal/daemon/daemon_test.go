@@ -46,6 +46,9 @@ type fakeOS struct {
 	events   []string      // what happened to the traffic, in order
 	holds    []daemon.Hold // every block asked for
 	holdErr  error
+	// subnet, when valid, is the lease Connect gets and checks as a backend does.
+	subnet    netip.Prefix
+	onConnect func()
 }
 
 func (f *fakeOS) Hold(_ context.Context, h daemon.Hold, _ *journal.Journal) error {
@@ -72,10 +75,13 @@ func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session,
 	f.connects++
 	f.events = append(f.events, "connect")
 	f.specs = append(f.specs, spec)
-	gate, stuck := f.gate, f.stuck
+	gate, stuck, onConnect := f.gate, f.stuck, f.onConnect
 	f.mu.Unlock()
 	if stuck != nil {
 		<-stuck
+	}
+	if onConnect != nil {
+		onConnect()
 	}
 	if gate != nil {
 		spec.Report("waiting for the WireGuard handshake")
@@ -99,6 +105,11 @@ func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session,
 	}
 	if f.connErr != nil {
 		return nil, f.connErr
+	}
+	if f.subnet.IsValid() {
+		if err := plan.CheckLease(f.subnet, spec.LANs); err != nil {
+			return nil, err
+		}
 	}
 	return &fakeSession{f}, nil
 }

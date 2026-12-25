@@ -1397,3 +1397,32 @@ ff02::%feth100/32 link#20 UmCI feth100
 	s.Health(context.Background())
 	check("added later")
 }
+
+func TestConnectRefusesALeaseOutsideTheReportedSubnets(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LANs = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}
+	_, err := r.b.Connect(context.Background(), spec)
+	var outside *plan.OutsideLANsError
+	if !errors.As(err, &outside) || r.plane.stopped == 0 {
+		t.Fatalf("err %v, plane stopped %d", err, r.plane.stopped)
+	}
+	if err := r.undoAll(); err != nil || len(r.j.Pending()) != 0 {
+		t.Fatalf("undo %v, pending %v", err, r.kinds())
+	}
+	inOrder(t, r.sys.commands(), "/usr/sbin/ipconfig set feth100 DHCP", "/usr/sbin/ipconfig set feth100 NONE")
+}
+
+func TestARenewalOutsideTheReportedSubnetsLosesTheSession(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Full)
+	spec.LANs = []netip.Prefix{netip.MustParsePrefix("192.168.160.0/22")}
+	s, err := r.b.Connect(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sys.lease = strings.Replace(getpacket, "255.255.252.0", "255.255.240.0", 1)
+	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "192.168.160.0/20") {
+		t.Fatalf("%+v", h)
+	}
+}
