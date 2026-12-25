@@ -155,3 +155,20 @@ func TestUpReportsAPhaseWhileAdminHangsAndTheErrorAfterwards(t *testing.T) {
 	}
 	e.waitStatus("showing the error", func(n ipc.NetworkInfo) bool { return n.ConnectPhase == "" && strings.Contains(n.LastError, "revoked") })
 }
+
+func TestFailedDisconnectIsFinishedInTheBackground(t *testing.T) {
+	t.Parallel()
+	e := watchedEnv(t, func(*http.Request) {}, func(c *daemon.Config) { c.HealthInterval = 5 * time.Millisecond })
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	failing := func(v bool) { e.os.mu.Lock(); e.os.fail = v; e.os.mu.Unlock() }
+	failing(true)
+	if err := e.client.Down(context.Background()); err == nil {
+		t.Fatal("want the failed cleanup reported")
+	}
+	e.waitStatus("cleanup pending", func(n ipc.NetworkInfo) bool { return !n.Connected && n.Degraded })
+	failing(false)
+	e.waitStatus("cleaned up without another command", func(n ipc.NetworkInfo) bool { return !n.Connected && !n.Degraded })
+}

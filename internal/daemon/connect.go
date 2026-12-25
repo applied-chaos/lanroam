@@ -31,7 +31,8 @@ type active struct {
 	lastProfile time.Time
 	full        bool      // the last session that connected was in Full mode
 	silentSince time.Time // when the Bridge was first found not answering; zero while it answers
-	tearingDown bool      // a teardown failed part-way; the next up or down retries it
+	tearingDown bool      // a teardown failed part-way; it is retried in the background and by the next up or down
+	finishing   bool      // finishDown is running
 	underlay    Underlay
 }
 
@@ -356,10 +357,35 @@ func (d *Daemon) disconnect(ctx context.Context) error {
 		network = d.active.network
 	}
 	if err := errors.Join(d.store.ClearLast(), d.downLocked(ctx)); err != nil {
+		if a := d.active; a != nil && !a.finishing {
+			a.finishing = true
+			go d.finishDown(context.WithoutCancel(ctx), a)
+		}
 		return err
 	}
 	d.reportCleared(ctx, network)
 	return nil
+}
+
+// finishDown retries a failed disconnect, which may have left the computer's DNS or routes pointing into the tunnel.
+func (d *Daemon) finishDown(ctx context.Context, a *active) {
+	for {
+		time.Sleep(d.cfg.HealthInterval)
+		d.mu.Lock()
+		if d.active != a {
+			d.mu.Unlock()
+			return
+		}
+		err := d.downLocked(ctx)
+		if err == nil {
+			d.log().Info("finished a disconnect that had failed")
+			d.reportCleared(ctx, a.network)
+			d.mu.Unlock()
+			return
+		}
+		d.mu.Unlock()
+		d.log().Warn("cannot finish disconnecting; trying again", "err", err)
+	}
 }
 
 // reportCleared tells Admin the Device is no longer on its Network's LAN, if the last report said it was.
@@ -403,7 +429,7 @@ func (d *Daemon) restore() {
 }
 
 // downLocked stops the active session and undoes every pending change, including leftovers of earlier failures.
-// If the undo fails the Network stays marked as tearing down, so a later up or down retries it.
+// If the undo fails the Network stays marked as tearing down, so that it is retried.
 func (d *Daemon) downLocked(ctx context.Context) error {
 	d.live.Store(nil)
 	d.sess.Store(nil)
