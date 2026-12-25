@@ -1,4 +1,4 @@
-//! Installs lanroamd from the files bundled in the app: one elevated shell script per OS.
+//! Installs lanroamd from the files bundled in the macOS app, or repairs the packaged service on Linux: one elevated shell script per OS.
 use serde::Serialize;
 use std::path::Path;
 
@@ -9,14 +9,11 @@ pub enum Os {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan<'a> {
-    pub os: Os,
-    /// Directory holding lanroam, lanroamd and the service definition. None when a package already installed them.
-    pub bundle: Option<&'a Path>,
-    /// The account to add to the lanroam group.
-    pub user: &'a str,
-    /// macOS only.
-    pub check: SignatureCheck,
+pub enum Plan<'a> {
+    /// Installs lanroam and lanroamd from `bundle`, a directory in the app.
+    MacOs { bundle: &'a Path, check: SignatureCheck },
+    /// Repairs the service that the .deb or .rpm installed. Copies nothing.
+    Linux,
 }
 
 /// Whether the macOS service files must carry LANRoam's signature.
@@ -68,23 +65,21 @@ fn file_digests(s: &str) -> Option<(&str, &str)> {
 }
 
 /// The root script. Safe to run again: it installs, repairs and upgrades alike.
-pub fn script(plan: &Plan) -> Result<String, InstallError> {
-    if !safe_user(plan.user) {
+pub fn script(plan: &Plan, user: &str) -> Result<String, InstallError> {
+    if !safe_user(user) {
         return Err(InstallError("Cannot tell which account to add to the lanroam group.".into()));
     }
-    let user = sh_quote(plan.user);
-    let src = match plan.bundle {
-        Some(p) => Some(sh_quote(
-            p.to_str().ok_or_else(|| InstallError("The app path is not valid text.".into()))?,
-        )),
-        None => None,
-    };
+    let user = sh_quote(user);
     let mut s = String::from("set -eu\n");
-    match plan.os {
-        Os::MacOs => {
-            let src = src.ok_or_else(|| InstallError("This build does not include the service.".into()))?;
+    match plan {
+        Plan::MacOs { bundle, check } => {
+            let src = sh_quote(
+                bundle
+                    .to_str()
+                    .ok_or_else(|| InstallError("The app path is not valid text.".into()))?,
+            );
             let plist = sh_quote(MAC_PLIST);
-            let check = match plan.check {
+            let check = match check {
                 SignatureCheck::Required(digests) => {
                     let (cli, daemon) =
                         file_digests(digests).ok_or_else(|| InstallError("This build does not name its service files.".into()))?;
@@ -134,15 +129,10 @@ pub fn script(plan: &Plan) -> Result<String, InstallError> {
                  launchctl bootstrap system \"$plist\"\n"
             );
         }
-        Os::Linux => {
-            if let Some(src) = src {
-                s += &format!(
-                    "src={src}\ninstall -m 0755 \"$src/lanroam\" \"$src/lanroamd\" /usr/bin/\n\
-                     install -m 0644 \"$src/lanroamd.service\" /usr/lib/systemd/system/lanroamd.service\n"
-                );
-            }
+        Plan::Linux => {
             s += &format!(
-                "getent group lanroam >/dev/null || groupadd --system lanroam\n\
+                "systemctl cat lanroamd >/dev/null 2>&1 || {{ echo 'install the LANRoam .deb or .rpm package' >&2; exit 1; }}\n\
+                 getent group lanroam >/dev/null || groupadd --system lanroam\n\
                  usermod -aG lanroam {user}\n\
                  systemctl daemon-reload\n\
                  systemctl enable lanroamd\n\
@@ -282,11 +272,9 @@ mod tests {
     const GENUINE: &str = "dfec22473777f0ddaea98d74045c22ae9029a8e3b75aa8fcce941aa29e5b073b \
         dfec22473777f0ddaea98d74045c22ae9029a8e3b75aa8fcce941aa29e5b073b";
 
-    fn mac<'a>(bundle: &'a Path, user: &'a str) -> Plan<'a> {
-        Plan {
-            os: Os::MacOs,
-            bundle: Some(bundle),
-            user,
+    fn mac(bundle: &Path) -> Plan<'_> {
+        Plan::MacOs {
+            bundle,
             check: SignatureCheck::Required(GENUINE),
         }
     }
@@ -298,7 +286,7 @@ mod tests {
 
     #[test]
     fn mac_script_installs_in_order() {
-        let s = script(&mac(Path::new("/Applications/LANRoam.app/Contents/Resources/install"), "jess")).unwrap();
+        let s = script(&mac(Path::new("/Applications/LANRoam.app/Contents/Resources/install")), "jess").unwrap();
         let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
         // osascript hands the caller's PATH to the root shell.
         assert!(s.starts_with("set -eu\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\n"));
@@ -315,17 +303,17 @@ mod tests {
     fn mac_build_without_file_digests_installs_nothing() {
         for d in ["", "abc", "x y", &GENUINE[..100], &GENUINE.replace('d', "'")] {
             let d: &'static str = d.to_string().leak();
-            let plan = Plan {
+            let plan = Plan::MacOs {
+                bundle: Path::new("/x"),
                 check: SignatureCheck::Required(d),
-                ..mac(Path::new("/x"), "jess")
             };
-            assert!(script(&plan).is_err(), "{d}");
+            assert!(script(&plan, "jess").is_err(), "{d}");
         }
     }
 
     #[test]
     fn mac_daemon_lives_in_a_root_owned_path() {
-        let s = script(&mac(Path::new("/x"), "jess")).unwrap();
+        let s = script(&mac(Path::new("/x")), "jess").unwrap();
         let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
         assert!(s.contains("daemon_dir='/Library/Application Support/LANRoam/bin'"));
         assert!(s.contains("mv -f \"$stage/lanroamd\" \"$daemon\""));
@@ -338,7 +326,7 @@ mod tests {
 
     #[test]
     fn mac_removes_the_legacy_daemon_after_installing_the_new_one() {
-        let s = script(&mac(Path::new("/x"), "jess")).unwrap();
+        let s = script(&mac(Path::new("/x")), "jess").unwrap();
         let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
         assert!(at("bootout") < at("rm -f /usr/local/bin/lanroamd"));
         assert!(at("mv -f \"$stage/lanroamd\"") < at("rm -f /usr/local/bin/lanroamd"));
@@ -347,53 +335,56 @@ mod tests {
 
     #[test]
     fn app_path_with_a_quote_cannot_break_out() {
-        let s = script(&mac(Path::new("/tmp/it's $(x)"), "jess")).unwrap();
+        let s = script(&mac(Path::new("/tmp/it's $(x)")), "jess").unwrap();
         assert!(s.contains(r"src='/tmp/it'\''s $(x)'"));
     }
 
     #[test]
     fn rejects_odd_users() {
         for u in ["", "root", "a b", "a;b", "$(x)"] {
-            assert!(script(&mac(Path::new("/x"), u)).is_err(), "{u}");
+            assert!(script(&mac(Path::new("/x")), u).is_err(), "{u}");
         }
     }
 
-    #[test]
-    fn mac_needs_a_bundle() {
-        assert!(script(&Plan {
-            os: Os::MacOs,
-            bundle: None,
-            user: "jess",
-            check: SignatureCheck::Required(GENUINE),
-        })
-        .is_err());
+    /// Runs the Linux script with no PATH, so that any command but these stubs fails.
+    #[cfg(unix)]
+    fn run_linux(packaged: bool) -> (String, InstallOutcome) {
+        let s = script(&Plan::Linux, "jess").unwrap();
+        assert!(!s.replace("/dev/null", "").contains('/'), "runs or touches a file by path");
+        let stubs = format!("systemctl() {{ [ \"$1\" != cat ] || {packaged} && echo \"systemctl $*\"; }}; getent() {{ :; }}; usermod() {{ echo \"usermod $*\"; }}\n");
+        let o = std::process::Command::new("/bin/sh")
+            .env("PATH", "")
+            .args(["-c", &format!("{stubs}{s}")])
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(o.stdout).unwrap(),
+            outcome(Os::Linux, o.status.code(), &String::from_utf8_lossy(&o.stderr)),
+        )
     }
 
+    #[cfg(unix)]
     #[test]
-    fn linux_package_install_only_repairs_the_service() {
-        let s = script(&Plan {
-            os: Os::Linux,
-            bundle: None,
-            user: "jess",
-            check: SignatureCheck::Required(GENUINE),
-        })
-        .unwrap();
-        assert!(!s.contains("install -m"));
-        assert!(s.contains("usermod -aG lanroam 'jess'"));
-        assert!(s.ends_with("systemctl restart lanroamd\n"));
+    fn linux_only_repairs_the_packaged_service_and_copies_nothing() {
+        assert_eq!(
+            run_linux(true),
+            (
+                "usermod -aG lanroam jess\nsystemctl daemon-reload\nsystemctl enable lanroamd\nsystemctl restart lanroamd\n".into(),
+                InstallOutcome::Done
+            )
+        );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn linux_tarball_copies_the_bundle() {
-        let s = script(&Plan {
-            os: Os::Linux,
-            bundle: Some(Path::new("/opt/lanroam/install")),
-            user: "jess",
-            check: SignatureCheck::Required(GENUINE),
-        })
-        .unwrap();
-        assert!(s.contains("install -m 0755 \"$src/lanroam\" \"$src/lanroamd\" /usr/bin/"));
-        assert!(s.contains("lanroamd.service"));
+    fn linux_without_a_packaged_service_asks_for_the_package() {
+        assert_eq!(
+            run_linux(false),
+            (
+                String::new(),
+                InstallOutcome::Failed("The install did not finish: install the LANRoam .deb or .rpm package.".into())
+            )
+        );
     }
 
     #[test]
@@ -444,19 +435,8 @@ mod tests {
             InstallOutcome::Failed("The install did not finish.".into())
         );
         assert_eq!(
-            script(&mac(Path::new("/x"), "")).unwrap_err().to_string(),
+            script(&mac(Path::new("/x")), "").unwrap_err().to_string(),
             "Cannot tell which account to add to the lanroam group."
-        );
-        assert_eq!(
-            script(&Plan {
-                os: Os::MacOs,
-                bundle: None,
-                user: "jess",
-                check: SignatureCheck::Required(GENUINE),
-            })
-            .unwrap_err()
-            .to_string(),
-            "This build does not include the service."
         );
         assert_eq!(
             windows_args("bad").unwrap_err().to_string(),
@@ -578,10 +558,13 @@ mod tests {
 
             fn run(&self, check: SignatureCheck) -> Result<(), String> {
                 let root = self.dir.join("root");
-                let s = script(&Plan {
-                    check,
-                    ..mac(&self.dir.join("src"), "jess")
-                })
+                let s = script(
+                    &Plan::MacOs {
+                        bundle: &self.dir.join("src"),
+                        check,
+                    },
+                    "jess",
+                )
                 .unwrap()
                 .replace("/Library/", &format!("{}/Library/", root.display()))
                 .replace("/usr/local/", &format!("{}/usr/local/", root.display()))

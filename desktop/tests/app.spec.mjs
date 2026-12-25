@@ -54,6 +54,13 @@ for (const scheme of ["light", "dark"]) {
       await expect(page.getByText("Only the service runs with administrator rights, not the app.")).toBeVisible();
     });
 
+    test("service not installed on Linux asks for the package", async ({ page }) => {
+      await open(page, { ...base, os: "linux", daemon: "not_installed", signed_in: false }, scheme);
+      await expect(page.getByText("Install the LANRoam .deb or .rpm package.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Install service" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Check again" })).toBeVisible();
+    });
+
     test("service not installed installs from the button", async ({ page }) => {
       await open(page, { ...base, daemon: "not_installed", signed_in: false }, scheme);
       await page.getByRole("button", { name: "Install service" }).click();
