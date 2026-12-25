@@ -189,6 +189,9 @@ pub struct SignInPreview {
     pub confirm_id: String,
     pub network: String,
     pub account: String,
+    /// Empty when the server did not say.
+    #[serde(default)]
+    pub approver_email: String,
 }
 
 pub trait Daemon: Send + Sync {
@@ -545,6 +548,15 @@ mod tests {
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /v1/login/code HTTP/1.1"));
         assert!(req.contains("\"code_verifier\":\"v\"") && req.contains("\"nonce\":\"n\""));
+    }
+
+    #[test]
+    fn a_preview_carries_the_approver_and_tolerates_its_absence() {
+        let p: SignInPreview =
+            serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat","approver_email":"pat@example.com"}"#).unwrap();
+        assert_eq!(p.approver_email, "pat@example.com");
+        let p: SignInPreview = serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat"}"#).unwrap();
+        assert_eq!(p.approver_email, "");
     }
 
     #[test]

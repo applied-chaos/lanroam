@@ -105,6 +105,8 @@ type Token struct {
 	ExpiresIn    int    `json:"expires_in"`
 	RefreshToken string `json:"refresh_token"`
 	Nonce        string `json:"nonce,omitempty"`
+	// ApproverEmail names who approved an interactive sign-in; an older Admin omits it.
+	ApproverEmail string `json:"approver_email,omitempty"`
 }
 
 // NetworkRef names the Network a Device belongs to.

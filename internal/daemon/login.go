@@ -111,19 +111,20 @@ func (d *Daemon) pruneLogins(now time.Time) {
 	}
 }
 
-func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, error) {
+func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.SignInPreview, error) {
+	d.dropStaleConfirms(ctx)
 	d.mu.Lock()
 	l, ok := d.logins[id]
 	if ok && l.waiting {
 		d.mu.Unlock()
-		return ipc.NetworkInfo{}, fail(http.StatusConflict, "this login is already being waited on")
+		return ipc.SignInPreview{}, fail(http.StatusConflict, "this login is already being waited on")
 	}
 	if ok {
 		l.waiting = true
 	}
 	d.mu.Unlock()
 	if !ok {
-		return ipc.NetworkInfo{}, fail(404, "unknown or finished login")
+		return ipc.SignInPreview{}, fail(404, "unknown or finished login")
 	}
 	done := func(forget bool) {
 		d.mu.Lock()
@@ -133,38 +134,38 @@ func (d *Daemon) loginWait(ctx context.Context, id string) (ipc.NetworkInfo, err
 		}
 		d.mu.Unlock()
 	}
-	info, forget, err := d.redeemCode(ctx, l)
+	pv, forget, err := d.redeemCode(ctx, l)
 	done(forget)
-	return info, err
+	return pv, err
 }
 
-// redeemCode polls until the code is approved, then enrols. forget is true when the login cannot succeed on a retry.
-func (d *Daemon) redeemCode(ctx context.Context, l *login) (info ipc.NetworkInfo, forget bool, err error) {
+// redeemCode polls until the code is approved, then registers the Device to await confirmation. forget is true when the login cannot succeed on a retry.
+func (d *Daemon) redeemCode(ctx context.Context, l *login) (pv ipc.SignInPreview, forget bool, err error) {
 	p, ok, err := d.store.GetPending(l.key)
 	if err != nil {
-		return info, false, err
+		return pv, false, err
 	}
 	if !ok {
-		return info, true, fail(410, "login was lost; run login again")
+		return pv, true, fail(410, "login was lost; run login again")
 	}
 	var at string
 	if p.RefreshToken != "" {
 		if at, err = d.refreshPending(ctx, l.adm, &p); err != nil {
-			return info, false, d.translateAdminErr(err)
+			return pv, false, d.translateAdminErr(err)
 		}
 	} else {
 		tok, perr := d.pollCode(ctx, l)
 		if perr != nil {
 			var ae *apiErr
-			return info, errors.As(perr, &ae), perr
+			return pv, errors.As(perr, &ae), perr
 		}
-		p.RefreshToken, at = tok.RefreshToken, tok.AccessToken
+		p.RefreshToken, p.ApproverEmail, at = tok.RefreshToken, tok.ApproverEmail, tok.AccessToken
 		if err := d.store.SavePending(p); err != nil {
-			return info, false, err
+			return pv, false, err
 		}
 	}
-	info, err = d.finishEnrol(ctx, l.adm, at, p)
-	return info, err == nil, err
+	pv, err = d.awaitConfirm(ctx, l.adm, at, p)
+	return pv, err == nil, err
 }
 
 func (d *Daemon) pollCode(ctx context.Context, l *login) (admin.Token, error) {
@@ -287,6 +288,18 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPre
 	if err != nil {
 		return ipc.SignInPreview{}, err
 	}
+	pv, err := d.awaitConfirm(ctx, a, at, p)
+	if err != nil {
+		return ipc.SignInPreview{}, err
+	}
+	d.mu.Lock()
+	delete(d.browser, in.Nonce)
+	d.mu.Unlock()
+	return pv, nil
+}
+
+// awaitConfirm registers the Device and holds it, unstored, until the user confirms or declines.
+func (d *Daemon) awaitConfirm(ctx context.Context, a *admin.Client, at string, p state.Pending) (ipc.SignInPreview, error) {
 	dev, prof, err := d.registerDevice(ctx, a, at, p)
 	if err != nil {
 		return ipc.SignInPreview{}, err
@@ -297,16 +310,15 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPre
 	}
 	id := hex.EncodeToString(raw)
 	d.mu.Lock()
-	delete(d.browser, in.Nonce)
 	d.confirms[id] = &awaiting{a: a, p: p, dev: dev, prof: prof, expires: time.Now().Add(confirmTTL)}
 	d.mu.Unlock()
-	return ipc.SignInPreview{ConfirmID: id, NetworkID: prof.Network.ID, Network: prof.Network.Name, Account: prof.AccountName, AccountID: prof.AccountID}, nil
+	return ipc.SignInPreview{ConfirmID: id, NetworkID: prof.Network.ID, Network: prof.Network.Name, Account: prof.AccountName, AccountID: prof.AccountID, ApproverEmail: p.ApproverEmail}, nil
 }
 
 // confirmTTL is how long a registered but unconfirmed Device waits for the user.
 const confirmTTL = 10 * time.Minute
 
-// awaiting is a browser sign-in that has registered a Device and waits for the user to confirm its Network.
+// awaiting is a sign-in that has registered a Device and waits for the user to confirm its Network.
 type awaiting struct {
 	a       *admin.Client
 	p       state.Pending
@@ -424,7 +436,7 @@ func (d *Daemon) redeem(ctx context.Context, a *admin.Client, key string, mapErr
 			}
 			return p, "", mapErr(err)
 		}
-		p.RefreshToken, at = tok.RefreshToken, tok.AccessToken
+		p.RefreshToken, p.ApproverEmail, at = tok.RefreshToken, tok.ApproverEmail, tok.AccessToken
 		if err := d.store.SavePending(p); err != nil {
 			return p, "", err
 		}

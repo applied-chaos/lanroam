@@ -320,6 +320,8 @@ type Pending struct {
 	KEMPublic    string    `json:"kem_public_key,omitempty"`
 	RefreshToken string    `json:"refresh_token,omitempty"` // set once the grant is redeemed
 	Created      time.Time `json:"created"`
+	// Kept because a resumed sign-in refreshes, and a refresh does not name the approver.
+	ApproverEmail string `json:"approver_email,omitempty"`
 }
 
 func (s *Store) pendingPath(key string) (string, error) {
