@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -195,9 +196,12 @@ func openPSKs(dataDir string, key wgtypes.Key) (*bridge.PSKStore, string, error)
 	return store, pub, err
 }
 
-func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, guard *bridge.LoopGuard, dataDir, path string) error {
+func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, guard *bridge.LoopGuard, dataDir, path string) (err error) {
 	d, err := bridge.LoadDesired(dataDir, func() ([]byte, error) { return os.ReadFile(path) })
-	if err != nil {
+	if errors.Is(err, bridge.ErrNotCached) {
+		notCached := err
+		defer func() { err = errors.Join(notCached, err) }()
+	} else if err != nil {
 		return err
 	}
 	guard.SetRole(d.Role())

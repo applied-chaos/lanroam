@@ -1,8 +1,14 @@
 package main
 
 import (
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
@@ -20,6 +26,35 @@ func TestRunNamesLanroamEnvVars(t *testing.T) {
 	err = run()
 	if err == nil || !strings.Contains(err.Error(), "LANROAM_ADMIN_URL") || !strings.Contains(err.Error(), "LANROAM_DESIRED_STATE_FILE") {
 		t.Fatalf("run() = %v, want error naming LANROAM_ADMIN_URL and LANROAM_DESIRED_STATE_FILE", err)
+	}
+}
+
+func TestLocalFileRemovesPeersWhenItsCacheCannotBeSaved(t *testing.T) {
+	key, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, file := t.TempDir(), filepath.Join(t.TempDir(), "state.json")
+	store, _, err := openPSKs(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := bridge.NewFake()
+	cfg := bridge.Config{PrivateKey: key, ListenPort: 51820, HostBridge: "br0"}
+	guard := bridge.NewLoopGuard("br0", key, slog.New(slog.DiscardHandler))
+	if err := errors.Join(k.Apply(bridge.CreateLink{}), k.Apply(bridge.SetPeer{Key: key.PublicKey()}),
+		os.WriteFile(file, []byte(`{"subnet":"10.200.0.0/24","mtu":1420,"keepalive":25,"peers":[]}`), 0o600),
+		os.MkdirAll(filepath.Join(dir, "desired-state.json", "blocked"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileFile(k, cfg, store, guard, dir, file); err == nil {
+		t.Error("the failed save was not reported")
+	}
+	if peers, err := k.Peers(); err != nil || len(peers) != 0 {
+		t.Fatalf("peers %v, err %v: want none", peers, err)
+	}
+	if cur, _ := k.Current(); !cur.Up {
+		t.Error("the rest of the state was not applied")
 	}
 }
 

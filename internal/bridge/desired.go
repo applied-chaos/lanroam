@@ -244,8 +244,12 @@ func (d Desired) ResolveEndpoint(ctx context.Context) (Desired, error) {
 
 const cacheFile = "desired-state.json"
 
+// ErrNotCached means a desired state was read but could not be cached.
+var ErrNotCached = errors.New("caching the desired state failed")
+
 // LoadDesired reads and caches the desired state in dir. If the source can't
 // be read, the last cached state is used so tunnels survive source outages.
+// The state is still good when the error is ErrNotCached.
 func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
 	data, err := read()
 	if err != nil {
@@ -259,7 +263,10 @@ func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
 	if err != nil {
 		return Desired{}, err
 	}
-	return d, saveDesired(dir, data)
+	if err := saveDesired(dir, data); err != nil {
+		return d, fmt.Errorf("%w: %w", ErrNotCached, err)
+	}
+	return d, nil
 }
 
 func saveDesired(dir string, data []byte) error {
