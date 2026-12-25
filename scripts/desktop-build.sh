@@ -45,6 +45,10 @@ else
   done
   # Tauri does not sign executables in Resources, and Apple rejects an app that holds unsigned ones.
   scripts/macos-sign.sh sign "$bin/lanroam" "$bin/lanroamd"
+  # Built into the app, which installs only these exact files as its service.
+  service_sha256() { shasum -a 256 "$1/lanroam" "$1/lanroamd" | cut -d' ' -f1 | paste -sd' ' -; }
+  LANROAM_SERVICE_SHA256=$(service_sha256 "$bin")
+  export LANROAM_SERVICE_SHA256
 fi
 cd "$root/desktop"
 if [ "$os" = windows ]; then
@@ -77,6 +81,8 @@ else
   arch=universal
   npx tauri build --ci --bundles app,dmg --target "$target" --config "$cfg"
   b=target/$target/release/bundle/macos
+  [ "$(service_sha256 "$b/LANRoam.app/Contents/Resources/install")" = "$LANROAM_SERVICE_SHA256" ] ||
+    { echo "the bundled service files differ from the ones built into the app" >&2; exit 1; }
   dmg=$root/dist/lanroam-desktop_${ver}_darwin_${arch}.dmg
   cp "$b/../dmg/LANRoam_${ver}_${arch}.dmg" "$dmg"
   "$root/scripts/macos-sign.sh" notarise "$dmg"

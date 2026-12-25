@@ -37,7 +37,7 @@ rm -rf dist
 scripts/release-build.sh linux "$arch" "$ver" >/dev/null
 cp dist/lanroam* "$stage/"
 rpmarch=x86_64; [ "$arch" = arm64 ] && rpmarch=aarch64
-(cd "$stage" && shasum -a 256 -- lanroam* > SHA256SUMS)
+sh scripts/checksums.sh "$ver" "$stage"
 cp scripts/vm-matrix-guest.sh "$stage/"
 if [ -n "$inst" ]; then cp "$inst/client.sh" "$inst/bridge.sh" "$stage/"; fi
 
