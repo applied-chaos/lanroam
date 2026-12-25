@@ -8,16 +8,10 @@ import (
 	"os"
 	"slices"
 
-	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
-)
-
-const (
-	filterTable = "lanroam_client"
-	filterChain = "ipv6_block"
 )
 
 const (
@@ -78,14 +72,14 @@ func kernelHasIPv6() bool {
 }
 
 func applyIPv6Filter(endpoint netip.Addr) error {
-	return replaceTable(nftables.TableFamilyIPv6, filterTable, filterChain, ipv6FilterRules(endpoint))
+	return replaceTable(ipv6Table, ipv6FilterRules(endpoint))
 }
 
 func ipv6FilterHasAllRules(endpoint netip.Addr) bool {
-	return tableHasRules(nftables.TableFamilyIPv6, filterTable, filterChain, len(ipv6FilterRules(endpoint)))
+	return tableHasRules(ipv6Table, len(ipv6FilterRules(endpoint)))
 }
 
-func removeIPv6Filter() error { return removeTable(nftables.TableFamilyIPv6, filterTable) }
+func removeIPv6Filter() error { return removeTable(ipv6Table) }
 
 // noNFTables reports a kernel without nf_tables: nfnetlink answers EINVAL for a subsystem it does not have.
 func noNFTables(err error) bool {

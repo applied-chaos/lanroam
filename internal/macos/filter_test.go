@@ -1,6 +1,9 @@
 package macos_test
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,6 +92,26 @@ func TestTheNextStartRemovesACrashedSessionsRulesWithoutTheJournal(t *testing.T)
 	}
 	if err := r.undoAll(); err != nil || len(r.pf.refs) != 0 {
 		t.Fatalf("references %v, %v", r.pf.refs, err)
+	}
+}
+
+type stuckHold struct{ *pf }
+
+func (s stuckHold) Run(ctx context.Context, stdin, name string, args ...string) (string, error) {
+	if slices.Contains(args, holdAnchor) {
+		return "", errors.New("exit status 1")
+	}
+	return s.pf.Run(ctx, stdin, name, args...)
+}
+
+func TestOneAnchorThatCannotBeClearedDoesNotKeepTheOther(t *testing.T) {
+	r := newRig(t)
+	r.connect(plan.Full)
+	if err := (&macos.Backend{Runner: stuckHold{r.pf}}).Release(t.Context()); err == nil {
+		t.Error("the failure was not reported")
+	}
+	if len(r.pf.anchors) != 0 {
+		t.Errorf("still blocked: %v", r.pf.anchors)
 	}
 }
 

@@ -11,9 +11,6 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// sessionAnchor sorts after holdAnchor, so while reconnecting the hold's exceptions decide first.
-const sessionAnchor = "com.apple/lanroam.session"
-
 // openLocalIPv6: the user lets IPv6 use the local network, and the home LAN has none.
 func (s *session) openLocalIPv6() bool { return !s.blockLocalIPv6() && !s.v6.routes }
 
@@ -93,7 +90,7 @@ func (s *session) applyFilter(ctx context.Context) error {
 }
 
 func (b *Backend) flushSessionRules(ctx context.Context) error {
-	if _, err := b.Runner.Run(ctx, "", cmdPfctl, "-a", sessionAnchor, "-F", "rules"); err != nil {
+	if err := b.flushRules(ctx, sessionAnchor); err != nil {
 		return err
 	}
 	b.filtering.Store(false)

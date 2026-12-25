@@ -36,7 +36,7 @@ Layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
 
 ## Troubleshooting
 
-If `lanroamd` crashed and cannot start again, traffic can stay blocked. Restart the computer. To unblock it without a restart, run `sudo lanroamd unblock` and `sudo nft delete table ip6 lanroam_client` on Linux. On macOS, run `sudo pfctl -a com.apple/lanroam.hold -F rules` and `sudo pfctl -a com.apple/lanroam.session -F rules`.
+If `lanroamd` crashed and cannot start again, traffic can stay blocked. Restart the computer. To go back online without a restart, run `sudo lanroamd unblock` on Linux, or `sudo "/Library/Application Support/LANRoam/bin/lanroamd" unblock` on macOS. It removes LANRoam's firewall rules and undoes its route and DNS changes. On Linux, systemd already runs it whenever the service stops.
 
 If connecting in Full mode on macOS fails with an error about `/etc/pf.conf`, the Mac's packet filter no longer runs the rules that keep traffic in the tunnel. Put the stock line `anchor "com.apple/*"` back in `/etc/pf.conf`, before any `quick` rule, then run `sudo pfctl -f /etc/pf.conf` or restart. Subnet mode works without it.
 

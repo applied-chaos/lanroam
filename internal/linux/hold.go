@@ -6,12 +6,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"os"
 	"slices"
 	"strings"
 
-	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 
@@ -20,8 +20,6 @@ import (
 )
 
 const (
-	holdTable = "lanroam_hold"
-	holdChain = "block"
 	// resolvedUplinks lists the real servers behind systemd-resolved's local stub.
 	resolvedUplinks = "/run/systemd/resolve/resolv.conf"
 )
@@ -92,18 +90,18 @@ func holdRules(h daemon.Hold) [][]expr.Any {
 
 // Hold implements daemon.OS.
 func (b *Backend) Hold(_ context.Context, h daemon.Hold, _ *journal.Journal) error {
-	return replaceTable(nftables.TableFamilyINet, holdTable, holdChain, holdRules(h))
+	return replaceTable(holdTable, holdRules(h))
 }
 
-// Release implements daemon.OS. It also removes a session filter that a crash left behind.
+// Release implements daemon.OS. With no session filtering, any other table was left by a crash and goes too.
 func (b *Backend) Release(context.Context) error {
-	if err := removeTable(nftables.TableFamilyINet, holdTable); err != nil {
-		return err
+	var errs []error
+	for id := range tables {
+		if table(id) == holdTable || !b.filtering.Load() {
+			errs = append(errs, removeTable(table(id)))
+		}
 	}
-	if b.filtering.Load() {
-		return nil
-	}
-	return b.removeSessionFilter()
+	return errors.Join(errs...)
 }
 
 // Nameservers implements daemon.OS.

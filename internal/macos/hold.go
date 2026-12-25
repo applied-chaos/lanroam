@@ -14,11 +14,22 @@ import (
 )
 
 const (
-	cmdPfctl = "/sbin/pfctl"
-	// holdAnchor is under com.apple because the system's own rules already evaluate every anchor there.
-	holdAnchor   = "com.apple/lanroam.hold"
+	cmdPfctl     = "/sbin/pfctl"
 	parentAnchor = `anchor "com.apple/*" all`
 )
+
+// anchor is a pf anchor the Client owns. Only one listed here can be loaded, and Release clears every one.
+type anchor int
+
+const (
+	holdAnchor anchor = iota
+	sessionAnchor
+	anchorCount
+)
+
+// anchors are under com.apple because the system's own rules already evaluate every anchor there. The session's sorts
+// after the hold's, so while reconnecting the hold's exceptions decide first.
+var anchors = [anchorCount]string{holdAnchor: "com.apple/lanroam.hold", sessionAnchor: "com.apple/lanroam.session"}
 
 // pfRef is a reference that keeps pf enabled for one of our anchors.
 type pfRef struct {
@@ -60,8 +71,8 @@ func (b *Backend) Hold(ctx context.Context, h daemon.Hold, j *journal.Journal) e
 }
 
 // loadRules replaces an anchor's rules and fails unless pf is evaluating them.
-func (b *Backend) loadRules(ctx context.Context, anchor, rules string, ref *pfRef, j *journal.Journal, network string) error {
-	if _, err := b.Runner.Run(ctx, rules, cmdPfctl, "-a", anchor, "-f", "-"); err != nil {
+func (b *Backend) loadRules(ctx context.Context, a anchor, rules string, ref *pfRef, j *journal.Journal, network string) error {
+	if _, err := b.Runner.Run(ctx, rules, cmdPfctl, "-a", anchors[a], "-f", "-"); err != nil {
 		return err
 	}
 	info, err := b.Runner.Run(ctx, "", cmdPfctl, "-s", "info")
@@ -129,15 +140,21 @@ func (b *Backend) releasePF(ctx context.Context, ref *pfRef) error {
 	return old.journal.Complete(old.journalID)
 }
 
-// Release implements daemon.OS.
+func (b *Backend) flushRules(ctx context.Context, a anchor) error {
+	_, err := b.Runner.Run(ctx, "", cmdPfctl, "-a", anchors[a], "-F", "rules")
+	return err
+}
+
+// Release implements daemon.OS. With no session filtering, any other rules were left by a crash and go too.
 func (b *Backend) Release(ctx context.Context) error {
-	if _, err := b.Runner.Run(ctx, "", cmdPfctl, "-a", holdAnchor, "-F", "rules"); err != nil {
-		return err
-	}
-	if !b.filtering.Load() {
-		if err := b.flushSessionRules(ctx); err != nil {
-			return err
+	var errs []error
+	for a := range anchors {
+		if anchor(a) == holdAnchor || !b.filtering.Load() {
+			errs = append(errs, b.flushRules(ctx, anchor(a)))
 		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 	return b.releasePF(ctx, &b.pf)
 }
