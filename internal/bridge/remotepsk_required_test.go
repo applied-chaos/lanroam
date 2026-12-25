@@ -62,7 +62,7 @@ func TestSyncerAsRemoteBridgeAppliesNothingWithoutItsPSK(t *testing.T) {
 			}
 			if tc.fix == nil {
 				select {
-				case <-s.retry.C:
+				case <-s.retryTimer.C:
 				case <-time.After(5 * time.Second):
 					t.Fatal("no retry scheduled")
 				}
