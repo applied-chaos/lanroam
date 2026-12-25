@@ -49,6 +49,11 @@ type CodeLogin struct {
 	Nonce        string `json:"nonce"`
 }
 
+// CancelLogin names the browser sign-in to drop by the nonce it was authorised with.
+type CancelLogin struct {
+	Nonce string `json:"nonce"`
+}
+
 // SignInPreview is the Network, and the Account that owns it, a browser sign-in joined the Device to. Nothing is stored until the user confirms it.
 type SignInPreview struct {
 	ConfirmID string `json:"confirm_id"`
@@ -101,6 +106,8 @@ type NetworkInfo struct {
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`
+	// LocalDNS means the LAN gave no DNS server in Full mode, so lookups still use the local network's. Connected only.
+	LocalDNS bool `json:"local_dns,omitempty"`
 	// MACAddress is the Device's MAC on the Network's LAN, stable across connects. Connected only.
 	MACAddress   string        `json:"mac_address,omitempty"`
 	ActiveRoutes []ActiveRoute `json:"active_routes,omitempty"`
@@ -203,6 +210,11 @@ func (c *Client) LoginStart(ctx context.Context, r LoginRequest) (LoginStart, er
 func (c *Client) LoginAuthorize(ctx context.Context, r AuthorizeRequest) (AuthorizeResponse, error) {
 	var out AuthorizeResponse
 	return out, c.call(ctx, "POST", "/v1/login/authorize", r, &out)
+}
+
+// LoginCancel ends a browser sign-in that will not deliver a code.
+func (c *Client) LoginCancel(ctx context.Context, nonce string) error {
+	return c.call(ctx, "POST", "/v1/login/cancel", CancelLogin{Nonce: nonce}, nil)
 }
 
 // LoginCode redeems the authorization code and registers the Device. It is stored only after LoginConfirm.

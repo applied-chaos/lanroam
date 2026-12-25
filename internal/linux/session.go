@@ -32,6 +32,8 @@ type session struct {
 	nl     *netlink.Handle
 	wg     *wgctrl.Client
 	pinger bridge.Pinger
+	// localDNS: Full mode and the LAN has given no DNS server.
+	localDNS bool
 
 	dhcp      *dhcp.Client
 	closeConn func() error
@@ -116,7 +118,8 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	s.mu.Lock()
 	lost, lease := s.lost, s.lease
 	s.mu.Unlock()
-	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
+	s.followDNS(ctx, lease)
+	h := daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
 	h.PendingRoutes = s.pendingRoutes()
 	if _, err := s.nl.LinkByName(VXLANInterface); err != nil {
 		h.State, h.Reason = daemon.SessionLost, VXLANInterface+" is gone"

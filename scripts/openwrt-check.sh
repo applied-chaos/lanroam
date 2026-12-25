@@ -61,7 +61,7 @@ ls -l /etc/config/lanroam | grep -q "^-rw-------"
 ip link set br-lan up 2>/dev/null || { ip link add br-lan type bridge; ip link set br-lan up; }
 '
 
-"${dk[@]}" create --name "$name-admin" --network "container:$name" python:3-alpine python /a.py >/dev/null
+"${dk[@]}" create --name "$name-admin" --network "container:$name" python:3-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b python /a.py >/dev/null
 # It listens on every address: 127.0.0.1 goes away for a moment while OpenWRT boots.
 cat > "$work/a.py" <<'PY'
 import http.server

@@ -322,21 +322,56 @@ func driverPackage(dir string) (inf string, err error) {
 }
 
 // onlyAdminsCanReplace refuses a file an ordinary user could swap for their own, since SYSTEM or Windows will run it.
-func onlyAdminsCanReplace(path string) error {
-	dir := filepath.Dir(path)
-	err := errors.Join(onlyAdminsCan(writeRights, path), onlyAdminsCan(writeRights, dir))
+func onlyAdminsCanReplace(path string, alsoTrusted ...string) error {
+	return installedSafely(errors.Join(onlyAdminsCan(writeRights, path, alsoTrusted...), onlyAdminsCanChange(filepath.Dir(path), alsoTrusted...)))
+}
+
+func onlyAdminsCanChange(dir string, alsoTrusted ...string) error {
+	err := onlyAdminsCan(writeRights, dir, alsoTrusted...)
 	for err == nil && filepath.Dir(dir) != dir {
 		dir = filepath.Dir(dir)
-		err = onlyAdminsCan(replaceRights, dir)
+		err = onlyAdminsCan(replaceRights, dir, alsoTrusted...)
 	}
+	return err
+}
+
+func installedSafely(err error) error {
 	if err != nil {
 		return fmt.Errorf("lanroamd must be installed where only administrators can write, such as Program Files: %w", err)
 	}
 	return nil
 }
 
-func onlyAdminsCan(rights windows.ACCESS_MASK, path string) error {
-	trusted := []string{"S-1-5-18", "S-1-5-32-544", trustedInstaller}
+// The caller's account is trusted too, because an elevated installer may own the folder it has just made.
+func checkFolder(dir string) error {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	self := user.User.Sid.String()
+	if dir, err = realPath(dir); err != nil {
+		return err
+	}
+	if err := installedSafely(onlyAdminsCanChange(dir, self)); err != nil {
+		return err
+	}
+	for _, name := range []string{"install", `install\lanroamd.exe`, "uninstall.exe"} {
+		path, err := realPath(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := onlyAdminsCanReplace(path, self); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func onlyAdminsCan(rights windows.ACCESS_MASK, path string, alsoTrusted ...string) error {
+	trusted := append([]string{"S-1-5-18", "S-1-5-32-544", trustedInstaller}, alsoTrusted...)
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("check %s: %w", path, err)

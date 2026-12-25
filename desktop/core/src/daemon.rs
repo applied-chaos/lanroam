@@ -115,6 +115,8 @@ pub struct NetworkInfo {
     #[serde(default)]
     pub lan_ipv6: String,
     #[serde(default)]
+    pub local_dns: bool,
+    #[serde(default)]
     pub mac_address: String,
     #[serde(default)]
     pub active_routes: Vec<ActiveRoute>,
@@ -207,6 +209,8 @@ pub trait Daemon: Send + Sync {
     fn login_confirm(&self, confirm_id: &str) -> Result<NetworkInfo, DaemonError>;
     /// Discards a previewed sign-in and removes its Device from Admin.
     fn login_decline(&self, confirm_id: &str) -> Result<(), DaemonError>;
+    /// Ends a browser sign-in that will not finish.
+    fn login_cancel(&self, nonce: &str) -> Result<(), DaemonError>;
     /// Saves the Admin URL; "" goes back to the default.
     fn set_server(&self, url: &str) -> Result<(), DaemonError>;
 }
@@ -382,6 +386,10 @@ impl Daemon for SocketDaemon {
             Some(serde_json::json!({ "confirm_id": confirm_id }).to_string()),
         )
         .map(|_| ())
+    }
+    fn login_cancel(&self, nonce: &str) -> Result<(), DaemonError> {
+        self.call("POST", "/v1/login/cancel", Some(serde_json::json!({ "nonce": nonce }).to_string()))
+            .map(|_| ())
     }
     fn set_server(&self, url: &str) -> Result<(), DaemonError> {
         self.call("PUT", "/v1/server", Some(serde_json::json!({ "url": url }).to_string()))

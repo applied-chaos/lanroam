@@ -26,6 +26,8 @@ const usage = `usage: lanroamd [command]
                              session joins the lanroam group. Exit code 3010
                              means Windows must restart to finish
   stop                       stop the service, for an upgrade
+  check-folder DIR           refuse an install folder that ordinary users
+                             can change, for the installer
   uninstall [--purge]        remove both; --purge also deletes the state,
                              logs and the lanroam group`
 
@@ -48,6 +50,9 @@ func osMain(args []string) (handled bool, err error) {
 	}
 	if len(args) == 0 {
 		return false, nil
+	}
+	if len(args) == 2 && args[0] == "check-folder" {
+		return true, checkFolder(args[1])
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

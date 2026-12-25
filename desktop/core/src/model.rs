@@ -61,6 +61,7 @@ pub struct NetworkView {
     pub address: String,
     pub lan_ipv4: String,
     pub lan_ipv6: String,
+    pub local_dns: bool,
     pub mac_address: String,
     pub active_routes: Vec<ActiveRoute>,
     pub connect_phase: String,
@@ -135,6 +136,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         address: n.address.clone(),
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
+        local_dns: n.local_dns,
         mac_address: n.mac_address.clone(),
         active_routes: n.active_routes.clone(),
         connect_phase: n.connect_phase.clone(),
@@ -834,6 +836,14 @@ mod tests {
         assert!(tray_menu(&v)
             .iter()
             .any(|i| matches!(i, Action { id, enabled: false, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn missing_home_dns_reaches_the_view() {
+        let mut n = net("a", "Home LAN", true);
+        n.local_dns = true;
+        let v = view(st(vec![n], false));
+        assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["local_dns"], true);
     }
 
     #[test]
