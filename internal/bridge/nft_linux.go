@@ -258,7 +258,8 @@ const peerSetBatch = 1000
 
 func (n *Netlink) addTunnelTable(f *TunnelFilter) error {
 	table := n.nft.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: nftTable})
-	set := &nftables.Set{Table: table, Name: nftPeerSet, Concatenation: true,
+	// Concatenation stays unset: kernels before 5.6 reject its flag, and only ranges need it.
+	set := &nftables.Set{Table: table, Name: nftPeerSet,
 		KeyType: nftables.MustConcatSetType(nftables.TypeIPAddr, nftables.TypeInteger)}
 	if err := n.nft.AddSet(set, nil); err != nil {
 		return err

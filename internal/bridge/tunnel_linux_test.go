@@ -204,3 +204,18 @@ func TestNetlinkFirewallHoldsALargeNetwork(t *testing.T) {
 		t.Fatalf("read back %d peers, %d DHCP blocks, damaged %t", len(c.Rules.Tunnel.Peers), len(c.Rules.DHCP), c.RulesDamaged)
 	}
 }
+
+// Kernels before 5.6 reject the concatenation flag, and OpenWRT 21.02 runs 5.4.
+func TestNetlinkPeerSetHasNoConcatenationFlag(t *testing.T) {
+	k, ns := newNetns(t, "br0")
+	must(t, k.Apply(bridge.SetBridgeRules{Rules: bridge.BridgeRules{Tunnel: &bridge.TunnelFilter{
+		Peers: []bridge.TunnelPeer{{Address: netip.MustParseAddr("10.200.0.2"), VNI: vxlan.VNI}},
+	}}}))
+	c, err := nftables.New(nftables.WithNetNSFd(int(ns)))
+	must(t, err)
+	sets, err := c.GetSets(&nftables.Table{Family: nftables.TableFamilyINet, Name: "lanroam"})
+	must(t, err)
+	if len(sets) != 1 || sets[0].Concatenation {
+		t.Fatalf("sets: %+v", sets)
+	}
+}
