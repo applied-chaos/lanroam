@@ -202,11 +202,11 @@ func TestStatusCarriesTheLoop(t *testing.T) {
 func TestSyncerTellsTheGuardItsRole(t *testing.T) {
 	g := NewLoopGuard("br0", wgtypes.Key{1}, nil)
 	s := NewSyncer(SyncConfig{Kernel: NewFake(), DataDir: t.TempDir(), Loop: g})
-	s.reconcile(Desired{Remote: &RemoteBridge{}}, "test")
+	s.reconcile(Desired{Remote: &RemoteBridge{}}, nil, "test", 0)
 	if !g.remote.Load() {
 		t.Fatal("guard not told it is a Remote bridge")
 	}
-	s.reconcile(Desired{}, "test")
+	s.reconcile(Desired{}, nil, "test", 0)
 	if g.remote.Load() {
 		t.Fatal("guard still a Remote bridge after becoming the Bridge")
 	}
@@ -220,7 +220,7 @@ func TestBridgeStatusNamesTheRemoteBridgeALoopCameBackThrough(t *testing.T) {
 	s.reconcile(Desired{Subnet: netip.MustParsePrefix("10.200.0.0/24"), MTU: 1420, Keepalive: 25, Peers: []Peer{
 		{Key: remoteKey, Address: netip.MustParseAddr("10.200.0.9"), Link: RemoteBridgeLink{VNI: testVNI}},
 		{Key: deviceKey, Address: netip.MustParseAddr("10.200.0.2")},
-	}}, "test")
+	}}, nil, "test", 0)
 	g.setLooped(map[int]bool{testVNI: true})
 	got := map[string]bool{}
 	for _, p := range s.status().Peers {

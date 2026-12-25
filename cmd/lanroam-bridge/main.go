@@ -196,6 +196,9 @@ func reconcileFile(k bridge.Kernel, cfg bridge.Config, psks *bridge.PSKStore, gu
 	}
 	guard.SetRole(d.Role())
 	guard.SetPeers(d)
+	if _, err := bridge.RemoveStalePeers(k, d); err != nil {
+		return err
+	}
 	if d.Remote == nil {
 		if _, err := psks.TickKernel(k); err != nil {
 			return err
