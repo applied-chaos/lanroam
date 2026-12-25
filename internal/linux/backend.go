@@ -45,7 +45,7 @@ type Backend struct {
 
 // Connect brings the tunnel, DHCP lease, routes and DNS up. Every change is journalled before it is made.
 func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session, error) {
-	nl, err := netlink.NewHandle()
+	nl, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
 		return nil, err
 	}
