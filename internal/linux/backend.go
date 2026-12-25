@@ -7,10 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/netip"
-	"slices"
 	"syscall"
 	"time"
 
@@ -235,12 +233,7 @@ func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.acceptRouterAdverts()
-	if s.spec.Mode == plan.Subnet && slices.ContainsFunc(s.spec.Routes, func(p netip.Prefix) bool { return p.Addr().Is6() }) {
-		if s.ra, err = watchRouterAdverts(l.Attrs().Index); err != nil {
-			slog.Warn("cannot read IPv6 router advertisements; IPv6 routes stay pending", "err", err)
-		}
-	}
+	s.followRouterAdverts(l)
 	return l, s.nl.LinkSetUp(l)
 }
 

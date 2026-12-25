@@ -3,22 +3,30 @@
 package linux
 
 import (
+	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/vishvananda/netlink"
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv6"
+	"golang.org/x/sys/unix"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// raWatcher learns the LAN router from RAs: Subnet mode's accept_ra_defrtr=0 leaves no kernel default to read, and
-// the neighbour cache also flags zero-lifetime advertisers such as Thread border routers, which the RA's lifetime excludes.
+// raWatcher takes home IPv6 addresses from RAs and learns the LAN router: Subnet mode's accept_ra_defrtr=0 leaves no
+// kernel default to read, and the neighbour cache also flags zero-lifetime advertisers such as Thread border routers,
+// which the RA's lifetime excludes.
 type raWatcher struct {
-	c       *ipv6.PacketConn
-	ifindex int
+	c    *ipv6.PacketConn
+	nl   *netlink.Handle
+	vx   netlink.Link
+	done chan struct{}
 
 	mu      sync.Mutex
 	router  netip.Addr
@@ -26,7 +34,7 @@ type raWatcher struct {
 }
 
 // watchRouterAdverts must start before the interface comes up, to catch the answer to the kernel's solicitation.
-func watchRouterAdverts(ifindex int) (*raWatcher, error) {
+func watchRouterAdverts(nl *netlink.Handle, vx netlink.Link) (*raWatcher, error) {
 	c, err := icmp.ListenPacket("ip6:ipv6-icmp", "::")
 	if err != nil {
 		return nil, err
@@ -43,12 +51,13 @@ func watchRouterAdverts(ifindex int) (*raWatcher, error) {
 		_ = c.Close()
 		return nil, err
 	}
-	w := &raWatcher{c: p, ifindex: ifindex}
+	w := &raWatcher{c: p, nl: nl, vx: vx, done: make(chan struct{})}
 	go w.read()
 	return w, nil
 }
 
 func (w *raWatcher) read() {
+	defer close(w.done)
 	b := make([]byte, 1500)
 	for {
 		n, cm, src, err := w.c.ReadFrom(b)
@@ -56,12 +65,15 @@ func (w *raWatcher) read() {
 			return
 		}
 		a, ok := src.(*net.IPAddr)
-		if !ok || cm == nil || cm.IfIndex != w.ifindex {
+		if !ok || cm == nil || cm.IfIndex != w.vx.Attrs().Index {
 			continue
 		}
 		from, _ := netip.AddrFromSlice(a.IP)
 		if life, ok := plan.RouterAdvertLifetime(b[:n], cm.HopLimit); ok && from.IsLinkLocalUnicast() {
 			w.saw(from, life, time.Now())
+			if err := w.takeAddresses(plan.HomePrefixes(b[:n])); err != nil {
+				slog.Warn("cannot take a home IPv6 address", "err", err)
+			}
 		}
 	}
 }
@@ -90,4 +102,58 @@ func (w *raWatcher) routerAt(now time.Time) netip.Addr {
 	return w.router
 }
 
-func (w *raWatcher) Close() error { return w.c.Close() }
+// Close returns once the reader has stopped using the netlink handle.
+func (w *raWatcher) Close() error {
+	err := w.c.Close()
+	<-w.done
+	return err
+}
+
+// maxHomeAddresses is the kernel's own default limit on advertised addresses.
+const maxHomeAddresses = 16
+
+// takeAddresses gives lanroam-vx an address in each prefix. The kernel expires them, with their on-link routes.
+func (w *raWatcher) takeAddresses(prefixes []plan.HomePrefix) error {
+	if len(prefixes) == 0 {
+		return nil
+	}
+	held, err := w.nl.AddrList(w.vx, netlink.FAMILY_V6)
+	if err != nil {
+		return err
+	}
+	held = slices.DeleteFunc(held, func(a netlink.Addr) bool {
+		return a.Scope != int(netlink.SCOPE_UNIVERSE) || a.Flags&unix.IFA_F_TEMPORARY != 0
+	})
+	for _, p := range prefixes {
+		ip := eui64(p.Prefix, w.vx.Attrs().HardwareAddr)
+		var remaining uint32
+		if i := slices.IndexFunc(held, func(a netlink.Addr) bool { return a.IP.Equal(ip) }); i >= 0 {
+			remaining = uint32(held[i].ValidLft)
+		} else if len(held) >= maxHomeAddresses {
+			continue
+		}
+		valid := p.ValidFor(remaining)
+		if valid == 0 {
+			continue
+		}
+		a := netlink.Addr{IPNet: &net.IPNet{IP: ip, Mask: net.CIDRMask(p.Prefix.Bits(), 128)},
+			Flags: unix.IFA_F_MANAGETEMPADDR, ValidLft: int(valid), PreferedLft: int(p.Preferred)}
+		if !p.OnLink {
+			a.Flags |= unix.IFA_F_NOPREFIXROUTE
+		}
+		if err := w.nl.AddrReplace(w.vx, &a); err != nil {
+			return fmt.Errorf("%s: %w", a.IPNet, err)
+		}
+		if remaining == 0 {
+			held = append(held, a)
+		}
+	}
+	return nil
+}
+
+// eui64 is the address the kernel would choose in p for mac (RFC 4291 appendix A).
+func eui64(p netip.Prefix, mac net.HardwareAddr) net.IP {
+	ip := net.IP(p.Addr().AsSlice())
+	copy(ip[8:], []byte{mac[0] ^ 2, mac[1], mac[2], 0xff, 0xfe, mac[3], mac[4], mac[5]})
+	return ip
+}
