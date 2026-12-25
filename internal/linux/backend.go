@@ -323,7 +323,7 @@ func (s *session) shadow(lan netip.Prefix, pathKnown bool) error {
 	if s.physGW.IsValid() {
 		keep = append(keep, s.physGW)
 	}
-	if router, _ := localRouter(existing); router.IsValid() {
+	if router := localRouter(existing); router.IsValid() {
 		keep = append(keep, router)
 	}
 	for _, sh := range plan.Shadow(lan, VXLANInterface, keep, existing) {

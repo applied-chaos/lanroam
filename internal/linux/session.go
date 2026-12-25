@@ -48,11 +48,7 @@ type session struct {
 	shadowed  map[routeOp]uint64 // journal entry of each route shadowRoute removed
 	pins      map[hop]bool       // every way the Bridge was pinned to
 	claimed   []plan.Route       // home addresses taken from the local network
-	router    struct {           // the route to the local router in Subnet mode
-		op routeOp
-		id uint64 // journal entry
-	}
-	filter struct {
+	filter    struct {
 		recorded bool
 		rules    [][]expr.Any // as loaded
 	}

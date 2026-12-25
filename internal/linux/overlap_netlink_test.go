@@ -106,30 +106,26 @@ func (o *overlapping) wantRestored() {
 func TestNetlinkHomeAddressesWinOverALocalNetworkThatSharesThem(t *testing.T) {
 	const home, local = VXLANInterface, "eth0"
 	for name, c := range map[string]struct {
-		own, router    string
-		full, inSubnet map[string]string
+		own, router string
+		routers     map[string]string
 	}{
-		"same subnet and router": {"192.168.160.9/24", "192.168.160.1",
-			map[string]string{"192.168.160.1": home}, map[string]string{"192.168.160.1": local}},
-		"same subnet, another router": {"192.168.160.9/24", "192.168.160.254",
-			map[string]string{"192.168.160.1": home, "192.168.160.254": home}, map[string]string{"192.168.160.1": home, "192.168.160.254": local}},
-		"local inside home": {"192.168.160.9/26", "192.168.160.2",
-			map[string]string{"192.168.160.2": home, "192.168.160.200": home}, map[string]string{"192.168.160.2": local, "192.168.160.200": home}},
-		"home inside local": {"192.168.170.9/16", "192.168.0.1",
-			map[string]string{"192.168.0.1": local}, map[string]string{"192.168.0.1": local}},
+		"same subnet and router":      {"192.168.160.9/24", "192.168.160.1", map[string]string{"192.168.160.1": home}},
+		"same subnet, another router": {"192.168.160.9/24", "192.168.160.254", map[string]string{"192.168.160.1": home, "192.168.160.254": home}},
+		"local inside home":           {"192.168.160.9/26", "192.168.160.2", map[string]string{"192.168.160.2": home, "192.168.160.200": home}},
+		"home inside local":           {"192.168.170.9/16", "192.168.0.1", map[string]string{"192.168.0.1": local}},
 	} {
 		for _, metric := range []int{0, 100} {
 			for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
 				t.Run(fmt.Sprintf("%s, metric %d, %s", name, metric, mode), func(t *testing.T) {
 					o := newOverlapping(t, mode, c.own, c.router, metric)
 					o.connect()
-					routers, internet := c.inSubnet, local
+					internet := local
 					if mode == plan.Full {
-						routers, internet = c.full, home
+						internet = home
 					}
 					for range 2 {
 						o.want(map[string]string{"192.168.160.20": home, "192.168.160.40": home, "203.0.113.9": local, "198.51.100.7": internet})
-						o.want(routers)
+						o.want(c.routers)
 						// DHCP clients bind to the interface to renew their lease with the router.
 						rs, err := o.h.RouteGetWithOptions(net.ParseIP(c.router), &netlink.RouteGetOptions{Oif: "eth0"})
 						if err != nil || len(rs) == 0 || rs[0].LinkIndex != o.eth.Attrs().Index {
@@ -173,22 +169,5 @@ func TestNetlinkDisconnectingRestoresRoutesThatOursReplaced(t *testing.T) {
 			}
 			o.wantRestored()
 		})
-	}
-}
-
-func TestNetlinkTheLocalRoutersRouteFollowsTheNetwork(t *testing.T) {
-	o := newOverlapping(t, plan.Subnet, "192.168.160.9/24", "192.168.160.1", 0)
-	o.connect()
-	o.want(map[string]string{"192.168.160.1": "eth0"})
-	o.addr(o.eth, "192.168.160.9/24", o.h.AddrDel)
-	o.addr(o.eth, "10.9.0.5/24", o.h.AddrAdd)
-	o.add(netlink.Route{Gw: net.ParseIP("10.9.0.1")})
-	if h := o.s.Health(t.Context()); h.State != daemon.SessionConnected {
-		t.Fatalf("health %+v", h)
-	}
-	o.want(map[string]string{"192.168.160.1": VXLANInterface, "192.168.160.20": VXLANInterface})
-	o.undoAll()
-	if rs := o.routes("192.168.160.1/32"); len(rs) != 0 {
-		t.Errorf("left behind: %v", rs)
 	}
 }
