@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -120,5 +121,114 @@ func TestServerSettingIsRefusedWhilePendingEnrolmentExists(t *testing.T) {
 	}
 	if err := e.client.SetServer(ctx, "https://admin.example.net"); err == nil {
 		t.Fatal("switching Admin with an enrolment pending must be refused")
+	}
+}
+
+const otherServer = "https://other.example.net"
+
+func (e *env) authorize(nonce string) {
+	e.t.Helper()
+	_, err := e.client.LoginAuthorize(context.Background(), ipc.AuthorizeRequest{Name: "box", OS: "linux", RedirectURI: "http://127.0.0.1:5555/callback", CodeChallenge: "c", State: "s", Nonce: nonce})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func browserCode(nonce string) ipc.CodeLogin {
+	return ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: nonce}
+}
+
+func TestServerSettingIsRefusedDuringBrowserSignIn(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.authorize("no")
+	err := e.client.SetServer(context.Background(), otherServer)
+	if err == nil || !strings.Contains(err.Error(), "sign-in in progress") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestBrowserCodeForAnUnknownSignInIsNotSent(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.admin.CodeNonce = "no"
+	if _, err := e.client.LoginCode(context.Background(), browserCode("no")); err == nil {
+		t.Fatal("a code with no sign-in behind it must be refused")
+	}
+	if got := e.admin.CodeExchanges(); len(got) != 0 {
+		t.Fatalf("code sent to Admin: %v", got)
+	}
+}
+
+func TestCancelledBrowserSignInReleasesTheServer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := newEnv(t, nil)
+	e.authorize("no")
+	if err := e.client.LoginCancel(ctx, "no"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.client.SetServer(ctx, otherServer); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExpiredBrowserSignInReleasesTheServer(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.authorize("no")
+	e.d.ExpireSignIns()
+	if err := e.client.SetServer(context.Background(), otherServer); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnconfirmedBrowserSignInHoldsTheServerUntilItExpires(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := newEnv(t, nil)
+	e.admin.CodeNonce = "no"
+	e.authorize("no")
+	if _, err := e.client.LoginCode(ctx, browserCode("no")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.client.SetServer(ctx, otherServer); err == nil {
+		t.Fatal("an unconfirmed sign-in must hold the server")
+	}
+	e.d.ExpireSignIns()
+	if err := e.client.SetServer(ctx, otherServer); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServerSettingIsRefusedWhileADeviceCodeIsRequested(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	asked, release := make(chan struct{}), make(chan struct{})
+	a := testadmin.NewWith(func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/oauth/device_authorization") {
+				close(asked)
+				<-release
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	t.Cleanup(a.Close)
+	e := &env{t: t, dir: t.TempDir(), admin: a, os: &fakeOS{}}
+	e.start(nil)
+	started := make(chan error, 1)
+	go func() {
+		_, err := e.client.LoginStart(ctx, ipc.LoginRequest{Name: "box", OS: "linux"})
+		started <- err
+	}()
+	<-asked
+	err := e.client.SetServer(ctx, otherServer)
+	close(release)
+	if err == nil {
+		t.Error("changing the server while a sign-in starts must be refused")
+	}
+	if err := <-started; err != nil {
+		t.Fatal(err)
 	}
 }
