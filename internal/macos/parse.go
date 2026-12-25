@@ -271,7 +271,7 @@ func offersRoute(out string, dest netip.Prefix) bool {
 	if m == nil {
 		return false
 	}
-	return slices.ContainsFunc(strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune("{}(), ", r) }), func(f string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune("{},; ", r) }), func(f string) bool {
 		p, err := netip.ParsePrefix(f)
 		return err == nil && p.Masked() == dest
 	})

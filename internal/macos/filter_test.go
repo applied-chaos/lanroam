@@ -252,9 +252,9 @@ func offerOf(dests ...string) string {
 	b.WriteString("op = BOOTREPLY\nyiaddr = 172.20.10.2\noptions:\nrouter (ip_mult): {172.20.10.1}\nclassless_static_route (classless_route): {")
 	for i, d := range dests {
 		if i > 0 {
-			b.WriteString(", ")
+			b.WriteString("; ")
 		}
-		b.WriteString(d + " 172.20.10.1")
+		b.WriteString(d + ", 172.20.10.1")
 	}
 	return b.String() + "}\nend (none): \n"
 }
