@@ -217,6 +217,7 @@ func TestTrafficIsNotBlockedWithoutAFullModeSession(t *testing.T) {
 	t.Run("after a restart", func(t *testing.T) {
 		e := newEnv(t, fastRetries)
 		e.connectIn(plan.Full)
+		e.stop()
 		e.os.loseSession(errors.New("no route"))
 		e.start(fastRetries)
 		if ev := e.os.seen(); !slices.Contains(ev, "unblock") {
