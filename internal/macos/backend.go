@@ -170,8 +170,9 @@ func (s *session) establish(ctx context.Context) error {
 	}
 	mtu := fmt.Sprint(s.mtu)
 	for _, args := range [][]string{
-		{hostIface, "peer", peerIface},
+		// Before peer: macOS DHCP keeps the hardware address the interface has when the pair is joined.
 		{hostIface, "lladdr", s.cfg.MAC.String(), "mtu", mtu, "up"},
+		{hostIface, "peer", peerIface},
 		{peerIface, "mtu", mtu, "up"},
 	} {
 		if _, err := s.tool(ctx, cmdIfconfig, args...); err != nil {
