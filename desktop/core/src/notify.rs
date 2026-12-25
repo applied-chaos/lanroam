@@ -64,6 +64,7 @@ mod tests {
             lan_ipv4: "192.168.1.84".into(),
             lan_ipv6: String::new(),
             local_dns: false,
+            dns_contested: false,
             traffic_blocked: false,
             refused_domain: String::new(),
             mac_address: String::new(),

@@ -6,8 +6,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"net/netip"
 	"os"
 	"slices"
@@ -60,8 +58,8 @@ func dhcpTo(family byte, client, server uint16) []expr.Any {
 		isPayload(expr.PayloadBaseTransportHeader, 0, append(port(client), port(server)...)))
 }
 
-func holdRules(h daemon.Hold) [][]expr.Any {
-	asRoot := isMeta(expr.MetaKeySKUID, 0, 0, 0, 0)
+// alwaysOpen is what keeps the host's own addresses and the tunnel working.
+func alwaysOpen() [][]expr.Any {
 	let := [][]expr.Any{
 		leavingBy("lo"), leavingBy(WGInterface), leavingBy(VXLANInterface),
 		dhcpTo(unix.NFPROTO_IPV4, 68, 67), dhcpTo(unix.NFPROTO_IPV6, 546, 547),
@@ -70,6 +68,12 @@ func holdRules(h daemon.Hold) [][]expr.Any {
 	for _, t := range []byte{131, 133, icmp6NeighbourSolicit, icmp6NeighbourAdvert, 143} {
 		let = append(let, append(isMeta(expr.MetaKeyL4PROTO, unix.IPPROTO_ICMPV6), isPayload(expr.PayloadBaseTransportHeader, 0, []byte{t})...))
 	}
+	return let
+}
+
+func holdRules(h daemon.Hold) [][]expr.Any {
+	asRoot := isMeta(expr.MetaKeySKUID, 0, 0, 0, 0)
+	let := alwaysOpen()
 	if h.Bridge.IsValid() {
 		let = append(let, to(unix.IPPROTO_UDP, h.Bridge))
 	}
@@ -86,57 +90,25 @@ func holdRules(h daemon.Hold) [][]expr.Any {
 	return append(rules, []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}})
 }
 
-// Hold implements daemon.OS. It replaces the whole table in one transaction, so there is never a gap.
+// Hold implements daemon.OS.
 func (b *Backend) Hold(_ context.Context, h daemon.Hold, _ *journal.Journal) error {
-	c, err := nftables.New()
-	if err != nil {
-		return err
-	}
-	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: holdTable}
-	// Adding first makes the delete succeed when there is no table yet.
-	c.AddTable(table)
-	c.DelTable(table)
-	c.AddTable(table)
-	policy := nftables.ChainPolicyAccept
-	chain := c.AddChain(&nftables.Chain{Name: holdChain, Table: table, Type: nftables.ChainTypeFilter,
-		Hooknum: nftables.ChainHookPostrouting, Priority: nftables.ChainPriorityFilter, Policy: &policy})
-	for _, r := range holdRules(h) {
-		c.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: r})
-	}
-	return c.Flush()
+	return replaceTable(nftables.TableFamilyINet, holdTable, holdChain, holdRules(h))
 }
 
-// Release implements daemon.OS.
+// Release implements daemon.OS. It also removes a session filter that a crash left behind.
 func (b *Backend) Release(context.Context) error {
-	c, err := nftables.New()
-	if err != nil {
+	if err := removeTable(nftables.TableFamilyINet, holdTable); err != nil {
 		return err
 	}
-	tables, err := c.ListTablesOfFamily(nftables.TableFamilyINet)
-	if noNFTables(err) {
+	if b.filtering.Load() {
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("list nftables tables: %w", err)
-	}
-	i := slices.IndexFunc(tables, func(t *nftables.Table) bool { return t.Name == holdTable })
-	if i < 0 {
-		return nil
-	}
-	c.DelTable(tables[i])
-	if err := c.Flush(); err != nil && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("remove nftables table %s: %w", holdTable, err)
-	}
-	return nil
+	return b.removeSessionFilter()
 }
 
 // Nameservers implements daemon.OS.
 func (b *Backend) Nameservers(context.Context) []netip.AddrPort {
-	path := b.ResolvConf
-	if path == "" {
-		path = "/etc/resolv.conf"
-	}
-	if ns := nameserversIn(path); len(ns) > 0 {
+	if ns := nameserversIn(b.resolvConfPath()); len(ns) > 0 {
 		return ns
 	}
 	return nameserversIn(resolvedUplinks)

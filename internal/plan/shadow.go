@@ -54,20 +54,30 @@ const (
 )
 
 // Contest counts removals of each route, to notice another program that keeps putting one back. The zero value is ready.
-type Contest struct{ removals map[SystemRoute][]time.Time }
+type Contest struct{ removals map[SystemRoute]*Repairs }
 
 // Removable counts a removal of r at now, or reports false when r has come back too often lately to fight over.
 func (c *Contest) Removable(r SystemRoute, now time.Time) bool {
-	recent := slices.DeleteFunc(c.removals[r], func(t time.Time) bool { return now.Sub(t) >= contestWindow })
-	ok := len(recent) < contestLimit
-	if ok {
-		recent = append(recent, now)
-	}
 	if c.removals == nil {
-		c.removals = map[SystemRoute][]time.Time{}
+		c.removals = map[SystemRoute]*Repairs{}
 	}
-	c.removals[r] = recent
-	return ok
+	if c.removals[r] == nil {
+		c.removals[r] = &Repairs{}
+	}
+	return c.removals[r].Allow(now)
+}
+
+// Repairs counts how often one setting was put back, to stop before a fight with another program. The zero value is ready.
+type Repairs struct{ recent []time.Time }
+
+// Allow counts a repair at now, or reports false when there were too many lately.
+func (r *Repairs) Allow(now time.Time) bool {
+	r.recent = slices.DeleteFunc(r.recent, func(t time.Time) bool { return now.Sub(t) >= contestWindow })
+	if len(r.recent) >= contestLimit {
+		return false
+	}
+	r.recent = append(r.recent, now)
+	return true
 }
 
 // PhysicalPath is the route ep would take if the tunnel were down: the longest match among routes that are not ours,

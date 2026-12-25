@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/nftables/expr"
 	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/wgctrl"
 
@@ -35,6 +36,7 @@ type session struct {
 	pinger bridge.Pinger
 	// localDNS: Full mode and the LAN has given no DNS server.
 	localDNS bool
+	dns      sessionDNS
 
 	dhcp      *dhcp.Client
 	closeConn func() error
@@ -43,7 +45,15 @@ type session struct {
 	v6        *fullIPv6
 	routes    []plan.Route
 	contest   plan.Contest
-	shadowed  map[routeOp]uint64 // journal entry of each route shadow removed
+	shadowed  map[routeOp]uint64 // journal entry of each route shadowRoute removed
+	filter    struct {
+		recorded bool
+		rules    [][]expr.Any // as loaded
+	}
+	visited struct {
+		contest plan.Contest
+		warned  bool
+	}
 
 	ra         *raWatcher // nil when the host has no IPv6
 	v6Prefixes []netip.Prefix
@@ -135,7 +145,10 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	lost, lease := s.lost, s.lease
 	s.mu.Unlock()
 	s.followDNS(ctx, lease)
-	h := daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
+	if err := s.keepDNS(ctx); err != nil {
+		slog.Warn("cannot keep the home DNS settings", "err", err)
+	}
+	h := daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, DNSContested: s.dns.contested, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
 	h.PendingRoutes = s.pendingRoutes()
 	h.RefusedDomain = plan.RefusedDomain(s.spec.Mode, toPlanLease(lease))
 	if _, err := s.nl.LinkByName(VXLANInterface); err != nil {
@@ -147,6 +160,10 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		return h
 	}
 	if err := s.shadow(lease.Subnet, pathKnown); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
+		return h
+	}
+	if err := s.stayInTunnel(lease.Subnet); err != nil {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
 	}

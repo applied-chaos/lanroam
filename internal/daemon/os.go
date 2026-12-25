@@ -97,7 +97,9 @@ type Health struct {
 	RefusedDomain string
 	// LocalDNS means a Full mode session has no LAN DNS server, so lookups still use the local network's.
 	LocalDNS bool
-	Routes   []plan.Route // routes the session installed
+	// DNSContested means another program keeps changing the DNS settings of a Full mode session. Names may not resolve.
+	DNSContested bool
+	Routes       []plan.Route // routes the session installed
 	// PendingRoutes are IPv6 routes waiting for the home LAN's IPv6 router.
 	PendingRoutes []netip.Prefix
 	RxBytes       uint64

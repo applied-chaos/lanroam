@@ -38,7 +38,11 @@ func as(t *testing.T, uid int, network string, src int, dst netip.AddrPort) {
 			t.Error(e)
 			return
 		}
-		family, sa := unix.AF_INET6, unix.Sockaddr(&unix.SockaddrInet6{Port: int(dst.Port()), Addr: dst.Addr().As16()})
+		var zone uint32
+		if i, err := net.InterfaceByName(dst.Addr().Zone()); err == nil {
+			zone = uint32(i.Index)
+		}
+		family, sa := unix.AF_INET6, unix.Sockaddr(&unix.SockaddrInet6{Port: int(dst.Port()), Addr: dst.Addr().As16(), ZoneId: zone})
 		if dst.Addr().Is4() {
 			family, sa = unix.AF_INET, &unix.SockaddrInet4{Port: int(dst.Port()), Addr: dst.Addr().As4()}
 		}

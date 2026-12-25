@@ -617,6 +617,14 @@ test("says why home names do not resolve", async ({ page }) => {
   await expect(warning).toHaveCount(0);
 });
 
+test("warns while another program keeps changing the DNS settings", async ({ page }) => {
+  await open(page, { ...base, networks: [{ ...home, dns_contested: true }] });
+  const warning = page.locator(".ae-alert").filter({ hasText: "DNS settings keep changing" });
+  await expect(warning).toContainText("Another program is changing them, so names may not resolve.");
+  await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
+  await expect(warning).toHaveCount(0);
+});
+
 test("warns while the home network gives no DNS server", async ({ page }) => {
   await open(page, { ...base, networks: [{ ...home, local_dns: true }] });
   const warning = page.locator(".ae-alert").filter({ hasText: "No home DNS server" });
