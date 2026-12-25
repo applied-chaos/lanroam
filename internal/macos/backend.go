@@ -232,13 +232,30 @@ func (s *session) establish(ctx context.Context) error {
 	}
 	s.routes = p.Routes
 	s.v6.prefixes = p.IPv6
+	s.localDNS = s.spec.Mode == plan.Full && p.DNS == nil
 	if p.DNS != nil {
-		if err := s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, command{name: cmdScutil, stdin: ScutilDNS(*p.DNS, dnsKey)}); err != nil {
+		if err := s.applyDNS(ctx, *p.DNS); err != nil {
 			return err
 		}
 	}
 	s.pinnedGateway = gateway
 	return s.establishIPv6(ctx)
+}
+
+func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
+	return s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, command{name: cmdScutil, stdin: ScutilDNS(d, dnsKey)})
+}
+
+// followDNS takes up a DNS server the LAN first offers after connect.
+func (s *session) followDNS(ctx context.Context, l plan.Lease) {
+	if !s.localDNS || len(l.DNS) == 0 {
+		return
+	}
+	if err := s.applyDNS(ctx, *plan.DNSFor(s.spec.Mode, l)); err != nil {
+		s.b.log().Warn("cannot send names to LAN DNS", "err", err)
+		return
+	}
+	s.localDNS = false
 }
 
 // waitFor polls once a second, up to tries times.

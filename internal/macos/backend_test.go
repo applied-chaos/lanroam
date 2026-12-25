@@ -552,6 +552,28 @@ func TestUndoRejectsMalformedOps(t *testing.T) {
 	}
 }
 
+func TestLocalDNSIsReportedUntilTheHomeGivesAServer(t *testing.T) {
+	ctx := context.Background()
+	noDNS := strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
+	r := newRig(t)
+	r.sys.lease = noDNS
+	s := r.connect(plan.Full)
+	if h := s.Health(ctx); !h.LocalDNS {
+		t.Fatalf("local DNS not reported: %+v", h)
+	}
+	r.sys.lease = getpacket
+	if h := s.Health(ctx); h.LocalDNS || !slices.Contains(r.sys.cmds, "/usr/sbin/scutil") {
+		t.Fatalf("local %v after a DNS server arrived, commands %v", h.LocalDNS, r.sys.cmds)
+	}
+	s.Close()
+
+	r = newRig(t)
+	r.sys.lease = noDNS
+	if h := r.connect(plan.Subnet).Health(ctx); h.LocalDNS {
+		t.Error("subnet mode reported local DNS")
+	}
+}
+
 func TestHealth(t *testing.T) {
 	ctx := context.Background()
 	t.Run("stats and stale handshake", func(t *testing.T) {
@@ -875,8 +897,8 @@ func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
 			s := r.connect(mode)
 			cmds := r.sys.commands()
 			inOrder(t, cmds,
-				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
 				"/sbin/route -n delete -net 192.168.161.0/24 172.20.10.2",
+				"/sbin/route -n delete -net 192.168.160.128/25 -interface en0",
 				"/sbin/route -n add -net 192.168.160.0/22 -interface feth100",
 			)
 			for _, kept := range []string{"192.168.160.50", "192.168.0.0/16"} {
@@ -896,8 +918,8 @@ func TestShadowRemovesOverlappingRoutesAndUndoRestoresThem(t *testing.T) {
 			undo := r.sys.commands()[beforeUndo:]
 			inOrder(t, undo,
 				"/sbin/route -n delete -net 192.168.160.0/22 -interface feth100",
-				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
 				"/sbin/route -n add -net 192.168.160.128/25 -interface en0",
+				"/sbin/route -n add -net 192.168.161.0/24 172.20.10.2",
 			)
 		})
 	}

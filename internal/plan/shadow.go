@@ -1,6 +1,10 @@
 package plan
 
-import "net/netip"
+import (
+	"net/netip"
+	"slices"
+	"time"
+)
 
 // SystemRoute is one row of the IPv4 routing table.
 type SystemRoute struct {
@@ -13,7 +17,8 @@ type SystemRoute struct {
 
 // Shadow returns the existing routes that would take traffic meant for the home LAN: those at or inside lan,
 // except on the tunnel's own interface and any that cover a keep address (the Bridge endpoint or the physical gateway),
-// which the host needs to stay reachable. Callers remove them while connected and restore them after.
+// which the host needs to stay reachable. Callers remove them while connected and restore them after, newest first, so
+// routes through a gateway come before the on-link routes that may lead to it.
 func Shadow(lan netip.Prefix, ownInterface string, keep []netip.Addr, existing []SystemRoute) []SystemRoute {
 	if lan.Bits() < MinLeasePrefix {
 		return nil
@@ -31,7 +36,38 @@ func Shadow(lan netip.Prefix, ownInterface string, keep []netip.Addr, existing [
 			out = append(out, r)
 		}
 	}
+	slices.SortStableFunc(out, func(a, b SystemRoute) int {
+		switch {
+		case a.Gateway.IsValid() == b.Gateway.IsValid():
+			return 0
+		case a.Gateway.IsValid():
+			return -1
+		}
+		return 1
+	})
 	return out
+}
+
+const (
+	contestLimit  = 4
+	contestWindow = time.Minute
+)
+
+// Contest counts removals of each route, to notice another program that keeps putting one back. The zero value is ready.
+type Contest struct{ removals map[SystemRoute][]time.Time }
+
+// Removable counts a removal of r at now, or reports false when r has come back too often lately to fight over.
+func (c *Contest) Removable(r SystemRoute, now time.Time) bool {
+	recent := slices.DeleteFunc(c.removals[r], func(t time.Time) bool { return now.Sub(t) >= contestWindow })
+	ok := len(recent) < contestLimit
+	if ok {
+		recent = append(recent, now)
+	}
+	if c.removals == nil {
+		c.removals = map[SystemRoute][]time.Time{}
+	}
+	c.removals[r] = recent
+	return ok
 }
 
 // PhysicalPath is the route ep would take if the tunnel were down: the longest match among routes that are not ours,

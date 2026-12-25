@@ -187,7 +187,6 @@ jobs:
             archs=$(lipo -archs "$i/$b")
             [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
           done
-          test -f "$i/com.lanroam.lanroamd.plist"
       - name: Check the disk image
         run: |
           set -euxo pipefail

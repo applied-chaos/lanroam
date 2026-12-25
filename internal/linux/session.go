@@ -31,6 +31,8 @@ type session struct {
 	nl     *netlink.Handle
 	wg     *wgctrl.Client
 	pinger bridge.Pinger
+	// localDNS: Full mode and the LAN has given no DNS server.
+	localDNS bool
 
 	dhcp      *dhcp.Client
 	closeConn func() error
@@ -38,6 +40,8 @@ type session struct {
 	endpoint  netip.Addr
 	v6        *fullIPv6
 	routes    []plan.Route
+	contest   plan.Contest
+	shadowed  map[routeOp]uint64 // journal entry of each route shadow removed
 
 	ra         *raWatcher // nil unless Subnet mode has IPv6 prefixes
 	v6Prefixes []netip.Prefix
@@ -107,13 +111,14 @@ func (s *session) handshakeAge() time.Duration {
 }
 
 func (s *session) Health(ctx context.Context) daemon.Health {
-	s.repin()
+	pathKnown := s.repin()
 	s.routeIPv6()
 	s.routeSubnet6()
 	s.mu.Lock()
 	lost, lease := s.lost, s.lease
 	s.mu.Unlock()
-	h := daemon.Health{State: daemon.SessionConnected, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
+	s.followDNS(ctx, lease)
+	h := daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
 	h.PendingRoutes = s.pendingRoutes()
 	if _, err := s.nl.LinkByName(VXLANInterface); err != nil {
 		h.State, h.Reason = daemon.SessionLost, VXLANInterface+" is gone"
@@ -121,6 +126,10 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	if lost {
 		h.State, h.Reason = daemon.SessionLost, "DHCP lease could not be renewed"
+		return h
+	}
+	if err := s.shadow(lease.Subnet, pathKnown); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
 	}
 	if dev, err := s.wg.Device(WGInterface); err == nil && len(dev.Peers) > 0 {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
+	"github.com/applied-chaos/lanroam/internal/dhcp"
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
@@ -43,6 +45,18 @@ func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
 		return resolvectl(ctx, d)
 	}
 	return s.resolvConf(d)
+}
+
+// followDNS takes up a DNS server the LAN first offers after connect.
+func (s *session) followDNS(ctx context.Context, l dhcp.Lease) {
+	if !s.localDNS || len(l.DNS) == 0 {
+		return
+	}
+	if err := s.applyDNS(ctx, *plan.DNSFor(s.spec.Mode, toPlanLease(l))); err != nil {
+		slog.Warn("cannot send names to LAN DNS", "err", err)
+		return
+	}
+	s.localDNS = false
 }
 
 func resolvectl(ctx context.Context, d plan.DNS) error {
