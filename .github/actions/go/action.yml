@@ -20,7 +20,7 @@ runs:
           echo "version=$(go env GOVERSION)"
         } >> "$GITHUB_OUTPUT"
     # Pull requests only restore: what they save is invisible to other branches and evicts what develop saved.
-    - if: github.ref != 'refs/heads/none'
+    - if: github.ref == 'refs/heads/develop'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -30,7 +30,7 @@ runs:
           .tools
         key: go-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-${{ hashFiles('go.sum', 'Makefile') }}
         restore-keys: go-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-
-    - if: github.ref == 'refs/heads/none'
+    - if: github.ref != 'refs/heads/develop'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
