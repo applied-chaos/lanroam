@@ -17,8 +17,8 @@ type SystemRoute struct {
 
 // Shadow returns the existing routes that would take traffic meant for the home LAN: those at or inside lan,
 // except on the tunnel's own interface and any that cover a keep address (the Bridge endpoint or the physical gateway),
-// which the host needs to stay reachable. Callers remove them while connected and restore them after, newest first, so
-// routes through a gateway come before the on-link routes that may lead to it.
+// which the host needs to stay reachable. Callers remove them in this
+// order while connected, and restore them after.
 func Shadow(lan netip.Prefix, ownInterface string, keep []netip.Addr, existing []SystemRoute) []SystemRoute {
 	if lan.Bits() < MinLeasePrefix {
 		return nil
@@ -36,15 +36,7 @@ func Shadow(lan netip.Prefix, ownInterface string, keep []netip.Addr, existing [
 			out = append(out, r)
 		}
 	}
-	slices.SortStableFunc(out, func(a, b SystemRoute) int {
-		switch {
-		case a.Gateway.IsValid() == b.Gateway.IsValid():
-			return 0
-		case a.Gateway.IsValid():
-			return -1
-		}
-		return 1
-	})
+	GatewayFirst(out, func(r SystemRoute) netip.Addr { return r.Gateway })
 	return out
 }
 

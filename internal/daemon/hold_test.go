@@ -3,8 +3,10 @@ package daemon_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -242,5 +244,118 @@ func TestStatusDoesNotClaimABlockThatFailed(t *testing.T) {
 	e.eventually("two failed reconnects", func() bool { return count(e.os.seen(), "connect") >= 2 })
 	if n := e.only(); n.TrafficBlocked {
 		t.Fatalf("%+v", n)
+	}
+}
+
+func TestAFullModeBridgeThatStopsAnsweringCountsAsLost(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *daemon.Config) { fastRetries(c); c.BridgeSilence = 50 * time.Millisecond })
+	e.connectIn(plan.Full)
+	e.os.loseSession(errors.New("no handshake"))
+	e.setHealth(daemon.SessionUnderlayDown, errors.New("no handshake"))
+	e.eventually("a reconnect", func() bool { return slices.Contains(e.os.seen(), "connect") })
+	if ev := e.os.seen(); ev[0] != "block" || slices.Contains(ev, "unblock") {
+		t.Fatalf("%v", ev)
+	}
+	if n := e.only(); !n.TrafficBlocked || !n.Reconnecting {
+		t.Fatalf("status hides the block: %+v", n)
+	}
+}
+
+func TestAShortSilenceKeepsTheSession(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mode    plan.Mode
+		silence time.Duration
+	}{
+		"Full mode":                 {plan.Full, 0},
+		"Subnet mode, however long": {plan.Subnet, time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, func(c *daemon.Config) { fastRetries(c); c.BridgeSilence = tc.silence })
+			e.connectIn(tc.mode)
+			e.os.loseSession(nil)
+			e.setHealth(daemon.SessionUnderlayDown, nil)
+			e.waitStatus("reconnecting", func(n ipc.NetworkInfo) bool { return n.Reconnecting })
+			time.Sleep(100 * time.Millisecond)
+			e.setHealth(daemon.SessionConnected, nil)
+			e.waitStatus("connected again", func(n ipc.NetworkInfo) bool { return n.Connected && !n.Reconnecting })
+			if ev := e.os.seen(); len(ev) != 0 {
+				t.Fatalf("%v", ev)
+			}
+		})
+	}
+}
+
+func TestAModeReadDuringAReconnectDecidesTheNextBlock(t *testing.T) {
+	t.Parallel()
+	e := lanEnv(t, oldLAN, []string{oldLAN}, fastRetries)
+	if _, err := e.client.SetMode(context.Background(), "Home", plan.Subnet); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.admin.SetLANPrefixes(newLAN)
+	e.admin.SetRouting(string(plan.Full))
+	e.os.mu.Lock()
+	e.os.subnet = netip.MustParsePrefix(newLAN)
+	e.os.mu.Unlock()
+	e.os.loseSession(nil)
+	e.waitStatus("reconnected", func(n ipc.NetworkInfo) bool { return n.Connected && !n.Reconnecting && e.connects() == 3 })
+	e.os.mu.Lock()
+	e.os.stayLost = true
+	e.os.mu.Unlock()
+	e.os.loseSession(errors.New("no route"))
+	e.eventually("a reconnect", func() bool { return slices.Contains(e.os.seen(), "connect") })
+	if ev := e.os.seen(); ev[0] != "block" {
+		t.Fatalf("the Full mode session ended without a block: %v", ev)
+	}
+}
+
+// onLog runs f as a message is logged, on the goroutine that logs it.
+type onLog struct {
+	slog.Handler
+	msg string
+	f   func()
+}
+
+func (onLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h onLog) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.f()
+	}
+	return nil
+}
+
+func TestANetworkChangeDoesNotStopTheBlock(t *testing.T) {
+	t.Parallel()
+	changes := make(chan daemon.Underlay, 1)
+	var e *env
+	unlock := make(chan func(), 1)
+	lockOnce := sync.OnceFunc(func() { unlock <- e.d.LockHold() })
+	e = newEnv(t, func(c *daemon.Config) {
+		c.HealthInterval, c.RetryBase, c.ProfileInterval = time.Hour, time.Hour, time.Nanosecond
+		c.Watch = func(context.Context) <-chan daemon.Underlay { return changes }
+		c.Log = slog.New(onLog{slog.DiscardHandler, "profile changed; reconnecting", lockOnce})
+	})
+	e.connectIn(plan.Full)
+	e.os.loseSession(nil) // clears the events
+	e.setHealth(daemon.SessionConnected, nil)
+	e.admin.SetLocalIPv6(string(plan.AllowIPv6))
+	changes <- homeWiFi
+	var release func()
+	select {
+	case release = <-unlock:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the changed Profile was not noticed")
+	}
+	changes <- hotspot
+	time.Sleep(20 * time.Millisecond) // for the move to cancel the rebuild
+	release()
+	e.eventually("a teardown", func() bool { return slices.Contains(e.os.seen(), "close") })
+	if ev := e.os.seen(); ev[0] != "block" {
+		t.Fatalf("torn down before the block: %v", ev)
 	}
 }

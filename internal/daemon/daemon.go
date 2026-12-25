@@ -50,6 +50,9 @@ type Config struct {
 	HealthInterval time.Duration
 	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
 	ProfileInterval time.Duration
+	// BridgeSilence is how long a Full mode session may be SessionUnderlayDown before it counts as lost. The default, 90s,
+	// is how long WireGuard itself keeps trying one handshake.
+	BridgeSilence time.Duration
 	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
 	Watch func(ctx context.Context) <-chan Underlay
 	// RetryBase is the first wait after a failed rebuild; it doubles up to five minutes (default 5s).
@@ -132,6 +135,9 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	}
 	if cfg.ProfileInterval == 0 {
 		cfg.ProfileInterval = 10 * time.Minute
+	}
+	if cfg.BridgeSilence == 0 {
+		cfg.BridgeSilence = 90 * time.Second
 	}
 	// First, so that nothing else that fails here can leave the computer blocked.
 	if err := cfg.OS.Release(ctx); err != nil {

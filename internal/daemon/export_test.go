@@ -13,3 +13,9 @@ func (d *Daemon) ExpireSignIns() {
 		a.expires = past
 	}
 }
+
+// LockHold keeps the block from starting or ending until the returned function is called.
+func (d *Daemon) LockHold() (unlock func()) {
+	d.hold.mu.Lock()
+	return d.hold.mu.Unlock
+}

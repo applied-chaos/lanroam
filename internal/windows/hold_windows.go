@@ -14,6 +14,8 @@ import (
 const (
 	fwpByteBlob = 12
 	fwpAddr4    = 0x100 // FWP_V4_ADDR_MASK
+
+	protocolICMPv6 = 58
 )
 
 var (
@@ -62,7 +64,10 @@ func (p Pass) conditions(app *fwpBlob, pin *runtime.Pinner) ([]fwpCondition, err
 	if p.Daemon {
 		is(fieldApp, fwpByteBlob, uintptr(unsafe.Pointer(app)))
 	}
-	if p.Protocol != AnyProtocol {
+	if p.ICMPv6Type != 0 {
+		is(fieldProtocol, fwpUint8, protocolICMPv6)
+		is(fieldLocalPort, fwpUint16, uintptr(p.ICMPv6Type)) // where the platform keeps the message type
+	} else if p.Protocol != AnyProtocol {
 		is(fieldProtocol, fwpUint8, uintptr(p.Protocol))
 	}
 	if p.Remote.Is4() {
@@ -97,12 +102,12 @@ func (winSystem) BlockAll(except []Pass) (func(), error) {
 		}
 	}
 	for _, l := range []struct {
-		layer sys.GUID
-		has   func(Pass) bool
-	}{{layerConnect4, func(p Pass) bool { return p.V4 }}, {layerConnect6, func(p Pass) bool { return p.V6 }}} {
+		layer  sys.GUID
+		family Family
+	}{{layerConnect4, V4}, {layerConnect6, V6}} {
 		var rules []filterRule
 		for _, p := range except {
-			if !l.has(p) {
+			if p.Family != AnyFamily && p.Family != l.family {
 				continue
 			}
 			cs, err := p.conditions(app, &pin)

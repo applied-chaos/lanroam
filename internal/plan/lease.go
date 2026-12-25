@@ -37,7 +37,7 @@ func (e *OutsideLANsError) Error() string {
 		lans[i] = p.String()
 	}
 	return fmt.Sprintf("the home LAN's DHCP server gave the range %s, which is not in a subnet the bridge reports (%s): "+
-		"check that no other DHCP server, such as a router at a Remote bridge site, is answering, "+
+		"check that no other DHCP server, such as a router at a remote bridge site, is answering, "+
 		"or try again in a minute if the home LAN was just renumbered", e.Subnet, strings.Join(lans, ", "))
 }
 
@@ -61,7 +61,7 @@ func CheckLease(subnet netip.Prefix, lans []netip.Prefix) error {
 // longer than MaxLeasePrefix, or addr cannot be a host address in that subnet. CheckLease says if it is acceptable.
 func LeaseSubnet(addr, mask netip.Addr) (netip.Prefix, bool) {
 	if !addr.Is4() || !mask.Is4() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() ||
-		addr.IsLinkLocalUnicast() || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		addr.IsLinkLocalUnicast() || addr == LimitedBroadcast {
 		return netip.Prefix{}, false
 	}
 	m := mask.As4()

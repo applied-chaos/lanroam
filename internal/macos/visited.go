@@ -10,8 +10,6 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-var limitedBroadcast = netip.MustParseAddr("255.255.255.255")
-
 // dropVisitedRoutes removes routes the visited network or another program added, so that their traffic uses the tunnel.
 // The packet filter drops it until then.
 func (s *session) dropVisitedRoutes(ctx context.Context, table []plan.SystemRoute) (changed bool) {
@@ -25,16 +23,11 @@ func (s *session) dropVisitedRoutes(ctx context.Context, table []plan.SystemRout
 	ifs, gateway := parseInterfaces(out), PhysicalGateway(table)
 	var found []plan.SystemRoute
 	for _, r := range table {
-		if !s.diverts(r, ifs, gateway) {
-			continue
-		}
-		// Undo runs newest first, and a gateway may need an on-link route restored before its own.
-		if r.Gateway.IsValid() {
-			found = slices.Insert(found, 0, r)
-		} else {
+		if s.diverts(r, ifs, gateway) {
 			found = append(found, r)
 		}
 	}
+	plan.GatewayFirst(found, func(r plan.SystemRoute) netip.Addr { return r.Gateway })
 	for _, r := range found {
 		if !s.visited.contest.Removable(r, time.Now()) {
 			if !s.visited.warned {
@@ -58,15 +51,21 @@ func (s *session) diverts(r plan.SystemRoute, ifs []localInterface, gateway neti
 	switch {
 	case strings.HasPrefix(r.Interface, "feth"), r.Interface == "lo0", isVPN(r.Interface):
 		return false
-	case r.Dest.Bits() == 0, a.IsMulticast(), a.IsLinkLocalUnicast(), a == limitedBroadcast:
+	case r.Dest.Bits() == 0, a.IsMulticast(), a.IsLinkLocalUnicast(), a == plan.LimitedBroadcast:
 		return false
 	case r.Dest.IsSingleIP() && a == s.cfg.Endpoint.Addr():
 		return false
 	case r.Gateway.IsValid():
 		return true
-	case r.Dest.Contains(gateway), r.Dest.Contains(s.cfg.Endpoint.Addr()):
-		return false
+	case !gateway.IsValid() && r.Dest.Contains(s.cfg.Endpoint.Addr()):
+		return false // the only way to the Bridge
 	}
-	onLink := func(p netip.Prefix) bool { return p.Bits() <= r.Dest.Bits() && p.Contains(a) }
-	return !slices.ContainsFunc(ifs, func(i localInterface) bool { return i.name == r.Interface && slices.ContainsFunc(i.subnets, onLink) })
+	var own []netip.Prefix
+	for _, i := range ifs {
+		if i.name == r.Interface {
+			own = i.subnets
+		}
+	}
+	return !slices.ContainsFunc(own, func(p netip.Prefix) bool { return p.Bits() <= r.Dest.Bits() && p.Contains(a) }) &&
+		!plan.NeededOnLink(r.Dest, own, gateway, s.cfg.Endpoint.Addr())
 }

@@ -5,6 +5,7 @@ package linux
 import (
 	"context"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,11 +26,13 @@ func withdrawn(ctx context.Context, r routeOp) bool {
 		return false
 	}
 	lease := currentLease(ctx, r.dev)
-	if lease == "" {
-		return false
-	}
+	return lease != "" && !offers(lease, r.dst)
+}
+
+// offers also finds a server the lease names, as systemd-networkd adds a route to each.
+func offers(lease string, dst netip.Prefix) bool {
 	words := strings.FieldsFunc(lease, func(c rune) bool { return strings.ContainsRune(" \t\n,='\"", c) })
-	return !slices.Contains(words, r.dst.String())
+	return slices.Contains(words, dst.String()) || dst.IsSingleIP() && slices.Contains(words, dst.Addr().String())
 }
 
 // currentLease is the lease of dev as text, from whichever DHCP client runs it.

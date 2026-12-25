@@ -132,18 +132,19 @@ func (s *system) AddRoute(r windows.Route) error {
 	return nil
 }
 
-func (s *system) DeleteRoute(r windows.Route) error {
+func (s *system) DeleteRoute(r windows.Route) (bool, error) {
 	defer s.changed()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.onDelete != nil {
 		if err := s.onDelete(r); err != nil {
-			return err
+			return false, err
 		}
 	}
 	s.log = append(s.log, "delete "+show(r))
+	existed := slices.ContainsFunc(s.table, sameRoute(r))
 	s.table = slices.DeleteFunc(s.table, sameRoute(r))
-	return nil
+	return existed, nil
 }
 
 func (s *system) Addresses(guid string) ([]windows.Address, error) {
@@ -492,6 +493,16 @@ func TestSubnetModeDoesNotSendAPublicSuffixHome(t *testing.T) {
 	}
 }
 
+func TestAHomeDomainFixedDuringASessionIsTakenUp(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease.Domain = "com"
+	s := r.connect(r.spec(plan.Subnet))
+	r.sys.edit(func() { l := *r.sys.lease; l.Domain = "home.lan"; r.sys.lease = &l })
+	if h := s.Health(t.Context()); h.RefusedDomain != "" || r.sys.onlyDNS || !slices.Equal(r.sys.rules(), []string{"[home.lan] -> [192.168.160.1 1.1.1.1]"}) {
+		t.Errorf("refused %q, all names %v, rules %v", h.RefusedDomain, r.sys.onlyDNS, r.sys.rules())
+	}
+}
+
 func TestSubnetRouteOverTheEndpointIsPinned(t *testing.T) {
 	r := newRig(t)
 	r.connect(r.spec(plan.Subnet, "203.0.113.0/24"))
@@ -586,6 +597,22 @@ func TestARouteThatWasAlreadyThereIsKept(t *testing.T) {
 	r.undoAll()
 	if !r.has(show(own)) {
 		t.Error("undo removed a route the user had")
+	}
+}
+
+func TestARouteThatWasAlreadyGoneIsNotRestored(t *testing.T) {
+	r := newRig(t)
+	gone := windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.1")}
+	r.sys.table = append(r.sys.table, gone)
+	r.sys.onDelete = func(ro windows.Route) error {
+		r.sys.table = slices.DeleteFunc(r.sys.table, sameRoute(ro))
+		return nil
+	}
+	r.connect(r.spec(plan.Subnet))
+	r.sys.edit(func() { r.sys.onDelete = nil })
+	r.undoAll()
+	if r.has(show(gone)) {
+		t.Error("undo added a route that something else had removed")
 	}
 }
 
@@ -883,7 +910,7 @@ func TestHealthRestoresAMissingPin(t *testing.T) {
 	r := newRig(t)
 	s := r.connect(r.spec(plan.Full))
 	pin := windows.Route{Dest: pfx("203.0.113.9/32"), Iface: ethGUID, Gateway: addr("172.20.10.1")}
-	_ = r.sys.DeleteRoute(pin)
+	_, _ = r.sys.DeleteRoute(pin)
 	s.Health(context.Background())
 	if !r.has(show(pin)) || len(r.plane.bound) != 1 {
 		t.Errorf("routes %v, bound %v", r.sys.routes(), r.plane.bound)
@@ -970,7 +997,7 @@ func TestHealthStates(t *testing.T) {
 		"huge renewal":    {func(r *rig) { l := *r.sys.lease; l.Subnet = pfx("192.0.0.0/8"); r.sys.lease = &l }, daemon.SessionLost, "192.0.0.0/8"},
 		"address changed": {func(r *rig) { l := *r.sys.lease; l.Address = addr("192.168.161.51"); r.sys.lease = &l }, daemon.SessionLost, "address changed"},
 		"route gone": {func(r *rig) {
-			_ = r.sys.DeleteRoute(windows.Route{Dest: pfx("0.0.0.0/1"), Iface: tapGUID, Gateway: addr("192.168.160.1")})
+			_, _ = r.sys.DeleteRoute(windows.Route{Dest: pfx("0.0.0.0/1"), Iface: tapGUID, Gateway: addr("192.168.160.1")})
 		}, daemon.SessionLost, "0.0.0.0/1"},
 		"offline": {func(r *rig) {
 			r.sys.table = slices.DeleteFunc(r.sys.table, func(ro windows.Route) bool { return ro.Iface == ethGUID })

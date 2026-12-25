@@ -137,7 +137,7 @@ func (o *netlinkIPv6Ops) KeepFilter(id filterJournalID) (filterJournalID, error)
 		return id, nil
 	}
 	if id == filterNotRecorded {
-		recorded, err := o.s.spec.Journal.Record(journal.Op{Kind: string(opFilter6), Network: o.s.spec.Network})
+		recorded, err := o.s.spec.Journal.Record(journal.Op{Kind: string(opFilter6), Network: o.s.spec.Network, Blocks: true})
 		if err != nil {
 			return filterNotRecorded, err
 		}

@@ -334,8 +334,7 @@ func (n *Netlink) tunnelPeers() ([]TunnelPeer, error) {
 	return normaliseTunnelPeers(out), nil
 }
 
-func (n *Netlink) bridgeRules() (BridgeRules, error) {
-	var out BridgeRules
+func (n *Netlink) bridgeRules() (out BridgeRules, damaged bool, err error) {
 	got := map[nftables.TableFamily]map[string][]string{nftables.TableFamilyBridge: {}, nftables.TableFamilyINet: {}}
 	for family, chains := range map[nftables.TableFamily][]ownedChain{
 		nftables.TableFamilyBridge: bridgeChains(out), nftables.TableFamilyINet: tunnelChains(nil),
@@ -343,7 +342,7 @@ func (n *Netlink) bridgeRules() (BridgeRules, error) {
 		for _, c := range chains {
 			comments, err := n.ruleComments(family, c.name)
 			if err != nil {
-				return BridgeRules{}, err
+				return BridgeRules{}, false, err
 			}
 			got[family][c.name] = comments
 			for _, comment := range comments {
@@ -360,9 +359,8 @@ func (n *Netlink) bridgeRules() (BridgeRules, error) {
 		out.Tunnel = &TunnelFilter{}
 		// The set is certain to exist only while a rule uses it.
 		if slices.Contains(tunnel, tunnelPeerComment) {
-			var err error
 			if out.Tunnel.Peers, err = n.tunnelPeers(); err != nil {
-				return BridgeRules{}, err
+				return BridgeRules{}, false, err
 			}
 		}
 	}
@@ -371,6 +369,6 @@ func (n *Netlink) bridgeRules() (BridgeRules, error) {
 			return !slices.EqualFunc(c.rules, got[family][c.name], func(r ownedRule, comment string) bool { return r.comment == comment })
 		})
 	}
-	out.Damaged = !intact(nftables.TableFamilyBridge, bridgeChains(out)) || !intact(nftables.TableFamilyINet, tunnelChains(out.Tunnel))
-	return out, nil
+	damaged = !intact(nftables.TableFamilyBridge, bridgeChains(out)) || !intact(nftables.TableFamilyINet, tunnelChains(out.Tunnel))
+	return out, damaged, nil
 }

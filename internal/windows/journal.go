@@ -63,7 +63,8 @@ func (b *Backend) Undo(_ context.Context, op journal.Op) error {
 		if err != nil {
 			return err
 		}
-		return b.System.DeleteRoute(r)
+		_, err = b.System.DeleteRoute(r)
+		return err
 	case opShadow:
 		r, err := decodeRoute(op.Args)
 		if err != nil {
