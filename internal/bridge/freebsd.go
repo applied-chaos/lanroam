@@ -89,7 +89,7 @@ func (f *FreeBSD) Current() (Current, error) {
 		return Current{}, err
 	}
 	// FreeBSD's bridge drops non-IP frames only with pf ether rules, which OPNsense's ruleset cannot anchor.
-	c := Current{NoBeaconDrop: true}
+	c := Current{NoBeaconDrop: true, NoTunnelFilter: true}
 	if hb := ifs[f.hostBridge]; hb != nil {
 		c.HostBridge = hb.inGroup("bridge")
 		c.LAN = hb.addrs

@@ -102,7 +102,7 @@ func (f *Fake) Apply(a Action) error {
 	case DeletePort:
 		delete(f.cur.Ports, a.Port.VNI)
 	case SetBridgeRules:
-		f.cur.Rules = BridgeRules{DHCP: slices.Clone(a.Rules.DHCP), DropLANBeacons: a.Rules.DropLANBeacons}
+		f.cur.Rules = BridgeRules{DHCP: slices.Clone(a.Rules.DHCP), DropLANBeacons: a.Rules.DropLANBeacons, Tunnel: a.Rules.Tunnel}
 	}
 	return nil
 }
