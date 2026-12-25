@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/nftables"
+	mdnetlink "github.com/mdlayher/netlink"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 	"golang.zx2c4.com/wireguard/wgctrl"
@@ -39,6 +40,13 @@ var processNetNS = func() string {
 	return ns.UniqueId()
 }()
 
+// nftBuffer holds one whole transaction and the kernel's reply to every message in it, which queue up unread.
+const nftBuffer = 8 << 20
+
+func growNFTBuffers(c *mdnetlink.Conn) error {
+	return errors.Join(c.SetReadBuffer(nftBuffer), c.SetWriteBuffer(nftBuffer))
+}
+
 // NewNetlink opens sockets in the calling thread's network namespace.
 func NewNetlink(hostBridge string) (*Netlink, error) {
 	nl, err := netlink.NewHandle()
@@ -58,7 +66,7 @@ func NewNetlink(hostBridge string) (*Netlink, error) {
 	}
 	// nftables dials per call, on any thread. Naming the namespace makes it call setns, which needs CAP_SYS_ADMIN
 	// even for the current one, so do that only when the caller has left the process's own.
-	var opts []nftables.ConnOption
+	opts := []nftables.ConnOption{nftables.WithSockOptions(growNFTBuffers)}
 	if ns.UniqueId() != processNetNS {
 		opts = append(opts, nftables.WithNetNSFd(int(ns)))
 	}
