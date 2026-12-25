@@ -25,6 +25,8 @@ type session struct {
 	lease     plan.Lease
 	routes    []plan.Route
 	pin       *endpointPin // nil when the Bridge needs none
+	shared    sharedSubnet
+	routerMAC string       // of the home router, when routes reach it by routerStandIn
 	contest   plan.Contest // home LAN routes we remove
 	contested bool
 	pf        pfRef
@@ -66,6 +68,9 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	h.RxBytes, h.TxBytes = s.plane.Stats()
 	routes := s.routeTable(ctx)
 	if s.repin(ctx, routes) {
+		routes = s.routeTable(ctx)
+	}
+	if s.takeRouterAddress(ctx, routes) {
 		routes = s.routeTable(ctx)
 	}
 	if s.dropVisitedRoutes(ctx, routes) {
@@ -138,6 +143,9 @@ func (s *session) lostReason(ctx context.Context, table []plan.SystemRoute) (pla
 	if err := plan.CheckLease(lease.Subnet, s.spec.LANs); err != nil {
 		return lease, err.Error()
 	}
+	if s.sharedChanged(ctx, table) {
+		return lease, "the local network changed how it overlaps the home LAN"
+	}
 	if missing := s.missingRoutes(table); len(missing) > 0 {
 		return lease, "routes missing from the table: " + strings.Join(missing, ", ")
 	}
@@ -175,8 +183,14 @@ func (s *session) installedRoutes() []plan.Route {
 
 func (s *session) missingRoutes(table []plan.SystemRoute) []string {
 	var missing []string
-	for _, r := range s.ourRoutes() {
+	if s.pin != nil {
+		r := s.pin.Route
 		if !slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == r.Dest }) {
+			missing = append(missing, r.Dest.String())
+		}
+	}
+	for _, r := range s.routes {
+		if !slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == r.Dest && t.Interface == hostIface }) {
 			missing = append(missing, r.Dest.String())
 		}
 	}

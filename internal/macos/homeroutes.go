@@ -48,7 +48,9 @@ func (s *session) unrequested(r plan.SystemRoute, unpinned bool) bool {
 	if r.Dest.IsSingleIP() && r.Dest.Addr() == s.cfg.Endpoint.Addr() {
 		return true
 	}
-	ours := slices.ContainsFunc(s.routes, func(ours plan.Route) bool { return ours.Dest == r.Dest && ours.Via.Gateway == r.Gateway })
+	ours := slices.ContainsFunc(s.routes, func(ours plan.Route) bool {
+		return ours.Dest == r.Dest && (ours.Via.Gateway == r.Gateway || r.Gateway == routerStandIn)
+	})
 	if unpinned && !ours && r.Dest != s.lease.Subnet && r.Dest.Contains(s.cfg.Endpoint.Addr()) {
 		return true
 	}

@@ -28,6 +28,8 @@ type Plane interface {
 	Stop()
 	// Reconnect replaces the UDP socket, picking up the current source address.
 	Reconnect() error
+	// Bind keeps the UDP socket on one interface, whatever the routes say, and reconnects it.
+	Bind(iface string) error
 	// SourceAddressStale reports that the socket's source address no longer matches the route to the endpoint.
 	SourceAddressStale() bool
 	// HandshakeAge is the time since the last WireGuard handshake; false if none has completed.

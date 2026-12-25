@@ -206,7 +206,7 @@ func TestDialUDPUsesTheEndpointsFamily(t *testing.T) {
 			t.Skipf("%s loopback unavailable: %v", network, err)
 		}
 		defer func() { _ = l.Close() }()
-		fd, err := dialUDP(l.LocalAddr().(*net.UDPAddr).AddrPort())
+		fd, err := dialUDP(l.LocalAddr().(*net.UDPAddr).AddrPort(), 0)
 		if err != nil {
 			t.Fatalf("%s: %v", network, err)
 		}
