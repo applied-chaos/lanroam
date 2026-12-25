@@ -26,9 +26,17 @@ type silencedLink struct {
 	fixes plan.Repairs
 }
 
+// resolvectlTimeout is well under D-Bus's own 25s, so that a stuck systemd-resolved does not hold up disconnecting.
+const resolvectlTimeout = 5 * time.Second
+
 func runResolvectl(ctx context.Context, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, resolvectlTimeout, errors.New("systemd-resolved does not answer"))
+	defer cancel()
 	out, err := exec.CommandContext(ctx, "resolvectl", args...).CombinedOutput()
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			err = cause
+		}
 		return "", fmt.Errorf("resolvectl %s: %v: %s", args[0], err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil

@@ -147,7 +147,7 @@ func (s *Syncer) syncUntilStopped(ctx context.Context) error {
 	if s.cfg.PSKs != nil {
 		wg.Go(func() { s.pskLoop(ctx) })
 	}
-	wg.Go(func() { s.resolveLoop(ctx) })
+	wg.Go(func() { s.checkLoop(ctx) })
 	wg.Go(func() { s.retryLoop(ctx) })
 	errs := make(chan error, 2)
 	go func() { errs <- s.wsLoop(ctx) }()
@@ -280,8 +280,9 @@ func (s *Syncer) applyStateFrom(raw []byte, session uint64) {
 	s.reconcile(d, raw, "admin", session)
 }
 
-// resolveLoop re-applies a Remote bridge's state so a Bridge endpoint name that now points elsewhere is followed.
-func (s *Syncer) resolveLoop(ctx context.Context) {
+// checkLoop re-applies the state, to repair what another program changed and to follow a Bridge endpoint name that now
+// points elsewhere.
+func (s *Syncer) checkLoop(ctx context.Context) {
 	t := time.NewTicker(s.cfg.ResolveInterval)
 	defer t.Stop()
 	for {
@@ -291,15 +292,15 @@ func (s *Syncer) resolveLoop(ctx context.Context) {
 		case <-t.C:
 		}
 		s.mu.Lock()
-		last := s.last
+		last, retrying := s.last, s.retryWait != s.cfg.Retry
 		s.mu.Unlock()
-		if last == nil || last.Remote == nil {
+		if last == nil || (last.Remote == nil && retrying) {
 			continue
 		}
 		r := s.resolveEndpoint(*last)
 		s.mu.Lock()
 		if s.last == last {
-			s.applyOrRetryLocked(r, "endpoint")
+			s.applyOrRetryLocked(r, "check")
 		}
 		s.mu.Unlock()
 	}

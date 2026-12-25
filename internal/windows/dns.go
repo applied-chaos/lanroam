@@ -179,14 +179,21 @@ func (s *session) routeDNS() {
 	}
 }
 
-// followDNS takes up a DNS server the LAN first offers after connect.
+// followDNS takes up a DNS server or home domain the LAN first offers after connect.
 func (s *session) followDNS() {
-	if !s.localDNS || len(s.lease.DNS) == 0 {
+	s.dns.mu.Lock()
+	active := s.dns.active
+	s.dns.mu.Unlock()
+	d := plan.DNSFor(s.spec.Mode, s.lease)
+	if active || d == nil {
 		return
 	}
 	var err error
-	if s.unblock, err = s.b.System.OnlyDNS(s.adapter.GUID); err == nil {
-		err = s.applyDNS(*plan.DNSFor(s.spec.Mode, s.lease))
+	if d.Primary {
+		s.unblock, err = s.b.System.OnlyDNS(s.adapter.GUID)
+	}
+	if err == nil {
+		err = s.applyDNS(*d)
 	}
 	if err != nil {
 		s.b.log().Warn("cannot send names to LAN DNS", "err", err)

@@ -18,6 +18,8 @@ type Op struct {
 	Kind    string            `json:"kind"`
 	Network string            `json:"network,omitempty"`
 	Args    map[string]string `json:"args,omitempty"`
+	// Blocks marks a firewall change that can keep the computer offline while it stays.
+	Blocks bool `json:"blocks,omitempty"`
 }
 
 type line struct {
@@ -190,22 +192,37 @@ func (j *Journal) PendingFor(network string) []Op {
 	return slices.DeleteFunc(j.Pending(), func(o Op) bool { return o.Network != network })
 }
 
-// Replay undoes the given ops newest first, completing each on success and stopping at the first error.
-func (j *Journal) Replay(undo func(Op) error) error { return j.undoAll(j.Pending(), undo) }
+// Replay undoes every pending op newest first, but those that block traffic before the rest. It completes each on success
+// and carries on past failures, which stay pending, so that one cannot keep the computer offline.
+func (j *Journal) Replay(undo func(Op) error) error {
+	ops := j.Pending()
+	slices.SortStableFunc(ops, func(a, b Op) int {
+		switch {
+		case a.Blocks == b.Blocks:
+			return 0
+		case b.Blocks:
+			return -1
+		}
+		return 1
+	})
+	return j.undoAll(ops, undo)
+}
 
-// ReplayFor is Replay limited to one Network.
+// ReplayFor is Replay limited to one Network, strictly newest first: a reconnect wants its filter to outlast its routes.
 func (j *Journal) ReplayFor(network string, undo func(Op) error) error {
 	return j.undoAll(j.PendingFor(network), undo)
 }
 
 func (j *Journal) undoAll(ops []Op, undo func(Op) error) error {
+	var errs []error
 	for _, op := range slices.Backward(ops) {
-		if err := undo(op); err != nil {
-			return err
+		err := undo(op)
+		if err == nil {
+			err = j.Complete(op.ID)
 		}
-		if err := j.Complete(op.ID); err != nil {
-			return err
+		if err != nil {
+			errs = append(errs, fmt.Errorf("undo %s: %w", op.Kind, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

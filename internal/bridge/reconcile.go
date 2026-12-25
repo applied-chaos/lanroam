@@ -133,6 +133,8 @@ type Current struct {
 	VXLAN      VXLANState
 	Ports      map[int]Port // owned Remote bridge ports by VNI
 	Rules      BridgeRules
+	// RulesDamaged is set when the kernel's rules are not exactly those Rules needs.
+	RulesDamaged bool
 	// NoBeaconDrop is a kernel that cannot drop beacons heard on LAN ports.
 	NoBeaconDrop bool
 	// NoTunnelFilter is a kernel whose tunnel devices each take only their own peer's traffic.
@@ -162,12 +164,10 @@ type BridgeRules struct {
 	DropLANBeacons bool
 	// Tunnel is nil where the tunnel port is unfiltered.
 	Tunnel *TunnelFilter
-	// Damaged is set when the kernel's rules are not exactly those the other fields need.
-	Damaged bool
 }
 
 func (r BridgeRules) Equal(o BridgeRules) bool {
-	return r.DropLANBeacons == o.DropLANBeacons && r.Damaged == o.Damaged && slices.Equal(r.DHCP, o.DHCP) &&
+	return r.DropLANBeacons == o.DropLANBeacons && slices.Equal(r.DHCP, o.DHCP) &&
 		(r.Tunnel == nil) == (o.Tunnel == nil) && (r.Tunnel == nil || slices.Equal(r.Tunnel.Peers, o.Tunnel.Peers))
 }
 
@@ -250,7 +250,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	var acts []Action
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
-		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules,
+		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules, RulesDamaged: cur.RulesDamaged,
 			NoBeaconDrop: cur.NoBeaconDrop, NoTunnelFilter: cur.NoTunnelFilter}
 	}
 	if cur.MTU != d.MTU {
@@ -333,7 +333,7 @@ func planRules(cfg Config, d Desired, cur Current) []Action {
 		}
 	}
 	want.DHCP = normaliseDHCPBlocks(want.DHCP)
-	if want.Equal(cur.Rules) {
+	if want.Equal(cur.Rules) && !cur.RulesDamaged {
 		return nil
 	}
 	return []Action{SetBridgeRules{want}}

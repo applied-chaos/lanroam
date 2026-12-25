@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/publicsuffix"
@@ -69,13 +70,12 @@ type Input struct {
 // Plan is what to add once a lease is held.
 type Plan struct {
 	Routes []Route
-	Pins   []Route
 	// IPv6 are Subnet-mode prefixes for the LAN's IPv6 router, which is only known once its advertisement arrives.
 	IPv6 []netip.Prefix
 	DNS  *DNS
 }
 
-// Make plans the routes, endpoint pins and DNS for a lease, refusing one CheckLease does not accept.
+// Make plans the routes and DNS for a lease, refusing one CheckLease does not accept.
 func Make(in Input) (Plan, error) {
 	if err := CheckLease(in.Lease.Subnet, in.LANs); err != nil {
 		return Plan{}, err
@@ -95,20 +95,13 @@ func Make(in Input) (Plan, error) {
 	}
 	planned := append([]netip.Prefix{in.Lease.Subnet}, via...)
 
-	var pins []Route
 	for _, ep := range in.Endpoints {
-		for _, p := range planned {
-			if p.Contains(ep) {
-				if !in.PhysicalGateway.IsValid() {
-					return Plan{}, ErrNoPhysicalGateway
-				}
-				pins = append(pins, Route{netip.PrefixFrom(ep, 32), NextHop{Gateway: in.PhysicalGateway}})
-				break
-			}
+		if !in.PhysicalGateway.IsValid() && slices.ContainsFunc(planned, func(p netip.Prefix) bool { return p.Contains(ep) }) {
+			return Plan{}, ErrNoPhysicalGateway
 		}
 	}
 
-	p := Plan{Pins: pins, IPv6: v6, Routes: []Route{{in.Lease.Subnet, NextHop{Interface: in.HostInterface}}}}
+	p := Plan{IPv6: v6, Routes: []Route{{in.Lease.Subnet, NextHop{Interface: in.HostInterface}}}}
 	for _, v := range via {
 		p.Routes = append(p.Routes, Route{v, NextHop{Gateway: in.Lease.Router}})
 	}

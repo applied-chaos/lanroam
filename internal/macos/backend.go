@@ -251,7 +251,9 @@ func (s *session) establish(ctx context.Context) error {
 		return err
 	}
 	s.takeRouterAddress(ctx, table)
-	s.dropVisitedRoutes(ctx, s.routeTable(ctx))
+	if s.dropVisitedRoutes(ctx, s.routeTable(ctx)) {
+		s.repin(ctx, s.routeTable(ctx))
+	}
 	for _, r := range p.Routes {
 		if err := s.addRoute(ctx, r); err != nil {
 			return err
@@ -277,15 +279,18 @@ func (s *session) establish(ctx context.Context) error {
 }
 
 func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
-	return s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, command{name: cmdScutil, stdin: ScutilDNS(d, dnsKey)})
+	err := s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, command{name: cmdScutil, stdin: ScutilDNS(d, dnsKey)})
+	s.dnsSet = err == nil
+	return err
 }
 
-// followDNS takes up a DNS server the LAN first offers after connect.
+// followDNS takes up a DNS server or home domain the LAN first offers after connect.
 func (s *session) followDNS(ctx context.Context, l plan.Lease) {
-	if !s.localDNS || len(l.DNS) == 0 {
+	d := plan.DNSFor(s.spec.Mode, l)
+	if s.dnsSet || d == nil {
 		return
 	}
-	if err := s.applyDNS(ctx, *plan.DNSFor(s.spec.Mode, l)); err != nil {
+	if err := s.applyDNS(ctx, *d); err != nil {
 		s.b.log().Warn("cannot send names to LAN DNS", "err", err)
 		return
 	}
@@ -327,6 +332,9 @@ func (s *session) removeShadowedRoutes(ctx context.Context, table []plan.SystemR
 	for _, sh := range plan.Shadow(s.lease.Subnet, hostIface, keep, table) {
 		if sh.Interface == "lo0" {
 			continue
+		}
+		if !s.visited.contest.Removable(sh, time.Now()) {
+			return fmt.Errorf("another program keeps adding the route %s on %s", sh.Dest, sh.Interface)
 		}
 		if err := s.shadowRoute(ctx, sh); err != nil {
 			return fmt.Errorf("shadow %s: %w", sh.Dest, err)
@@ -459,21 +467,22 @@ func (s *session) pinEndpoint(ctx context.Context, table []plan.SystemRoute, gat
 		return nil
 	}
 	pin := plan.Route{Dest: netip.PrefixFrom(eps[0], 32), Via: plan.NextHop{Gateway: gateway}}
-	var err error
-	s.endpointPins = []plan.Route{pin}
-	s.pinID, err = s.addRouteID(ctx, pin)
+	id, err := s.addRouteID(ctx, pin)
+	s.pin = &endpointPin{pin, id}
+	if errors.Is(err, errRouteRefused) && eps[0] == gateway && s.lease.Subnet.Contains(gateway) {
+		return routeConflict(s.lease.Subnet, err)
+	}
 	return err
 }
 
 func (s *session) unpinEndpoint(ctx context.Context, table []plan.SystemRoute) {
-	for _, pin := range s.endpointPins {
-		// The new network may have its own route to this address, which delete would take instead of a pin that has gone.
-		if slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == pin.Dest && t.Gateway == pin.Via.Gateway }) {
-			_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", pin.Dest.String(), pin.Via.Gateway.String())
-		}
-		_ = s.spec.Journal.Complete(s.pinID)
+	pin := s.pin
+	// The new network may have its own route to this address, which delete would take instead of a pin that has gone.
+	if slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == pin.Dest && t.Gateway == pin.Via.Gateway }) {
+		_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-net", pin.Dest.String(), pin.Via.Gateway.String())
 	}
-	s.endpointPins = nil
+	_ = s.spec.Journal.Complete(pin.id)
+	s.pin = nil
 }
 
 // repin keeps the Bridge's route right as the Mac moves between networks.
@@ -483,8 +492,7 @@ func (s *session) repin(ctx context.Context, table []plan.SystemRoute) (changed 
 	if wanted && !gw.IsValid() {
 		return false
 	}
-	if len(s.endpointPins) > 0 {
-		pin := s.endpointPins[0]
+	if pin := s.pin; pin != nil {
 		present := slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == pin.Dest })
 		if wanted && present && pin.Via.Gateway == gw {
 			return false

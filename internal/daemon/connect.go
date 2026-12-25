@@ -29,8 +29,9 @@ type active struct {
 	failures    int       // consecutive failed rebuilds
 	retryAt     time.Time // no rebuild before this
 	lastProfile time.Time
-	full        bool // the last session that connected was in Full mode
-	tearingDown bool // a teardown failed part-way; the next up or down retries it
+	full        bool      // the last session that connected was in Full mode
+	silentSince time.Time // when the Bridge was first found not answering; zero while it answers
+	tearingDown bool      // a teardown failed part-way; the next up or down retries it
 	underlay    Underlay
 }
 
@@ -171,7 +172,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		d.reportCleared(ctx, prev)
 		_ = d.store.ClearLast()
 	}
-	sess, conn, err := d.connectLocked(ctx, r)
+	sess, conn, full, err := d.connectLocked(ctx, r)
 	// Connecting may have read the Profile again, which rotates the refresh token.
 	if fresh, ok, _ := d.store.Get(r.NetworkID); ok {
 		r = fresh
@@ -181,7 +182,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
-	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now(), full: routingOf(r).Mode == plan.Full}
+	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now(), full: full}
 	d.stopActive.Store(&cancel)
 	d.live.Store(&r.NetworkID)
 	d.observe(sctx, d.active)
@@ -267,22 +268,24 @@ func (d *Daemon) resolveEndpoint(ctx context.Context, s string) (string, error) 
 	return ap.String(), nil
 }
 
-// connectLocked is connectOnce, reading the Profile again before it accepts that a lease is outside the home LAN.
-func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (Session, state.Connection, error) {
+// connectLocked is connectOnce, reading the Profile again before it accepts that a lease is outside the home LAN. full
+// is the Route mode it connected with, which that Profile may have changed.
+func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (_ Session, _ state.Connection, full bool, _ error) {
 	sess, conn, err := d.connectOnce(ctx, r)
 	var outside *plan.OutsideLANsError
 	if !errors.As(err, &outside) || ctx.Err() != nil || len(d.journal.PendingFor(r.NetworkID)) > 0 {
-		return sess, conn, err
+		return sess, conn, routingOf(r).Mode == plan.Full, err
 	}
 	// The home LAN may just have been renumbered. An unreachable Admin leaves the cached list in force.
 	fresh, ferr := d.refreshProfile(ctx, r)
 	if ferr != nil {
-		return nil, conn, ferr
+		return nil, conn, false, ferr
 	}
 	if plan.CheckLease(outside.Subnet, fresh.Profile.LANIPv4Prefixes) != nil {
-		return nil, conn, err
+		return nil, conn, false, err
 	}
-	return d.connectOnce(ctx, fresh)
+	sess, conn, err = d.connectOnce(ctx, fresh)
+	return sess, conn, routingOf(fresh).Mode == plan.Full, err
 }
 
 // connectOnce parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
@@ -493,6 +496,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		return ipc.NetworkInfo{}, err
 	}
 	if d.active != nil && d.active.network == r.NetworkID && !d.active.tearingDown {
+		d.keepClosedLocked(context.WithoutCancel(ctx), d.active, r)
 		if err := d.rebuildLocked(ctx, d.active, r); err != nil {
 			return ipc.NetworkInfo{}, err
 		}
@@ -572,18 +576,17 @@ func (d *Daemon) setReconnecting(network string, on bool) {
 	d.reconnecting.Store(&network)
 }
 
-// rebuildLocked tears the session down and connects again from the stored Device.
+// rebuildLocked tears the session down and connects again from the stored Device. Call keepClosedLocked first.
 func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (err error) {
 	defer func() { d.setReconnecting(a.network, err != nil) }()
-	d.keepClosedLocked(ctx, a, r)
 	if err := d.dropLocked(ctx, a); err != nil {
 		return err
 	}
-	sess, conn, err := d.connectLocked(ctx, r)
+	sess, conn, full, err := d.connectLocked(ctx, r)
 	if err != nil {
 		return err
 	}
-	a.sess, a.conn, a.full = sess, conn, routingOf(r).Mode == plan.Full
+	a.sess, a.conn, a.full = sess, conn, full
 	d.observe(context.WithoutCancel(ctx), a)
 	return nil
 }
@@ -598,6 +601,7 @@ func (a *active) movedTo(u Underlay) bool {
 // rebuildWatching is rebuildLocked, cancelled when the Client moves to another network. changed reports any change
 // signalled meanwhile, which the session has not been checked against.
 func (d *Daemon) rebuildWatching(ctx context.Context, a *active, r state.Device, changes <-chan Underlay) (changed, moved bool, err error) {
+	d.keepClosedLocked(ctx, a, r) // with a context that only the user disconnecting ends
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -656,6 +660,15 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	if a.sess != nil {
 		h := d.observe(ctx, a)
 		lost, reason = h.State == SessionLost, h.Reason
+		if h.State != SessionUnderlayDown {
+			a.silentSince = time.Time{}
+		} else if a.silentSince.IsZero() {
+			a.silentSince = time.Now()
+		}
+		// All traffic, lookups included, goes into the dead tunnel, so only a rebuild can find a Bridge that has moved.
+		if a.full && h.State == SessionUnderlayDown && time.Since(a.silentSince) >= d.cfg.BridgeSilence {
+			lost, reason, a.silentSince = true, "the bridge has stopped answering", time.Time{}
+		}
 		d.setReconnecting(a.network, h.State != SessionConnected)
 	}
 	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval

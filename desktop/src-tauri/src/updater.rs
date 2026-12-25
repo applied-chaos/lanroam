@@ -10,12 +10,24 @@ use tauri_plugin_updater::UpdaterExt;
 pub(crate) const UPDATE_CHECK_POLL: Duration = Duration::from_secs(60 * 60);
 pub(crate) const RELEASES_URL: &str = "https://github.com/applied-chaos/lanroam/releases/latest";
 
+fn release_version(recommended: &str) -> Option<&str> {
+    let v = recommended.trim().trim_start_matches('v');
+    let ok = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    ok.then_some(v)
+}
+
 /// Where the macOS updater finds the manifest for the release Admin recommends. GitHub's "latest" link skips
 /// pre-releases, so a recommended release candidate is fetched by its tag. None when Admin recommends nothing.
 pub(crate) fn update_manifest_url(recommended: &str) -> Option<String> {
-    let v = recommended.trim().trim_start_matches('v');
-    let ok = !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    ok.then(|| format!("https://github.com/applied-chaos/lanroam/releases/download/v{v}/latest.json"))
+    release_version(recommended).map(|v| format!("https://github.com/applied-chaos/lanroam/releases/download/v{v}/latest.json"))
+}
+
+/// The updater checks that the signed version is the one announced; this checks that it is the one Admin recommends.
+fn match_recommended(found: &str, recommended: &str) -> Result<(), String> {
+    match release_version(recommended) {
+        Some(want) if want != found => Err(format!("The update is version {found}, not {want}. Nothing was installed.")),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn record_update_check(st: &AppState, found: Option<String>, checked_at: u64) {
@@ -27,8 +39,7 @@ pub(crate) fn record_update_check(st: &AppState, found: Option<String>, checked_
 /// there Admin's "update available" flag stands in and installing opens the releases page.
 pub(crate) async fn check_for_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
     if cfg!(target_os = "macos") {
-        let u = build_updater(app, st).await?.check().await.map_err(|e| e.to_string())?;
-        Ok(u.map(|u| u.version))
+        Ok(find_update(app, st).await?.map(|u| u.version))
     } else {
         let st = st.clone();
         let v = blocking(move || st.view()).await;
@@ -62,25 +73,27 @@ pub(crate) fn start_auto_update_checks(app: &AppHandle, st: &Arc<AppState>, woke
     });
 }
 
-async fn build_updater(app: &AppHandle, st: &Arc<AppState>) -> Result<tauri_plugin_updater::Updater, String> {
+async fn find_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<tauri_plugin_updater::Update>, String> {
     let st = st.clone();
     let recommended = blocking(move || st.daemon.status().map(|s| s.recommended_version).unwrap_or_default()).await;
-    match update_manifest_url(&recommended) {
+    let updater = match update_manifest_url(&recommended) {
         Some(url) => {
             let url = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
-            app.updater_builder()
-                .endpoints(vec![url])
-                .map_err(|e| e.to_string())?
-                .build()
-                .map_err(|e| e.to_string())
+            app.updater_builder().endpoints(vec![url]).map_err(|e| e.to_string())?.build()
         }
-        None => app.updater().map_err(|e| e.to_string()),
+        None => app.updater(),
     }
+    .map_err(|e| e.to_string())?;
+    let found = updater.check().await.map_err(|e| e.to_string())?;
+    if let Some(u) = &found {
+        match_recommended(&u.version, &recommended)?;
+    }
+    Ok(found)
 }
 
 pub(crate) async fn install_app_update(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        if let Some(u) = build_updater(app, st).await?.check().await.map_err(|e| e.to_string())? {
+        if let Some(u) = find_update(app, st).await? {
             u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
             app.restart();
         }
@@ -112,6 +125,15 @@ mod tests {
     fn no_or_odd_recommendation_falls_back() {
         assert_eq!(update_manifest_url(""), None);
         assert_eq!(update_manifest_url("1.0/../x"), None);
+    }
+
+    #[test]
+    fn only_the_recommended_version_is_accepted() {
+        assert_eq!(match_recommended("1.2.3", "v1.2.3"), Ok(()));
+        assert_eq!(match_recommended("1.2.3", ""), Ok(()));
+        assert_eq!(match_recommended("1.2.3", "1.0/../x"), Ok(()));
+        assert!(match_recommended("1.2.2", "1.2.3").unwrap_err().contains("1.2.2"));
+        assert!(match_recommended("1.2.3-rc.1", "1.2.3").is_err());
     }
 
     #[test]

@@ -28,10 +28,10 @@ func main() {
 	if runtime.GOOS == "darwin" {
 		daemonDir = "/Library/Application Support/LANRoam/bin"
 	}
-	up := func(ctx context.Context, w io.Writer, rc bool) error {
+	up := func(ctx context.Context, w io.Writer, rc bool, pinned string) error {
 		return update.Run(ctx, update.Options{
 			BaseURL: update.DefaultBaseURL, Current: version.String(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-			Exe: exe, DaemonDir: daemonDir, PackageDir: "/usr/bin", Prerelease: rc,
+			Exe: exe, DaemonDir: daemonDir, PackageDir: "/usr/bin", Prerelease: rc, Version: pinned,
 			Exec: func(name string, args ...string) error {
 				c := exec.CommandContext(ctx, name, args...)
 				c.Stdout, c.Stderr = w, w

@@ -14,6 +14,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
@@ -153,8 +154,7 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]e
 			guests = append(guests, l.name)
 		case linkOutside:
 			for _, p := range l.subnets {
-				// A visited network could claim public addresses to receive their traffic.
-				if isPrivate(p) {
+				if plan.IsPrivate(p) {
 					local = append(local, p)
 				}
 			}
@@ -172,10 +172,9 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]e
 		add(accept, leavingBy(name))
 	}
 	for _, proto := range []byte{unix.IPPROTO_UDP, unix.IPPROTO_TCP} {
-		// DNS, multicast DNS, LLMNR and NetBIOS.
-		for _, p := range []uint16{53, 5353, 5355, 137} {
+		for _, p := range plan.NamePorts {
 			v := drop
-			if p == 53 && s.localDNS {
+			if p == plan.DNSPort && s.localDNS {
 				v = accept
 			}
 			add(v, toPort(proto, p))
@@ -196,14 +195,6 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]e
 	return rules
 }
 
-// isPrivate wants the whole of p private, as a visited network chooses its own mask.
-func isPrivate(p netip.Prefix) bool {
-	return slices.ContainsFunc([]string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}, func(s string) bool {
-		r := netip.MustParsePrefix(s)
-		return r.Bits() <= p.Bits() && r.Contains(p.Addr())
-	})
-}
-
 // keepFilter also puts back rules another program removed, as each health check calls it.
 func (s *session) keepFilter(links map[int]localLink, home netip.Prefix) error {
 	if s.spec.Mode != plan.Full {
@@ -214,7 +205,7 @@ func (s *session) keepFilter(links map[int]localLink, home netip.Prefix) error {
 		return nil
 	}
 	if !s.filter.recorded {
-		if err := s.record(opFilter, nil); err != nil {
+		if _, err := s.spec.Journal.Record(journal.Op{Kind: string(opFilter), Network: s.spec.Network, Blocks: true}); err != nil {
 			return err
 		}
 		s.filter.recorded = true

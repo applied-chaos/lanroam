@@ -50,6 +50,7 @@ test-scripts:
 	sh scripts/opnsense-plugin.test.sh
 	sh scripts/macos-sign.test.sh
 	sh scripts/workflow-pins.test.sh
+	sh scripts/checksums.test.sh
 
 # The host is Linux in the CI lint job; the other systems' files are linted from there too.
 $(GOLANGCI_LINT_BIN):

@@ -15,23 +15,23 @@ import (
 
 type session struct {
 	// localDNS: Full mode and the LAN has given no DNS server.
-	localDNS     bool
-	b            *Backend
-	spec         daemon.Spec
-	cfg          PlaneConfig
-	mtu          int
-	plane        Plane
-	lease        plan.Lease
-	routes       []plan.Route
-	endpointPins []plan.Route
-	pinID        uint64
-	shared       sharedSubnet
-	routerMAC    string       // of the home router, when routes reach it by routerStandIn
-	contest      plan.Contest // home LAN routes we remove
-	contested    bool
-	pf           pfRef
-	filterID     uint64 // journal entry of the packet filter rules
-	visited      struct {
+	localDNS  bool
+	dnsSet    bool
+	b         *Backend
+	spec      daemon.Spec
+	cfg       PlaneConfig
+	mtu       int
+	plane     Plane
+	lease     plan.Lease
+	routes    []plan.Route
+	pin       *endpointPin // nil when the Bridge needs none
+	shared    sharedSubnet
+	routerMAC string       // of the home router, when routes reach it by routerStandIn
+	contest   plan.Contest // home LAN routes we remove
+	contested bool
+	pf        pfRef
+	filterID  uint64 // journal entry of the packet filter rules
+	visited   struct {
 		contest plan.Contest
 		warned  bool
 		removed map[plan.SystemRoute]uint64 // journal entries
@@ -46,6 +46,12 @@ type session struct {
 		subnetRouter  string
 		blockIDs      map[netip.Prefix]uint64
 	}
+}
+
+// endpointPin is the Bridge's own route by the physical gateway.
+type endpointPin struct {
+	plan.Route
+	id uint64 // journal entry
 }
 
 func newSession(b *Backend, spec daemon.Spec) *session {
@@ -69,6 +75,9 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	if s.dropVisitedRoutes(ctx, routes) {
 		routes = s.routeTable(ctx)
+		if s.repin(ctx, routes) { // one of them may have led to the Bridge
+			routes = s.routeTable(ctx)
+		}
 	}
 	s.repin6(ctx)
 	s.dropHomeRoutes(ctx, routes)
@@ -89,6 +98,13 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	if err := s.applyFilter(ctx); err != nil {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
+	}
+	// Without a gateway, such a route may be how a new network reaches its own.
+	if gw := PhysicalGateway(routes); s.spec.Mode == plan.Subnet && gw.IsValid() {
+		if err := s.removeShadowedRoutes(ctx, routes, gw); err != nil {
+			h.State, h.Reason = daemon.SessionLost, err.Error()
+			return h
+		}
 	}
 	if !ok || age > daemon.HandshakeStaleAfter {
 		h.State = daemon.SessionUnderlayDown
@@ -139,8 +155,17 @@ func (s *session) lostReason(ctx context.Context, table []plan.SystemRoute) (pla
 	return lease, ""
 }
 
+// ourRoutes are the IPv4 routes, the Bridge's first.
+func (s *session) ourRoutes() []plan.Route {
+	var rs []plan.Route
+	if s.pin != nil {
+		rs = append(rs, s.pin.Route)
+	}
+	return append(rs, s.routes...)
+}
+
 func (s *session) installedRoutes() []plan.Route {
-	rs := append(slices.Clone(s.endpointPins), s.routes...)
+	rs := s.ourRoutes()
 	if s.v6.routes {
 		if gw, err := netip.ParseAddr(s.v6.defaultRouter); err == nil {
 			for _, r := range plan.IPv6Default {
@@ -158,7 +183,8 @@ func (s *session) installedRoutes() []plan.Route {
 
 func (s *session) missingRoutes(table []plan.SystemRoute) []string {
 	var missing []string
-	for _, r := range s.endpointPins {
+	if s.pin != nil {
+		r := s.pin.Route
 		if !slices.ContainsFunc(table, func(t plan.SystemRoute) bool { return t.Dest == r.Dest }) {
 			missing = append(missing, r.Dest.String())
 		}

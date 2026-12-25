@@ -200,7 +200,7 @@ func TestNetlinkFirewallHoldsALargeNetwork(t *testing.T) {
 	must(t, k.Apply(bridge.SetBridgeRules{Rules: want}))
 	c, err := k.Current()
 	must(t, err)
-	if !c.Rules.Equal(want) {
-		t.Fatalf("read back %d peers, %d DHCP blocks, damaged %t", len(c.Rules.Tunnel.Peers), len(c.Rules.DHCP), c.Rules.Damaged)
+	if !c.Rules.Equal(want) || c.RulesDamaged {
+		t.Fatalf("read back %d peers, %d DHCP blocks, damaged %t", len(c.Rules.Tunnel.Peers), len(c.Rules.DHCP), c.RulesDamaged)
 	}
 }

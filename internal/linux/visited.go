@@ -16,8 +16,6 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-var limitedBroadcast = netip.MustParseAddr("255.255.255.255")
-
 // dump retries a kernel listing that changed while it was read.
 func dump[T any](list func() ([]T, error)) ([]T, error) {
 	out, err := list()
@@ -84,20 +82,12 @@ func (s *session) dropVisitedRoutes(links map[int]localLink) error {
 			bridgeReachable = true
 		}
 	}
-	// Undo runs newest first, and a gateway may need an on-link route restored before its own.
-	slices.SortStableFunc(found, func(a, b visitedRoute) int {
-		switch {
-		case a.op.gw.IsValid() == b.op.gw.IsValid():
-			return 0
-		case a.op.gw.IsValid():
-			return -1
-		}
-		return 1
-	})
+	plan.GatewayFirst(found, func(v visitedRoute) netip.Addr { return v.op.gw })
 	if !bridgeReachable {
 		found = s.keepRouteToBridge(found)
 	}
 	var errs []error
+	removed := false
 	for _, v := range found {
 		sr := plan.SystemRoute{Dest: v.op.dst, Interface: v.op.dev, Gateway: v.op.gw, Metric: v.op.metric}
 		if !s.visited.contest.Removable(sr, time.Now()) {
@@ -112,6 +102,10 @@ func (s *session) dropVisitedRoutes(links map[int]localLink) error {
 			continue
 		}
 		slog.Info("removed a local route that bypassed the tunnel", "dest", v.op.dst, "iface", v.op.dev)
+		removed = true
+	}
+	if removed {
+		s.repin() // the Bridge's own route may have followed one of them
 	}
 	return errors.Join(errs...)
 }
@@ -119,16 +113,15 @@ func (s *session) dropVisitedRoutes(links map[int]localLink) error {
 func (s *session) diverts(r routeOp, l localLink) bool {
 	a := r.dst.Addr()
 	switch {
-	case r.protocol == unix.RTPROT_KERNEL, a.IsMulticast(), a.IsLinkLocalUnicast(), a == limitedBroadcast:
+	case r.protocol == unix.RTPROT_KERNEL, a.IsMulticast(), a.IsLinkLocalUnicast(), a == plan.LimitedBroadcast:
 		return false
 	case r.dst.IsSingleIP() && a == s.endpoint:
 		return false
 	case r.gw.IsValid():
 		return true
-	case r.dst.Contains(s.physGW), r.dst.Contains(s.endpoint):
-		return false
 	}
-	return !slices.ContainsFunc(l.subnets, func(p netip.Prefix) bool { return p.Bits() <= r.dst.Bits() && p.Contains(a) })
+	return !slices.ContainsFunc(l.subnets, func(p netip.Prefix) bool { return p.Bits() <= r.dst.Bits() && p.Contains(a) }) &&
+		!plan.NeededOnLink(r.dst, l.subnets, s.physGW, s.endpoint)
 }
 
 // keepRouteToBridge leaves out of found the route the Bridge is reached by, for a network that gives no default route.

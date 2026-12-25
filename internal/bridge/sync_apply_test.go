@@ -173,6 +173,22 @@ func TestSyncerRetriesAFailedApplyWithBackoff(t *testing.T) {
 	})
 }
 
+func TestSyncerPutsBackRulesAnotherProgramRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, k := newApplySyncer(t, offline)
+		runInBubble(t, s)
+		s.applyState(bridgeState(t, newDevice(t)))
+		if err := k.Fake.Apply(SetBridgeRules{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(DefaultResolveInterval + time.Second)
+		synctest.Wait()
+		if c, _ := k.Fake.Current(); c.Rules.Tunnel == nil {
+			t.Fatal("the tunnel port is still open")
+		}
+	})
+}
+
 func TestSyncerRetriesTheNewestState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, k := newApplySyncer(t, offline)
@@ -200,15 +216,15 @@ func TestSyncerRetriesSavingTheState(t *testing.T) {
 		revoked := newDevice(t)
 		s.applyState(bridgeState(t, revoked))
 
-		blocker := filepath.Join(s.cfg.DataDir, cacheFile+".tmp")
-		if err := os.Mkdir(blocker, 0o700); err != nil {
+		blocker := filepath.Join(s.cfg.DataDir, cacheFile)
+		if err := errors.Join(os.Remove(blocker), os.MkdirAll(filepath.Join(blocker, "full"), 0o700)); err != nil {
 			t.Fatal(err)
 		}
 		s.applyState(bridgeState(t))
 		if k.has(revoked) {
 			t.Fatal("an unsaved state left the revoked device connected")
 		}
-		if err := os.Remove(blocker); err != nil {
+		if err := os.RemoveAll(blocker); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(time.Minute)

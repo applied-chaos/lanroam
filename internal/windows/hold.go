@@ -9,6 +9,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 // Protocol is an IP protocol number. AnyProtocol matches them all.
@@ -18,37 +19,52 @@ const (
 	AnyProtocol Protocol = 0
 	TCP         Protocol = 6
 	UDP         Protocol = 17
-	ICMPv6      Protocol = 58
 )
+
+// Family is an IP version. AnyFamily matches both.
+type Family uint8
+
+const (
+	AnyFamily Family = 0
+	V4        Family = 4
+	V6        Family = 6
+)
+
+func familyOf(a netip.Addr) Family {
+	if a.Is4() {
+		return V4
+	}
+	return V6
+}
 
 // Pass is traffic a block lets through. Zero fields match anything.
 type Pass struct {
-	V4, V6     bool // the families it applies to
+	Family     Family
 	Loopback   bool
 	Adapter    string // leaving by this interface GUID
 	Daemon     bool   // sent by this program
 	Protocol   Protocol
 	Remote     netip.Addr
 	RemotePort uint16
-	LocalPort  uint16 // for ICMPv6, the message type
+	LocalPort  uint16
+	ICMPv6Type uint8 // only this message type, whatever Protocol says
 }
 
 func holdPasses(guid string, h daemon.Hold) []Pass {
 	ps := []Pass{
-		{V4: true, V6: true, Loopback: true},
-		{V4: true, Protocol: UDP, LocalPort: 68, RemotePort: 67},
-		{V6: true, Protocol: UDP, LocalPort: 546, RemotePort: 547},
+		{Loopback: true},
+		{Family: V4, Protocol: UDP, LocalPort: 68, RemotePort: 67},
+		{Family: V6, Protocol: UDP, LocalPort: 546, RemotePort: 547},
 	}
 	if guid != "" {
-		ps = append(ps, Pass{V4: true, V6: true, Adapter: guid})
+		ps = append(ps, Pass{Adapter: guid})
 	}
-	// Multicast listener reports (131, 143) let switches deliver neighbour solicitations to this PC.
-	for _, t := range []uint16{131, 133, 135, 136, 143} {
-		ps = append(ps, Pass{V6: true, Protocol: ICMPv6, LocalPort: t})
+	for _, t := range plan.NeighbourDiscovery {
+		ps = append(ps, Pass{Family: V6, ICMPv6Type: t})
 	}
 	to := func(proto Protocol, ep netip.AddrPort) {
 		a := ep.Addr().Unmap().WithZone("")
-		ps = append(ps, Pass{V4: a.Is4(), V6: a.Is6(), Daemon: true, Protocol: proto, Remote: a, RemotePort: ep.Port()})
+		ps = append(ps, Pass{Family: familyOf(a), Daemon: true, Protocol: proto, Remote: a, RemotePort: ep.Port()})
 	}
 	if h.Bridge.IsValid() {
 		to(UDP, h.Bridge)

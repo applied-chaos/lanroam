@@ -159,7 +159,7 @@ func (n *Netlink) Current() (Current, error) {
 	if c.Ports, err = n.ports(); err != nil {
 		return Current{}, err
 	}
-	if c.Rules, err = n.bridgeRules(); err != nil {
+	if c.Rules, c.RulesDamaged, err = n.bridgeRules(); err != nil {
 		return Current{}, err
 	}
 	if l == nil {

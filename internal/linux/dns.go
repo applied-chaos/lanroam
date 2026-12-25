@@ -32,8 +32,9 @@ const (
 
 const defaultResolvConf = "/etc/resolv.conf"
 
-// sessionDNS is what a Full mode session set, to notice when other software changes it.
+// sessionDNS is what a session set, and in Full mode what it takes to notice when other software changes it.
 type sessionDNS struct {
+	set       bool
 	want      *plan.DNS // nil until the home LAN gives a DNS server
 	inFile    bool      // resolv.conf is ours
 	fileFixes plan.Repairs
@@ -67,11 +68,14 @@ func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
 			return err
 		}
 	}
-	if !d.Primary {
-		return nil
+	if d.Primary {
+		s.dns.want = &d
+		if err := s.keepDNS(ctx); err != nil {
+			return err
+		}
 	}
-	s.dns.want = &d
-	return s.keepDNS(ctx)
+	s.dns.set = true
+	return nil
 }
 
 // keepDNS puts the home DNS settings back when other software changes them. The filter blocks lookups until then.
@@ -97,12 +101,13 @@ func (s *session) keepDNS(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// followDNS takes up a DNS server the LAN first offers after connect.
+// followDNS takes up a DNS server or home domain the LAN first offers after connect.
 func (s *session) followDNS(ctx context.Context, l dhcp.Lease) {
-	if !s.localDNS || len(l.DNS) == 0 {
+	d := plan.DNSFor(s.spec.Mode, toPlanLease(l))
+	if s.dns.set || d == nil {
 		return
 	}
-	if err := s.applyDNS(ctx, *plan.DNSFor(s.spec.Mode, toPlanLease(l))); err != nil {
+	if err := s.applyDNS(ctx, *d); err != nil {
 		slog.Warn("cannot send names to LAN DNS", "err", err)
 		return
 	}

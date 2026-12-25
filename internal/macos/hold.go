@@ -7,10 +7,12 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/journal"
+	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
 const (
@@ -39,11 +41,18 @@ type pfRef struct {
 }
 
 // alwaysOpen is what every rule set lets out first: our own interfaces, DHCP and neighbour discovery.
-// Multicast listener reports (131, 143) let switches deliver neighbour solicitations to this Mac.
-const alwaysOpen = "pass out quick on { lo0 " + hostIface + " " + peerIface + " } no state\n" + `pass out quick inet proto udp from any port 68 to any port 67 no state
+var alwaysOpen = "pass out quick on { lo0 " + hostIface + " " + peerIface + " } no state\n" + `pass out quick inet proto udp from any port 68 to any port 67 no state
 pass out quick inet6 proto udp from any port 546 to any port 547 no state
-pass out quick inet6 proto icmp6 all icmp6-type { 131, 133, 135, 136, 143 } no state allow-opts
+pass out quick inet6 proto icmp6 all icmp6-type { ` + neighbourDiscovery() + ` } no state allow-opts
 `
+
+func neighbourDiscovery() string {
+	types := make([]string, len(plan.NeighbourDiscovery))
+	for i, t := range plan.NeighbourDiscovery {
+		types[i] = strconv.Itoa(int(t))
+	}
+	return strings.Join(types, ", ")
+}
 
 // holdRules are evaluated first to last, and each decides at once. "no state" stops an exception outliving its rule.
 func holdRules(h daemon.Hold) string {

@@ -220,12 +220,38 @@ func TestVisitedRoutesAreRemovedInFullMode(t *testing.T) {
 	}
 }
 
-func TestSubnetModeLeavesVisitedRoutes(t *testing.T) {
+func TestAWideLocalRouteOverTheRouterOrTheBridgeIsRemoved(t *testing.T) {
+	for _, endpoint := range []string{"203.0.113.9:51820", bridgeRouter} {
+		t.Run(endpoint, func(t *testing.T) {
+			r := newRig(t)
+			r.endpoint = endpoint
+			r.sys.base += "128.0/2 link#15 UCS en0\n192.0.0.0/2 link#15 UCS en0\n"
+			s := r.connect(plan.Full)
+			check := func(when string) {
+				t.Helper()
+				if r.sys.base != defaultRoutes {
+					t.Fatalf("%s, routes left:\n%s", when, r.sys.base)
+				}
+				if endpoint != bridgeRouter && !r.sys.find("203.0.113.9/32", false) {
+					t.Fatalf("%s, the Bridge has no route of its own: %v", when, r.sys.table)
+				}
+			}
+			check("on connect")
+			r.sys.base += "128.0/2 link#15 UCS en0\n192.0.0.0/2 link#15 UCS en0\n"
+			if h := s.Health(t.Context()); h.State != daemon.SessionConnected {
+				t.Fatalf("%s: %s", h.State, h.Reason)
+			}
+			check("during the session")
+		})
+	}
+}
+
+func TestSubnetModeLeavesVisitedRoutesOutsideTheHomeLAN(t *testing.T) {
 	r := newRig(t)
 	s := r.connect(plan.Subnet)
 	r.sys.base += visitedRoutes
 	s.Health(t.Context())
-	if r.sys.base != defaultRoutes+visitedRoutes {
+	if want := defaultRoutes + strings.Replace(visitedRoutes, "192.168.160.1 172.20.10.1 UGHS en0\n", "", 1); r.sys.base != want {
 		t.Fatalf("routes left:\n%s", r.sys.base)
 	}
 }

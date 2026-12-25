@@ -63,7 +63,7 @@ type System interface {
 	Routes() ([]Route, error)
 	// AddRoute succeeds when the route is already there; DeleteRoute when it or its interface is gone.
 	AddRoute(Route) error
-	DeleteRoute(Route) error
+	DeleteRoute(Route) (existed bool, err error)
 	Addresses(guid string) ([]Address, error)
 	Index(guid string) (uint32, error)
 	// Lease is the DHCP lease in force on the adapter.
