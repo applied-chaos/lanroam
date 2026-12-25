@@ -225,7 +225,11 @@ func (s *session) createWireGuard() (netlink.Link, error) {
 	if err := s.nl.AddrAdd(l, &netlink.Addr{IPNet: hostNet(s.p.Device.AsSlice())}); err != nil {
 		return nil, err
 	}
-	return l, s.nl.LinkSetUp(l)
+	if err := s.nl.LinkSetUp(l); err != nil {
+		return nil, err
+	}
+	// The kernel does not route AllowedIPs, so replies to the Bridge's latency probes would leave outside the tunnel.
+	return l, s.nl.RouteAdd(&netlink.Route{LinkIndex: l.Attrs().Index, Dst: hostNet(s.p.Bridge.AsSlice()), Scope: netlink.SCOPE_LINK})
 }
 
 func (s *session) createVXLAN(wgl netlink.Link) (netlink.Link, error) {
