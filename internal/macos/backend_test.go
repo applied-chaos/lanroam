@@ -116,6 +116,9 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 	case cmd == "/usr/sbin/ndp -pn":
 		return s.ndpP, nil
 	case strings.HasPrefix(cmd, "/sbin/route -n add -net "), strings.HasPrefix(cmd, "/sbin/route -n add -host "):
+		if args[3] == args[4]+"/32" {
+			return routeError("Can't assign requested address"), nil
+		}
 		if s.find(args[3], args[2] == "-host") {
 			return routeError("File exists"), nil
 		}
@@ -1396,4 +1399,76 @@ ff02::%feth100/32 link#20 UmCI feth100
 	r.sys.base6 = kept + home
 	s.Health(context.Background())
 	check("added later")
+}
+
+const (
+	routerRoute  = "172.20.10.1/32 link#15 UCS en0\n"
+	elsewhere    = "default 10.0.0.1 UGScg en0\n10/24 link#15 UCS en0\n"
+	bridgeRouter = "172.20.10.1:51820"
+)
+
+func TestBridgeThatIsTheLocalRouter(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		t.Run(string(mode), func(t *testing.T) {
+			r := newRig(t)
+			r.endpoint = bridgeRouter
+			r.sys.base += routerRoute
+			s := r.connect(mode)
+			for range 3 {
+				if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+					t.Fatalf("%+v", h)
+				}
+			}
+			s.Close()
+			if err := r.undoAll(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(r.sys.base, routerRoute) {
+				t.Errorf("the Mac's own route to its router is gone:\n%s", r.sys.base)
+			}
+		})
+	}
+}
+
+func TestBridgePinFollowsTheMacBetweenNetworks(t *testing.T) {
+	const pin = "172.20.10.1/32 10.0.0.1 UGS en0"
+	r := newRig(t)
+	r.endpoint = bridgeRouter
+	home := defaultRoutes + routerRoute
+	r.sys.base = home
+	s := r.connect(plan.Full)
+
+	r.sys.base = elsewhere
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || !slices.Contains(r.sys.table, pin) {
+		t.Fatalf("away from the Bridge: %+v, routes %v", h, r.sys.table)
+	}
+
+	r.sys.base = home
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || slices.Contains(r.sys.table, pin) {
+		t.Fatalf("back with the Bridge: %+v, routes %v", h, r.sys.table)
+	}
+	s.Close()
+	if err := r.undoAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.sys.base, routerRoute) {
+		t.Errorf("the Mac's own route to its router is gone:\n%s", r.sys.base)
+	}
+}
+
+func TestBridgeInsideTheHomeLANIsPinnedOnAWiderLocalNetwork(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "192.168.161.9:51820"
+	r.sys.base = "default 192.168.0.1 UGScg en0\n192.168 link#15 UCS en0\n"
+	r.connect(plan.Full)
+	if !r.sys.saw("/sbin/route -n add -net 192.168.161.9/32 192.168.0.1") {
+		t.Error("the Bridge's traffic would go into its own tunnel")
+	}
+}
+
+func TestBridgeOnALocalNetworkWithoutARouter(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "172.20.10.4:51820"
+	r.sys.base = "172.20.10/28 link#15 UCS en0\n"
+	r.connect(plan.Full)
 }
