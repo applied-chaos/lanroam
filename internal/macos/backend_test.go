@@ -593,6 +593,17 @@ func TestUndoRejectsMalformedOps(t *testing.T) {
 	}
 }
 
+func TestSubnetModeDoesNotSendAPublicSuffixHome(t *testing.T) {
+	for domain, sent := range map[string]bool{"com": false, "co.uk": false, "home.lan": true} {
+		r := newRig(t)
+		r.sys.lease = strings.Replace(getpacket, "domain_name (string): home.lan", "domain_name (string): "+domain, 1)
+		h := r.connect(plan.Subnet).Health(context.Background())
+		if got := slices.Contains(r.sys.cmds, "/usr/sbin/scutil"); got != sent || (h.RefusedDomain == domain) == sent {
+			t.Errorf("%s: DNS set %v, refused %q", domain, got, h.RefusedDomain)
+		}
+	}
+}
+
 func TestLocalDNSIsReportedUntilTheHomeGivesAServer(t *testing.T) {
 	ctx := context.Background()
 	noDNS := strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)

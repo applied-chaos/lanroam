@@ -65,6 +65,7 @@ mod tests {
             lan_ipv6: String::new(),
             local_dns: false,
             traffic_blocked: false,
+            refused_domain: String::new(),
             mac_address: String::new(),
             active_routes: vec![],
             connect_phase: String::new(),

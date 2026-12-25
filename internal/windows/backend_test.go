@@ -475,6 +475,23 @@ func TestConnectSubnetMode(t *testing.T) {
 	}
 }
 
+func TestSubnetModeDoesNotSendAPublicSuffixHome(t *testing.T) {
+	r := newRig(t)
+	r.sys.lease.Domain = "com"
+	s := r.connect(r.spec(plan.Subnet))
+	if h := s.Health(t.Context()); h.RefusedDomain != "com" || r.sys.rules() != nil {
+		t.Errorf("refused %q, rules %v", h.RefusedDomain, r.sys.rules())
+	}
+
+	r = newRig(t)
+	s = r.connect(r.spec(plan.Subnet))
+	want := r.sys.rules()
+	r.sys.edit(func() { l := *r.sys.lease; l.Domain = "co.uk"; r.sys.lease = &l })
+	if h := s.Health(t.Context()); h.RefusedDomain != "co.uk" || want == nil || !slices.Equal(r.sys.rules(), want) {
+		t.Errorf("after a renewal: refused %q, rules %v, want %v", h.RefusedDomain, r.sys.rules(), want)
+	}
+}
+
 func TestSubnetRouteOverTheEndpointIsPinned(t *testing.T) {
 	r := newRig(t)
 	r.connect(r.spec(plan.Subnet, "203.0.113.0/24"))

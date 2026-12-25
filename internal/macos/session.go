@@ -77,7 +77,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	h.Lease = lease.Address.String()
 	s.followDNS(ctx, lease)
-	h.LocalDNS = s.localDNS
+	h.LocalDNS, h.RefusedDomain = s.localDNS, plan.RefusedDomain(s.spec.Mode, lease)
 	s.syncIPv6(ctx)
 	h.IPv6 = s.v6.addr
 	_ = s.routeSubnet6(ctx)

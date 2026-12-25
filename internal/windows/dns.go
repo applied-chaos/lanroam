@@ -206,7 +206,7 @@ func (s *session) updateDNS() {
 	}
 	domains, local, prefixes := s.dns.domains, s.dns.local, s.dns.prefixes
 	var domain []string
-	if s.lease.Domain != "" {
+	if s.lease.Domain != "" && plan.RefusedDomain(s.spec.Mode, s.lease) == "" {
 		domain = []string{s.lease.Domain}
 	}
 	if s.spec.Mode == plan.Full {

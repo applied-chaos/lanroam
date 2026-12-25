@@ -609,6 +609,14 @@ for (const [name, net] of Object.entries({
   });
 }
 
+test("says why home names do not resolve", async ({ page }) => {
+  await open(page, { ...base, networks: [{ ...home, refused_domain: "co.uk" }] });
+  const warning = page.locator(".ae-alert").filter({ hasText: "Home names may not resolve" });
+  await expect(warning).toContainText("The home network uses the public domain co.uk: change it on the home router.");
+  await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
+  await expect(warning).toHaveCount(0);
+});
+
 test("warns while the home network gives no DNS server", async ({ page }) => {
   await open(page, { ...base, networks: [{ ...home, local_dns: true }] });
   const warning = page.locator(".ae-alert").filter({ hasText: "No home DNS server" });

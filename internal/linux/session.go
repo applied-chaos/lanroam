@@ -137,6 +137,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	s.followDNS(ctx, lease)
 	h := daemon.Health{State: daemon.SessionConnected, LocalDNS: s.localDNS, Lease: lease.Address.String(), IPv6: s.globalIPv6(), Routes: s.installedRoutes()}
 	h.PendingRoutes = s.pendingRoutes()
+	h.RefusedDomain = plan.RefusedDomain(s.spec.Mode, toPlanLease(lease))
 	if _, err := s.nl.LinkByName(VXLANInterface); err != nil {
 		h.State, h.Reason = daemon.SessionLost, VXLANInterface+" is gone"
 		return h
