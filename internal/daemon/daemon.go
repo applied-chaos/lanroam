@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -193,7 +192,7 @@ func (d *Daemon) setServer(ctx context.Context, url string) error {
 	}
 	now := time.Now()
 	d.pruneLogins(now)
-	maps.DeleteFunc(d.browser, func(_ string, b *browserSignIn) bool { return !now.Before(b.expires) })
+	d.pruneBrowser(now)
 	pending, err := d.store.HasPending()
 	if err != nil {
 		return err

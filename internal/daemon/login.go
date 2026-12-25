@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"maps"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -228,9 +229,16 @@ func (d *Daemon) loginAuthorize(in ipc.AuthorizeRequest) (ipc.AuthorizeResponse,
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now := time.Now()
+	d.pruneBrowser(now)
 	a := d.adm()
-	d.browser[in.Nonce] = &browserSignIn{adm: a, expires: time.Now().Add(browserTTL)}
+	d.browser[in.Nonce] = &browserSignIn{adm: a, expires: now.Add(browserTTL)}
 	return ipc.AuthorizeResponse{URL: a.AuthorizeURL(q)}, nil
+}
+
+// pruneBrowser drops expired browser sign-ins. Caller holds d.mu.
+func (d *Daemon) pruneBrowser(now time.Time) {
+	maps.DeleteFunc(d.browser, func(_ string, b *browserSignIn) bool { return !now.Before(b.expires) })
 }
 
 func (d *Daemon) loginCancel(nonce string) {
