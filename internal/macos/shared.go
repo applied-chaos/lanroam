@@ -50,7 +50,7 @@ func (s *session) findShared(ctx context.Context, table []plan.SystemRoute) (sha
 			}
 			taken = taken || p == lan
 			if p.Bits() >= lan.Bits() {
-				sh.lan = append(sh.lan, halves(p)...)
+				sh.lan = append(sh.lan, plan.Halves(p)...)
 			}
 			if ifc.name == table[i].Interface && p.Contains(table[i].Gateway) && lan.Contains(table[i].Gateway) {
 				sh.iface, sh.router, sh.local = ifc.name, table[i].Gateway, p
@@ -68,13 +68,6 @@ func (s *session) findShared(ctx context.Context, table []plan.SystemRoute) (sha
 	})
 	sh.lan = slices.Compact(sh.lan)
 	return sh, true
-}
-
-func halves(p netip.Prefix) []netip.Prefix {
-	b := p.Masked().Addr().As4()
-	low := netip.PrefixFrom(netip.AddrFrom4(b), p.Bits()+1)
-	b[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
-	return []netip.Prefix{low, netip.PrefixFrom(netip.AddrFrom4(b), p.Bits()+1)}
 }
 
 // sameRouter: the home router and the local one have the same address.

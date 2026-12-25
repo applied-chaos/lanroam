@@ -616,6 +616,36 @@ func TestARouteThatWasAlreadyGoneIsNotRestored(t *testing.T) {
 	}
 }
 
+func TestHomeAddressesWinOverALocalNetworkInsideTheHomeSubnet(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		r := newRig(t)
+		r.sys.table = []windows.Route{
+			{Dest: pfx("0.0.0.0/0"), Iface: ethGUID, Gateway: addr("192.168.161.1"), IfaceMetric: 25},
+			{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Metric: 256, IfaceMetric: 25},
+		}
+		before := r.sys.routes()
+		s := r.connect(r.spec(mode))
+		for range 2 {
+			var home int
+			for _, ro := range r.sys.table {
+				if ro.Iface == tapGUID && (ro.Dest == pfx("192.168.161.0/25") || ro.Dest == pfx("192.168.161.128/25")) {
+					home++
+				}
+			}
+			if home != 2 || !slices.ContainsFunc(r.sys.table, func(ro windows.Route) bool { return ro.Dest == pfx("192.168.161.0/24") && ro.Iface == ethGUID }) {
+				t.Errorf("%s: %v", mode, r.sys.routes())
+			}
+			if h := s.Health(t.Context()); h.State != daemon.SessionConnected {
+				t.Fatalf("health %+v", h)
+			}
+		}
+		r.undoAll()
+		if got := r.sys.routes(); !slices.Equal(got, before) {
+			t.Errorf("%s: after disconnecting %v, want %v", mode, got, before)
+		}
+	}
+}
+
 func TestShadowedRouteStaysOutOnAnotherNetwork(t *testing.T) {
 	r := newRig(t)
 	r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("192.168.161.0/24"), Iface: ethGUID, Gateway: addr("172.20.10.2")})

@@ -204,11 +204,34 @@ func undoRoute(r routeOp, restore bool) error {
 	if r.onlink {
 		nr.Flags = unix.RTNH_F_ONLINK
 	}
-	// Not RouteReplace: a route in its place now is the current network's.
-	if err := h.RouteAdd(&nr); err != nil && !errors.Is(err, syscall.EEXIST) && !r.unfit(err) {
+	// Not RouteReplace: a route in its place now is the current network's, or ours and gone soon.
+	err = h.RouteAdd(&nr)
+	if errors.Is(err, syscall.EEXIST) && r.dst.Addr().Is4() {
+		if ours, lerr := onlyOursInPlace(h, nr); lerr != nil || !ours {
+			return lerr
+		}
+		err = h.RouteAppend(&nr)
+	}
+	if err != nil && !errors.Is(err, syscall.EEXIST) && !r.unfit(err) {
 		return err
 	}
 	return nil
+}
+
+func onlyOursInPlace(h *netlink.Handle, r netlink.Route) (bool, error) {
+	rs, err := h.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Dst: r.Dst}, netlink.RT_FILTER_DST)
+	if err != nil {
+		return false, err
+	}
+	for _, o := range rs {
+		if o.Priority != r.Priority {
+			continue
+		}
+		if l, err := h.LinkByIndex(o.LinkIndex); err != nil || !isOurs(l.Attrs().Name) {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // unfit reports whether err is the kernel refusing to restore r because its link or network has since changed.

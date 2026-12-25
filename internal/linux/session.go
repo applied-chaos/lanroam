@@ -46,6 +46,8 @@ type session struct {
 	routes    []plan.Route
 	contest   plan.Contest
 	shadowed  map[routeOp]uint64 // journal entry of each route shadowRoute removed
+	pins      map[hop]bool       // every way the Bridge was pinned to
+	claimed   []plan.Route       // home addresses taken from the local network
 	filter    struct {
 		recorded bool
 		rules    [][]expr.Any // as loaded
@@ -163,6 +165,10 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
 	}
+	if err := s.claimHome(lease); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
+		return h
+	}
 	if err := s.stayInTunnel(lease.Subnet); err != nil {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
@@ -191,7 +197,7 @@ func (s *session) installedRoutes() []plan.Route {
 	if s.endpoint.IsValid() {
 		rs = append(rs, plan.Route{Dest: netip.PrefixFrom(s.endpoint, s.endpoint.BitLen()), Via: plan.NextHop{Gateway: s.physGW}})
 	}
-	rs = append(rs, s.routes...)
+	rs = append(append(rs, s.routes...), s.claimed...)
 	if s.v6 != nil && s.v6.router.IsValid() {
 		for _, d := range plan.IPv6Default {
 			rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(d.Dest), Via: plan.NextHop{Gateway: s.v6.router}})
