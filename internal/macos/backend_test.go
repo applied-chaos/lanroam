@@ -46,6 +46,8 @@ type system struct {
 	lease    string
 	ifconfig string
 	ifaces   string // what `ifconfig -l` lists
+	mac      string // feth100's hardware address
+	dhcpMAC  string // the one macOS DHCP uses: fixed when the pair is joined
 	ndpR     string
 	ndpP     string
 	fail     map[string]string // command prefix -> error output
@@ -78,7 +80,8 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 	}
 	switch {
 	case strings.HasPrefix(cmd, "/usr/sbin/ipconfig getpacket"):
-		if s.lease == "" {
+		// Replies go to the address DHCP asked with, and the interface only accepts its own.
+		if s.lease == "" || s.dhcpMAC != s.mac {
 			return "", errors.New("exit status 1")
 		}
 		return s.lease, nil
@@ -91,6 +94,10 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		return b.String(), nil
 	case strings.HasPrefix(cmd, "/sbin/ifconfig feth100") && len(args) == 1:
 		return s.ifconfig, nil
+	case strings.HasPrefix(cmd, "/sbin/ifconfig feth100 lladdr "):
+		s.mac = args[2]
+	case cmd == "/sbin/ifconfig feth100 peer feth101":
+		s.dhcpMAC = s.mac
 	case cmd == "/sbin/ifconfig -l":
 		return s.ifaces, nil
 	case cmd == "/usr/sbin/ndp -rn":
@@ -323,8 +330,8 @@ func TestConnectFullMode(t *testing.T) {
 	cmds := r.sys.commands()
 	inOrder(t, cmds,
 		"/sbin/ifconfig feth100 create", "/sbin/ifconfig feth101 create",
-		"/sbin/ifconfig feth100 peer feth101",
 		"/sbin/ifconfig feth100 lladdr ",
+		"/sbin/ifconfig feth100 peer feth101",
 		"/usr/sbin/ipconfig set feth100 DHCP",
 		"/usr/sbin/ipconfig getpacket feth100",
 		"/sbin/route -n add -net 203.0.113.9/32 172.20.10.1",
@@ -358,6 +365,19 @@ func TestConnectFullMode(t *testing.T) {
 	}
 	if want := []string{"203.0.113.9/32", "192.168.160.0/22", "0.0.0.0/1", "128.0.0.0/1"}; !slices.Equal(got, want) {
 		t.Errorf("routes %v, want %v", got, want)
+	}
+}
+
+func TestHomeDHCPSeesTheDevicesHardwareAddress(t *testing.T) {
+	r := newRig(t)
+	spec := r.spec(plan.Subnet)
+	s, err := r.b.Connect(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if want := vxlan.MAC(spec.MACSeed).String(); r.sys.dhcpMAC != want {
+		t.Errorf("DHCP asked as %q, want %s", r.sys.dhcpMAC, want)
 	}
 }
 
