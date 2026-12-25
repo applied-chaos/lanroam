@@ -36,6 +36,7 @@ pub(crate) enum Phase {
         confirm_id: String,
         network: String,
         account: String,
+        approver_email: String,
     },
     Failed(String),
 }
@@ -80,7 +81,16 @@ impl AppState {
             Phase::Waiting { deadline, .. } => SignInView::Waiting {
                 expires_in: deadline.saturating_duration_since(Instant::now()).as_secs(),
             },
-            Phase::Confirm { network, account, .. } => SignInView::Confirm { network, account },
+            Phase::Confirm {
+                network,
+                account,
+                approver_email,
+                ..
+            } => SignInView::Confirm {
+                network,
+                account,
+                approver_email,
+            },
             Phase::Failed(m) => SignInView::Failed { message: m },
         };
         let mut v = ViewState {
@@ -231,6 +241,7 @@ fn begin_sign_in(st: &Arc<AppState>, open_url: impl FnOnce(&str)) -> Result<(), 
                 confirm_id: p.confirm_id,
                 network: p.network,
                 account: p.account,
+                approver_email: p.approver_email,
             },
             Err(signin::SignInError::Browser(lanroam_core::loopback::Error::Cancelled)) => Phase::Idle,
             Err(e) => Phase::Failed(e.to_string()),
@@ -653,6 +664,7 @@ pub(crate) mod tests {
             confirm_id: "cf_old".into(),
             network: "Home LAN".into(),
             account: "Pat".into(),
+            approver_email: String::new(),
         };
 
         let mut opened = String::new();
@@ -680,6 +692,7 @@ pub(crate) mod tests {
             confirm_id: "cf_orphan".into(),
             network: "Home LAN".into(),
             account: "Pat".into(),
+            approver_email: String::new(),
         };
 
         assert!(begin_sign_in(&st, |_| panic!("must not open browser")).is_err());

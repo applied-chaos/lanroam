@@ -106,8 +106,34 @@ func NewSyncer(cfg SyncConfig) *Syncer {
 }
 
 // Run applies the cached state, then syncs until ctx ends or Admin revokes the
-// credential (ErrRevoked). Other failures are retried.
+// credential. Other failures are retried. ErrRevoked means every peer and the
+// cached state are gone; ctx ending first gives the clean-up's error instead.
 func (s *Syncer) Run(ctx context.Context) error {
+	err := s.syncUntilStopped(ctx)
+	if !errors.Is(err, ErrRevoked) {
+		return err
+	}
+	s.log.Warn("Admin revoked this Bridge; disconnecting every peer")
+	for wait := s.cfg.Retry; ; wait = min(wait*2, s.cfg.RetryMax) {
+		ferr := s.forget()
+		if ferr == nil {
+			return err
+		}
+		s.log.Error("disconnecting a revoked Bridge failed", "err", ferr, "retry_in", wait)
+		if clock.Sleep(ctx, wait) != nil {
+			return fmt.Errorf("the Bridge was revoked but its clean-up did not finish: %w", ferr)
+		}
+	}
+}
+
+func (s *Syncer) forget() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retryTimer.Stop()
+	return Forget(s.cfg.Kernel, s.cfg.DataDir)
+}
+
+func (s *Syncer) syncUntilStopped(ctx context.Context) error {
 	if d, err := LoadCachedDesired(s.cfg.DataDir); err == nil {
 		s.reconcile(d, nil, "cached", s.wsSessions.Load())
 	}
@@ -381,8 +407,11 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 	})
 	cancelDial()
 	if err != nil {
-		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			return ErrRevoked
+		if resp != nil {
+			// The library leaves at most 1 KiB of the body, already read.
+			if body, rerr := io.ReadAll(resp.Body); rerr == nil && revoked(resp, body) {
+				return ErrRevoked
+			}
 		}
 		return err
 	}
@@ -501,7 +530,7 @@ func (s *Syncer) pollOnce(ctx context.Context, session uint64) error {
 	return err
 }
 
-// adminDo calls the Admin API with the Bridge credential. A 401 is ErrRevoked.
+// adminDo calls the Admin API with the Bridge credential.
 func (s *Syncer) adminDo(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, apiURL(s.cfg.AdminURL, path), bytes.NewReader(body))
 	if err != nil {
@@ -521,7 +550,7 @@ func (s *Syncer) adminDo(ctx context.Context, method, path string, body []byte) 
 		return nil, err
 	}
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized:
+	case revoked(resp, out):
 		return nil, ErrRevoked
 	case resp.StatusCode >= 300:
 		var e struct {

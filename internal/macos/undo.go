@@ -27,6 +27,7 @@ type undoOp struct {
 	kind  opKind
 	name  string
 	dest  netip.Prefix
+	host  bool
 	dest6 string
 	gw6   string
 	hop   hop
@@ -49,6 +50,7 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		if u.dest, err = netip.ParsePrefix(a["dest"]); err != nil {
 			return u, fmt.Errorf("journal %s dest %q: %w", u.kind, a["dest"], err)
 		}
+		u.host = a["type"] == "host"
 		if gw := a["gateway"]; gw != "" {
 			u.hop.gateway, err = netip.ParseAddr(gw)
 		} else {
@@ -86,7 +88,7 @@ func (u undoOp) command() command {
 	case opRoute:
 		return command{name: cmdRoute, args: append([]string{"-n", "delete", "-net", u.dest.String()}, u.hop.args()...)}
 	case opShadow:
-		return command{name: cmdRoute, args: append([]string{"-n", "add", "-net", u.dest.String()}, u.hop.args()...)}
+		return command{name: cmdRoute, args: slices.Concat([]string{"-n", "add"}, target(u.dest, u.host), u.hop.args())}
 	case opRoute6:
 		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest6, u.gw6}}
 	case opBlock6:
@@ -116,7 +118,7 @@ func (b *Backend) Undo(ctx context.Context, op journal.Op) error {
 		return err
 	}
 	c := u.command()
-	out, err := b.Runner.Run(ctx, c.stdin, c.name, c.args...)
+	out, err := b.run(ctx, c)
 	if err != nil && !slices.ContainsFunc(alreadyUndoneOutput[u.kind], func(g string) bool { return strings.Contains(out, g) }) {
 		return err
 	}

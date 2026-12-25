@@ -82,6 +82,7 @@ pub enum SignInView {
     Confirm {
         network: String,
         account: String,
+        approver_email: String,
     },
     Failed {
         message: String,

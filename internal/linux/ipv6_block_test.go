@@ -82,20 +82,21 @@ func (f *fakeIPv6Table) RemoveBlock(dst netip.Prefix, id uint64) error {
 	return nil
 }
 
-func (f *fakeIPv6Table) KeepFilter(id uint64) (uint64, error) {
-	if id == 0 {
-		var err error
-		if id, err = f.j.Record(journal.Op{Kind: "filter6", Network: "n1"}); err != nil {
-			return 0, err
+func (f *fakeIPv6Table) KeepFilter(id filterJournalID) (filterJournalID, error) {
+	if id == filterNotRecorded {
+		recorded, err := f.j.Record(journal.Op{Kind: "filter6", Network: "n1"})
+		if err != nil {
+			return filterNotRecorded, err
 		}
+		id = filterJournalID(recorded)
 	}
 	f.filtered = true
 	return id, nil
 }
 
-func (f *fakeIPv6Table) RemoveFilter(id uint64) error {
+func (f *fakeIPv6Table) RemoveFilter(id filterJournalID) error {
 	f.filtered = false
-	return f.j.Complete(id)
+	return f.j.Complete(uint64(id))
 }
 
 func (f *fakeIPv6Table) lookup(addr netip.Addr) string {

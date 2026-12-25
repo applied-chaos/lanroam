@@ -54,13 +54,15 @@ type CancelLogin struct {
 	Nonce string `json:"nonce"`
 }
 
-// SignInPreview is the Network, and the Account that owns it, a browser sign-in joined the Device to. Nothing is stored until the user confirms it.
+// SignInPreview is the Network, and the Account that owns it, a sign-in joined the Device to. Nothing is stored until the user confirms it.
 type SignInPreview struct {
 	ConfirmID string `json:"confirm_id"`
 	NetworkID string `json:"network_id"`
 	Network   string `json:"network"`
 	Account   string `json:"account"`
 	AccountID string `json:"account_id"`
+	// ApproverEmail is who approved the sign-in; empty when Admin did not say.
+	ApproverEmail string `json:"approver_email,omitempty"`
 }
 
 // SignInDecision confirms or declines a SignInPreview.
@@ -236,10 +238,11 @@ func (c *Client) LoginDecline(ctx context.Context, confirmID string) error {
 	return c.call(ctx, "POST", "/v1/login/decline", SignInDecision{ConfirmID: confirmID}, nil)
 }
 
-// LoginWait blocks until the code is approved and the Device is enrolled.
-func (c *Client) LoginWait(ctx context.Context, loginID string) (NetworkInfo, error) {
-	var out NetworkInfo
-	return out, c.call(ctx, "POST", "/v1/login/"+url.PathEscape(loginID)+"/wait", nil, &out)
+// LoginWait blocks until the code is approved and the Device is registered. It is stored only after LoginConfirm.
+func (c *Client) LoginWait(ctx context.Context, loginID string) (SignInPreview, error) {
+	var out SignInPreview
+	// Not ".../wait", which stored without asking: a version mismatch must fail instead.
+	return out, c.call(ctx, "POST", "/v1/login/"+url.PathEscape(loginID)+"/approval", nil, &out)
 }
 
 // LoginToken redeems an Enrolment token and returns the enrolled Device.

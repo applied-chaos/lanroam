@@ -607,6 +607,7 @@ func TestConnectFailures(t *testing.T) {
 		"no adapter":   {func(r *rig) { r.sys.missing = true }, windows.ErrNoAdapter, ""},
 		"no handshake": {func(r *rig) { r.plane.noShake = true }, daemon.ErrNoHandshake, ""},
 		"no lease":     {func(r *rig) { r.sys.lease = nil }, nil, "no DHCP lease"},
+		"huge lease":   {func(r *rig) { r.sys.lease.Subnet = pfx("192.0.0.0/8") }, nil, "192.0.0.0/8"},
 		"offline":      {func(r *rig) { r.sys.table = nil }, nil, "no route to the bridge endpoint"},
 		"route fails":  {func(r *rig) { r.sys.onAdd = func(windows.Route) error { return boom } }, boom, ""},
 	} {
@@ -949,6 +950,7 @@ func TestHealthStates(t *testing.T) {
 		"adapter failed":  {func(r *rig) { r.plane.err = errors.New("device gone") }, daemon.SessionLost, "device gone"},
 		"new adapter":     {func(r *rig) { r.sys.adapter.GUID = "{NEW}" }, daemon.SessionLost, "replaced"},
 		"lease gone":      {func(r *rig) { r.sys.lease = nil }, daemon.SessionLost, "no DHCP lease"},
+		"huge renewal":    {func(r *rig) { l := *r.sys.lease; l.Subnet = pfx("192.0.0.0/8"); r.sys.lease = &l }, daemon.SessionLost, "192.0.0.0/8"},
 		"address changed": {func(r *rig) { l := *r.sys.lease; l.Address = addr("192.168.161.51"); r.sys.lease = &l }, daemon.SessionLost, "address changed"},
 		"route gone": {func(r *rig) {
 			_ = r.sys.DeleteRoute(windows.Route{Dest: pfx("0.0.0.0/1"), Iface: tapGUID, Gateway: addr("192.168.160.1")})

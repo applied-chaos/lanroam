@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -35,6 +36,7 @@ const usage = `usage: lanroam <command>
 
   login [--name NAME] [--token TOKEN|-]
                          sign in with a device code, or an enrolment token.
+                         A device code sign-in asks you to confirm the network.
                          Prefer LANROAM_TOKEN or "--token -" (stdin): a TOKEN
                          on the command line shows in ps and shell history.
   networks [--json]      list this machine's devices
@@ -226,12 +228,48 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 	}
 	fmt.Fprintf(out, "Open %s\nand enter the code %s (expires in %s)\nWaiting for approval...\n",
 		clean(st.VerificationURIComplete), clean(st.UserCode), (time.Duration(st.ExpiresIn) * time.Second).String())
-	n, err := c.LoginWait(ctx, st.LoginID)
+	pv, err := c.LoginWait(ctx, st.LoginID)
+	if err != nil {
+		return err
+	}
+	n, err := confirmLogin(ctx, c, pv, out, env.Stdin)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Logged in to %s\n", clean(n.Network))
 	return nil
+}
+
+// confirmLogin shows who approved the sign-in and stores the Network only on a yes; no answer declines.
+func confirmLogin(ctx context.Context, c *ipc.Client, pv ipc.SignInPreview, out io.Writer, in io.Reader) (ipc.NetworkInfo, error) {
+	if email := strings.TrimSpace(clean(pv.ApproverEmail)); email != "" {
+		fmt.Fprintf(out, "Approved by %s\n", email)
+	} else {
+		fmt.Fprintln(out, "The server did not name the approver.")
+	}
+	fmt.Fprintf(out, "Join %s, owned by %s? [y/N] ", clean(pv.Network), clean(pv.Account))
+	answer := make(chan string, 1)
+	go func() {
+		var line string
+		if in != nil {
+			line, _ = bufio.NewReader(io.LimitReader(in, 64)).ReadString('\n')
+		}
+		answer <- strings.ToLower(strings.TrimSpace(line))
+	}()
+	var yes bool
+	select {
+	case a := <-answer:
+		yes = a == "y" || a == "yes"
+	case <-ctx.Done():
+	}
+	fmt.Fprintln(out)
+	if yes {
+		return c.LoginConfirm(ctx, pv.ConfirmID)
+	}
+	if err := c.LoginDecline(context.WithoutCancel(ctx), pv.ConfirmID); err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	return ipc.NetworkInfo{}, errors.New("sign-in not confirmed, nothing was added; for unattended use, sign in with --token")
 }
 
 func printJSON(out io.Writer, v any) error {

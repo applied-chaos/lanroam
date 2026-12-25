@@ -10,6 +10,8 @@
 - DNS goes in as an `scutil` service: the primary resolver in Full mode, a supplemental one for the lease's domain in Subnet mode.
 - Every change is journalled before it is made. After a crash the daemon undoes the journal on start; `lanroam down` and a clean shutdown undo it too.
 
+`lanroam up` fails if another network on the Mac already has a route to the home LAN's subnet, for example when both use `192.168.1.0/24`: its traffic would not reach the home LAN.
+
 ## Building
 
 ```

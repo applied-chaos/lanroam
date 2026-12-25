@@ -71,8 +71,11 @@ type Plan struct {
 	DNS  *DNS
 }
 
-// Make plans the routes, endpoint pins and DNS for a lease.
+// Make plans the routes, endpoint pins and DNS for a lease, refusing one CheckLease does not accept.
 func Make(in Input) (Plan, error) {
+	if err := CheckLease(in.Lease.Subnet); err != nil {
+		return Plan{}, err
+	}
 	var via, v6 []netip.Prefix
 	switch in.Mode {
 	case Full:

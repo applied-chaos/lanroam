@@ -9,15 +9,18 @@ import (
 
 const kindBlock6 = "block6"
 
+type filterJournalID uint64
+
+const filterNotRecorded filterJournalID = 0
+
 type fullIPv6Ops interface {
 	LANRouter() netip.Addr
 	ReplaceDefault(dst netip.Prefix, router netip.Addr) (uint64, error)
 	DeleteDefault(dst netip.Prefix, router netip.Addr, journalID uint64) error
 	AddBlock(dst netip.Prefix) (uint64, error)
 	RemoveBlock(dst netip.Prefix, journalID uint64) error
-	// KeepFilter puts the firewall rules in place if they are missing. journalID is 0 until it has recorded them.
-	KeepFilter(journalID uint64) (uint64, error)
-	RemoveFilter(journalID uint64) error
+	KeepFilter(id filterJournalID) (filterJournalID, error)
+	RemoveFilter(id filterJournalID) error
 }
 
 type fullIPv6 struct {
@@ -26,7 +29,7 @@ type fullIPv6 struct {
 	router     netip.Addr
 	defaultIDs map[netip.Prefix]uint64
 	blockIDs   map[netip.Prefix]uint64
-	filterID   uint64
+	filterID   filterJournalID
 }
 
 func newFullIPv6(mode plan.Mode, localIPv6 plan.LocalIPv6) *fullIPv6 {
@@ -50,9 +53,9 @@ func (f *fullIPv6) sync(ops fullIPv6Ops) error {
 		f.filterID, err = ops.KeepFilter(f.filterID)
 	}
 	f.syncRoutes(ops, gw)
-	if !gw.IsValid() && f.localIPv6 == plan.AllowIPv6 && f.filterID != 0 {
+	if !gw.IsValid() && f.localIPv6 == plan.AllowIPv6 && f.filterID != filterNotRecorded {
 		if err = ops.RemoveFilter(f.filterID); err == nil {
-			f.filterID = 0
+			f.filterID = filterNotRecorded
 		}
 	}
 	return err

@@ -74,7 +74,7 @@ func ParseRoutes(out string) []plan.SystemRoute {
 			continue
 		}
 		gw, _ := netip.ParseAddr(cols[1])
-		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw})
+		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw, Host: strings.Contains(cols[2], "H")})
 	}
 	return rs
 }

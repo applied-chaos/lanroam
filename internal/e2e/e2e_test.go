@@ -201,6 +201,7 @@ func (r *rig) startDaemon() {
 func (r *rig) cli(args ...string) (string, error) {
 	cmd := exec.Command(filepath.Join(r.bins, "lanroam"), args...)
 	cmd.Env = append(os.Environ(), "LANROAM_SOCKET="+r.sock)
+	cmd.Stdin = strings.NewReader("y\n") // confirms a device code sign-in
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

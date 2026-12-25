@@ -34,13 +34,12 @@ var (
 	advertisedUp = []netip.Prefix{netip.MustParsePrefix("2000::/4"), netip.MustParsePrefix("3000::/4")}
 )
 
-// fullIPv6Host is a host on a physical network (phys, whose far end is attacker) with a home LAN behind lanroam-vx.
 type fullIPv6Host struct {
 	h              *netlink.Handle
 	s              *session
 	journal        string
 	phys, attacker netlink.Link
-	vx, lan        netlink.Link
+	vx, homeLAN    netlink.Link
 	homeRouter     netip.Addr
 }
 
@@ -55,8 +54,8 @@ func newFullIPv6Host(t *testing.T, local plan.LocalIPv6) *fullIPv6Host {
 		t.Fatal(err)
 	}
 	f.phys, f.attacker = f.veth(t, "phys0", "atk0")
-	f.vx, f.lan = f.veth(t, VXLANInterface, "lan0")
-	f.homeRouter = linkLocal(t, f.h, f.lan)
+	f.vx, f.homeLAN = f.veth(t, VXLANInterface, "lan0")
+	f.homeRouter = linkLocal(t, f.h, f.homeLAN)
 	linkLocal(t, f.h, f.attacker)
 	linkLocal(t, f.h, f.phys)
 	addr, err := netlink.ParseAddr(hostGlobal)
@@ -69,7 +68,7 @@ func newFullIPv6Host(t *testing.T, local plan.LocalIPv6) *fullIPv6Host {
 	for _, a := range []netip.Addr{outside, outsideHigh, bridgeAddr, neighbourLL, homeLANHost} {
 		f.neighbour(t, f.phys, a, f.attacker)
 	}
-	f.neighbour(t, f.vx, f.homeRouter, f.lan)
+	f.neighbour(t, f.vx, f.homeRouter, f.homeLAN)
 
 	j, err := journal.Open(f.journal)
 	if err != nil {
@@ -121,7 +120,7 @@ func (f *fullIPv6Host) neighbour(t *testing.T, dev netlink.Link, ip netip.Addr, 
 	}
 }
 
-func (f *fullIPv6Host) advertise(t *testing.T) {
+func (f *fullIPv6Host) advertiseAndAwaitRoutes(t *testing.T) {
 	t.Helper()
 	sendRA(t, f.attacker, 0, advertisedUp...)
 	for _, dst := range []netip.Addr{outside, outsideHigh} {
@@ -251,7 +250,7 @@ func (f *fullIPv6Host) route(t *testing.T) {
 func TestNetlinkFullIPv6BlockHoldsAgainstMoreSpecificAdvertisedRoutes(t *testing.T) {
 	f := newFullIPv6Host(t, plan.BlockIPv6)
 	f.route(t)
-	f.advertise(t)
+	f.advertiseAndAwaitRoutes(t)
 	f.wantBlocked(t)
 	f.wantExempt(t)
 
@@ -281,16 +280,16 @@ func TestNetlinkFullIPv6ThroughTheHomeLANHoldsAgainstMoreSpecificAdvertisedRoute
 	for _, local := range []plan.LocalIPv6{plan.BlockIPv6, plan.AllowIPv6} {
 		t.Run(string(local), func(t *testing.T) {
 			f := newFullIPv6Host(t, local)
-			sendRA(t, f.lan, 1800)
+			sendRA(t, f.homeLAN, 1800)
 			waitFor(t, "the home LAN router", func() bool {
 				f.route(t)
 				return f.s.v6.router == f.homeRouter
 			})
-			f.advertise(t)
+			f.advertiseAndAwaitRoutes(t)
 			f.route(t)
 			f.wantBlocked(t)
 			f.wantExempt(t)
-			if !f.reaches(t, homeLANHost, f.lan) {
+			if !f.reaches(t, homeLANHost, f.homeLAN) {
 				t.Error("IPv6 through the home LAN is blocked")
 			}
 		})
@@ -300,7 +299,7 @@ func TestNetlinkFullIPv6ThroughTheHomeLANHoldsAgainstMoreSpecificAdvertisedRoute
 func TestNetlinkFullIPv6AllowLeavesLocalIPv6Alone(t *testing.T) {
 	f := newFullIPv6Host(t, plan.AllowIPv6)
 	f.route(t)
-	f.advertise(t)
+	f.advertiseAndAwaitRoutes(t)
 	if !f.reaches(t, outside, f.attacker) {
 		t.Error("local IPv6 is blocked")
 	}
@@ -309,7 +308,7 @@ func TestNetlinkFullIPv6AllowLeavesLocalIPv6Alone(t *testing.T) {
 func TestNetlinkFullIPv6BlockComesBackAfterAnotherToolFlushesTheFirewall(t *testing.T) {
 	f := newFullIPv6Host(t, plan.BlockIPv6)
 	f.route(t)
-	f.advertise(t)
+	f.advertiseAndAwaitRoutes(t)
 	pending := len(f.s.spec.Journal.Pending())
 	c, err := nftables.New()
 	if err != nil {
