@@ -78,7 +78,9 @@ type Health struct {
 	Reason string
 	Lease  string
 	IPv6   string
-	Routes []plan.Route // routes the session installed
+	// LocalDNS means a Full mode session has no LAN DNS server, so lookups still use the local network's.
+	LocalDNS bool
+	Routes   []plan.Route // routes the session installed
 	// PendingRoutes are IPv6 routes waiting for the home LAN's IPv6 router.
 	PendingRoutes []netip.Prefix
 	RxBytes       uint64

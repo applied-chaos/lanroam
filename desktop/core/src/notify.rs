@@ -63,6 +63,7 @@ mod tests {
             address: String::new(),
             lan_ipv4: "192.168.1.84".into(),
             lan_ipv6: String::new(),
+            local_dns: false,
             mac_address: String::new(),
             active_routes: vec![],
             connect_phase: String::new(),

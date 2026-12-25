@@ -286,6 +286,7 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 			return fmt.Errorf("route %s: %w", r.Dest, err)
 		}
 	}
+	s.localDNS = s.spec.Mode == plan.Full && pl.DNS == nil
 	if pl.DNS != nil {
 		return s.applyDNS(ctx, *pl.DNS)
 	}

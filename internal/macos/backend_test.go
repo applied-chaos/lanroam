@@ -524,6 +524,28 @@ func TestUndoRejectsMalformedOps(t *testing.T) {
 	}
 }
 
+func TestLocalDNSIsReportedUntilTheHomeGivesAServer(t *testing.T) {
+	ctx := context.Background()
+	noDNS := strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
+	r := newRig(t)
+	r.sys.lease = noDNS
+	s := r.connect(plan.Full)
+	if h := s.Health(ctx); !h.LocalDNS {
+		t.Fatalf("local DNS not reported: %+v", h)
+	}
+	r.sys.lease = getpacket
+	if h := s.Health(ctx); h.LocalDNS || !slices.Contains(r.sys.cmds, "/usr/sbin/scutil") {
+		t.Fatalf("local %v after a DNS server arrived, commands %v", h.LocalDNS, r.sys.cmds)
+	}
+	s.Close()
+
+	r = newRig(t)
+	r.sys.lease = noDNS
+	if h := r.connect(plan.Subnet).Health(ctx); h.LocalDNS {
+		t.Error("subnet mode reported local DNS")
+	}
+}
+
 func TestHealth(t *testing.T) {
 	ctx := context.Background()
 	t.Run("stats and stale handshake", func(t *testing.T) {

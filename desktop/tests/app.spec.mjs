@@ -567,6 +567,14 @@ for (const scheme of ["light", "dark"]) {
   });
 }
 
+test("warns while the home network gives no DNS server", async ({ page }) => {
+  await open(page, { ...base, networks: [{ ...home, local_dns: true }] });
+  const warning = page.locator(".ae-alert").filter({ hasText: "No home DNS server" });
+  await expect(warning).toContainText("Lookups use the local network's DNS.");
+  await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
+  await expect(warning).toHaveCount(0);
+});
+
 test("update required shows what to do and offers the update", async ({ page }) => {
   await open(page, { ...base, update: "required", networks: [{ ...home, state: "offline" }] });
   await expect(page.getByRole("alert")).toContainText("Home LAN needs 1.1.0 or later. You have 1.0.2.");
