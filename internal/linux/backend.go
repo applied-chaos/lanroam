@@ -261,14 +261,14 @@ func (s *session) acquire(ctx context.Context, vx netlink.Link) (dhcp.Lease, err
 }
 
 func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Lease) error {
-	ones := lease.Subnet.Bits()
-	if err := s.nl.AddrAdd(vx, &netlink.Addr{IPNet: &net.IPNet{IP: lease.Address.AsSlice(), Mask: net.CIDRMask(ones, 32)}}); err != nil {
-		return err
-	}
 	pl, err := plan.Make(plan.Input{
 		Mode: s.spec.Mode, Routes: s.spec.Routes, Lease: toPlanLease(lease), HostInterface: VXLANInterface,
 	})
 	if err != nil {
+		return err
+	}
+	ones := lease.Subnet.Bits()
+	if err := s.nl.AddrAdd(vx, &netlink.Addr{IPNet: &net.IPNet{IP: lease.Address.AsSlice(), Mask: net.CIDRMask(ones, 32)}}); err != nil {
 		return err
 	}
 	if err := s.shadow(lease.Subnet, true); err != nil {

@@ -44,14 +44,14 @@ type session struct {
 	contest   plan.Contest
 	shadowed  map[routeOp]uint64 // journal entry of each route shadow removed
 
-	ra         *raWatcher // nil unless Subnet mode has IPv6 prefixes
+	ra         *raWatcher // nil when the host has no IPv6
 	v6Prefixes []netip.Prefix
 	subnetGW   netip.Addr // the LAN router v6Prefixes go through; invalid while they wait
 
 	mu      sync.Mutex
 	lease   dhcp.Lease
 	expires time.Time
-	lost    bool
+	lost    string // why the lease ended, or "" while it is held
 	cancel  context.CancelFunc
 	done    chan struct{}
 }
@@ -81,7 +81,7 @@ func (s *session) renewLoop(ctx context.Context) {
 			return
 		}
 		for {
-			nl, err := s.dhcp.Renew(ctx, lease)
+			nl, err := s.renew(ctx, lease)
 			if err == nil && nl.Address == lease.Address {
 				s.setLease(nl)
 				break
@@ -91,7 +91,10 @@ func (s *session) renewLoop(ctx context.Context) {
 			}
 			if time.Now().After(expires) || (err == nil && nl.Address != lease.Address) {
 				s.mu.Lock()
-				s.lost = true
+				s.lost = "DHCP lease could not be renewed"
+				if err != nil {
+					s.lost += ": " + err.Error()
+				}
 				s.mu.Unlock()
 				return
 			}
@@ -100,6 +103,14 @@ func (s *session) renewLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (s *session) renew(ctx context.Context, held dhcp.Lease) (dhcp.Lease, error) {
+	l, err := s.dhcp.Renew(ctx, held)
+	if err != nil {
+		return dhcp.Lease{}, err
+	}
+	return l, plan.CheckLease(l.Subnet)
 }
 
 // handshakeAge is the time since the Bridge last answered, or -1 if it never has.
@@ -127,8 +138,8 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		h.State, h.Reason = daemon.SessionLost, VXLANInterface+" is gone"
 		return h
 	}
-	if lost {
-		h.State, h.Reason = daemon.SessionLost, "DHCP lease could not be renewed"
+	if lost != "" {
+		h.State, h.Reason = daemon.SessionLost, lost
 		return h
 	}
 	if err := s.shadow(lease.Subnet, pathKnown); err != nil {
