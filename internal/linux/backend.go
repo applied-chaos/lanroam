@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,6 +39,8 @@ type Backend struct {
 	ResolvConf   string        // default /etc/resolv.conf
 	LeaseTimeout time.Duration // default 30s
 	Pinger       bridge.Pinger // nil uses bridge.ICMPPinger
+
+	filtering atomic.Bool // a session's filter is loaded
 }
 
 // Connect brings the tunnel, DHCP lease, routes and DNS up. Every change is journalled before it is made.
@@ -275,6 +278,10 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 		return err
 	}
 	s.routes, s.v6Prefixes = pl.Routes, pl.IPv6
+	s.localDNS = s.spec.Mode == plan.Full && pl.DNS == nil
+	if err := s.stayInTunnel(lease.Subnet); err != nil {
+		return err
+	}
 	for _, r := range pl.Routes {
 		if r.Via.Interface != "" {
 			continue // the kernel added the connected route with the address
@@ -285,7 +292,6 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 			return fmt.Errorf("route %s: %w", r.Dest, err)
 		}
 	}
-	s.localDNS = s.spec.Mode == plan.Full && pl.DNS == nil
 	if pl.DNS != nil {
 		return s.applyDNS(ctx, *pl.DNS)
 	}
@@ -295,15 +301,9 @@ func (s *session) applyLease(ctx context.Context, vx netlink.Link, lease dhcp.Le
 // shadow removes routes that would pull home LAN traffic onto the physical network. Without a known physical path it
 // only fails if there are any, as one may be how a new network reaches its gateway.
 func (s *session) shadow(lan netip.Prefix, pathKnown bool) error {
-	rs, err := s.nl.RouteList(nil, netlink.FAMILY_V4)
-	for range 2 {
-		if !errors.Is(err, netlink.ErrDumpInterrupted) {
-			break
-		}
-		rs, err = s.nl.RouteList(nil, netlink.FAMILY_V4)
-	}
+	rs, err := s.ipv4Routes()
 	if err != nil {
-		return fmt.Errorf("read the routing table: %w", err)
+		return err
 	}
 	existing, names := s.systemRoutes(rs)
 	keep := []netip.Addr{s.endpoint}

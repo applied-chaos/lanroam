@@ -99,10 +99,28 @@ func TestNetlinkUndoRestoresShadowedRouteAndDropsPin(t *testing.T) {
 	}
 }
 
+const ours = "# Managed by lanroam while connected; restored on down.\nnameserver 192.168.160.1\n"
+
+func TestUndoLeavesAResolvConfThatOtherSoftwareWroteSince(t *testing.T) {
+	dir := t.TempDir()
+	path, backup := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "backup")
+	for _, existed := range []string{"true", "false"} {
+		_ = os.WriteFile(path, []byte("nameserver 8.8.8.8\n"), 0o644)
+		_ = os.WriteFile(backup, []byte("nameserver 9.9.9.9\n"), 0o600)
+		op := journal.Op{Kind: "resolvconf", Args: map[string]string{"path": path, "backup": backup, "existed": existed}}
+		if err := (&linux.Backend{}).Undo(context.Background(), op); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != "nameserver 8.8.8.8\n" {
+			t.Fatalf("existed %s: a newer resolv.conf became %q", existed, got)
+		}
+	}
+}
+
 func TestUndoRestoresResolvConfOnceAndIgnoresAMissingBackup(t *testing.T) {
 	dir := t.TempDir()
 	path, backup := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "backup")
-	_ = os.WriteFile(path, []byte("nameserver 192.168.160.1\n"), 0o644)
+	_ = os.WriteFile(path, []byte(ours), 0o644)
 	_ = os.WriteFile(backup, []byte("nameserver 9.9.9.9\n"), 0o600)
 	op := journal.Op{Kind: "resolvconf", Args: map[string]string{"path": path, "backup": backup}}
 	b := &linux.Backend{}
@@ -125,7 +143,7 @@ func TestUndoRejectsUnknownKinds(t *testing.T) {
 func TestUndoRemovesAResolvConfThatDidNotExist(t *testing.T) {
 	dir := t.TempDir()
 	path, backup := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "backup")
-	_ = os.WriteFile(path, []byte("nameserver 192.168.160.1\n"), 0o644)
+	_ = os.WriteFile(path, []byte(ours), 0o644)
 	op := journal.Op{Kind: "resolvconf", Args: map[string]string{"path": path, "backup": backup, "existed": "false"}}
 	b := &linux.Backend{}
 	for range 2 {

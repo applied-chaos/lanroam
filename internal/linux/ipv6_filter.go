@@ -4,7 +4,6 @@ package linux
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
 	"os"
 	"slices"
@@ -36,9 +35,13 @@ func leavingBy(ifname string) []expr.Any {
 }
 
 func headedFor(p netip.Prefix) []expr.Any {
+	offset, size := uint32(24), uint32(16)
+	if p.Addr().Is4() {
+		offset, size = 16, 4
+	}
 	return []expr.Any{
-		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 24, Len: 16},
-		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 16, Mask: prefixNet(p).Mask, Xor: make([]byte, 16)},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: size},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: size, Mask: prefixNet(p).Mask, Xor: make([]byte, size)},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: p.Masked().Addr().AsSlice()},
 	}
 }
@@ -74,58 +77,15 @@ func kernelHasIPv6() bool {
 	return err == nil
 }
 
-// applyIPv6Filter replaces the whole table in one transaction, so a crash leaves the old rules or the new ones.
 func applyIPv6Filter(endpoint netip.Addr) error {
-	c, err := nftables.New()
-	if err != nil {
-		return err
-	}
-	table := &nftables.Table{Family: nftables.TableFamilyIPv6, Name: filterTable}
-	// Adding first makes the delete succeed when there is no table yet.
-	c.AddTable(table)
-	c.DelTable(table)
-	c.AddTable(table)
-	policy := nftables.ChainPolicyAccept
-	// Postrouting sees forwarded traffic, such as a container's, as well as the host's own.
-	chain := c.AddChain(&nftables.Chain{Name: filterChain, Table: table, Type: nftables.ChainTypeFilter,
-		Hooknum: nftables.ChainHookPostrouting, Priority: nftables.ChainPriorityFilter, Policy: &policy})
-	for _, r := range ipv6FilterRules(endpoint) {
-		c.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: r})
-	}
-	return c.Flush()
+	return replaceTable(nftables.TableFamilyIPv6, filterTable, filterChain, ipv6FilterRules(endpoint))
 }
 
 func ipv6FilterHasAllRules(endpoint netip.Addr) bool {
-	c, err := nftables.New()
-	if err != nil {
-		return false
-	}
-	rules, err := c.GetRules(&nftables.Table{Family: nftables.TableFamilyIPv6, Name: filterTable}, &nftables.Chain{Name: filterChain})
-	return err == nil && len(rules) == len(ipv6FilterRules(endpoint))
+	return tableHasRules(nftables.TableFamilyIPv6, filterTable, filterChain, len(ipv6FilterRules(endpoint)))
 }
 
-func removeIPv6Filter() error {
-	c, err := nftables.New()
-	if err != nil {
-		return err
-	}
-	tables, err := c.ListTablesOfFamily(nftables.TableFamilyIPv6)
-	if noNFTables(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("list nftables IPv6 tables: %w", err)
-	}
-	i := slices.IndexFunc(tables, func(t *nftables.Table) bool { return t.Name == filterTable })
-	if i < 0 {
-		return nil
-	}
-	c.DelTable(tables[i])
-	if err := c.Flush(); err != nil && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("remove the IPv6 filter: %w", err)
-	}
-	return nil
-}
+func removeIPv6Filter() error { return removeTable(nftables.TableFamilyIPv6, filterTable) }
 
 // noNFTables reports a kernel without nf_tables: nfnetlink answers EINVAL for a subsystem it does not have.
 func noNFTables(err error) bool {

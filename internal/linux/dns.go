@@ -3,9 +3,10 @@
 package linux
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/dhcp"
@@ -28,23 +30,71 @@ const (
 	DNSResolvConf DNSMode = "resolvconf"
 )
 
+const defaultResolvConf = "/etc/resolv.conf"
+
+// sessionDNS is what a Full mode session set, to notice when other software changes it.
+type sessionDNS struct {
+	want      *plan.DNS // nil until the home LAN gives a DNS server
+	inFile    bool      // resolv.conf is ours
+	fileFixes plan.Repairs
+	links     map[string]*silencedLink
+	contested bool // other software keeps changing the settings
+}
+
 func (b *Backend) dnsMode() DNSMode {
 	if b.DNS != DNSAuto {
 		return b.DNS
 	}
-	if _, err := os.Stat("/run/systemd/resolve/io.systemd.Resolve"); err == nil {
-		if _, err := exec.LookPath("resolvectl"); err == nil {
-			return DNSResolved
-		}
+	if resolvedRunning() {
+		return DNSResolved
 	}
 	return DNSResolvConf
 }
 
+func resolvedRunning() bool {
+	if _, err := os.Stat("/run/systemd/resolve/io.systemd.Resolve"); err != nil {
+		return false
+	}
+	_, err := exec.LookPath("resolvectl")
+	return err == nil
+}
+
+func (b *Backend) resolvConfPath() string { return cmp.Or(b.ResolvConf, defaultResolvConf) }
+
 func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
 	if s.b.dnsMode() == DNSResolved {
-		return resolvectl(ctx, d)
+		if err := resolvectl(ctx, d); err != nil {
+			return err
+		}
 	}
-	return s.resolvConf(d)
+	if !d.Primary {
+		return nil
+	}
+	s.dns.want = &d
+	return s.keepDNS(ctx)
+}
+
+// keepDNS puts the home DNS settings back when other software changes them. The filter blocks lookups until then.
+func (s *session) keepDNS(ctx context.Context) error {
+	if s.dns.want == nil {
+		return nil
+	}
+	resolved := s.b.dnsMode() == DNSResolved
+	contested := false
+	var errs []error
+	if resolved {
+		c, err := s.silenceLinks(ctx)
+		contested, errs = c, append(errs, err)
+	}
+	if !resolved || s.dns.inFile || bypassesResolved(s.b.resolvConfPath()) {
+		c, err := s.keepResolvConf(*s.dns.want)
+		contested, errs = contested || c, append(errs, err)
+	}
+	if contested && !s.dns.contested {
+		slog.Warn("another program keeps changing the DNS settings; its lookups stay blocked")
+	}
+	s.dns.contested = contested
+	return errors.Join(errs...)
 }
 
 // followDNS takes up a DNS server the LAN first offers after connect.
@@ -75,8 +125,8 @@ func resolvectl(ctx context.Context, d plan.DNS) error {
 		append([]string{"domain", VXLANInterface}, domains...),
 		{"default-route", VXLANInterface, map[bool]string{true: "yes", false: "no"}[d.Primary]},
 	} {
-		if out, err := exec.CommandContext(ctx, "resolvectl", args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("resolvectl %s: %v: %s", args[0], err, strings.TrimSpace(string(out)))
+		if _, err := runResolvectl(ctx, args...); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -90,36 +140,52 @@ func routingDomains(ds []string) []string {
 	return out
 }
 
-// resolvConf replaces /etc/resolv.conf after backing it up. Only a full-tunnel resolver fits there: it cannot route by domain.
-func (s *session) resolvConf(d plan.DNS) error {
-	if !d.Primary {
-		return nil
-	}
-	path := s.b.ResolvConf
-	if path == "" {
-		path = "/etc/resolv.conf"
-	}
-	backup := filepath.Join(s.b.StateDir, "resolv.conf.backup")
-	orig, err := os.ReadFile(path)
+// bypassesResolved reports a resolv.conf that sends programs past systemd-resolved to servers of its own.
+func bypassesResolved(path string) bool {
+	return filepath.Dir(realPath(path)) != filepath.Dir(resolvedUplinks) && len(nameserversIn(path)) > 0
+}
+
+// keepResolvConf writes /etc/resolv.conf, first saving what other software last put there. It reports true, and leaves
+// the file, when that software has changed it too often lately. Only a full-tunnel resolver fits there: it cannot route
+// by domain.
+func (s *session) keepResolvConf(d plan.DNS) (contested bool, err error) {
+	path, backup := s.b.resolvConfPath(), filepath.Join(s.b.StateDir, "resolv.conf.backup")
+	want := resolvConfText(d.Servers, d.Search)
+	found, err := os.ReadFile(path)
 	existed := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
-	args := map[string]string{"path": path, "backup": backup, "existed": strconv.FormatBool(existed)}
-	if err := s.record(opResolvConf, args); err != nil {
-		return err
+	if string(found) == want {
+		return false, nil
 	}
-	if existed {
-		if err := atomicfile.Write(backup, orig, 0o600); err != nil {
-			return err
+	if !s.dns.fileFixes.Allow(time.Now()) {
+		return true, nil
+	}
+	if !s.dns.inFile {
+		if err := s.record(opResolvConf, map[string]string{"path": path, "backup": backup, "existed": strconv.FormatBool(existed)}); err != nil {
+			return false, err
+		}
+		if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		s.dns.inFile = true
+	}
+	if existed && !isOurResolvConf(found) {
+		if err := atomicfile.Write(backup, found, 0o600); err != nil {
+			return false, err
 		}
 	}
-	return atomicfile.Write(realPath(path), []byte(resolvConfText(d.Servers, d.Search)), 0o644)
+	return false, atomicfile.Write(realPath(path), []byte(want), 0o644)
 }
+
+const resolvConfMark = "# Managed by lanroam while connected; restored on down.\n"
+
+func isOurResolvConf(b []byte) bool { return bytes.HasPrefix(b, []byte(resolvConfMark)) }
 
 func resolvConfText(servers []netip.Addr, search []string) string {
 	var b strings.Builder
-	b.WriteString("# Managed by lanroam while connected; restored on down.\n")
+	b.WriteString(resolvConfMark)
 	for _, s := range servers {
 		b.WriteString("nameserver " + s.String() + "\n")
 	}

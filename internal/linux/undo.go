@@ -29,7 +29,9 @@ const (
 	opShadow     opKind = "shadow" // a removed route to restore
 	opBlock6     opKind = kindBlock6
 	opFilter6    opKind = "filter6"    // the IPv6 firewall table; no args
+	opFilter     opKind = "filter"     // the session's firewall table; no args
 	opResolvConf opKind = "resolvconf" // path, backup, existed
+	opLinkDNS    opKind = "linkdns"    // dev, dns, domain, default-route
 )
 
 // routeOp is a route journalled with everything needed to delete or restore it.
@@ -105,7 +107,7 @@ func decodeRoute(a map[string]string) (routeOp, error) {
 }
 
 // Undo reverses one journalled change. Every kind is safe to repeat and succeeds when its target is already gone.
-func (b *Backend) Undo(_ context.Context, op journal.Op) error {
+func (b *Backend) Undo(ctx context.Context, op journal.Op) error {
 	switch opKind(op.Kind) {
 	case opLink:
 		return undoLink(op.Args)
@@ -114,13 +116,20 @@ func (b *Backend) Undo(_ context.Context, op journal.Op) error {
 		if err != nil {
 			return err
 		}
+		if opKind(op.Kind) == opShadow && withdrawn(ctx, r) {
+			return nil
+		}
 		return undoRoute(r, opKind(op.Kind) == opShadow)
 	case opBlock6:
 		return undoBlock6(op.Args)
 	case opFilter6:
 		return removeIPv6Filter()
+	case opFilter:
+		return b.removeSessionFilter()
 	case opResolvConf:
 		return undoResolvConf(op.Args)
+	case opLinkDNS:
+		return b.undoLinkDNS(ctx, op.Args)
 	}
 	return fmt.Errorf("unknown journal op %q", op.Kind)
 }
@@ -213,29 +222,40 @@ func (r routeOp) unfit(err error) bool {
 	return errors.Is(err, syscall.EINVAL) && (r.src.IsValid() || r.gw.IsValid())
 }
 
-// undoResolvConf puts back what resolv.conf was, or removes it if the daemon created it.
+// undoResolvConf puts back what other software last wrote to resolv.conf, or removes it if there was no file. A file that
+// is not the daemon's is newer, and stays.
 func undoResolvConf(a map[string]string) error {
 	path, backup := a["path"], a["backup"]
 	if path == "" || backup == "" {
 		return errors.New("journal resolvconf lacks path or backup")
 	}
-	if a["existed"] == "false" {
-		if err := os.Remove(realPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+	cur, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && !isOurResolvConf(cur) {
+		return removeIfThere(backup)
 	}
 	orig, err := os.ReadFile(backup)
-	if errors.Is(err, os.ErrNotExist) {
+	switch {
+	case errors.Is(err, os.ErrNotExist) && a["existed"] == "false":
+		return removeIfThere(realPath(path))
+	case errors.Is(err, os.ErrNotExist):
 		return nil
-	}
-	if err != nil {
+	case err != nil:
 		return err
 	}
 	if err := atomicfile.Write(realPath(path), orig, 0o644); err != nil {
 		return err
 	}
-	return os.Remove(backup)
+	return removeIfThere(backup)
+}
+
+func removeIfThere(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // realPath follows a symlinked resolv.conf so the file it points at is replaced, not the link.
