@@ -130,7 +130,7 @@ for (const scheme of ["light", "dark"]) {
     });
 
     test("a sign-in names the Network and stores nothing until confirmed", async ({ page }) => {
-      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Their LAN", account: "Mallory Corp" } }, scheme);
+      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Their LAN", account: "Mallory Corp", approver_email: "" } }, scheme);
       await expect(page.getByRole("heading", { name: "Join this network?" })).toBeVisible();
       await expect(page.getByText("Their LAN").first()).toBeVisible();
       await expect(page.getByText("Mallory Corp").first()).toBeVisible();
@@ -139,8 +139,33 @@ for (const scheme of ["light", "dark"]) {
       expect(await calls(page)).toEqual([["decline_sign_in", {}]]);
     });
 
+    test("a sign-in names who approved it, as plain text", async ({ page }) => {
+      const signin = { phase: "confirm", network: "Home", account: "Pat Lee", approver_email: "pat\u202e\u0007\n<b>@example.com" };
+      await open(page, { ...base, signed_in: false, signin }, scheme);
+      await expect(page.getByText(/^Approved by/)).toHaveText("Approved by pat<b>@example.com.", { useInnerText: true });
+      await expect(page.locator(".ae-card b")).toHaveCount(0);
+    });
+
+    test("a sign-in cleans the Network and Account names", async ({ page }) => {
+      const signin = { phase: "confirm", network: "Ho\u202eme\u0007", account: "Pat\u2066 Lee\n", approver_email: "" };
+      await open(page, { ...base, signed_in: false, signin }, scheme);
+      const card = await page.locator(".ae-card").textContent();
+      expect(card).not.toMatch(/[\p{Cc}\p{Bidi_Control}]/u);
+      expect(card).toContain("joined this computer to Home, owned by Pat Lee.");
+      await expect(page.getByRole("button", { name: "Join Home", exact: true })).toBeVisible();
+    });
+
+    test("a sign-in says when the approver was not named", async ({ page }) => {
+      for (const approver_email of ["", "\u202e "]) {
+        await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee", approver_email } }, scheme);
+        await expect(page.getByText("The server did not name the approver.")).toBeVisible();
+        await expect(page.getByText(/Approved by/)).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Join Home" })).toBeVisible();
+      }
+    });
+
     test("confirming a sign-in joins the Network", async ({ page }) => {
-      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee" } }, scheme);
+      await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee", approver_email: "pat@example.com" } }, scheme);
       await page.getByRole("button", { name: "Join Home" }).click();
       expect(await calls(page)).toEqual([["confirm_sign_in", {}]]);
     });

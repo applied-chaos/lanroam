@@ -199,7 +199,11 @@ func (e *env) login() ipc.NetworkInfo {
 		e.t.Fatalf("code %q", st.UserCode)
 	}
 	e.admin.Approve()
-	n, err := e.client.LoginWait(ctx, st.LoginID)
+	pv, err := e.client.LoginWait(ctx, st.LoginID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	n, err := e.client.LoginConfirm(ctx, pv.ConfirmID)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -223,7 +227,7 @@ func TestLoginEnrolsDeviceWithGeneratedKeyAndStoresSecretsRootOnly(t *testing.T)
 	}
 
 	devs, _ := e.store().List()
-	if len(devs) != 1 || devs[0].RefreshToken != "lrr_refresh1" || devs[0].Profile.Endpoint != "203.0.113.9:51820" {
+	if len(devs) != 1 || devs[0].RefreshToken != "lrr_refresh2" || devs[0].Profile.Endpoint != "203.0.113.9:51820" {
 		t.Fatalf("%+v", devs)
 	}
 	priv, err := base64.StdEncoding.DecodeString(devs[0].PrivateKey)
@@ -454,11 +458,11 @@ func TestRefreshRotatesTokenBeforeUseAndUpdatesProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	devs, _ := e.store().List()
-	if devs[0].RefreshToken != "lrr_refresh2" {
+	if devs[0].RefreshToken != "lrr_refresh3" {
 		t.Fatalf("token %q", devs[0].RefreshToken)
 	}
 	_, _, refreshes := e.admin.Snapshot()
-	if !slices.Equal(refreshes, []string{"lrr_refresh1"}) {
+	if !slices.Equal(refreshes, []string{"lrr_refresh1", "lrr_refresh2"}) {
 		t.Fatal(refreshes)
 	}
 }
@@ -491,7 +495,7 @@ func TestLogoutTearsDownRevokesAndForgets(t *testing.T) {
 		t.Fatalf("undone %v", got)
 	}
 	_, revoked, _ := e.admin.Snapshot()
-	if len(revoked) != 1 || revoked[0] != "lra_access2" {
+	if len(revoked) != 1 || revoked[0] != "lra_access3" {
 		t.Fatalf("revoked %v", revoked)
 	}
 	if devs, _ := e.store().List(); len(devs) != 0 {
@@ -896,6 +900,52 @@ func TestDecliningABrowserLoginStoresNothingAndRevokesTheDevice(t *testing.T) {
 	}
 	if _, err := e.client.LoginConfirm(context.Background(), pv.ConfirmID); err == nil {
 		t.Fatal("a declined sign-in was confirmed")
+	}
+}
+
+func TestSignInPreviewNamesTheApprover(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	e.admin.ApproverEmail = "pat@example.com"
+	e.admin.CodeNonce = "no"
+	e.authorize("no")
+	pv, err := e.client.LoginCode(ctx, ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
+	if err != nil || pv.ApproverEmail != "pat@example.com" {
+		t.Fatalf("browser: %+v %v", pv, err)
+	}
+
+	st, err := e.client.LoginStart(ctx, ipc.LoginRequest{Name: "b", OS: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.admin.Approve()
+	pv, err = e.client.LoginWait(ctx, st.LoginID)
+	if err != nil || pv.ApproverEmail != "pat@example.com" || pv.Network != "Home" {
+		t.Fatalf("device code: %+v %v", pv, err)
+	}
+	if devs, _ := e.store().List(); len(devs) != 0 {
+		t.Fatalf("stored before confirmation: %+v", devs)
+	}
+}
+
+func TestResumedSignInStillNamesTheApprover(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	e.admin.ApproverEmail = "pat@example.com"
+	e.admin.FailRegister = 1
+	e.admin.Approve()
+	st, err := e.client.LoginStart(ctx, ipc.LoginRequest{Name: "b", OS: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.client.LoginWait(ctx, st.LoginID); err == nil {
+		t.Fatal("registration was meant to fail")
+	}
+	pv, err := e.client.LoginWait(ctx, st.LoginID)
+	if err != nil || pv.ApproverEmail != "pat@example.com" {
+		t.Fatalf("%+v %v", pv, err)
 	}
 }
 

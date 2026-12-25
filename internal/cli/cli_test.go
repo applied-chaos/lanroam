@@ -83,8 +83,9 @@ func newRig(t *testing.T) *rig {
 	return &rig{t: t, sock: sock, admin: a, os: os}
 }
 
+// run answers yes to the sign-in confirmation.
 func (r *rig) run(args ...string) (code int, stdout, stderr string) {
-	return r.runEnv(cli.Env{}, args...)
+	return r.runEnv(cli.Env{Stdin: strings.NewReader("y\n")}, args...)
 }
 
 func (r *rig) runEnv(env cli.Env, args ...string) (code int, stdout, stderr string) {
@@ -125,6 +126,39 @@ func TestLoginShowsCodeThenNetworksStatusAndLogout(t *testing.T) {
 	_, out, _ = r.run("networks", "--json")
 	if strings.TrimSpace(out) != "[]" {
 		t.Fatalf("networks after logout: %s", out)
+	}
+}
+
+func TestLoginNamesTheApproverBeforeAddingTheNetwork(t *testing.T) {
+	for _, tc := range []struct{ email, want string }{
+		{"pat@example.com", "Approved by pat@example.com\n"},
+		{"pat\x1b[2K\r\u202e@example.com\n", "Approved by pat[2K@example.com\n"},
+		{"", "The server did not name the approver.\n"},
+		{"\u202e\n ", "The server did not name the approver.\n"},
+	} {
+		r := newRig(t)
+		r.admin.ApproverEmail = tc.email
+		code, out, errs := r.run("login")
+		if code != 0 || !strings.Contains(out, tc.want+"Join Home") || !strings.Contains(out, "Logged in to Home\n") {
+			t.Errorf("%q: login %d %q %q", tc.email, code, out, errs)
+		}
+	}
+}
+
+func TestLoginAddsNothingUnlessConfirmed(t *testing.T) {
+	for _, answer := range []string{"n\n", "\n", ""} {
+		r := newRig(t)
+		r.admin.ApproverEmail = "mallory@example.com"
+		code, out, errs := r.runEnv(cli.Env{Stdin: strings.NewReader(answer)}, "login")
+		if code == 0 || !strings.Contains(out, "mallory@example.com") || strings.Contains(out, "Logged in") || !strings.Contains(errs, "nothing was added") || !strings.Contains(errs, "echo y | lanroam login") {
+			t.Errorf("%q: login %d %q %q", answer, code, out, errs)
+		}
+		if _, nets, _ := r.run("networks", "--json"); strings.TrimSpace(nets) != "[]" {
+			t.Errorf("%q: stored %s", answer, nets)
+		}
+		if _, revoked, _ := r.admin.Snapshot(); len(revoked) != 1 {
+			t.Errorf("%q: registered Device not revoked: %v", answer, revoked)
+		}
 	}
 }
 
