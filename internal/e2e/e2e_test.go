@@ -26,6 +26,7 @@ import (
 const (
 	nsLAN, nsBridge, nsClient = "lre-lan", "lre-bridge", "lre-client"
 	originalResolv            = "nameserver 9.9.9.9\n"
+	localIPv6Host             = "2001:db8:113::1" // on the Client's physical network
 )
 
 type rig struct {
@@ -386,6 +387,9 @@ func TestClientAgainstRealBridge(t *testing.T) {
 		if !r.linkExists("lanroam-vx") {
 			t.Fatal("expected the tunnel to outlive the crash")
 		}
+		if r.ping(localIPv6Host) {
+			t.Fatal("expected the IPv6 block to outlive the crash")
+		}
 		r.startDaemon()
 		eventually(t, "the Network to reconnect", func() bool {
 			out, _ := r.cli("status")
@@ -521,6 +525,9 @@ func (r *rig) assertClean(localRoute string) {
 	}
 	if out := sh(t, "ip", "-n", nsClient, "route", "show"); hasPin(out) {
 		t.Fatalf("endpoint pin left behind:\n%s", out)
+	}
+	if !r.ping(localIPv6Host) {
+		t.Fatal("local IPv6 is still blocked")
 	}
 }
 

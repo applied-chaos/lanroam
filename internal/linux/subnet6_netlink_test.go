@@ -208,7 +208,8 @@ func linkLocal(t *testing.T, h *netlink.Handle, l netlink.Link) netip.Addr {
 	return netip.Addr{}
 }
 
-func sendRA(t *testing.T, from netlink.Link, lifetime uint16) {
+// sendRA advertises from as a router for lifetime seconds, with onLink as on-link prefixes that give no address.
+func sendRA(t *testing.T, from netlink.Link, lifetime uint16, onLink ...netip.Prefix) {
 	t.Helper()
 	c, err := icmp.ListenPacket("ip6:ipv6-icmp", "::")
 	if err != nil {
@@ -216,6 +217,10 @@ func sendRA(t *testing.T, from netlink.Link, lifetime uint16) {
 	}
 	defer func() { _ = c.Close() }()
 	ra := []byte{134, 0, 0, 0, 64, 0, byte(lifetime >> 8), byte(lifetime), 0, 0, 0, 0, 0, 0, 0, 0}
+	for _, p := range onLink {
+		ra = append(ra, 3, 4, byte(p.Bits()), 0x80, 0, 0, 7, 8, 0, 0, 7, 8, 0, 0, 0, 0)
+		ra = append(ra, p.Addr().AsSlice()...)
+	}
 	cm := &ipv6.ControlMessage{HopLimit: 255, IfIndex: from.Attrs().Index}
 	if _, err := c.IPv6PacketConn().WriteTo(ra, cm, &net.IPAddr{IP: net.ParseIP("ff02::1"), Zone: from.Attrs().Name}); err != nil {
 		t.Fatal(err)

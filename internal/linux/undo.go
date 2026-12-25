@@ -28,6 +28,7 @@ const (
 	opRoute      opKind = "route"  // an added route to delete
 	opShadow     opKind = "shadow" // a removed route to restore
 	opBlock6     opKind = kindBlock6
+	opFilter6    opKind = "filter6"    // the IPv6 firewall table; no args
 	opResolvConf opKind = "resolvconf" // path, backup, existed
 )
 
@@ -116,6 +117,8 @@ func (b *Backend) Undo(_ context.Context, op journal.Op) error {
 		return undoRoute(r, opKind(op.Kind) == opShadow)
 	case opBlock6:
 		return undoBlock6(op.Args)
+	case opFilter6:
+		return removeIPv6Filter()
 	case opResolvConf:
 		return undoResolvConf(op.Args)
 	}
