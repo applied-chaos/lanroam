@@ -150,7 +150,7 @@ func TestLoginAddsNothingUnlessConfirmed(t *testing.T) {
 		r := newRig(t)
 		r.admin.ApproverEmail = "mallory@example.com"
 		code, out, errs := r.runEnv(cli.Env{Stdin: strings.NewReader(answer)}, "login")
-		if code == 0 || !strings.Contains(out, "mallory@example.com") || strings.Contains(out, "Logged in") || !strings.Contains(errs, "nothing was added") {
+		if code == 0 || !strings.Contains(out, "mallory@example.com") || strings.Contains(out, "Logged in") || !strings.Contains(errs, "nothing was added") || !strings.Contains(errs, "echo y | lanroam login") {
 			t.Errorf("%q: login %d %q %q", answer, code, out, errs)
 		}
 		if _, nets, _ := r.run("networks", "--json"); strings.TrimSpace(nets) != "[]" {
