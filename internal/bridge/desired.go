@@ -245,7 +245,6 @@ const cacheFile = "desired-state.json"
 // LoadDesired reads and caches the desired state in dir. If the source can't
 // be read, the last cached state is used so tunnels survive source outages.
 func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
-	path := filepath.Join(dir, cacheFile)
 	data, err := read()
 	if err != nil {
 		d, cerr := LoadCachedDesired(dir)
@@ -258,11 +257,16 @@ func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
 	if err != nil {
 		return Desired{}, err
 	}
+	return d, saveDesired(dir, data)
+}
+
+func saveDesired(dir string, data []byte) error {
+	path := filepath.Join(dir, cacheFile)
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return Desired{}, err
+		return err
 	}
-	return d, os.Rename(tmp, path)
+	return os.Rename(tmp, path)
 }
 
 // LoadCachedDesired returns the last desired state saved by LoadDesired.
