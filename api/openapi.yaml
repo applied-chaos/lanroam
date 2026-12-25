@@ -586,6 +586,7 @@ paths:
         `event: metric` messages are Metric samples: a Network's latest throughput and latency, at most one
         per second per Network. They have no `id`, are not replayed and carry a MetricSample as `data`.
         Comment lines (`: keepalive`) are heartbeats.
+        One person may hold 200 streams open at once; another is refused with 429.
       parameters:
         - name: Last-Event-ID
           in: header
@@ -600,6 +601,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -835,7 +837,8 @@ paths:
       operationId: listExports
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: The Account's data exports that still exist, newest first
+      summary: The caller's data exports of the Account that still exist, newest first
+      description: Lists only exports the caller requested. One requested as owner is listed only while the caller is the owner.
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AccountExport" } } } } }
         "400": { $ref: "#/components/responses/Error" }
@@ -846,7 +849,8 @@ paths:
       operationId: requestExport
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Request a data export (idempotent while one is pending; 429 too_soon, 503 exports_disabled)
+      summary: Request a data export (idempotent while the caller has one pending; 429 too_soon, 503 exports_disabled)
+      description: The owner's export holds every User's sign-in events and the billing emails the owner received. An admin's leaves out the subscription, billing emails, Terms acceptance IP addresses, and other Users' sign-in methods and sign-in events, in the audit log too.
       responses:
         "202": { description: Accepted }
         "400": { $ref: "#/components/responses/Error" }
@@ -862,7 +866,7 @@ paths:
       operationId: downloadExport
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: A short-lived download URL for a ready export (404 when gone or expired)
+      summary: A short-lived download URL for an export the caller requested (404 when gone, expired or another User's)
       parameters:
         - name: exportId
           in: path
@@ -901,7 +905,8 @@ paths:
       operationId: listEmails
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Emails LANRoam sent to the Account's owner, newest first
+      summary: Emails LANRoam sent for the Account, newest first
+      description: Billing emails, and the templates and suppressed addresses they add, appear only to the current owner who received them.
       parameters:
         - { name: range, in: query, schema: { type: string, enum: [24h, 7d, 30d] } }
         - name: status
@@ -943,6 +948,7 @@ paths:
       tags: [account]
       security: [{ cookieAuth: [] }]
       summary: One email with its stored body and delivery events
+      description: A billing email answers 404 unless the caller is the current owner who received it.
       parameters:
         - name: emailId
           in: path
@@ -966,7 +972,7 @@ paths:
       tags: [account]
       security: [{ cookieAuth: [] }]
       summary: The stored HTML part of an email, for a sandboxed frame
-      description: Served with its own Content-Security-Policy; nothing in it can run or load.
+      description: Served with its own Content-Security-Policy; nothing in it can run or load. A billing email answers 404 unless the caller is the current owner who received it.
       parameters:
         - name: emailId
           in: path
@@ -1494,6 +1500,7 @@ paths:
       tags: [audit]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
       summary: Audit log of a Network, newest first (404 unless it is in the caller's Account)
+      description: Other Users' sign-ins and sign-outs appear only to the owner.
       parameters:
         - name: networkId
           in: path
@@ -2168,7 +2175,8 @@ components:
     cookieAuth:
       type: apiKey
       in: cookie
-      name: lanroam_session
+      name: __Host-lanroam_session
+      description: Set when you sign in. An Admin served over plain HTTP names it lanroam_session.
     bearerAuth:
       type: http
       scheme: bearer
@@ -2601,12 +2609,12 @@ components:
         role: { type: string, maxLength: 16, x-go-type: AccountRole, description: "admin or member" }
     MemberRemoval:
       type: object
-      required: [devices, api_keys, enrolment_tokens, device_tokens]
+      required: [devices, api_keys, enrolment_tokens, device_enrolment_tokens]
       properties:
         devices: { $ref: "#/components/schemas/RemovalNames" }
         api_keys: { $ref: "#/components/schemas/RemovalNames" }
         enrolment_tokens: { $ref: "#/components/schemas/RemovalNames" }
-        device_tokens:
+        device_enrolment_tokens:
           $ref: "#/components/schemas/RemovalNames"
           description: Devices of other members whose enrolment token the member issued
     RemovalNames:
