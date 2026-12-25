@@ -82,11 +82,11 @@ type Daemon struct {
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
 	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
-	reportRetryAt atomic.Int64
-	sess          atomic.Pointer[sessionView]
-	phase         atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
-	lastErr       atomic.Pointer[connectError]
-	resolved      sync.Map // netip.Addr of each Bridge endpoint resolved since start
+	reportRetryAt   atomic.Int64
+	sess            atomic.Pointer[sessionView]
+	phase           atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
+	lastErr         atomic.Pointer[connectError]
+	resolvedBridges sync.Map
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
 	unsaved map[string]string
 	server  atomic.Pointer[string] // Admin URL in use

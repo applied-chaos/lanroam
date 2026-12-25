@@ -1,5 +1,4 @@
 #!/bin/sh
-# Tests the redaction filter and output handling of scripts/diagnose.sh. Run: sh scripts/diagnose-test.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 bad=0
@@ -51,7 +50,6 @@ case $darwin in
   */var/lib/lanroam*) echo "FAIL collect_darwin still inspects /var/lib/lanroam"; bad=1 ;;
 esac
 
-# A stubbed uname skips the OS sections; a stubbed chown records what would be handed to the sudo user.
 tmp=$(mktemp -d)
 printf '#!/bin/sh\necho Test\n' > "$tmp/uname"
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/chowned"\n' "$tmp" > "$tmp/chown"
@@ -68,7 +66,6 @@ esac
 [ "$first" != "$second" ] || { echo "FAIL output path reused: $first"; bad=1; }
 [ "$(mode "$dir")" = drwx------ ] || { echo "FAIL folder mode $(mode "$dir")"; bad=1; }
 [ "$(mode "$first")" = -rw------- ] || { echo "FAIL file mode $(mode "$first")"; bad=1; }
-# The file goes first: once the folder is the user's, they could swap what is in it.
 [ "$(cat "$tmp/chowned" 2>/dev/null)" = "$(printf 'someone\n%s\n%s' "$second" "$(dirname "$second")")" ] || { echo "FAIL not handed to the sudo user: $(cat "$tmp/chowned" 2>/dev/null)"; bad=1; }
 for f in "$first" "$second"; do
   case $f in /tmp/lanroam-diagnostics.??????/*) rm -rf "$(dirname "$f")" ;; esac

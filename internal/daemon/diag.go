@@ -42,7 +42,6 @@ type diagOp struct {
 	Network string `json:"network,omitempty"`
 }
 
-// diag builds a support bundle with keys, tokens, the Bridge address and journal arguments left out.
 // Errors lose every address, as one may quote an address the daemon no longer knows.
 func (d *Daemon) diag() (json.RawMessage, error) {
 	recs, err := d.store.List()
@@ -53,7 +52,7 @@ func (d *Daemon) diag() (json.RawMessage, error) {
 	for _, r := range recs {
 		bridge.addEndpoint(r.Profile.Endpoint)
 	}
-	d.resolved.Range(func(a, _ any) bool { bridge.add(a.(netip.Addr).String()); return true })
+	d.resolvedBridges.Range(func(a, _ any) bool { bridge.add(a.(netip.Addr).String()); return true })
 	b := diagBundle{
 		Version: d.cfg.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Time: time.Now().UTC(),
 		Redacted: []string{"private keys", "refresh and access tokens", "bridge address and routes", "addresses in errors", "journal arguments"},

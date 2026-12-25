@@ -41,7 +41,7 @@ type fakeOS struct {
 	closed   int
 	connects int
 	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
-	routes   []plan.Route  // extra routes the session reports
+	routes   []plan.Route
 }
 
 func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session, error) {

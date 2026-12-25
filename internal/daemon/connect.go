@@ -256,7 +256,7 @@ func (d *Daemon) resolveEndpoint(ctx context.Context, s string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	d.resolved.Store(ap.Addr(), nil) // a name's addresses, for diag to leave out
+	d.resolvedBridges.Store(ap.Addr(), nil)
 	return ap.String(), nil
 }
 

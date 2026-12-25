@@ -17,18 +17,18 @@ func pinRoute(addr string) plan.Route {
 	return plan.Route{Dest: netip.PrefixFrom(a, a.BitLen()), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.1.1")}}
 }
 
-// The whole bundle is searched, so that a field added later cannot carry the address out unnoticed.
 func TestDiagHidesTheBridgeAddressWhereverItAppears(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		endpoint string
-		routes   []string // host routes the session pins to the Bridge
-		forms    []string // every spelling that must not survive
+		routes   []string
+		forms    []string
 	}{
 		"IPv4": {"203.0.113.9:51820", []string{"203.0.113.9"},
 			[]string{"203.0.113.9", "203.0.113.9:51820", "::ffff:203.0.113.9", "[::ffff:203.0.113.9]:51820", "::ffff:cb00:7109"}},
 		"IPv6": {"[2001:db8::7]:51820", []string{"2001:db8::7"},
-			[]string{"2001:db8::7", "[2001:db8::7]:51820", "2001:DB8::7", "2001:0db8:0000:0000:0000:0000:0000:0007"}},
+			[]string{"2001:db8::7", "[2001:db8::7]:51820", "2001:DB8::7", "2001:0db8:0000:0000:0000:0000:0000:0007",
+				"udp6:2001:db8::7", "2001:db8::7:51820", "2001:db8::0.0.0.7", "2001:db8::7%eth0"}},
 		"IPv4-mapped": {"[::ffff:203.0.113.9]:51820", []string{"::ffff:203.0.113.9"},
 			[]string{"::ffff:203.0.113.9", "203.0.113.9", "203.0.113.9:51820"}},
 		"host name": {"localhost:51820", []string{"127.0.0.1"},
@@ -44,6 +44,7 @@ func TestDiagHidesTheBridgeAddressWhereverItAppears(t *testing.T) {
 			for _, r := range tc.routes {
 				e.os.routes = append(e.os.routes, pinRoute(r))
 			}
+			e.os.routes = append(e.os.routes, plan.Route{Dest: netip.MustParsePrefix("10.9.0.0/16"), Via: plan.NextHop{Interface: all}})
 			e.login()
 			assertHidden := func(state string) {
 				t.Helper()

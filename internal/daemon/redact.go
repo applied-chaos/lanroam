@@ -20,9 +20,8 @@ var (
 	jsonString = regexp.MustCompile(`"(\\.|[^"\\])*"`)
 )
 
-// bridgeAddresses is every address and name a Bridge is known by.
 type bridgeAddresses struct {
-	addrs map[netip.Addr]bool // unmapped
+	addrs map[netip.Addr]bool
 	names []string
 }
 
@@ -42,7 +41,6 @@ func (b *bridgeAddresses) addEndpoint(endpoint string) {
 	}
 }
 
-// hostRoute reports whether dest is a route to a Bridge alone.
 func (b *bridgeAddresses) hostRoute(dest netip.Prefix) bool {
 	return dest.IsSingleIP() && b.addrs[dest.Addr().Unmap()]
 }
@@ -58,14 +56,21 @@ func (b *bridgeAddresses) mask(s string) string {
 	})
 }
 
-// maskAddrs replaces each IP address in s that hide accepts, however it is spelled.
 func maskAddrs(s string, hide func(netip.Addr) bool) string {
 	replace := func(m string) string {
-		// Punctuation around an address in prose is matched with it.
 		core := strings.TrimRight(m, ".")
-		for _, c := range []string{core, strings.TrimSuffix(core, ":"), strings.TrimPrefix(core, ":"), strings.Trim(core, ":")} {
-			if a, err := netip.ParseAddr(c); err == nil && hide(a.Unmap()) {
-				return strings.Replace(m, c, redacted, 1)
+		// A label or a port may be glued on with colons, so every run between them is tried, longest first.
+		for start := 0; start < len(core); start++ {
+			if start > 0 && core[start-1] != ':' {
+				continue
+			}
+			for end := len(core); end > start; end-- {
+				if end < len(core) && core[end] != ':' {
+					continue
+				}
+				if a, err := netip.ParseAddr(core[start:end]); err == nil && hide(a.Unmap()) {
+					return strings.Replace(m, core[start:end], redacted, 1)
+				}
 			}
 		}
 		return m
