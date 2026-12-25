@@ -22,10 +22,10 @@ func (s *session) dropVisitedRoutes(ctx context.Context, table []plan.SystemRout
 	if err != nil {
 		return false
 	}
-	ifs := parseInterfaces(out)
+	ifs, gateway := parseInterfaces(out), PhysicalGateway(table)
 	var found []plan.SystemRoute
 	for _, r := range table {
-		if !s.diverts(r, ifs) {
+		if !s.diverts(r, ifs, gateway) {
 			continue
 		}
 		// Undo runs newest first, and a gateway may need an on-link route restored before its own.
@@ -53,7 +53,7 @@ func (s *session) dropVisitedRoutes(ctx context.Context, table []plan.SystemRout
 	return changed
 }
 
-func (s *session) diverts(r plan.SystemRoute, ifs []localInterface) bool {
+func (s *session) diverts(r plan.SystemRoute, ifs []localInterface, gateway netip.Addr) bool {
 	a := r.Dest.Addr()
 	switch {
 	case strings.HasPrefix(r.Interface, "feth"), r.Interface == "lo0", isVPN(r.Interface):
@@ -64,7 +64,7 @@ func (s *session) diverts(r plan.SystemRoute, ifs []localInterface) bool {
 		return false
 	case r.Gateway.IsValid():
 		return true
-	case r.Dest.Contains(s.pinnedGateway):
+	case r.Dest.Contains(gateway), r.Dest.Contains(s.cfg.Endpoint.Addr()):
 		return false
 	}
 	onLink := func(p netip.Prefix) bool { return p.Bits() <= r.Dest.Bits() && p.Contains(a) }

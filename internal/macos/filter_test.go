@@ -160,7 +160,7 @@ func TestLocalIPv6IsOpenOnlyWhileAllowedAndTheHomeLANHasNone(t *testing.T) {
 
 const (
 	visitedRoutes = "198.51.100 172.20.10.1 UGSc en0\n192.168.160.1 172.20.10.1 UGHS en0\n64/2 172.20.10.1 UGSc en0\n10.99/16 link#15 UCS en0\n"
-	keptRoutes    = "169.254 link#15 UCS en0\n172.20.10.1/32 link#15 UCS en0\n224.0.0/4 link#15 UmCS en0\n10.8/16 10.8.0.1 UGSc utun4\n"
+	keptRoutes    = "169.254 link#15 UCS en0\n172.20.10.1/32 link#15 UCS en0\n203.0.113 link#15 UCS en0\n224.0.0/4 link#15 UmCS en0\n10.8/16 10.8.0.1 UGSc utun4\n"
 )
 
 func TestVisitedRoutesAreRemovedInFullMode(t *testing.T) {
