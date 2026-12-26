@@ -25,7 +25,7 @@ type packetLoopIO struct {
 
 // Run sends beacons and guards the tunnel until ctx ends. It works in the calling process's network namespace.
 func (g *LoopGuard) Run(ctx context.Context) error {
-	nlh, err := netlink.NewHandle()
+	nlh, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
 	}

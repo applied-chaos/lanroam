@@ -139,7 +139,7 @@ func undoBlock6(a map[string]string) error {
 	if err != nil {
 		return err
 	}
-	h, err := netlink.NewHandle()
+	h, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func undoLink(a map[string]string) error {
 	if a["name"] == "" || a["type"] == "" {
 		return errors.New("journal link lacks name or type")
 	}
-	h, err := netlink.NewHandle()
+	h, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
 	}
@@ -178,7 +178,7 @@ func undoLink(a map[string]string) error {
 }
 
 func undoRoute(r routeOp, restore bool) error {
-	h, err := netlink.NewHandle()
+	h, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
 	}
