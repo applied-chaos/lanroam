@@ -354,7 +354,9 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		s := "disconnected"
 		switch {
 		case n.Revoked:
-			s = "revoked"
+			s = "signed out"
+		case n.Disabled:
+			s = "disabled"
 		case n.Suspended:
 			s = "suspended"
 		case n.ConnectPhase != "":

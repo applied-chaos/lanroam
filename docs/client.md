@@ -30,7 +30,7 @@ The service reconnects the last connected network when it starts, unless you ran
 
 `lanroam set mode NETWORK full` sends all traffic through the home network. `subnet` sends only traffic for the home LAN.
 
-The route mode is stored in Admin, so changing it needs Admin to be reachable. A mode set by an older client is uploaded once on the next sync.
+The route mode is stored in Admin, so changing it needs Admin to be reachable. A change made in Admin reaches the client within a few seconds, connected or not. A mode set by an older client is uploaded once on the next sync.
 
 ### Extra routes in subnet mode
 

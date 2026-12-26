@@ -105,6 +105,7 @@ type NetworkInfo struct {
 	LocalIPv6    plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 	Revoked      bool           `json:"revoked,omitempty"`
 	Suspended    bool           `json:"suspended,omitempty"`
+	Disabled     bool           `json:"disabled,omitempty"`
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`
@@ -264,6 +265,12 @@ func (c *Client) Networks(ctx context.Context) ([]NetworkInfo, error) {
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	var out Status
 	return out, c.call(ctx, "GET", "/v1/status", nil, &out)
+}
+
+// CheckUpdate asks Admin which version it recommends now, signed in or not, and returns the Status with it.
+func (c *Client) CheckUpdate(ctx context.Context) (Status, error) {
+	var out Status
+	return out, c.call(ctx, "POST", "/v1/update-check", nil, &out)
 }
 
 // SetServer saves the Admin URL; "" goes back to the default. Refused while a Network is enrolled.

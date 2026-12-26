@@ -87,7 +87,7 @@ func TestTableKeepsAccountsApartThatShareAName(t *testing.T) {
 	}
 }
 
-func TestTableDistinguishesSuspendedAndRevoked(t *testing.T) {
+func TestTableDistinguishesSuspendedAndSignedOut(t *testing.T) {
 	var b bytes.Buffer
 	ns := []ipc.NetworkInfo{
 		{Network: "Home", Suspended: true, Mode: "full"},
@@ -98,10 +98,10 @@ func TestTableDistinguishesSuspendedAndRevoked(t *testing.T) {
 	}
 	out := b.String()
 	lines := strings.Split(out, "\n")
-	if !strings.Contains(lines[1], "Home") || !strings.Contains(lines[1], "suspended") || strings.Contains(lines[1], "revoked") {
+	if !strings.Contains(lines[1], "Home") || !strings.Contains(lines[1], "suspended") || strings.Contains(lines[1], "signed out") {
 		t.Errorf("Home row: %q", lines[1])
 	}
-	if !strings.Contains(lines[2], "Work") || !strings.Contains(lines[2], "revoked") || strings.Contains(lines[2], "suspended") {
+	if !strings.Contains(lines[2], "Work") || !strings.Contains(lines[2], "signed out") || strings.Contains(lines[2], "suspended") {
 		t.Errorf("Work row: %q", lines[2])
 	}
 }

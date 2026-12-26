@@ -153,7 +153,9 @@ func TestUpReportsAPhaseWhileAdminHangsAndTheErrorAfterwards(t *testing.T) {
 	if err := <-failed; err == nil {
 		t.Fatal("connected a revoked Device")
 	}
-	e.waitStatus("showing the error", func(n ipc.NetworkInfo) bool { return n.ConnectPhase == "" && strings.Contains(n.LastError, "revoked") })
+	e.waitStatus("showing the error", func(n ipc.NetworkInfo) bool {
+		return n.ConnectPhase == "" && strings.Contains(n.LastError, "signed out")
+	})
 }
 
 func TestFailedDisconnectIsFinishedInTheBackground(t *testing.T) {

@@ -57,6 +57,10 @@ type Config struct {
 	BridgeSilence time.Duration
 	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
 	Watch func(ctx context.Context) <-chan Underlay
+	// Follow keeps an event stream to Admin open, so that changes made there apply at once. FollowRetry is the first wait
+	// before reopening it (default 1s).
+	Follow      bool
+	FollowRetry time.Duration
 	// RetryBase is the first wait after a failed rebuild; it doubles up to five minutes (default 5s).
 	RetryBase time.Duration
 	// Logs, when set, is served at /v1/logs.
@@ -131,6 +135,9 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	}
 	if cfg.RetryBase == 0 {
 		cfg.RetryBase = 5 * time.Second
+	}
+	if cfg.FollowRetry == 0 {
+		cfg.FollowRetry = time.Second
 	}
 	if cfg.HealthInterval == 0 {
 		cfg.HealthInterval = 10 * time.Second
@@ -251,6 +258,9 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	ln = newGate(ln, d)
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
+	if d.cfg.Follow {
+		go d.followAdmin(ctx)
+	}
 	err := srv.Serve(ln)
 	d.unblockNow(ctx)
 	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {

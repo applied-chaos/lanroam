@@ -124,6 +124,8 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         account: n.account.clone(),
         state: if n.revoked {
             NetState::Revoked
+        } else if n.disabled {
+            NetState::Disabled
         } else if n.suspended {
             NetState::Suspended
         } else if !n.connect_phase.is_empty() || n.reconnecting {
@@ -832,6 +834,15 @@ mod tests {
         assert!(tray_menu(&v)
             .iter()
             .any(|i| matches!(i, Action { id, enabled: false, .. } if id == "network:a")));
+    }
+
+    #[test]
+    fn disabled_device_says_so_and_cannot_be_chosen() {
+        let mut n = net("a", "Home LAN", false);
+        n.disabled = true;
+        let v = view(st(vec![n], false));
+        assert_eq!(v.networks[0].state, NetState::Disabled);
+        assert!(!v.networks[0].state.can_connect());
     }
 
     #[test]

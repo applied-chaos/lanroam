@@ -34,6 +34,7 @@ type active struct {
 	tearingDown bool      // a teardown failed part-way; it is retried in the background and by the next up or down
 	finishing   bool      // finishDown is running
 	underlay    Underlay
+	wake        chan struct{} // asks supervise to check now
 }
 
 // sessionView is the last healthy Health of the connected Network, for status and Admin reports.
@@ -110,7 +111,11 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 }
 
 func errRevoked(r state.Device) error {
-	return fail(http.StatusForbidden, "this device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+	return fail(http.StatusForbidden, "you are signed out of %s; sign in again (lanroam login)", r.NetworkName)
+}
+
+func errDisabled() error {
+	return fail(http.StatusForbidden, "this device is disabled in Admin; enable it there to connect")
 }
 
 func errSuspended() error {
@@ -183,7 +188,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
-	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now(), full: full}
+	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now(), full: full, wake: make(chan struct{}, 1)}
 	d.stopActive.Store(&cancel)
 	d.live.Store(&r.NetworkID)
 	d.observe(sctx, d.active)
@@ -198,60 +203,47 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 // refreshProfile updates the cached Profile when Admin answers, and carries on with the cache when it can't be reached.
 // Admin saying the Device is gone, suspended or must update is returned.
 func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Device, error) {
-	wasSuspended := r.Suspended
+	wasBlocked := standing(r)
 	at, err := d.accessLocked(ctx, &r)
 	if err != nil {
-		if admin.IsSuspended(err) {
-			return r, errSuspended()
-		}
-		if admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") {
-			return r, errRevoked(r)
+		if rerr := refused(&r, err); rerr != nil {
+			return r, rerr
 		}
 		if _, ok := admin.IsUpdateRequired(err); ok {
 			return r, d.translateAdminErr(err)
 		}
-		if wasSuspended {
-			return r, errSuspended()
+		if wasBlocked != nil {
+			return r, wasBlocked
 		}
+		d.logStaleProfile(r, err)
 		return r, nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
 	prof, err := d.adm().Profile(pctx, at)
 	if err != nil {
-		var ae *admin.Error
-		switch {
-		case admin.IsSuspended(err):
-			r.Suspended, r.Revoked = true, false
-			if serr := d.store.Save(r); serr != nil {
-				return r, serr
-			}
-			return r, errSuspended()
-		case admin.IsUnauthorized(err):
-			r.Revoked, r.Suspended = true, false
-			if serr := d.store.Save(r); serr != nil {
-				return r, serr
-			}
-			return r, errRevoked(r)
-		case errors.As(err, &ae) && ae.Code == "client_update_required":
+		if rerr := d.refusedCall(ctx, &r, err); rerr != nil {
+			return r, rerr
+		}
+		if _, ok := admin.IsUpdateRequired(err); ok {
 			return r, d.translateAdminErr(err)
 		}
-		if wasSuspended {
-			r.Suspended = true
-			_ = d.store.Save(r)
-			return r, errSuspended()
-		}
+		d.logStaleProfile(r, err)
 		return r, nil
 	}
 	if err := d.rekeyLocked(&r, prof); err != nil {
 		return r, err
 	}
 	r.Profile = mergeProfile(r.Profile, prof)
-	r.Suspended, r.Revoked = false, false
+	accepted(&r)
 	r = d.uploadPendingRouting(pctx, at, r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
 	return r, d.store.Save(r)
+}
+
+func (d *Daemon) logStaleProfile(r state.Device, err error) {
+	d.log().Warn("could not refresh from Admin; using the saved profile", "network", r.NetworkName, "err", err)
 }
 
 // resolveEndpoint turns a host:port Bridge endpoint into an IP literal, preferring IPv4.
@@ -413,12 +405,12 @@ func (d *Daemon) restore() {
 	}
 	d.mu.Lock()
 	r, ok, err := d.store.Get(id)
-	if err != nil || !ok || r.Revoked || r.Suspended || d.active != nil {
+	if err != nil || !ok || r.Revoked || standing(r) != nil || d.active != nil {
 		d.mu.Unlock()
 		return
 	}
 	sctx, cancel := context.WithCancel(context.Background())
-	a := &active{network: id, cancel: cancel}
+	a := &active{network: id, cancel: cancel, wake: make(chan struct{}, 1)}
 	d.active = a
 	d.stopActive.Store(&cancel)
 	d.live.Store(&id)
@@ -505,19 +497,15 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	defer cancel()
 	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6})
 	if err != nil {
-		if admin.IsSuspended(err) {
-			r.Suspended, r.Revoked = true, false
-			_ = d.store.Save(r)
-		} else if admin.IsUnauthorized(err) {
-			r.Revoked, r.Suspended = true, false
-			_ = d.store.Save(r)
+		if rerr := d.refusedCall(ctx, &r, err); rerr != nil {
+			return ipc.NetworkInfo{}, rerr
 		}
 		return ipc.NetworkInfo{}, d.routingErr(r, change, err)
 	}
 	r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
 	r.Profile.LocalIPv6 = cmp.Or(got.LocalIPv6, localIPv6, cur.LocalIPv6, plan.BlockIPv6)
 	r.PendingRouting = nil
-	r.Suspended, r.Revoked = false, false
+	accepted(&r)
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -541,10 +529,8 @@ const (
 func (d *Daemon) routingErr(r state.Device, change routingChange, err error) error {
 	var ae *admin.Error
 	switch {
-	case admin.IsSuspended(err):
-		return errSuspended()
-	case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
-		return errRevoked(r)
+	case refused(&r, err) != nil:
+		return refused(&r, err)
 	case errors.As(err, &ae) && ae.Code == "client_update_required":
 		return d.translateAdminErr(err)
 	case errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Description != "":
@@ -662,6 +648,7 @@ func (d *Daemon) supervise(ctx context.Context, a *active) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-a.wake:
 		case u := <-changes:
 			d.mu.Lock()
 			if a.movedTo(u) {
