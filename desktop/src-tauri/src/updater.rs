@@ -74,7 +74,10 @@ pub(crate) fn start_auto_update_checks(app: &AppHandle, st: &Arc<AppState>, woke
 
 async fn find_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<tauri_plugin_updater::Update>, String> {
     let st = st.clone();
-    let recommended = blocking(move || st.daemon.check_update()).await.map_err(|e| e.to_string())?.recommended_version;
+    let recommended = blocking(move || st.daemon.check_update())
+        .await
+        .map_err(|e| e.to_string())?
+        .recommended_version;
     let updater = match update_manifest_url(&recommended) {
         Some(url) => {
             let url = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
