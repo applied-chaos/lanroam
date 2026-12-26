@@ -47,11 +47,11 @@ func TestFakeAdminAndClientFollowThePinnedContract(t *testing.T) {
 	if err := cl.SubmitPSK(ctx, tok.AccessToken, "stale", ct); !admin.IsCode(err, "stale_bridge_key") {
 		t.Fatalf("stale: %v", err)
 	}
-	rot, err := cl.Refresh(ctx, tok.RefreshToken)
+	rot, err := cl.Refresh(ctx, tok.RefreshToken, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cl.Refresh(ctx, "bogus"); !admin.IsUnauthorized(err) {
+	if _, err := cl.Refresh(ctx, "bogus", ""); !admin.IsUnauthorized(err) {
 		t.Fatalf("bogus refresh: %v", err)
 	}
 	if err := cl.RevokeDevice(ctx, rot.AccessToken); err != nil {
