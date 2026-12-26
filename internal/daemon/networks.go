@@ -287,6 +287,19 @@ func (d *Daemon) status() (ipc.Status, error) {
 	return st, nil
 }
 
+func (d *Daemon) checkUpdate(ctx context.Context) (ipc.Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, profileTimeout)
+	defer cancel()
+	rec, err := d.adm().RecommendedVersion(ctx)
+	if err != nil {
+		return ipc.Status{}, fmt.Errorf("could not check for updates: %w", err)
+	}
+	d.vmu.Lock()
+	d.seenRec = rec
+	d.vmu.Unlock()
+	return d.status()
+}
+
 func (d *Daemon) fillUser(st *ipc.Status, recs []state.Device) {
 	var picked *state.Device
 	for i := range recs {

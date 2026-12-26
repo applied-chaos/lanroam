@@ -119,6 +119,10 @@ func (d *Daemon) Handler() http.Handler {
 		st, err := d.status()
 		reply(w, st, err)
 	})
+	mux.HandleFunc("POST /v1/update-check", func(w http.ResponseWriter, r *http.Request) {
+		st, err := d.checkUpdate(r.Context())
+		reply(w, st, err)
+	})
 	mux.HandleFunc("PUT /v1/server", func(w http.ResponseWriter, r *http.Request) {
 		var in ipc.ServerRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {

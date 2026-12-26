@@ -119,7 +119,7 @@ func TestUpRefusesARevokedDevice(t *testing.T) {
 	d, _, _ := e.store().Get(testadmin.DefaultNetworkID)
 	d.Revoked = true
 	_ = e.store().Save(d)
-	if _, err := e.client.Up(context.Background(), "Home"); err == nil || !strings.Contains(err.Error(), "this device was revoked") {
+	if _, err := e.client.Up(context.Background(), "Home"); err == nil || !strings.Contains(err.Error(), "you are signed out of Home") {
 		t.Fatalf("err %v", err)
 	}
 }
