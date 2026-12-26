@@ -1,60 +1,87 @@
 # LANRoam
 
-Open-source Client and Bridge for LANRoam. Licensed under [MPL-2.0](LICENSE).
+LANRoam puts your laptop on your home LAN from anywhere. Your device joins at layer 2 through an encrypted WireGuard tunnel, so broadcast and multicast work too: LAN games find each other, and your printer and NAS show up by name.
 
-Layout: `cmd/lanroam`, `cmd/lanroamd`, `cmd/lanroam-bridge` in one Go module.
+This repository holds the software you run yourself: the client for your devices and the bridge for your home network. Both are open source under [MPL-2.0](LICENSE).
 
-- Bridge: `cmd/lanroam-bridge`, configured by `LANROAM_` environment variables (`LANROAM_HOST_BRIDGE`, `LANROAM_ADMIN_URL`, `LANROAM_JOIN_TOKEN`, `LANROAM_DATA_DIR`, `LANROAM_WG_LISTEN_PORT`, `LANROAM_DESIRED_STATE_FILE`, `LANROAM_BLOCK_DHCP`). Image: `ghcr.io/applied-chaos/lanroam-bridge` (linux/amd64, linux/arm64). Try it locally with `docker compose -f compose.dev-bridge.yaml up --build`.
+**[lanroam.com](https://lanroam.com)** has the [features](https://lanroam.com/features), [pricing](https://lanroam.com/pricing) and [help](https://lanroam.com/help). One network and five devices are free.
 
-- Access: members of the `lanroam` group (and root) may use `lanroam`. Group membership is read from `/etc/group` (the pure-Go user database), so groups that exist only in NSS or LDAP are not seen. Group members are trusted to choose the Admin server, so only add users you trust; the Admin server cannot change while a Device is enrolled or a sign-in is in progress. Package upgrades restart `lanroamd` only if it is running. The daemon reconnects the last connected Network when it starts, unless you ran `lanroam down` or logged out.
-- Sign-in: `lanroam login` shows who approved the device code and the network, then asks before adding it. The default is no; declining removes the new device from Admin. A script can confirm with `echo y | lanroam login`. An enrolment token (`--token`) does not ask.
-- Enrolment tokens: prefer `LANROAM_TOKEN` or `--token -` (read from stdin) over `--token TOKEN`, which is visible in `ps` and shell history.
-- Post-quantum preshared key: every tunnel has a WireGuard preshared key from an ML-KEM-768 exchange. The Client keeps its ML-KEM private key in its state directory and the Bridge keeps its own as `kem.key` in its data directory (the Bridge also saves its current and previous keys in `psk-state.json`). The Client encapsulates to the Bridge's public key, Admin relays the ciphertext, and both sides derive the key with HKDF-SHA256. The Client makes a new one every 30 days, and each side keeps one previous key to fall back to if a handshake with the new one fails. With `LANROAM_DESIRED_STATE_FILE`, each peer needs a `psk` ciphertext made for the Bridge's key.
-- Remote bridges: `lanroam-bridge` can also join a second LAN to the Network at L2. In the Bridge's desired state a peer with `"kind": "remote_bridge"` and its own `vni` (not 10) gets its own VXLAN port `lrb<vni>` on the host bridge, hairpin off, so its frames are never sent back into its own LAN; Devices stay behind `vxlan10`. A desired-state file with `"role": "remote_bridge"`, its `address`, `vni`, and `bridge` (`public_key`, `endpoint`, `kem_public_key`) makes the binary a Remote bridge: it dials the Bridge and enslaves `lrb<vni>` to its own host bridge, which holds its LAN NIC. It encapsulates a preshared key to the Bridge's ML-KEM key once, keeps it in `remote-psk.json` and logs the ciphertext for the Bridge's desired state. The link carries 1500-byte frames: the route to the far end is capped at 625 bytes, so the kernel fragments the VXLAN packets inside WireGuard instead of answering full frames with Fragmentation Needed. Full frames cost three WireGuard packets.
-- Loops through a Remote bridge: its tunnel port stays closed until the Bridge is heard through the tunnel, then opens about a second later if no loop guard beacon has come back on its own LAN. It checks again when a LAN port comes up, or when the tunnel has been down for 10 seconds. If the tunnel carries traffic but the Bridge sends no beacons, the port opens after 10 seconds without a check. A loop made while connected closes the port once it is heard, which can take several seconds on a machine with one or two cores. FreeBSD opens the port at once.
-- DHCP across Remote bridges: a Remote bridge reports the DHCP servers it hears on its LAN (offers and acknowledgements, IPv4 and IPv6, for a day) in its status. `block_dhcp` (default on) drops UDP source port 67 (IPv4) and 547 (IPv6) with rules in the nftables bridge-family table `lanroam`: on the Bridge for frames arriving on that Remote bridge's `lrb<vni>` port, and on the Remote bridge for frames leaving its LAN through `lrb<vni>`. The block also covers the Bridge computers themselves: offers from a Remote bridge's LAN to the Bridge, and offers a Remote bridge computer sends towards the Bridge. `LANROAM_BLOCK_DHCP=1` on a Remote bridge turns its own blocking on whatever Admin says and is reported to Admin; it can never turn blocking off. Tagged offers are dropped too: single 802.1Q and 802.1ad tags, and double tags (any two of 802.1ad and 802.1Q). Inside double tags, any IPv4 UDP frame with IP options and any IPv6 frame with an extension header is dropped too, so options cannot hide a server. Deeper tag stacks are not matched. The same table drops loop guard beacons (EtherType 0x88b5) heard on a LAN port, so they never go round a loop. Loop guard beacons are signed for each tunnel from the two nodes' WireGuard keys and expire after 5 seconds; a Remote bridge pauses its tunnel only on its own beacon coming back through its LAN, so a LAN host replaying the Bridge's beacons cannot hold it paused.
-- Firewall on a Linux Bridge or Remote bridge: the kernel needs `nf_tables` with bridge and inet support; without it no tunnel starts. The nftables inet-family table `lanroam` drops UDP port 4789 to the computer unless it arrives on `wg0` from a known peer using that peer's own VXLAN number, so other VXLAN tunnels on that port do not work on the same computer.
-- API contract: pinned copy in [`api/`](api/README.md).
-- Contributing: pull requests need a signed [CLA](CLA.md). The CLA Assistant bot will prompt you on your first PR.
-- Branches: `develop` is the default; `main` is for releases only. PRs run the tests; branch pushes run nothing. Bridge release candidate images are built by manually dispatching the `Bridge image` workflow on `develop` with a version `X.Y.Z-rc.N`: it runs the tests, then pushes `:X.Y.Z-rc.N` and `:develop`. A dispatch from any other branch pushes nothing.
-- Releases: semver tags, `vX.Y.Z` on `main` or `vX.Y.Z-rc.N` on `develop`. Each release has `SHA256SUMS` and GitHub artifact attestations. Verify with `gh attestation verify <file> --repo applied-chaos/lanroam`. `lanroam update --version X.Y.Z` installs exactly that release, even an older one; without it, `lanroam update` never installs an older release.
-- Client (Linux): `lanroamd` drives kernel WireGuard and vxlan over netlink, runs its own DHCP client, and sets routes and DNS; `lanroam up [NETWORK]`, `down` and `set mode NETWORK full|subnet` control it, one Network at a time. `LANROAM_DNS=resolved|resolvconf` and `LANROAM_RESOLV_CONF` override DNS detection (systemd-resolved when running, else `/etc/resolv.conf`, restored on `down`). `subnet` mode with `resolvconf` leaves DNS alone, since resolv.conf cannot route by domain. The namespace end-to-end test runs with `LANROAM_E2E=1 go test ./internal/e2e` as root (needs `iproute2`, `dnsmasq`, `ping`, `tcpdump` and `nft`).
-- Client (Windows, 64-bit Intel and AMD): tested on Windows 11. `lanroamd` runs as the `lanroamd` service under LocalSystem and bridges through its own adapter, "LANRoam", which uses OpenVPN's signed tap-windows6 driver. The local API is the named pipe `\\.\pipe\lanroam`; elevated administrators and members of the local `lanroam` group may use it. State and logs are in `%ProgramData%\LANRoam`, readable only by administrators. From an elevated prompt, `lanroamd install` repairs the service and adapter and `lanroamd uninstall` removes them; `--purge` also deletes the state. `lanroam update` is not available: install the newer version over the old one.
-- Known limits on Windows: with Route mode `full`, devices on the network the PC is physically on cannot be discovered by name, and `.local` names do not resolve while another program, such as Docker Desktop or Internet Connection Sharing, holds the DNS port on every address. Route mode `subnet` is not affected. Windows may ask the local network's DNS server about the home network's own domain name, for example `home.lan`, when connecting in Route mode `subnet` and when disconnecting in either mode; the names people look up are not affected. In Route mode `full`, extra routes that the local network's DHCP server sends are still followed, so traffic to those addresses leaves outside the tunnel.
-- Home LAN addresses: connecting fails, and says why, if the home LAN's DHCP server gives a range that is public, larger than a /16 or outside the subnets the Bridge reports.
-- When the local network uses home addresses too, as two networks on `192.168.1.0/24` do, home wins while connected, so a local device with a home address cannot be reached.
-- Home names in Subnet mode: names under the domain the home LAN's DHCP server gives go to the home DNS server. A public suffix such as `com` or `co.uk` is refused, as it would send everyone's names there; `lanroam status` and the app say so. Use a domain you own, `home.arpa` or a name such as `home.lan`. The list of public suffixes is the one in `golang.org/x/net` when the Client was built.
-- Route mode lives in Admin: `set mode` and the desktop app change it through Admin and the Profile carries it, so it needs Admin to be reachable. A mode set by an older Client is uploaded once on the next sync.
-- Reconnecting in Full mode: when a connection is lost, all other IPv4, IPv6 and DNS traffic stays blocked until it is back or you run `lanroam down`. A connection also counts as lost after at most five minutes without an answer from the Bridge; a shorter pause, such as a Bridge restart, keeps it. Only what reconnecting needs gets through: Admin, the Bridge, their names, DHCP and neighbour discovery. `lanroam status` and the app say so. To sign in to a public Wi-Fi network, disconnect first. The block uses the nftables table `inet lanroam_hold` on Linux, the `pf` anchor `com.apple/lanroam.hold` on macOS and the Windows Filtering Platform on Windows. It ends when `lanroamd` stops, and each start removes one left by a crash.
-- Connected in Full mode on Linux: the nftables table `inet lanroam_session` drops what would leave outside the tunnel, name lookups included, whatever routes and DNS settings the local network sends. If the home LAN offers no DNS server, name lookups use the local network's instead, and `lanroam status` and the app say so. The local network's own subnet stays reachable by address if it is private or link-local. Extra routes from the local network are removed, and `/etc/resolv.conf` or the DNS servers systemd-resolved has for the local network are replaced again when other software changes them; if it keeps doing so, `lanroam status` and the app warn you. `lanroam down` restores the latest ones.
-  - Containers and virtual machines on a bridge of their own work and use the tunnel. A container started before connecting may keep the local network's DNS server, which is blocked, until it is restarted. Set-ups that route to each container without a bridge, or over an overlay between hosts, need Subnet mode.
-  - Other VPNs keep their routes, but not their DNS servers, and their own connection must be able to go through the tunnel.
-  - IPv6: a second table, `ip6 lanroam_client`, drops global, NAT64 and unique-local destinations on every interface except the tunnel and loopback, containers and other VPNs included. If the home LAN has no IPv6, `lanroam set local-ipv6 NETWORK allow` lets IPv6 use the local network.
-  - Full mode needs `nf_tables` in the kernel. Subnet mode does not.
-- Connected in Full mode on macOS: `pf` rules do the same job. `.local` discovery on the local network, such as AirPlay, does not work while connected; AirDrop does. See [`docs/macos-data-plane.md`](docs/macos-data-plane.md).
-- Routes: `lanroam set mode NETWORK subnet --routes CIDR,...` takes IPv4 and IPv6 CIDRs. IPv4 routes go via the lease's router. IPv6 routes go via the home LAN's IPv6 router, learned from its Router Advertisements; Subnet mode never adds an IPv6 default route. Until a router advertises, or once its router lifetime runs out with no replacement, IPv6 routes are withdrawn and `lanroam status` lists them as pending. `::/0` is refused; use `full` mode.
-- IDs: when the Profile names the Network or Device by a new ID, `lanroamd` moves the stored Device, journal and last-connected Network to it, and finishes an interrupted move on restart. The bridged interface's MAC (`lanroam-vx` on Linux, `feth100` on macOS) derives from the Device ID first stored, so the home LAN's DHCP server hands back the same lease, a reservation works, and a renamed Device keeps its lease. `lanroam status` shows it as the MAC address while connected. Commands match a Network ID case-insensitively.
+## How it works
 
-## Troubleshooting
+```text
+your laptop                                your home
+┌─────────┐    WireGuard, direct    ┌────────┐
+│ client  │ ◄─────────────────────► │ bridge │ ── home LAN
+└─────────┘                         └────────┘
+      ▲                                 ▲
+      └──────── settings only ──────────┘
+                      Admin
+```
 
-If `lanroamd` crashed and cannot start again, traffic can stay blocked. Restart the computer. To go back online without a restart, run `sudo lanroamd unblock` on Linux, or `sudo "/Library/Application Support/LANRoam/bin/lanroamd" unblock` on macOS. It removes LANRoam's firewall rules and undoes its route and DNS changes. On Linux, systemd already runs it whenever the service stops.
+- The **bridge** runs on a machine wired to your home network.
+- The **client** runs on each device you take with you. It gets an address from your home router, like any other machine there.
+- **Admin** is the hosted service at [admin.lanroam.com](https://admin.lanroam.com). It holds accounts and settings. Your traffic goes straight between the client and the bridge.
 
-If connecting in Full mode on macOS fails with an error about `/etc/pf.conf`, the Mac's packet filter no longer runs the rules that keep traffic in the tunnel. Put the stock line `anchor "com.apple/*"` back in `/etc/pf.conf`, before any `quick` rule, then run `sudo pfctl -f /etc/pf.conf` or restart. Subnet mode works without it.
+You need a LANRoam account to use either one. Admin itself is not in this repository.
 
-Run `sudo scripts/diagnose.sh` (macOS and Linux) and attach the file whose path it prints. It collects routes, DNS configuration, network interfaces, the `lanroamd` service status and the last 500 daemon log lines into `lanroam-diagnostics.txt` in a new folder under `/tmp` that only you can read. Keys and tokens are redacted; IP addresses and host names are not, so check the file before sharing it. Without `sudo` it still runs but skips the sections that need root. `sh scripts/diagnose-test.sh` tests the script.
+## Get started
 
-## Releases
+1. [Sign up](https://admin.lanroam.com) and add a network.
+2. [Set up a bridge](https://lanroam.com/help/set-up-a-bridge) at home. Admin gives you the command to run. Your router must forward one UDP port to the bridge, 51820 by default.
+3. [Install the client](https://lanroam.com/help/install-the-client) on your device:
 
-Each tag publishes, with `SHA256SUMS` and build attestations (`gh attestation verify FILE --repo applied-chaos/lanroam`):
+   | System | How to install |
+   | --- | --- |
+   | macOS 13 or later | The `.dmg` from the [latest release](https://github.com/applied-chaos/lanroam/releases/latest) |
+   | Windows 11, Intel or AMD | The `.exe` from the [latest release](https://github.com/applied-chaos/lanroam/releases/latest). It is not code signed yet, so Windows warns that the publisher is unknown. |
+   | Linux | `curl -fsSL https://admin.lanroam.com/install/client.sh \| sh` |
 
-- `lanroam_VERSION_{linux,darwin}_{amd64,arm64}.tar.gz`: `lanroam`, `lanroamd` and, on macOS, the LaunchDaemon plist.
-- `lanroam-desktop_VERSION_darwin_universal.dmg`: the macOS desktop app for Apple silicon and Intel. The macOS builds are signed and notarised.
-- `lanroam-desktop_VERSION_windows_amd64.exe`: the Windows installer with the desktop app, the service, the `lanroam` command and the network driver. It is not code signed yet, so Windows warns that the publisher is unknown. It adds whoever is signed in to the `lanroam` group. `/S` installs silently (`/LANROAMUSER=NAME` names the person, exit code 3010 asks for a restart); `uninstall.exe /S` keeps this PC's sign-ins on disk unless you add `/DELETEAPPDATA`.
-- `lanroam-tap-windows6_VERSION_source.tar.gz`: the source of the GPLv2 network driver in the Windows installer.
-- `lanroam_VERSION_{amd64,arm64}.deb` and `lanroam-VERSION-1.{x86_64,aarch64}.rpm`: install the binaries and the `lanroamd` systemd unit, and create the `lanroam` group.
-- `lanroam-bridge_linux_{amd64,arm64}`: the Bridge binary.
-- `lanroam-bridge_linux_{amd64,arm64}.{ipk,apk}`: the Bridge and Remote bridge for OpenWRT, `.ipk` for opkg (23.05 to 24.10) and `.apk` for apk (25.12 and later). It depends on `kmod-wireguard`, `kmod-vxlan`, `kmod-nft-bridge`, `kmod-nft-core` and `ca-bundle`, runs under procd, and is configured in `/etc/config/lanroam`, readable by root only (`join_token`, `admin_url`, `host_bridge`, default `br-lan`, `listen_port`, `data_dir`, default `/etc/lanroam`, `block_dhcp`, `LANROAM_BLOCK_DHCP` for a Remote bridge, `enabled`). Set `join_token`, run `uci commit lanroam` and `/etc/init.d/lanroam restart`; once enrolled, the init script clears `join_token`, as the token is single use. `/etc/init.d/lanroam health` runs the Bridge health check and changes nothing. OpenWRT names package architectures per CPU core, so the packages are marked `all` and refuse to install on the other CPU instead: install the one for `uname -m` (`x86_64` amd64, `aarch64` arm64). `scripts/openwrt-check.sh` tests a built package in the official OpenWRT rootfs container, with `PACKAGE IMAGE`.
-- `lanroam-bridge_freebsd_{amd64,arm64}`: the Bridge binary for FreeBSD.
-- `os-lanroam_freebsd_{amd64,arm64}.pkg`: the Bridge and Remote bridge as an OPNsense plugin (Services: LANRoam). Install with `pkg add`; it depends on `wireguard-tools`. Pick the host bridge holding the LAN interface, paste the join token, enable and apply. Once enrolled, the plugin clears the join token from its settings, as the token is single use. As the Bridge, allow the WireGuard port in on WAN yourself. It needs `net.link.bridge.pfil_member=1` and `net.link.bridge.pfil_onlyip=0`, OPNsense's defaults, and pins both as tunables. On FreeBSD, Block DHCP drops untagged DHCP server traffic only: pf cannot see inside a VLAN tag, so single- and double-tagged DHCP passes. If you run VLANs over a Remote bridge into an OPNsense Bridge, block DHCP on your own VLAN interfaces. `configctl lanroam health` runs the health check. Data lives in `/usr/local/etc/lanroam`.
+4. Sign in and connect, in the desktop app or from a terminal:
 
-Tags are `vX.Y.Z` on `main` and `vX.Y.Z-rc.N` on `develop`. `scripts/release-build.sh OS ARCH VERSION` builds one OS and arch locally; `scripts/vm-matrix.sh` tests the installers per OS in Lima VMs (see `docs/vm-matrix.md`). rc tags publish as GitHub pre-releases and are never marked latest, so installers and `lanroam update` only see stable releases; `lanroam update --rc` opts into the newest release candidate. `lanroam update` installs the latest stable release: it uses `dpkg` or `rpm` when the CLI came from a package, otherwise it replaces the binaries and restarts the daemon (run it with `sudo`).
+   ```sh
+   lanroam login
+   lanroam up
+   lanroam status
+   ```
+
+The bridge also runs on OpenWRT, OPNsense and Docker. See [the bridge reference](docs/bridge.md).
+
+## Everyday commands
+
+| Command | What it does |
+| --- | --- |
+| `lanroam up [NETWORK]` | Connects to a network, one at a time |
+| `lanroam down` | Disconnects |
+| `lanroam status` | Shows the connection and any warnings |
+| `lanroam set mode NETWORK full` | Sends all traffic through your home |
+| `lanroam set mode NETWORK subnet` | Sends only home LAN traffic through the tunnel |
+| `sudo lanroam update` | Installs the latest stable release. On Windows, run the newer installer instead. |
+
+Run `lanroam` on its own for the full list.
+
+## Verify a download
+
+The client and the bridge run with root or administrator rights, so check what you install. Every release has a `SHA256SUMS` file and a GitHub build attestation for each file:
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+gh attestation verify FILE --repo applied-chaos/lanroam
+```
+
+## Get help
+
+- Try [Troubleshooting a connection](https://lanroam.com/help/troubleshooting-a-connection) first.
+- If you are offline after a crash, or full mode fails on a Mac, see [client troubleshooting](docs/client.md#troubleshooting).
+- [Open an issue](https://github.com/applied-chaos/lanroam/issues) for a bug in the client or the bridge. Attach the file that [`scripts/diagnose.sh`](docs/client.md#collect-diagnostics) writes, after checking it for anything private.
+- [Contact us](https://lanroam.com/contact) about your account, billing or a security problem.
+
+## Documentation
+
+- [Client reference](docs/client.md): sign-in, route modes, DNS, firewall rules and limits on each system.
+- [Bridge reference](docs/bridge.md): settings, OpenWRT, OPNsense and joining a second LAN.
+- [Development and releases](docs/development.md): building, testing, release files and versions.
+- [macOS data plane](docs/macos-data-plane.md): how the client works on a Mac.
+
+## Contribute
+
+Branch from `develop` and open your pull request against it. Run `make hooks` once and `make check` before you push. Your first pull request needs a signed [contributor licence agreement](CLA.md), and a bot will ask you for it.

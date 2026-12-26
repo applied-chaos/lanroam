@@ -15,7 +15,7 @@
 
 ## When the local network uses the home LAN's addresses
 
-Many networks use `192.168.1.0/24`, so the one the Mac is on may overlap the home LAN, wholly or in part. While connected, home addresses win in both Route modes, and a device on the local network with an address in the home subnet cannot be reached.
+Many networks use `192.168.1.0/24`, so the one the Mac is on may overlap the home LAN, wholly or in part. While connected, home addresses take priority in both Route modes, and a device on the local network with an address in the home subnet cannot be reached.
 
 - The Client routes the two halves of the overlapping local subnet through the tunnel. They are more specific than the local network's own route, which stays in place.
 - If the local router's address is in the home subnet, the WireGuard socket is bound to the local interface, so the Bridge is still reached by way of the local router.

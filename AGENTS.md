@@ -1,6 +1,6 @@
 # lanroam client
 
-Open-source Client (`lanroamd`, `lanroam` CLI, Tauri desktop app in `desktop/`) and Bridge (`lanroam-bridge`). One Go module; see `README.md` for behaviour.
+Open-source Client (`lanroamd`, `lanroam` CLI, Tauri desktop app in `desktop/`) and Bridge (`lanroam-bridge`). One Go module; see `docs/client.md` and `docs/bridge.md` for behaviour.
 
 ## Rules
 

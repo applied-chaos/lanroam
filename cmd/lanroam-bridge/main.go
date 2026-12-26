@@ -117,7 +117,7 @@ func run() error {
 		return fmt.Errorf("set LANROAM_ADMIN_URL (enrol with Admin) or LANROAM_DESIRED_STATE_FILE (local file)")
 	}
 	if s.desiredFile != "" && s.adminURL != "" {
-		return fmt.Errorf("set only one of LANROAM_ADMIN_URL and LANROAM_DESIRED_STATE_FILE: two reconcilers would fight over the kernel")
+		return fmt.Errorf("set only one of LANROAM_ADMIN_URL and LANROAM_DESIRED_STATE_FILE: two reconcilers would overwrite each other's kernel settings")
 	}
 	k, err := bridge.OpenKernel(s.hostBridge)
 	if err != nil {
