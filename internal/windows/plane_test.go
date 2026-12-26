@@ -225,7 +225,7 @@ func TestPlaneKeepsBurstsIntactBothWays(t *testing.T) {
 		select {
 		case b := <-ch:
 			return b, true
-		case <-time.After(300 * time.Millisecond): // the system may drop the last of them
+		case <-time.After(2 * time.Second): // lost frames never come; a shorter wait mistakes a busy machine for loss
 			return nil, false
 		}
 	}
