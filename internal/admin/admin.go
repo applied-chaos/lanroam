@@ -48,6 +48,8 @@ type Error struct {
 	Status      int
 	Code        string
 	Description string
+	// Reason is why Admin refused a refresh token that is still good.
+	Reason string
 	// Set with code client_update_required (HTTP 426).
 	MinClientVersion, RecommendedClientVersion string
 	// RetryAfter is the delay a 429 asked for; zero when absent.
@@ -76,6 +78,12 @@ func IsUnauthorized(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
 }
 
+// IsDisabled reports Admin refusing a refresh because the Device is disabled.
+func IsDisabled(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Reason == "device_disabled"
+}
+
 // IsSuspended reports Admin refusing a call because the Device, Network, Membership or Account is Suspended.
 func IsSuspended(err error) bool {
 	var e *Error
@@ -83,6 +91,7 @@ func IsSuspended(err error) bool {
 		return false
 	}
 	return e.Status == http.StatusForbidden ||
+		e.Reason == "suspended" ||
 		e.Code == "account_suspended" ||
 		e.Code == "device_suspended" ||
 		e.Code == "network_suspended" ||
@@ -211,11 +220,12 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 			Code        string `json:"code"`
 			Description string `json:"error_description"`
 			Message     string `json:"message"`
+			Reason      string `json:"reason"`
 			Min         string `json:"min_client_version"`
 			Recommended string `json:"recommended_client_version"`
 		}
 		_ = json.Unmarshal(raw, &p)
-		e.Code = cmp.Or(p.Error, p.Code)
+		e.Code, e.Reason = cmp.Or(p.Error, p.Code), p.Reason
 		e.Description = cmp.Or(p.Description, p.Message)
 		e.MinClientVersion, e.RecommendedClientVersion = p.Min, p.Recommended
 		return e

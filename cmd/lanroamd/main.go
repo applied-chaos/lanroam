@@ -71,6 +71,7 @@ func serve(ctx context.Context, logTo io.Writer, ready func()) error {
 		Version:   version.String(),
 		MachineID: sync.OnceValue(machineid.Get),
 		Logs:      logs,
+		Follow:    true,
 	})
 	if err != nil {
 		_ = ln.Close()

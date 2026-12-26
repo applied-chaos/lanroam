@@ -3,10 +3,12 @@ package testadmin
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,20 +26,25 @@ type Admin struct {
 	Denied           bool
 	SlowOnce         bool
 	Polls            int
-	Revoked          []string    // access tokens that deleted their Device
-	Registers        []string    // public keys registered
-	Refreshes        []string    // refresh tokens presented
-	RefreshMachines  []string    // the machine ID sent with each
-	RejectAll        bool        // every refresh and revoke gets 401
-	Suspended        bool        // refresh gets 400 access_denied (suspended); profile/route-mode/delete get 403
-	ProfileSuspended bool        // profile gets 403 device_suspended while refresh still succeeds
-	FailRegister     int         // the next n device registrations get 409
-	QuotaFull        bool        // device registration gets 403 quota_exceeded
-	LanIPs           []string    // lan_ip of each accepted report
-	NetworkIPs       [][2]string // network_ipv4 and network_ipv6 of each accepted report
-	MACs             []string    // mac of each accepted report
-	NotRegistered    int         // the next n lan-ip reports get 409 not_registered
-	LanIPLimited     int         // the next n lan-ip reports get 429 with Retry-After: 1
+	Revoked          []string // access tokens that deleted their Device
+	Registers        []string // public keys registered
+	Refreshes        []string // refresh tokens presented
+	RefreshMachines  []string // the machine ID sent with each
+	RejectAll        bool     // every refresh and revoke gets 401
+	Disabled         bool     // the Device is disabled: refreshes are refused with that reason
+	streams          map[chan struct{}]bool
+	access           map[string]string    // sign-in by access token
+	psks, kems       map[string]string    // each sign-in's stored ciphertext and Device ML-KEM key
+	pinned           map[string][2]string // Network ID and name of the sign-ins made before a SwitchNetwork
+	Suspended        bool                 // refresh gets 400 access_denied (suspended); profile/route-mode/delete get 403
+	ProfileSuspended bool                 // profile gets 403 device_suspended while refresh still succeeds
+	FailRegister     int                  // the next n device registrations get 409
+	QuotaFull        bool                 // device registration gets 403 quota_exceeded
+	LanIPs           []string             // lan_ip of each accepted report
+	NetworkIPs       [][2]string          // network_ipv4 and network_ipv6 of each accepted report
+	MACs             []string             // mac of each accepted report
+	NotRegistered    int                  // the next n lan-ip reports get 409 not_registered
+	LanIPLimited     int                  // the next n lan-ip reports get 429 with Retry-After: 1
 	issued           int
 	live             map[string]string // live refresh token -> sign-in
 	retired          map[string]string // rotated refresh token -> sign-in
@@ -95,7 +102,8 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	a := &Admin{
 		NetworkID: DefaultNetworkID, DeviceID: DefaultDeviceID, NetworkName: "Home", AccountID: DefaultAccountID, AccountName: "Pat Lee",
 		UserEmail: "owner@example.com",
-		live:      map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
+		access:    map[string]string{}, pinned: map[string][2]string{}, psks: map[string]string{}, kems: map[string]string{},
+		live: map[string]string{}, retired: map[string]string{}, dead: map[string]bool{},
 		RouteMode: "full", Routes: []string{}, LocalIPv6: "block",
 		Endpoint: "203.0.113.9:51820", BridgeKey: "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", DeviceAddr: "100.96.0.2", BridgeAddr: "100.96.0.1",
 	}
@@ -141,6 +149,10 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 				a.json(w, 400, map[string]string{"error": "access_denied", "error_description": "This account is suspended."})
 				return
 			}
+			if a.Disabled && ok {
+				a.json(w, 401, map[string]string{"error": "invalid_grant", "reason": "device_disabled"})
+				return
+			}
 			if a.RejectAll || !ok || a.dead[signin] {
 				a.json(w, 401, map[string]string{"error": "invalid_grant"})
 				return
@@ -150,6 +162,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.issued++
 			t := a.token()
 			a.live[t["refresh_token"].(string)] = signin
+			a.access[t["access_token"].(string)] = signin
 			a.json(w, 200, t)
 			return
 		}
@@ -218,9 +231,12 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			return
 		}
 		a.Registers = append(a.Registers, in.PublicKey)
+		if who := a.signIn(r); in.KEMPublicKey != "" && a.kems[who] != in.KEMPublicKey {
+			a.kems[who] = in.KEMPublicKey
+			delete(a.psks, who) // a new Device key voids the stored ciphertext
+		}
 		if in.KEMPublicKey != "" && (len(a.KEMKeys) == 0 || a.KEMKeys[len(a.KEMKeys)-1] != in.KEMPublicKey) {
 			a.KEMKeys = append(a.KEMKeys, in.KEMPublicKey)
-			a.PSKCiphertext = "" // a new Device key voids the stored ciphertext
 		}
 		owner := a.UserEmail
 		a.mu.Unlock()
@@ -279,7 +295,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		case !psk.ValidCiphertext(in.Ciphertext):
 			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "bad ciphertext"})
 		default:
-			a.PSKCiphertext = in.Ciphertext
+			a.PSKCiphertext, a.psks[a.signIn(r)] = in.Ciphertext, in.Ciphertext
 			a.PSKSubmissions = append(a.PSKSubmissions, in.Ciphertext)
 			w.WriteHeader(204)
 		}
@@ -333,6 +349,27 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		defer a.mu.Unlock()
 		a.json(w, 200, map[string]string{"version": "dev", "instance_id": "5f0c3c1e-6d3b-4a55-9d53-0a4f5a7a1b11", "recommended_client_version": a.RecClient})
 	})
+	mux.HandleFunc("GET /api/v1/client/events", func(w http.ResponseWriter, r *http.Request) {
+		ch := make(chan struct{}, 1)
+		ch <- struct{}{}
+		a.mu.Lock()
+		if a.streams == nil {
+			a.streams = map[chan struct{}]bool{}
+		}
+		a.streams[ch] = true
+		a.mu.Unlock()
+		defer func() { a.mu.Lock(); delete(a.streams, ch); a.mu.Unlock() }()
+		w.Header().Set("Content-Type", "text/event-stream")
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ch:
+				_, _ = io.WriteString(w, "event: changed\ndata: {}\n\n")
+				_ = http.NewResponseController(w).Flush()
+			}
+		}
+	})
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -340,8 +377,12 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 403, map[string]string{"code": "device_suspended", "message": "This device is suspended."})
 			return
 		}
+		id, name := a.NetworkID, a.NetworkName
+		if n, ok := a.pinned[a.signIn(r)]; ok {
+			id, name = n[0], n[1]
+		}
 		p := map[string]any{
-			"network":      map[string]string{"id": a.NetworkID, "name": a.NetworkName},
+			"network":      map[string]string{"id": id, "name": name},
 			"account_id":   a.AccountID,
 			"account_name": a.AccountName,
 			"endpoint":     a.Endpoint, "bridge_public_key": a.BridgeKey, "device_address": a.DeviceAddr,
@@ -356,8 +397,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		}
 		if a.BridgeKEM != "" {
 			p["bridge_kem_public_key"] = a.BridgeKEM
-			if a.PSKCiphertext != "" {
-				p["psk"] = a.PSKCiphertext
+			// Tests empty PSKCiphertext to void every one.
+			if ct := a.psks[a.signIn(r)]; ct != "" && a.PSKCiphertext != "" {
+				p["psk"] = ct
 			}
 		}
 		if a.UserName != "" {
@@ -403,11 +445,33 @@ func (a *Admin) newSignIn() map[string]any {
 		t["approver_email"] = a.ApproverEmail
 	}
 	a.live[t["refresh_token"].(string)] = t["refresh_token"].(string)
+	a.access[t["access_token"].(string)] = t["refresh_token"].(string)
 	return t
 }
 
+// signIn is the sign-in behind a request. Caller holds a.mu.
+func (a *Admin) signIn(r *http.Request) string {
+	return a.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+}
+
+// Change edits what Admin holds and tells every open event stream, as Admin does.
+func (a *Admin) Change(edit func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	edit()
+	for ch := range a.streams {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Streams is how many event streams are open.
+func (a *Admin) Streams() int { a.mu.Lock(); defer a.mu.Unlock(); return len(a.streams) }
+
 func (a *Admin) token() map[string]any {
-	n := string(rune('0' + a.issued))
+	n := strconv.Itoa(a.issued)
 	return map[string]any{"access_token": "lra_access" + n, "token_type": "Bearer", "expires_in": 3600, "refresh_token": "lrr_refresh" + n}
 }
 
@@ -427,11 +491,16 @@ func (a *Admin) Snapshot() (registers, revoked, refreshes []string) {
 	return append([]string(nil), a.Registers...), append([]string(nil), a.Revoked...), append([]string(nil), a.Refreshes...)
 }
 
-// SwitchNetwork changes which Network the Profile describes.
+// SwitchNetwork makes later sign-ins join another Network. Existing ones stay in theirs.
 func (a *Admin) SwitchNetwork(id, name string) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, who := range a.live {
+		if _, ok := a.pinned[who]; !ok {
+			a.pinned[who] = [2]string{a.NetworkID, a.NetworkName}
+		}
+	}
 	a.NetworkID, a.NetworkName = id, name
-	a.mu.Unlock()
 }
 
 // Lock and Unlock guard the exported settings and records while a test changes or reads them.

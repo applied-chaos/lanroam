@@ -42,7 +42,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
 		Connected: live && !reconnecting && !d.connecting(r.NetworkID), Reconnecting: reconnecting, TrafficBlocked: live && d.hold.blocking.Load(), Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
-		Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, Revoked: r.Revoked, Suspended: r.Suspended,
+		Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, Revoked: r.Revoked, Suspended: r.Suspended, Disabled: r.Disabled,
 	}
 	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
 		n.ConnectPhase = p.step
@@ -126,6 +126,56 @@ func (d *Daemon) resolve(ref string) (state.Device, error) {
 	return state.Device{}, fail(409, "network name %q is ambiguous (%s); use its ID", ref, strings.Join(accts, ", "))
 }
 
+// refused records on r why Admin turned the Device away, and returns that for the user. It is nil for any other error.
+func refused(r *state.Device, err error) error {
+	switch {
+	case admin.IsDisabled(err):
+		accepted(r)
+		r.Disabled = true
+		return errDisabled()
+	case admin.IsSuspended(err):
+		accepted(r)
+		r.Suspended = true
+		return errSuspended()
+	case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
+		accepted(r)
+		r.Revoked = true
+		return errRevoked(*r)
+	}
+	return nil
+}
+
+func accepted(r *state.Device) { r.Revoked, r.Suspended, r.Disabled = false, false, false }
+
+// standing is why Admin last turned the Device away for now, nil when it did not.
+func standing(r state.Device) error {
+	switch {
+	case r.Disabled:
+		return errDisabled()
+	case r.Suspended:
+		return errSuspended()
+	}
+	return nil
+}
+
+// refusedCall is refused for a call made with an access token. A 401 there does not say why, so it asks with the refresh
+// token, which does. Caller holds d.mu.
+func (d *Daemon) refusedCall(ctx context.Context, r *state.Device, err error) error {
+	if admin.IsUnauthorized(err) {
+		if _, terr := d.accessLocked(ctx, r); terr != nil {
+			return refused(r, terr)
+		}
+		return nil
+	}
+	rerr := refused(r, err)
+	if rerr != nil {
+		if serr := d.store.Save(*r); serr != nil {
+			return serr
+		}
+	}
+	return rerr
+}
+
 const rotateTimeout = 30 * time.Second
 
 // Detached from ctx so a dropped reply never leaves the old rotated token on disk to be reused and revoke the sign-in.
@@ -144,22 +194,18 @@ func (d *Daemon) accessLocked(ctx context.Context, r *state.Device) (string, err
 	}
 	tok, err := d.adm().Refresh(rctx, rt, mid)
 	if err != nil {
-		switch {
-		case admin.IsSuspended(err):
-			r.Suspended, r.Revoked = true, false
-			if serr := d.store.Save(*r); serr != nil {
-				return "", serr
+		if refused(r, err) != nil {
+			if r.Revoked {
+				delete(d.unsaved, r.NetworkID)
 			}
-		case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant"):
-			r.Revoked, r.Suspended = true, false
-			delete(d.unsaved, r.NetworkID)
 			if serr := d.store.Save(*r); serr != nil {
 				return "", serr
 			}
 		}
 		return "", err
 	}
-	r.RefreshToken, r.Revoked, r.Suspended = tok.RefreshToken, false, false
+	r.RefreshToken = tok.RefreshToken
+	accepted(r)
 	if err := d.saveRotated(*r); err != nil {
 		return "", err
 	}
@@ -188,26 +234,15 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 	}
 	at, err := d.accessLocked(ctx, &r)
 	if err != nil {
-		if admin.IsSuspended(err) {
-			return ipc.NetworkInfo{}, errSuspended()
+		if rerr := refused(&r, err); rerr != nil {
+			return ipc.NetworkInfo{}, rerr
 		}
 		return ipc.NetworkInfo{}, d.translateAdminErr(err)
 	}
 	prof, err := d.adm().Profile(ctx, at)
 	if err != nil {
-		switch {
-		case admin.IsSuspended(err):
-			r.Suspended, r.Revoked = true, false
-			if serr := d.store.Save(r); serr != nil {
-				return ipc.NetworkInfo{}, serr
-			}
-			return ipc.NetworkInfo{}, errSuspended()
-		case admin.IsUnauthorized(err):
-			r.Revoked, r.Suspended = true, false
-			if serr := d.store.Save(r); serr != nil {
-				return ipc.NetworkInfo{}, serr
-			}
-			return ipc.NetworkInfo{}, errRevoked(r)
+		if rerr := d.refusedCall(ctx, &r, err); rerr != nil {
+			return ipc.NetworkInfo{}, rerr
 		}
 		return ipc.NetworkInfo{}, d.translateAdminErr(err)
 	}
@@ -215,7 +250,7 @@ func (d *Daemon) refresh(ctx context.Context, ref string) (ipc.NetworkInfo, erro
 		return ipc.NetworkInfo{}, err
 	}
 	r.Profile = mergeProfile(r.Profile, prof)
-	r.Suspended, r.Revoked = false, false
+	accepted(&r)
 	r = d.uploadPendingRouting(ctx, at, r)
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	if err := d.store.Save(r); err != nil {
@@ -252,7 +287,7 @@ func (d *Daemon) logout(ctx context.Context, ref string) error {
 			if err := d.adm().RevokeDevice(ctx, at); err != nil && !admin.IsUnauthorized(err) && !admin.IsSuspended(err) {
 				return err
 			}
-		case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") || admin.IsSuspended(err):
+		case admin.IsUnauthorized(err) || admin.IsCode(err, "invalid_grant") || admin.IsSuspended(err) || admin.IsDisabled(err):
 		default:
 			return err
 		}

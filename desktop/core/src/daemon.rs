@@ -109,6 +109,8 @@ pub struct NetworkInfo {
     pub revoked: bool,
     #[serde(default)]
     pub suspended: bool,
+    #[serde(default)]
+    pub disabled: bool,
     /// The Device's addresses on the Network's LAN, and the routes the session installed. Empty unless connected.
     #[serde(default)]
     pub lan_ipv4: String,

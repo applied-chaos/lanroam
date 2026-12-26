@@ -416,7 +416,9 @@ paths:
         `authorization_pending`, `slow_down`, `access_denied`, `expired_token`
         or `invalid_grant`). A refresh token that is unknown, expired, already
         rotated, or whose Device is disabled or deleted gets 401 `invalid_grant`;
-        reuse of a rotated token also revokes the whole sign-in. The
+        reuse of a rotated token also revokes the whole sign-in. A Client that
+        lost the reply can send the same refresh token again: until either of the
+        new tokens is used, that returns a new pair and cancels the lost one. The
         `urn:lanroam:params:oauth:grant-type:enrolment_token` grant redeems a
         pending Device's Enrolment token with `public_key`, `os` and
         `app_version`; an unknown, expired, used or revoked token gets 400
@@ -561,6 +563,32 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "426": { $ref: "#/components/responses/ClientUpdateRequired" }
+  /client/events:
+    get:
+      operationId: streamClientEvents
+      tags: [client]
+      security: [{ clientAuth: [] }]
+      summary: Server-sent stream telling a Client that something about its Device changed
+      description: |
+        A `text/event-stream` that stays open. `event: changed` says that the Device's Profile, or whether Admin
+        accepts the Device, is not what it was: refresh the tokens and read the Profile again. The first one is sent
+        when the stream opens. Its `data` is `{}`. New event types may be added, so ignore unknown ones.
+
+        Refreshing the tokens does not end the stream, and neither does disabling or suspending the Device, so the
+        Client also learns when that is undone. The stream ends when the sign-in does. Comment lines
+        (`: keepalive`) are heartbeats, sent at least every 30 seconds.
+        One sign-in may hold 4 streams open at once; another is refused with 429.
+      parameters:
+        - $ref: "#/components/parameters/clientVersion"
+      responses:
+        "200":
+          description: The stream
+          content:
+            text/event-stream:
+              schema: { type: string, maxLength: 1000000 }
+        "401": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/ClientUpdateRequired" }
+        "429": { $ref: "#/components/responses/Error" }
   /client/profile:
     get:
       operationId: getClientProfile
@@ -2930,6 +2958,7 @@ components:
           type: string
           maxLength: 36
           format: uuid
+        recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
     TokenScope:
       type: string
       enum: [read, write]
@@ -3577,6 +3606,11 @@ components:
           maxLength: 255
           examples: [authorization_pending]
         error_description: { type: string, maxLength: 2000 }
+        reason:
+          type: string
+          maxLength: 64
+          examples: [device_disabled, suspended]
+          description: Why a refresh token that is still good was refused with `invalid_grant`. Keep the token, as it works again once the Device is enabled or resumed. Absent when the sign-in has ended.
     RegisterKeyRequest:
       type: object
       required: [public_key]
