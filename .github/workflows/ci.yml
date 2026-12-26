@@ -1,5 +1,5 @@
 name: CI
-# PRs run the tests. Branch pushes run nothing; bridge-image calls this for release builds.
+# PRs run the tests. Branch pushes run nothing; bridge-image calls this for release builds, and nightly to save caches.
 on:
   pull_request:
     branches: [develop, main]
@@ -31,9 +31,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/go
         with:
-          go-version-file: go.mod
+          cache: lint
       - name: Jinja2 for the OPNsense template test
         run: python3 -c 'import jinja2' 2>/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-jinja2; }
       - run: make tidy-check lint comment-lint test-scripts
@@ -47,14 +47,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/go
         with:
-          go-version-file: go.mod
+          cache: test
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.os == 'macOS'
         with:
           workspaces: wg
           key: boringtun-aarch64-apple-darwin
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
       - name: Build boringtun
         if: runner.os == 'macOS'
         run: make boringtun
@@ -79,31 +80,59 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/go
         with:
-          go-version-file: go.mod
+          cache: netlink
       - name: Netlink tests
         run: |
           set -o pipefail
-          sudo -E env "PATH=$PATH" LANROAM_NETLINK_TESTS=1 go test -race -count=1 -v -run Netlink ./internal/bridge ./internal/linux | tee out.txt
+          for p in bridge linux; do go test -race -c -o "$RUNNER_TEMP/$p.test" "./internal/$p"; done
+          for p in bridge linux; do
+            (cd "internal/$p" && sudo LANROAM_NETLINK_TESTS=1 "PATH=$PATH" "$RUNNER_TEMP/$p.test" -test.v -test.run Netlink)
+          done | tee out.txt
           grep -q -e '--- PASS: TestReconcileNetlink' out.txt
           grep -q -e '--- PASS: TestNetlinkUndoRemovesOurLink' out.txt
   # Client against a real Bridge in network namespaces: needs root, iproute2, dnsmasq, nftables and tcpdump.
-  e2e:
+  # The tests share namespace names, so each shard has its own runner.
+  e2e-shard:
+    name: e2e (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: bridge, flag: -test.run, tests: ^TestClientAgainstRealBridge$ }
+          - { name: reconnect, flag: -test.run, tests: ^TestTrafficStaysBlockedWhileReconnecting$ }
+          # Everything else, so a new test runs without being listed here.
+          - { name: rest, flag: -test.skip, tests: ^(TestClientAgainstRealBridge|TestTrafficStaysBlockedWhileReconnecting)$ }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/go
         with:
-          go-version-file: go.mod
+          cache: e2e
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dnsmasq iproute2 iputils-ping nftables tcpdump
       - name: Namespace end-to-end
         run: |
           set -o pipefail
-          sudo -E env "PATH=$PATH" LANROAM_E2E=1 go test -race -count=1 -v ./internal/e2e | tee out.txt
-          grep -q -e '--- PASS: TestClientAgainstRealBridge ' out.txt
+          go test -race -c -o "$RUNNER_TEMP/e2e.test" ./internal/e2e
+          go build -o /dev/null ./cmd/lanroam && go build -o /dev/null ./cmd/lanroamd && go build -o /dev/null ./cmd/lanroam-bridge
+          cd internal/e2e
+          sudo LANROAM_E2E=1 "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
+            "$RUNNER_TEMP/e2e.test" -test.v -test.timeout 20m "$FLAG" "$TESTS" | tee "$GITHUB_WORKSPACE/out.txt"
+          grep -q -e '^--- PASS: Test' "$GITHUB_WORKSPACE/out.txt"
+          ! grep -e '^--- SKIP: ' "$GITHUB_WORKSPACE/out.txt"
+        env:
+          FLAG: ${{ matrix.flag }}
+          TESTS: ${{ matrix.tests }}
+  # Branch protection requires a check named e2e.
+  e2e:
+    if: always()
+    needs: e2e-shard
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.e2e-shard.result }}" = success
   # Tauri desktop app: Rust logic tests, then the UI against mocked IPC.
   desktop:
     runs-on: ubuntu-latest
@@ -118,6 +147,7 @@ jobs:
         with:
           workspaces: desktop
           key: desktop-x86_64-unknown-linux-gnu
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
       - name: Tauri build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
       - run: make desktop-check
@@ -138,6 +168,7 @@ jobs:
         with:
           workspaces: desktop
           key: desktop-x86_64-pc-windows-msvc
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
@@ -163,19 +194,20 @@ jobs:
           echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
   windows-installer:
     needs: windows-installer-changed
-    if: needs.windows-installer-changed.outputs.changed == 'true'
+    if: ${{ !cancelled() && (needs.windows-installer-changed.outputs.changed == 'true' || github.event_name == 'schedule') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/go
         with:
-          go-version-file: go.mod
+          cache: windows-installer
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
-          key: desktop-windows-installer
+          shared-key: desktop-windows-installer
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
       - name: Build the installer
         shell: bash
         run: scripts/desktop-build.sh windows amd64 v0.0.0-dev
