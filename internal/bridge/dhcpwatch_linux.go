@@ -24,7 +24,7 @@ type DHCPWatcher struct {
 
 // NewDHCPWatcher opens its sockets in the calling thread's network namespace.
 func NewDHCPWatcher(hostBridge string, ledger *DHCPLedger) (*DHCPWatcher, error) {
-	nl, err := netlink.NewHandle()
+	nl, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
 		return nil, err
 	}

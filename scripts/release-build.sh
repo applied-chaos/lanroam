@@ -23,6 +23,7 @@ if [ "$os" = linux ]; then export CGO_ENABLED=0; else export CGO_ENABLED=1; fi
 go build -trimpath -ldflags "$ld" -o "$out/lanroam" ./cmd/lanroam
 go build -trimpath -ldflags "$ld" -o "$out/lanroamd" ./cmd/lanroamd
 cp LICENSE README.md "$out/"
+if [ "$os" = linux ]; then cp packaging/linux/lanroamd.service "$out/"; fi # the SteamOS installer uses it
 if [ "$os" = darwin ]; then
   cp packaging/macos/com.lanroam.lanroamd.plist "$out/"
   scripts/macos-sign.sh sign "$out/lanroam" "$out/lanroamd"

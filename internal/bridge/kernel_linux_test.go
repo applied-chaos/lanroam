@@ -4,12 +4,15 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
 )
 
 // newNetns returns a Netlink bound to a throwaway network namespace.
@@ -37,6 +40,47 @@ func newNetns(t *testing.T, hostBridge string) (*bridge.Netlink, netns.NsHandle)
 	}
 	t.Cleanup(func() { _ = k.Close() })
 	return k, ns
+}
+
+// OpenWRT leaves XFRM out of its kernel, where opening that socket fails.
+func TestNetlinkOpensNoXFRMSocket(t *testing.T) {
+	_, ns := newNetns(t, "br0")
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	orig, err := netns.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = orig.Close() }()
+	if err := netns.Set(ns); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = netns.Set(orig) }()
+	w, err := bridge.NewDHCPWatcher("br0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	b, err := os.ReadFile("/proc/thread-self/net/netlink")
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := 0
+	for line := range strings.Lines(string(b)) {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[2] == "0" || f[2] == "Portid" { // port 0 is the kernel's own socket
+			continue
+		}
+		switch f[1] {
+		case strconv.Itoa(unix.NETLINK_ROUTE):
+			route++
+		case strconv.Itoa(unix.NETLINK_XFRM):
+			t.Errorf("opened an XFRM socket: %s", line)
+		}
+	}
+	if route == 0 {
+		t.Errorf("no route socket listed, so the check proves nothing:\n%s", b)
+	}
 }
 
 func TestReconcileNetlink(t *testing.T) {
