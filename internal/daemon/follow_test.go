@@ -8,12 +8,13 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/testadmin"
 )
 
 // followingEnv has polling out of reach, so only the stream can bring a change.
 func followingEnv(t *testing.T) *env {
 	e := newEnv(t, func(c *daemon.Config) {
-		c.Follow, c.FollowRetry = true, 5*time.Millisecond
+		c.Follow, c.FollowRetry, c.Sleep = true, 5*time.Millisecond, nil
 		c.ProfileInterval = time.Hour
 		c.HealthInterval = 20 * time.Millisecond
 	})
@@ -64,4 +65,23 @@ func TestLoggingOutEndsTheStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.eventually("the stream to close", func() bool { return e.admin.Streams() == 0 })
+}
+
+func TestAFollowedNetworkLeavesAnotherNetworksKeyAlone(t *testing.T) {
+	t.Parallel()
+	e := followingEnv(t)
+	home := e.device().PSK.Ciphertext
+	e.admin.SwitchNetwork(testadmin.OtherNetworkID, "Office")
+	e.login()
+	e.admin.SwitchNetwork(testadmin.DefaultNetworkID, "Home")
+	e.eventually("both streams", func() bool { return e.admin.Streams() == 2 })
+	for _, name := range []string{testadmin.OtherNetworkID, testadmin.DefaultNetworkID} {
+		if _, err := e.client.Refresh(context.Background(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, ok, err := e.store().Get(testadmin.DefaultNetworkID)
+	if err != nil || !ok || r.PSK.Ciphertext != home {
+		t.Fatalf("Home's key was replaced: %v %v", ok, err)
+	}
 }
