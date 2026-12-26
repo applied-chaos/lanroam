@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -544,6 +545,11 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
+	if d.active != nil && d.active.network == rec.NetworkID {
+		if err := d.downLocked(ctx); err != nil {
+			return ipc.NetworkInfo{}, fmt.Errorf("tear down: %w", err)
+		}
+	}
 	if existed && old.DeviceID != rec.DeviceID && !old.Revoked {
 		d.revokeReplaced(ctx, a, old)
 	}
@@ -556,9 +562,12 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 	return d.info(rec), nil
 }
 
-// refuseConnected fails while the Network is connected. Caller holds d.mu.
+// refuseConnected fails while the Network is connected, unless its sign-in has ended. Caller holds d.mu.
 func (d *Daemon) refuseConnected(network, name string) error {
 	if d.active != nil && d.active.network == network {
+		if r, ok, err := d.store.Get(network); err != nil || (ok && r.Revoked) {
+			return err
+		}
 		return fail(http.StatusConflict, "%s is connected; run lanroam down before logging in to it again", name)
 	}
 	return nil

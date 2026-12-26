@@ -328,6 +328,11 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		a.RoutingPuts = append(a.RoutingPuts, string(b))
 		a.json(w, 200, out)
 	}))
+	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.json(w, 200, map[string]string{"version": "dev", "instance_id": "5f0c3c1e-6d3b-4a55-9d53-0a4f5a7a1b11", "recommended_client_version": a.RecClient})
+	})
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()

@@ -202,6 +202,8 @@ pub struct SignInPreview {
 
 pub trait Daemon: Send + Sync {
     fn status(&self) -> Result<Status, DaemonError>;
+    /// Status after asking Admin which version it recommends now.
+    fn check_update(&self) -> Result<Status, DaemonError>;
     fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError>;
     fn down(&self) -> Result<(), DaemonError>;
     fn logout(&self, network: &str) -> Result<(), DaemonError>;
@@ -346,6 +348,9 @@ fn enc(s: &str) -> String {
 impl Daemon for SocketDaemon {
     fn status(&self) -> Result<Status, DaemonError> {
         self.json("GET", "/v1/status", None)
+    }
+    fn check_update(&self) -> Result<Status, DaemonError> {
+        self.json("POST", "/v1/update-check", None)
     }
     fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError> {
         self.json("POST", "/v1/up", Some(serde_json::json!({ "network": network }).to_string()))

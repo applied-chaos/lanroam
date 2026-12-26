@@ -144,7 +144,7 @@ const NET_STATUS = {
   connecting: { cls: "degraded", label: "Connecting", blocked: false },
   disabled: { cls: "unknown", label: "Disabled", blocked: true, hint: "Enable this device in Admin to connect." },
   suspended: { cls: "degraded", label: "Suspended", blocked: true, hint: "Suspended by Admin. Check your account or plan in Admin." },
-  revoked: { cls: "down", label: "Revoked", blocked: true, hint: "This device was revoked. Sign out and join again to reconnect." },
+  revoked: { cls: "down", label: "Signed out", blocked: true, hint: "Sign in again to connect." },
   offline: { cls: "down", label: "Offline", blocked: false },
 };
 const DEGRADED_STATUS = { cls: "degraded", label: "Degraded", blocked: false, hint: DEGRADED_HINT };
@@ -176,6 +176,8 @@ const attempt = (n) => {
 const connectBtn = (n) =>
   n.traffic_blocked
     ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="disconnect" data-id="${esc(n.id)}">Disconnect</button>`
+    : n.state === "revoked"
+    ? `<button class="ae-btn ae-btn--primary ae-btn--sm" type="button" data-act="sign-in">Sign in</button>`
     : n.state === "connecting"
     ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" disabled>Connecting…</button>`
     : `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" ${n.state !== "connected" && (netStatus(n).blocked || state.update === "required") ? "disabled" : ""} data-act="${n.state === "connected" ? "disconnect" : "connect"}" data-id="${esc(n.id)}">${n.state === "connected" ? "Disconnect" : "Connect"}</button>`;

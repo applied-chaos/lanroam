@@ -286,7 +286,7 @@ test.describe(scheme, () => {
     await expect(page.getByText("Last attempt failed: no WireGuard handshake with the Bridge within 10s")).toBeVisible();
   });
 
-  test("suspended, revoked and degraded networks render distinct labels and actions", async ({ page }) => {
+  test("suspended, signed-out and degraded networks render distinct labels and actions", async ({ page }) => {
     const suspended = { ...studio, id: "s", name: "Cabin", state: "suspended", degraded: false, address: "172.16.208.4" };
     const revoked = { ...studio, id: "r", name: "Old office", state: "revoked", degraded: false, address: "172.16.208.5" };
     const degraded = { ...studio, id: "d", name: "Workshop", state: "offline", degraded: true, address: "172.16.208.6" };
@@ -299,10 +299,12 @@ test.describe(scheme, () => {
     await expect(cabin.getByRole("button", { name: "Connect" })).toBeDisabled();
 
     const oldOffice = page.getByRole("listitem").filter({ hasText: "Old office" });
-    await expect(oldOffice.locator(".ae-status--down")).toHaveText("Revoked");
-    await expect(oldOffice).toContainText("Sign out and join again");
+    await expect(oldOffice.locator(".ae-status--down")).toHaveText("Signed out");
+    await expect(oldOffice).toContainText("Sign in again to connect");
     await expect(oldOffice).not.toContainText("Disabled");
-    await expect(oldOffice.getByRole("button", { name: "Connect" })).toBeDisabled();
+    await expect(oldOffice.getByRole("button", { name: "Connect" })).toHaveCount(0);
+    await oldOffice.getByRole("button", { name: "Sign in" }).click();
+    expect(await calls(page)).toContainEqual(["sign_in", {}]);
 
     const workshop = page.getByRole("listitem").filter({ hasText: "Workshop" });
     await expect(workshop.locator(".ae-status--degraded")).toHaveText("Degraded");
@@ -311,7 +313,7 @@ test.describe(scheme, () => {
 
     await page.getByRole("link", { name: "Diagnostics" }).click();
     await expect(page.getByRole("listitem").filter({ hasText: "Cabin" }).locator(".ae-status--degraded")).toHaveText("Suspended");
-    await expect(page.getByRole("listitem").filter({ hasText: "Old office" }).locator(".ae-status--down")).toHaveText("Revoked");
+    await expect(page.getByRole("listitem").filter({ hasText: "Old office" }).locator(".ae-status--down")).toHaveText("Signed out");
     const diagWorkshop = page.getByRole("listitem").filter({ hasText: "Workshop" });
     await expect(diagWorkshop.locator(".ae-status--degraded")).toHaveText("Degraded");
     await expect(diagWorkshop).toContainText("Cleanup pending");

@@ -311,6 +311,15 @@ func (c *Client) Profile(ctx context.Context, access string) (Profile, error) {
 	return out, err
 }
 
+// RecommendedVersion is the Client version Admin recommends, empty when it names none. It needs no sign-in.
+func (c *Client) RecommendedVersion(ctx context.Context) (string, error) {
+	var out struct {
+		Recommended string `json:"recommended_client_version"`
+	}
+	err := c.do(ctx, "GET", "/version", "", nil, nil, &out)
+	return out.Recommended, err
+}
+
 // Routing is a Device's Route mode, extra routes and local IPv6 policy.
 type Routing struct {
 	RouteMode plan.Mode      `json:"route_mode"`

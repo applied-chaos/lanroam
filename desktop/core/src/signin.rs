@@ -110,6 +110,9 @@ mod tests {
         fn status(&self) -> Result<Status, DaemonError> {
             unimplemented!()
         }
+        fn check_update(&self) -> Result<Status, DaemonError> {
+            unimplemented!()
+        }
         fn up(&self, _: &str) -> Result<NetworkInfo, DaemonError> {
             unimplemented!()
         }

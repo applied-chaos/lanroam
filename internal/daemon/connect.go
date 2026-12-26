@@ -110,7 +110,7 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 }
 
 func errRevoked(r state.Device) error {
-	return fail(http.StatusForbidden, "this device was revoked; run lanroam logout %s and log in again", r.NetworkName)
+	return fail(http.StatusForbidden, "you are signed out of %s; sign in again (lanroam login)", r.NetworkName)
 }
 
 func errSuspended() error {
@@ -213,6 +213,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 		if wasSuspended {
 			return r, errSuspended()
 		}
+		d.logStaleProfile(r, err)
 		return r, nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
@@ -241,6 +242,7 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 			_ = d.store.Save(r)
 			return r, errSuspended()
 		}
+		d.logStaleProfile(r, err)
 		return r, nil
 	}
 	if err := d.rekeyLocked(&r, prof); err != nil {
@@ -252,6 +254,10 @@ func (d *Daemon) refreshProfile(ctx context.Context, r state.Device) (state.Devi
 	d.syncPSK(ctx, d.adm(), at, &r, prof)
 	d.reportLANIP(ctx, d.adm(), at, r.PublicKey, r.NetworkID, r.KEMPublic)
 	return r, d.store.Save(r)
+}
+
+func (d *Daemon) logStaleProfile(r state.Device, err error) {
+	d.log().Warn("could not refresh from Admin; using the saved profile", "network", r.NetworkName, "err", err)
 }
 
 // resolveEndpoint turns a host:port Bridge endpoint into an IP literal, preferring IPv4.

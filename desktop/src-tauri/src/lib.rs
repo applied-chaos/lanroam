@@ -454,6 +454,9 @@ pub(crate) mod tests {
         fn status(&self) -> Result<Status, DaemonError> {
             Ok(self.status.lock().unwrap().clone())
         }
+        fn check_update(&self) -> Result<Status, DaemonError> {
+            self.status()
+        }
         fn up(&self, network: &str) -> Result<NetworkInfo, DaemonError> {
             if let Some(err) = self.up_err.lock().unwrap().take() {
                 return Err(err);

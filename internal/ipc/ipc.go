@@ -266,6 +266,12 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return out, c.call(ctx, "GET", "/v1/status", nil, &out)
 }
 
+// CheckUpdate asks Admin which version it recommends now, signed in or not, and returns the Status with it.
+func (c *Client) CheckUpdate(ctx context.Context) (Status, error) {
+	var out Status
+	return out, c.call(ctx, "POST", "/v1/update-check", nil, &out)
+}
+
 // SetServer saves the Admin URL; "" goes back to the default. Refused while a Network is enrolled.
 func (c *Client) SetServer(ctx context.Context, url string) error {
 	return c.call(ctx, "PUT", "/v1/server", ServerRequest{URL: url}, nil)
