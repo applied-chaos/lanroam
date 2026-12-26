@@ -73,8 +73,17 @@ func (d *Daemon) beginPending(key string) (state.Pending, error) {
 	return p, d.store.SavePending(p)
 }
 
+func (d *Daemon) machineID() (string, error) {
+	if d.cfg.MachineID != nil {
+		if id := d.cfg.MachineID(); id != "" {
+			return id, nil
+		}
+	}
+	return d.store.MachineID()
+}
+
 func (d *Daemon) loginStart(ctx context.Context, in ipc.LoginRequest) (ipc.LoginStart, error) {
-	mid, err := d.store.MachineID()
+	mid, err := d.machineID()
 	if err != nil {
 		return ipc.LoginStart{}, err
 	}
@@ -195,7 +204,7 @@ func (d *Daemon) pollCode(ctx context.Context, l *login) (admin.Token, error) {
 }
 
 func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.NetworkInfo, error) {
-	mid, err := d.store.MachineID()
+	mid, err := d.machineID()
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -220,7 +229,7 @@ func (d *Daemon) loginAuthorize(in ipc.AuthorizeRequest) (ipc.AuthorizeResponse,
 	if !loopbackRedirect(in.RedirectURI) {
 		return ipc.AuthorizeResponse{}, fail(400, "redirect_uri must be http://127.0.0.1:PORT/callback")
 	}
-	mid, err := d.store.MachineID()
+	mid, err := d.machineID()
 	if err != nil {
 		return ipc.AuthorizeResponse{}, err
 	}
@@ -470,7 +479,11 @@ func (d *Daemon) translateEnrolErr(err error) error {
 func (d *Daemon) refreshPending(ctx context.Context, a *admin.Client, p *state.Pending) (string, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
 	defer cancel()
-	tok, err := a.Refresh(rctx, p.RefreshToken)
+	mid, err := d.machineID()
+	if err != nil {
+		return "", err
+	}
+	tok, err := a.Refresh(rctx, p.RefreshToken, mid)
 	if err != nil {
 		return "", err
 	}
@@ -505,6 +518,13 @@ func (d *Daemon) finishEnrol(ctx context.Context, a *admin.Client, at string, p 
 }
 
 func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p state.Pending, dev admin.Device, prof admin.Profile) (ipc.NetworkInfo, error) {
+	// Submitting the secret below can sign out this machine's current install, so a connected one is refused first.
+	d.mu.Lock()
+	err := d.refuseConnected(prof.Network.ID, prof.Network.Name)
+	d.mu.Unlock()
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
 	d.reportLANIP(ctx, a, at, p.PublicKey, "", p.KEMPublic)
 	sp := toProfile(prof)
 	if sp.UserEmail == "" {
@@ -517,8 +537,8 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 	d.syncPSK(ctx, a, at, &rec, prof)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.active != nil && d.active.network == rec.NetworkID {
-		return ipc.NetworkInfo{}, fail(http.StatusConflict, "%s is connected; run lanroam down before logging in to it again", rec.NetworkName)
+	if err := d.refuseConnected(rec.NetworkID, rec.NetworkName); err != nil {
+		return ipc.NetworkInfo{}, err
 	}
 	old, existed, err := d.store.Get(rec.NetworkID)
 	if err != nil {
@@ -534,6 +554,14 @@ func (d *Daemon) storeDevice(ctx context.Context, a *admin.Client, at string, p 
 		d.log().Warn("cannot remove pending enrolment record", "err", err)
 	}
 	return d.info(rec), nil
+}
+
+// refuseConnected fails while the Network is connected. Caller holds d.mu.
+func (d *Daemon) refuseConnected(network, name string) error {
+	if d.active != nil && d.active.network == network {
+		return fail(http.StatusConflict, "%s is connected; run lanroam down before logging in to it again", name)
+	}
+	return nil
 }
 
 // revokeReplaced removes the Device a new login replaced, so it does not keep counting against the Quota.

@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/machineid"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -62,12 +64,13 @@ func serve(ctx context.Context, logTo io.Writer, ready func()) error {
 		return err
 	}
 	d, err := daemon.New(ctx, daemon.Config{
-		StateDir: stateDir,
-		AdminURL: daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
-		OS:       newOS(stateDir),
-		Watch:    watch,
-		Version:  version.String(),
-		Logs:     logs,
+		StateDir:  stateDir,
+		AdminURL:  daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
+		OS:        newOS(stateDir),
+		Watch:     watch,
+		Version:   version.String(),
+		MachineID: sync.OnceValue(machineid.Get),
+		Logs:      logs,
 	})
 	if err != nil {
 		_ = ln.Close()

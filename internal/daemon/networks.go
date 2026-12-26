@@ -138,7 +138,11 @@ func (d *Daemon) accessLocked(ctx context.Context, r *state.Device) (string, err
 	defer cancel()
 	// The network may have changed since the last call, leaving pooled connections with a dead source address.
 	d.adm().CloseIdle()
-	tok, err := d.adm().Refresh(rctx, rt)
+	mid, err := d.machineID()
+	if err != nil {
+		return "", err
+	}
+	tok, err := d.adm().Refresh(rctx, rt, mid)
 	if err != nil {
 		switch {
 		case admin.IsSuspended(err):
