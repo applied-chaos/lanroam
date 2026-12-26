@@ -1,0 +1,137 @@
+# Client reference
+
+The client is a background service, `lanroamd`, controlled by the `lanroam` command or the desktop app. To install it, see [Install the client](https://lanroam.com/help/install-the-client).
+
+## Access
+
+Root and members of the `lanroam` group may use `lanroam`.
+
+- Group membership is read from `/etc/group`. Groups that exist only in NSS or LDAP are not seen.
+- Group members can choose the Admin server, so only add people you trust. The Admin server cannot change while a device is enrolled or a sign-in is in progress.
+
+On Windows, elevated administrators and members of the local `lanroam` group have access.
+
+## Sign-in
+
+`lanroam login` shows who approved the device code and which network it is for, then asks before adding it. The default is no. Declining removes the new device from Admin. A script can confirm with `echo y | lanroam login`.
+
+An enrolment token does not ask. Pass it in `LANROAM_TOKEN` or through stdin with `--token -`. A token given as `--token TOKEN` is visible in `ps` and shell history.
+
+## Starting and updating
+
+The service reconnects the last connected network when it starts, unless you ran `lanroam down` or logged out. Package upgrades restart `lanroamd` only if it is running.
+
+`lanroam update` installs the latest stable release. It uses `dpkg` or `rpm` when the command came from a package. Otherwise it replaces the binaries and restarts the service. Run it with `sudo`.
+
+- `--rc` installs the newest release candidate.
+- `--version X.Y.Z` installs exactly that release, even an older one. Without it, `lanroam update` never installs an older release.
+
+## Route modes
+
+`lanroam set mode NETWORK full` sends all traffic through the home network. `subnet` sends only traffic for the home LAN.
+
+The route mode is stored in Admin, so changing it needs Admin to be reachable. A mode set by an older client is uploaded once on the next sync.
+
+### Extra routes in subnet mode
+
+`lanroam set mode NETWORK subnet --routes CIDR,...` takes IPv4 and IPv6 CIDRs.
+
+- IPv4 routes go through the router named in the DHCP lease.
+- IPv6 routes go through the home LAN's IPv6 router, learned from its Router Advertisements. They are withdrawn until a router advertises, or once its lifetime runs out with no replacement. `lanroam status` lists them as pending.
+- Subnet mode never adds an IPv6 default route, and `::/0` is refused. Use full mode for that.
+
+### Home names in subnet mode
+
+Names under the domain that the home LAN's DHCP server gives go to the home DNS server. Use a domain you own, `home.arpa` or a name such as `home.lan`.
+
+A public suffix such as `com` or `co.uk` is refused, because it would send every name under it to your home. `lanroam status` and the app say so. The list of suffixes is the one in `golang.org/x/net` when the client was built.
+
+### Full mode while reconnecting
+
+When a connection is lost, all other IPv4, IPv6 and DNS traffic stays blocked until it is back or you run `lanroam down`. `lanroam status` and the app say so.
+
+- A connection counts as lost after at most five minutes without an answer from the bridge. A shorter pause, such as a bridge restart, keeps it.
+- Only what reconnecting needs gets through: Admin, the bridge, their names, DHCP and neighbour discovery.
+- To sign in to a public Wi-Fi network, disconnect first.
+- The block ends when `lanroamd` stops. Each start removes one left by a crash.
+
+The block uses the nftables table `inet lanroam_hold` on Linux, the `pf` anchor `com.apple/lanroam.hold` on macOS and the Windows Filtering Platform on Windows.
+
+## Addresses
+
+Connecting fails, and says why, if the home LAN's DHCP server gives a range that is public, larger than a /16 or outside the subnets the bridge reports.
+
+If the local network uses the same addresses as home, for example both are `192.168.1.0/24`, home wins while connected. A local device with a home address cannot be reached until you disconnect.
+
+The MAC address of the bridged interface (`lanroam-vx` on Linux, `feth100` on macOS) comes from the device ID first stored. The home DHCP server therefore gives the device the same lease each time, a reservation works, and a renamed device keeps its lease. `lanroam status` shows the MAC address while connected.
+
+If Admin gives the network or device a new ID, `lanroamd` moves the stored device, journal and last connected network to it. It finishes an interrupted move on restart. Commands match a network ID in upper or lower case.
+
+## Encryption
+
+Every tunnel has a WireGuard preshared key from an ML-KEM-768 exchange, which protects recorded traffic against a future quantum computer.
+
+- The client keeps its ML-KEM private key in its state directory. The bridge keeps its own in its data directory.
+- The client encapsulates to the bridge's public key, Admin relays the ciphertext, and both sides derive the key with HKDF-SHA256.
+- The client makes a new key every 30 days. Each side keeps one previous key and falls back to it if a handshake with the new one fails.
+
+## Linux
+
+`lanroamd` drives kernel WireGuard and VXLAN over netlink, runs its own DHCP client, and sets routes and DNS.
+
+It uses systemd-resolved when that is running. Otherwise it writes `/etc/resolv.conf` and restores it on `lanroam down`. Set `LANROAM_DNS=resolved|resolvconf` and `LANROAM_RESOLV_CONF` to override this. Subnet mode with `resolvconf` leaves DNS alone, because `resolv.conf` cannot route by domain.
+
+### Full mode on Linux
+
+Full mode needs `nf_tables` in the kernel. Subnet mode does not.
+
+The nftables table `inet lanroam_session` drops anything that would leave outside the tunnel, name lookups included, whatever routes and DNS settings the local network sends.
+
+- **DNS.** If the home LAN offers no DNS server, name lookups use the local network's instead. `lanroam status` and the app say so.
+- **Local subnet.** It stays reachable by address if it is private or link-local.
+- **Changes by other software.** Extra routes from the local network are removed. `/etc/resolv.conf`, or the DNS servers systemd-resolved has for the local network, are replaced again when other software changes them. If it keeps doing so, `lanroam status` and the app warn you. `lanroam down` restores the latest ones.
+- **Containers and virtual machines.** Those on a bridge of their own work and use the tunnel. A container started before connecting may keep the local network's DNS server, which is blocked, until you restart it. Set-ups that route to each container without a bridge, or over an overlay between hosts, need subnet mode.
+- **Other VPNs.** They keep their routes but not their DNS servers. Their own connection must be able to go through the tunnel.
+- **IPv6.** A second table, `ip6 lanroam_client`, drops global, NAT64 and unique-local destinations on every interface except the tunnel and loopback, containers and other VPNs included. If the home LAN has no IPv6, `lanroam set local-ipv6 NETWORK allow` lets IPv6 use the local network.
+
+## macOS
+
+In full mode, `pf` rules keep traffic in the tunnel. `.local` discovery on the local network, such as AirPlay, does not work while connected. AirDrop does. See [macOS data plane](macos-data-plane.md).
+
+## Windows
+
+The client runs on 64-bit Intel and AMD, and is tested on Windows 11.
+
+- `lanroamd` runs as the `lanroamd` service under LocalSystem. It uses its own network adapter, "LANRoam", with OpenVPN's signed tap-windows6 driver.
+- The local API is the named pipe `\\.\pipe\lanroam`.
+- State and logs are in `%ProgramData%\LANRoam`, readable only by administrators.
+- From an elevated prompt, `lanroamd install` repairs the service and adapter. `lanroamd uninstall` removes them, and `--purge` also deletes the state.
+- `lanroam update` is not available. Install the newer version over the old one.
+
+The installer adds whoever is signed in to the `lanroam` group. `/S` installs silently, `/LANROAMUSER=NAME` names the person to add, and exit code 3010 asks for a restart. `uninstall.exe /S` keeps this PC's sign-ins on disk unless you add `/DELETEAPPDATA`.
+
+### Known limits on Windows
+
+In full mode:
+
+- Devices on the network the PC is physically on cannot be discovered by name.
+- `.local` names do not resolve while another program, such as Docker Desktop or Internet Connection Sharing, holds the DNS port on every address.
+- Extra routes that the local network's DHCP server sends are still followed, so traffic to those addresses leaves outside the tunnel.
+
+Windows may ask the local network's DNS server about the home network's own domain name, for example `home.lan`. This can happen when connecting in subnet mode and when disconnecting in either mode. The names people look up are not affected.
+
+## Troubleshooting
+
+### Offline after a crash
+
+See [Offline after a crash](../README.md#offline-after-a-crash) in the README.
+
+### Full mode fails on macOS with an error about `/etc/pf.conf`
+
+The Mac's packet filter no longer runs the rules that keep traffic in the tunnel. Put the stock line `anchor "com.apple/*"` back in `/etc/pf.conf`, before any `quick` rule. Then run `sudo pfctl -f /etc/pf.conf` or restart. Subnet mode works without it.
+
+### Collect diagnostics
+
+On macOS and Linux, run `sudo scripts/diagnose.sh` from a copy of this repository and attach the file whose path it prints. It writes `lanroam-diagnostics.txt` to a new folder under `/tmp` that only you can read.
+
+The file holds routes, DNS configuration, network interfaces, the `lanroamd` service status and the last 500 log lines. Keys and tokens are redacted. IP addresses and host names are not, so check the file before you share it. Without `sudo` the script skips the sections that need root.
