@@ -118,6 +118,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /me/last-account:
     put:
       operationId: setLastAccount
@@ -135,6 +136,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /profile:
     get:
       operationId: getProfile
@@ -170,6 +172,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /profile/audit-events:
     get:
       operationId: listUserAuditEvents
@@ -292,6 +295,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /bridge/enrol:
     post:
       operationId: enrolBridge
@@ -315,6 +319,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /bridge/me:
     get:
@@ -368,6 +373,7 @@ paths:
         "204": { description: Recorded }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
   # --- client enrolment (device code flow) ---
@@ -393,6 +399,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
+        "413": { $ref: "#/components/responses/Error" }
         "429":
           description: Too many pending codes from this address (slow_down)
           content:
@@ -448,12 +455,14 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OAuthError" }
+        "413": { $ref: "#/components/responses/Error" }
   /client/device:
     put:
       operationId: registerClientDevice
       tags: [client]
       security: [{ clientAuth: [] }]
       summary: Register the Client's public key; creates the Device (idempotent for the same key)
+      description: On a machine where the same User already has a Device in this Network, it returns that Device instead. The new key replaces the old one when the Client submits its ciphertext (PUT /client/psk); DELETE /client/device before then leaves the Device as it was.
       parameters:
         - $ref: "#/components/parameters/clientVersion"
       requestBody:
@@ -471,6 +480,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "426": { $ref: "#/components/responses/ClientUpdateRequired" }
     delete:
       operationId: deleteClientDevice
@@ -498,6 +508,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "426": { $ref: "#/components/responses/ClientUpdateRequired" }
         "429":
           description: LAN IP changed too recently
@@ -524,6 +535,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "426": { $ref: "#/components/responses/ClientUpdateRequired" }
   /client/route-mode:
     put:
@@ -547,6 +559,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "426": { $ref: "#/components/responses/ClientUpdateRequired" }
   /client/profile:
     get:
@@ -642,6 +655,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/suggested-subnet:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -706,6 +720,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/sign-in-events:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -790,6 +805,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/billing/portal:
@@ -827,6 +843,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -898,6 +915,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/emails:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1040,6 +1058,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
     delete:
       operationId: removeMember
@@ -1122,6 +1141,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/invites/{inviteId}:
@@ -1209,6 +1229,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
     delete:
       operationId: cancelOwnershipOffer
@@ -1283,6 +1304,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1334,6 +1356,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteNetwork
       tags: [networks]
@@ -1397,6 +1420,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/tokens/{tokenId}:
@@ -1449,6 +1473,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
     delete:
       operationId: revokeToken
@@ -1741,6 +1766,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
     delete:
       operationId: revokeBridge
@@ -1783,6 +1809,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}/remote-bridges:
     parameters:
@@ -1828,6 +1855,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}/remote-bridges/{remoteBridgeId}:
     parameters:
@@ -1870,6 +1898,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteRemoteBridge
@@ -1954,6 +1983,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}/devices/{deviceId}:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1997,6 +2027,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteDevice
       tags: [devices]
@@ -2063,6 +2094,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}/devices/{deviceId}/enrolment-token:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -2128,6 +2160,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}/enrolment-tokens/{tokenId}:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -3456,7 +3489,7 @@ components:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, examples: [MacBook Pro] }
         os: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, examples: [macOS 15.2] }
         app_version: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 50, examples: [1.0.0] }
-        machine_id: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, description: Stable id for this machine; the approval page marks Networks it has already joined }
+        machine_id: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, description: Stable id for this machine; the approval page names the Device it reconnects in a Network this User already joined from it }
     DeviceAuthorization:
       type: object
       required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
@@ -3482,7 +3515,7 @@ components:
         name: { type: string, maxLength: 100, description: Machine name (enrolment_token grant); a pending Device keeps the name chosen in Admin and a reusable token names the new Device after it; one that breaks the Name rule is ignored }
         os: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, description: Operating system (enrolment_token grant) }
         app_version: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 50, description: Client version (enrolment_token grant) }
-        machine_id: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, description: Stable id for this machine (enrolment_token grant); recorded on the sign-in }
+        machine_id: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100, description: Stable id for this machine (enrolment_token and refresh_token grants); recorded on the sign-in and its Device }
         code: { type: string, maxLength: 255, minLength: 1, description: Authorization code from the browser sign-in (grant authorization_code) }
         code_verifier: { type: string, minLength: 43, maxLength: 128, description: PKCE verifier whose S256 hash is the code_challenge sent to /oauth/authorize }
         redirect_uri: { type: string, maxLength: 64, minLength: 1, description: Must equal the redirect_uri sent to /oauth/authorize }
