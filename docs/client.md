@@ -94,6 +94,25 @@ The nftables table `inet lanroam_session` drops anything that would leave outsid
 - **Other VPNs.** They keep their routes but not their DNS servers. Their own connection must be able to go through the tunnel.
 - **IPv6.** A second table, `ip6 lanroam_client`, drops global, NAT64 and unique-local destinations on every interface except the tunnel and loopback, containers and other VPNs included. If the home LAN has no IPv6, `lanroam set local-ipv6 NETWORK allow` lets IPv6 use the local network.
 
+## Steam Deck
+
+The Linux install command works on SteamOS 3.8 or later. There is no desktop app for SteamOS. See [Install the client](https://lanroam.com/help/install-the-client) for the steps.
+
+SteamOS has a read-only `/usr` that each system update replaces, so the installer uses places that updates keep:
+
+- `/opt/lanroam/bin` holds `lanroam` and `lanroamd`.
+- `/etc/systemd/system/lanroamd.service` runs the service.
+- `/etc/profile.d/lanroam.sh` adds the command to your `PATH`, and `/etc/atomic-update.conf.d/lanroam.conf` keeps that file.
+- `/var/lib/lanroam` holds sign-ins and keys.
+
+`sudo` does not use your `PATH`, so update with `sudo /opt/lanroam/bin/lanroam update`. To remove LANRoam, run `lanroam logout NETWORK` for each network, then:
+
+```sh
+sudo systemctl disable --now lanroamd
+sudo rm -r /opt/lanroam /var/lib/lanroam /etc/systemd/system/lanroamd.service /etc/systemd/system/lanroamd.service.d
+sudo rm /etc/profile.d/lanroam.sh /etc/atomic-update.conf.d/lanroam.conf
+```
+
 ## macOS
 
 In full mode, `pf` rules keep traffic in the tunnel. `.local` discovery on the local network, such as AirPlay, does not work while connected. AirDrop does. See [macOS data plane](macos-data-plane.md).

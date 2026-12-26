@@ -14,6 +14,7 @@ import (
 	mdnetlink "github.com/mdlayher/netlink"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
@@ -49,7 +50,7 @@ func growNFTBuffers(c *mdnetlink.Conn) error {
 
 // NewNetlink opens sockets in the calling thread's network namespace.
 func NewNetlink(hostBridge string) (*Netlink, error) {
-	nl, err := netlink.NewHandle()
+	nl, err := netlink.NewHandle(unix.NETLINK_ROUTE)
 	if err != nil {
 		return nil, err
 	}
