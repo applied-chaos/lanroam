@@ -314,6 +314,27 @@ pub enum MenuItem {
     Separator,
 }
 
+impl MenuItem {
+    /// Whether a native item showing `self` can show `next` by changing its text and state.
+    fn can_become(&self, next: &MenuItem) -> bool {
+        use MenuItem::*;
+        match (self, next) {
+            (Separator, Separator) | (Head(_) | Text(_), Head(_) | Text(_)) => true,
+            (Action { id: a, checked: x, .. }, Action { id: b, checked: y, .. }) => a == b && x.is_some() == y.is_some(),
+            _ => false,
+        }
+    }
+}
+
+/// How many items at the start and at the end of a shown menu stay when it changes to `next`. Those between are replaced.
+/// Swapping the whole menu would close it under the user's pointer.
+pub fn kept_items(shown: &[MenuItem], next: &[MenuItem]) -> (usize, usize) {
+    let same = |(a, b): &(&MenuItem, &MenuItem)| a.can_become(b);
+    let start = shown.iter().zip(next).take_while(same).count();
+    let end = shown[start..].iter().rev().zip(next[start..].iter().rev()).take_while(same).count();
+    (start, end)
+}
+
 fn action(id: &str, text: &str) -> MenuItem {
     MenuItem::Action {
         id: id.into(),
@@ -899,5 +920,31 @@ mod tests {
         assert_eq!(serde_json::to_value(Page::Networks).unwrap(), "networks");
         assert_eq!(serde_json::to_value(Page::Settings).unwrap(), "settings");
         assert_eq!(serde_json::to_value(Page::Diagnostics).unwrap(), "diagnostics");
+    }
+
+    #[test]
+    fn an_open_menu_keeps_every_item_that_only_changes_its_words() {
+        let head = |s: &str| MenuItem::Head(s.into());
+        let net = |id: &str| MenuItem::Action {
+            id: id.into(),
+            text: id.into(),
+            enabled: true,
+            checked: Some(false),
+        };
+        let quit = || action(MENU_QUIT, "Quit LANRoam");
+        let connecting = |step: &str| {
+            let step = MenuItem::Text(step.into());
+            let stop = action(MENU_DISCONNECT, "Disconnect");
+            vec![head("LANRoam: Connecting"), step, stop, MenuItem::Separator, net("a"), quit()]
+        };
+        assert_eq!(kept_items(&connecting("Home · reconnecting"), &connecting("Home · DHCP")), (6, 0));
+
+        let off = vec![head("LANRoam: Disconnected"), MenuItem::Separator, net("a"), quit()];
+        assert_eq!(kept_items(&off, &connecting("Home · DHCP")), (1, 3));
+        assert_eq!(kept_items(&connecting("Home · DHCP"), &off), (1, 3));
+
+        let two = vec![head("LANRoam: Disconnected"), MenuItem::Separator, net("a"), net("b"), quit()];
+        assert_eq!(kept_items(&off, &two), (3, 1));
+        assert_eq!(kept_items(&[], &off), (0, 0));
     }
 }

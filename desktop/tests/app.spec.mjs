@@ -38,6 +38,43 @@ const calls = (page) => page.evaluate(() => window.__calls);
 const scheme = "light";
 
 test.describe(scheme, () => {
+  const manyRoutes = Array.from({ length: 40 }, (_, i) => ({ dest: `10.${i}.0.0/16`, via: "192.168.1.1", pending: false }));
+
+  test("checking for updates keeps the scroll position", async ({ page }) => {
+    await page.setViewportSize({ width: 920, height: 420 });
+    await open(page, { ...base, networks: [home] }, scheme, { take_page: "settings", get_settings: prefs, check_update: "1.2.0" });
+    const main = page.locator(".lr-main");
+    await page.getByRole("button", { name: "Check now" }).scrollIntoViewIfNeeded();
+    const before = await main.evaluate((el) => el.scrollTop);
+    expect(before).toBeGreaterThan(0);
+    await page.evaluate(() => (window.__replies.take_page = null));
+    await page.getByRole("button", { name: "Check now" }).click();
+    await expect(page.getByText("An update is available.")).toBeVisible();
+    expect(await main.evaluate((el) => el.scrollTop)).toBe(before);
+  });
+
+  test("another page opens at its top", async ({ page }) => {
+    await page.setViewportSize({ width: 920, height: 420 });
+    await open(page, { ...base, networks: [{ ...home, active_routes: manyRoutes }] }, scheme, { get_settings: prefs });
+    const main = page.locator(".lr-main");
+    await main.evaluate((el) => (el.scrollTop = 200));
+    await page.locator('[data-act="page"][data-id="settings"]').first().click();
+    await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+    expect(await main.evaluate((el) => el.scrollTop)).toBe(0);
+  });
+
+  test("many routes scroll the page and leave the network list whole", async ({ page }) => {
+    await page.setViewportSize({ width: 920, height: 640 });
+    await open(page, { ...base, networks: [home, studio] }, scheme);
+    const list = page.getByRole("list", { name: "Networks" });
+    const height = (await list.boundingBox()).height;
+    await page.evaluate((r) => (window.__state = { ...window.__state, networks: [{ ...window.__state.networks[0], active_routes: r }, window.__state.networks[1]] }), manyRoutes);
+    await expect(page.getByText("10.39.0.0/16")).toBeAttached({ timeout: 10_000 });
+    expect((await list.boundingBox()).height).toBe(height);
+    const cut = await page.locator(".lr-main > *").evaluateAll((els) => els.filter((e) => e.scrollHeight > e.clientHeight + 2).map((e) => e.className));
+    expect(cut).toEqual([]);
+  });
+
   test("service not installed on Linux asks for the package", async ({ page }) => {
     await open(page, { ...base, os: "linux", daemon: "not_installed", signed_in: false }, scheme);
     await expect(page.getByText("Install the LANRoam .deb or .rpm package.")).toBeVisible();

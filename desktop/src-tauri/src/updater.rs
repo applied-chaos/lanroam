@@ -16,7 +16,7 @@ fn release_version(recommended: &str) -> Option<&str> {
     ok.then_some(v)
 }
 
-/// Where the macOS updater finds the manifest for the release Admin recommends. GitHub's "latest" link skips
+/// Where the updater finds the manifest for the release Admin recommends. GitHub's "latest" link skips
 /// pre-releases, so a recommended release candidate is fetched by its tag. None when Admin recommends nothing.
 pub(crate) fn update_manifest_url(recommended: &str) -> Option<String> {
     release_version(recommended).map(|v| format!("https://github.com/applied-chaos/lanroam/releases/download/v{v}/latest.json"))
@@ -35,8 +35,7 @@ pub(crate) fn record_update_check(st: &AppState, found: Option<String>, checked_
     let _ = st.save_settings(|s| s.last_checked = Some(checked_at));
 }
 
-/// The Tauri updater can replace a macOS app bundle. Linux installs come from deb and rpm packages, so
-/// there Admin's "update available" flag stands in and installing opens the releases page.
+/// macOS asks GitHub. Windows and Linux go by Admin's "update available" flag, so they contact GitHub only to download.
 pub(crate) async fn check_for_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
     if cfg!(target_os = "macos") {
         Ok(find_update(app, st).await?.map(|u| u.version))
@@ -92,8 +91,10 @@ async fn find_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<tauri
 }
 
 pub(crate) async fn install_app_update(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
-    if cfg!(target_os = "macos") {
+    // Linux installs come from deb and rpm packages, which the updater cannot replace.
+    if cfg!(any(target_os = "macos", windows)) {
         if let Some(u) = find_update(app, st).await? {
+            // On Windows this ends the app: the installer asks for an administrator, then opens the new version.
             u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
             app.restart();
         }

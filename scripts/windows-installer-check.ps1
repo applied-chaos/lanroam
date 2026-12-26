@@ -103,6 +103,13 @@ Test-That 'the upgrade kept the same adapter' ($adapter -and (Get-AdapterId) -eq
 Test-That 'the upgrade corrected the owner of an old file' ((Get-Acl $cli).GetOwner([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544')
 Test-That 'the upgrade did not bring back the deleted desktop shortcut' (-not (Test-Path "$($places[0])\LANRoam.lnk") -and (Test-Path "$($places[1])\LANRoam.lnk"))
 
+$before = Get-DaemonId
+$code = Invoke-Setup $Installer '/P', '/UPDATE' # as the app's own updater runs it
+Test-Code 'an update from the app succeeds' $code
+Test-Installed 'after updating from the app'
+Test-Version 'after updating from the app' $Installer
+Test-That 'the update replaced the service and kept its state and adapter' ((Get-DaemonId) -ne $before -and (Test-Path "$data\state\kept") -and (Get-AdapterId) -eq $adapter)
+
 if ($From) {
   $code = Invoke-Setup $first '/S'
   Test-That 'going back to the older version is refused' ($code -notin 0, 3010) "exit code $code"

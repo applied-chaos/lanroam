@@ -56,7 +56,7 @@ The bridge also runs on OpenWRT, OPNsense and Docker. See [the bridge reference]
 | `lanroam status` | Shows the connection and any warnings |
 | `lanroam set mode NETWORK full` | Sends all traffic through your home |
 | `lanroam set mode NETWORK subnet` | Sends only home LAN traffic through the tunnel |
-| `sudo lanroam update` | Installs the latest stable release. On Windows, run the newer installer instead. |
+| `sudo lanroam update` | Installs the latest stable release. On Windows, update from the app's settings instead. |
 
 Run `lanroam` on its own for the full list.
 
