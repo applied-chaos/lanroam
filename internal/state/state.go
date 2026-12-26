@@ -94,6 +94,7 @@ type Device struct {
 	RefreshToken   string   `json:"refresh_token"`
 	Revoked        bool     `json:"revoked,omitempty"`
 	Suspended      bool     `json:"suspended,omitempty"`
+	Disabled       bool     `json:"disabled,omitempty"`
 	PendingRouting *Routing `json:"pending_routing,omitempty"`
 	Profile        Profile  `json:"profile"`
 

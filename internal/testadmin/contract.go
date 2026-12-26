@@ -88,14 +88,17 @@ func (c *contract) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		rec := httptest.NewRecorder()
-		next.ServeHTTP(rec, r)
-
 		vr := r.Clone(r.Context())
 		vr.Body = io.NopCloser(bytes.NewReader(body))
 		vr.URL.Scheme, vr.URL.Host = "http", "example.test"
 		vr.Host = "example.test"
 		route, params, err := c.router.FindRoute(vr)
+		if err == nil && streams(route.Operation) {
+			next.ServeHTTP(w, r) // it never ends, so there is no whole answer to check
+			return
+		}
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
 		if err != nil {
 			c.t.Errorf("%s %s is not in the contract: %v", r.Method, r.URL.Path, err)
 		} else {
@@ -121,4 +124,9 @@ func (c *contract) wrap(next http.Handler) http.Handler {
 		w.WriteHeader(rec.Code)
 		_, _ = w.Write(rec.Body.Bytes())
 	})
+}
+
+func streams(op *openapi3.Operation) bool {
+	ok := op.Responses.Status(http.StatusOK)
+	return ok != nil && ok.Value.Content["text/event-stream"] != nil
 }

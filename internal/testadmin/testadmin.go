@@ -3,10 +3,12 @@ package testadmin
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,11 +26,13 @@ type Admin struct {
 	Denied           bool
 	SlowOnce         bool
 	Polls            int
-	Revoked          []string    // access tokens that deleted their Device
-	Registers        []string    // public keys registered
-	Refreshes        []string    // refresh tokens presented
-	RefreshMachines  []string    // the machine ID sent with each
-	RejectAll        bool        // every refresh and revoke gets 401
+	Revoked          []string // access tokens that deleted their Device
+	Registers        []string // public keys registered
+	Refreshes        []string // refresh tokens presented
+	RefreshMachines  []string // the machine ID sent with each
+	RejectAll        bool     // every refresh and revoke gets 401
+	Disabled         bool     // the Device is disabled: refreshes are refused with that reason
+	streams          map[chan struct{}]bool
 	Suspended        bool        // refresh gets 400 access_denied (suspended); profile/route-mode/delete get 403
 	ProfileSuspended bool        // profile gets 403 device_suspended while refresh still succeeds
 	FailRegister     int         // the next n device registrations get 409
@@ -139,6 +143,10 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			}
 			if a.Suspended {
 				a.json(w, 400, map[string]string{"error": "access_denied", "error_description": "This account is suspended."})
+				return
+			}
+			if a.Disabled && ok {
+				a.json(w, 401, map[string]string{"error": "invalid_grant", "reason": "device_disabled"})
 				return
 			}
 			if a.RejectAll || !ok || a.dead[signin] {
@@ -333,6 +341,27 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		defer a.mu.Unlock()
 		a.json(w, 200, map[string]string{"version": "dev", "instance_id": "5f0c3c1e-6d3b-4a55-9d53-0a4f5a7a1b11", "recommended_client_version": a.RecClient})
 	})
+	mux.HandleFunc("GET /api/v1/client/events", func(w http.ResponseWriter, r *http.Request) {
+		ch := make(chan struct{}, 1)
+		ch <- struct{}{}
+		a.mu.Lock()
+		if a.streams == nil {
+			a.streams = map[chan struct{}]bool{}
+		}
+		a.streams[ch] = true
+		a.mu.Unlock()
+		defer func() { a.mu.Lock(); delete(a.streams, ch); a.mu.Unlock() }()
+		w.Header().Set("Content-Type", "text/event-stream")
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ch:
+				_, _ = io.WriteString(w, "event: changed\ndata: {}\n\n")
+				_ = http.NewResponseController(w).Flush()
+			}
+		}
+	})
 	mux.HandleFunc("GET /api/v1/client/profile", gate(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -406,8 +435,24 @@ func (a *Admin) newSignIn() map[string]any {
 	return t
 }
 
+// Change edits what Admin holds and tells every open event stream, as Admin does.
+func (a *Admin) Change(edit func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	edit()
+	for ch := range a.streams {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Streams is how many event streams are open.
+func (a *Admin) Streams() int { a.mu.Lock(); defer a.mu.Unlock(); return len(a.streams) }
+
 func (a *Admin) token() map[string]any {
-	n := string(rune('0' + a.issued))
+	n := strconv.Itoa(a.issued)
 	return map[string]any{"access_token": "lra_access" + n, "token_type": "Bearer", "expires_in": 3600, "refresh_token": "lrr_refresh" + n}
 }
 
