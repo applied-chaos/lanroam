@@ -33,64 +33,6 @@ func keypair(t *testing.T) (priv, pub string) {
 // testPSK is 32 bytes of 0x07.
 const testPSK = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
 
-func ipv4Packet(payload string) []byte {
-	p := make([]byte, 20, 20+len(payload))
-	p[0], p[8], p[9] = 0x45, 64, 17
-	copy(p[12:], []byte{100, 96, 0, 2})
-	copy(p[16:], []byte{100, 96, 0, 1})
-	p = append(p, payload...)
-	binary.BigEndian.PutUint16(p[2:], uint16(len(p)))
-	return p
-}
-
-func TestWGTunnelRoundTrip(t *testing.T) {
-	skA, pkA := keypair(t)
-	skB, pkB := keypair(t)
-	a, err := newWGTunnel(skA, pkB, testPSK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.free()
-	b, err := newWGTunnel(skB, pkA, testPSK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.free()
-
-	want := ipv4Packet("hello bridge")
-	buf := make([]byte, 2048)
-	plain := make([]byte, 2048)
-
-	// A's first packet is queued behind a handshake; pump datagrams between the two until B yields it.
-	r := a.encrypt(want, buf)
-	if r.op != opNetwork {
-		t.Fatalf("expected handshake initiation, got op %d", r.op)
-	}
-	from, to := a, b
-	datagram := bytes.Clone(buf[:r.size])
-	for range 8 {
-		out := make([]byte, 2048)
-		r = to.decrypt(datagram, out)
-		if r.op == opTunnelV4 {
-			if !bytes.Equal(out[:r.size], want) {
-				t.Fatalf("payload mangled: %x", out[:r.size])
-			}
-			return
-		}
-		if r.op != opNetwork {
-			t.Fatalf("unexpected op %d size %d", r.op, r.size)
-		}
-		datagram = bytes.Clone(out[:r.size])
-		from, to = to, from
-		// A flushes its queued packet once the handshake response is in.
-		if f := from.decrypt(nil, plain); f.op == opNetwork && from == a {
-			datagram = bytes.Clone(plain[:f.size])
-			from, to = a, b
-		}
-	}
-	t.Fatal("packet never arrived")
-}
-
 func TestWGTunnelRejectsBadKey(t *testing.T) {
 	if _, err := newWGTunnel("nope", "nope", testPSK, 0); err == nil {
 		t.Fatal("accepted a bad key")

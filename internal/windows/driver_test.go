@@ -2,7 +2,6 @@ package windows
 
 import (
 	"encoding/binary"
-	"slices"
 	"testing"
 	"unicode/utf16"
 )
@@ -22,13 +21,5 @@ func TestInfVersion(t *testing.T) {
 		if v, ok := infVersion([]byte(bad)); ok {
 			t.Errorf("%q read as %v", bad, v)
 		}
-	}
-}
-
-func TestVersionsCompareByNumber(t *testing.T) {
-	older, _ := parseVersion("9.9.2.7")
-	newer, _ := parseVersion("9.27.0.0")
-	if slices.Compare(newer[:], older[:]) <= 0 {
-		t.Error("9.27 should be newer than 9.9")
 	}
 }

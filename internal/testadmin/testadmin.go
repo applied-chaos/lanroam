@@ -27,6 +27,7 @@ type Admin struct {
 	Revoked          []string    // access tokens that deleted their Device
 	Registers        []string    // public keys registered
 	Refreshes        []string    // refresh tokens presented
+	RefreshMachines  []string    // the machine ID sent with each
 	RejectAll        bool        // every refresh and revoke gets 401
 	Suspended        bool        // refresh gets 400 access_denied (suspended); profile/route-mode/delete get 403
 	ProfileSuspended bool        // profile gets 403 device_suspended while refresh still succeeds
@@ -131,6 +132,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		if r.Form.Get("grant_type") == "refresh_token" {
 			old := r.Form.Get("refresh_token")
 			a.Refreshes = append(a.Refreshes, old)
+			a.RefreshMachines = append(a.RefreshMachines, r.Form.Get("machine_id"))
 			signin, ok := a.live[old]
 			if rs, reused := a.retired[old]; reused {
 				a.dead[rs] = true // reuse of a rotated token revokes the whole sign-in

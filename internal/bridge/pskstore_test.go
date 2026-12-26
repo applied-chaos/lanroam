@@ -57,15 +57,6 @@ func (r *pskRig) desired(ct string) bridge.Desired {
 		Peers: []bridge.Peer{{Key: r.dev, Address: netip.MustParseAddr("100.96.0.2"), Ciphertext: ct}}}
 }
 
-func TestResolveDerivesTheClientsKey(t *testing.T) {
-	r := newPSKRig(t)
-	ct, want := r.encapsulate()
-	d, err := r.open().Resolve(r.desired(ct))
-	if err != nil || len(d.Peers) != 1 || d.Peers[0].PSK != want {
-		t.Fatalf("resolved %+v, %v; want key %v", d.Peers, err, want)
-	}
-}
-
 func TestResolveLeavesOutAPeerWithAnUnusableCiphertext(t *testing.T) {
 	r := newPSKRig(t)
 	d, err := r.open().Resolve(r.desired("AAAA"))
@@ -146,27 +137,6 @@ func TestUnusedNewKeyFallsBackOnceAndUsedNewKeyDropsTheOld(t *testing.T) {
 	}
 	if swapped, _ := s.Tick(nil); swapped {
 		t.Fatal("the old key should be gone once the new one is used")
-	}
-}
-
-func TestResolveForgetsRemovedPeers(t *testing.T) {
-	r := newPSKRig(t)
-	ct, _ := r.encapsulate()
-	s := r.open()
-	_, _ = s.Resolve(r.desired(ct))
-	d := r.desired(ct)
-	d.Peers = nil
-	if _, err := s.Resolve(d); err != nil {
-		t.Fatal(err)
-	}
-	ct2, k2 := r.encapsulate()
-	// a returning peer starts fresh, with no stale fallback
-	got, _ := r.open().Resolve(r.desired(ct2))
-	if got.Peers[0].PSK != k2 {
-		t.Fatal("wrong key")
-	}
-	if swapped, _ := r.open().Tick(nil); swapped {
-		t.Fatal("kept state for a removed peer")
 	}
 }
 

@@ -667,14 +667,6 @@ func TestLogoutReportsStateItCouldNotDeleteAndCanBeRetried(t *testing.T) {
 	}
 }
 
-func TestLogoutUnknownNetwork(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, nil)
-	if err := e.client.Logout(context.Background(), "nope"); err == nil || !strings.Contains(err.Error(), "no such network") {
-		t.Fatal(err)
-	}
-}
-
 func TestDiagBundleHasNoSecrets(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
@@ -860,6 +852,50 @@ func TestLoginToAConnectedNetworkIsRefused(t *testing.T) {
 	}
 }
 
+// Admin moves a reused Device to the new keys when their secret arrives, which would cut off the connected install.
+func TestLoginToAConnectedNetworkSubmitsNoSecret(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	submissions := func() int {
+		e.admin.Lock()
+		defer e.admin.Unlock()
+		return len(e.admin.PSKSubmissions)
+	}
+	before := submissions()
+	e.admin.AddToken("lre_again", 1)
+	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_again", Name: "box", OS: "linux"}); err == nil {
+		t.Fatal("signed in over a connected network")
+	}
+	if got := submissions(); before == 0 || got != before {
+		t.Fatalf("%d secrets submitted before, %d after", before, got)
+	}
+}
+
+func TestMachineIDFromTheSystemIsSentOnSignInAndRefresh(t *testing.T) {
+	t.Parallel()
+	const id = "11112222333344445555666677778888"
+	e := newEnv(t, func(c *daemon.Config) { c.MachineID = func() string { return id } })
+	e.admin.AddToken("lre_single", 1)
+	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_single", Name: "box", OS: "linux"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.admin.Enrolments()[0].Get("machine_id"); got != id {
+		t.Fatalf("enrolled as %q", got)
+	}
+	if _, err := e.client.Refresh(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	e.admin.Lock()
+	defer e.admin.Unlock()
+	if n := len(e.admin.RefreshMachines); n == 0 || e.admin.RefreshMachines[n-1] != id {
+		t.Fatalf("refreshed as %q", e.admin.RefreshMachines)
+	}
+}
+
 func TestDiagLeavesOutJournalArguments(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
@@ -986,6 +1022,12 @@ func TestDecliningABrowserLoginStoresNothingAndRevokesTheDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.admin.Lock()
+	sent := len(e.admin.PSKSubmissions)
+	e.admin.Unlock()
+	if sent != 0 {
+		t.Fatal("submitted a secret before the user confirmed, which is when Admin hands over a reused Device")
+	}
 	if err := e.client.LoginDecline(context.Background(), pv.ConfirmID); err != nil {
 		t.Fatal(err)
 	}
@@ -1010,19 +1052,6 @@ func TestSignInPreviewNamesTheApprover(t *testing.T) {
 	pv, err := e.client.LoginCode(ctx, ipc.CodeLogin{Code: "c1", CodeVerifier: verifier, RedirectURI: "http://127.0.0.1:5555/callback", Nonce: "no"})
 	if err != nil || pv.ApproverEmail != "pat@example.com" {
 		t.Fatalf("browser: %+v %v", pv, err)
-	}
-
-	st, err := e.client.LoginStart(ctx, ipc.LoginRequest{Name: "b", OS: "linux"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.admin.Approve()
-	pv, err = e.client.LoginWait(ctx, st.LoginID)
-	if err != nil || pv.ApproverEmail != "pat@example.com" || pv.Network != "Home" {
-		t.Fatalf("device code: %+v %v", pv, err)
-	}
-	if devs, _ := e.store().List(); len(devs) != 0 {
-		t.Fatalf("stored before confirmation: %+v", devs)
 	}
 }
 

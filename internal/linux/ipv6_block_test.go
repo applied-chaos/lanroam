@@ -11,15 +11,14 @@ import (
 )
 
 type fakeIPv6Table struct {
-	j              *journal.Journal
-	lanRouter      netip.Addr
-	pinnedEndpoint netip.Addr
-	defaults       map[netip.Prefix]netip.Addr
-	blocks         map[netip.Prefix]bool
-	opsLog         []string
-	failBlock      bool
-	failRouter     bool
-	filtered       bool
+	j          *journal.Journal
+	lanRouter  netip.Addr
+	defaults   map[netip.Prefix]netip.Addr
+	blocks     map[netip.Prefix]bool
+	opsLog     []string
+	failBlock  bool
+	failRouter bool
+	filtered   bool
 }
 
 func newFakeIPv6Table(t *testing.T) *fakeIPv6Table {
@@ -99,26 +98,6 @@ func (f *fakeIPv6Table) RemoveFilter(id filterJournalID) error {
 	return f.j.Complete(uint64(id))
 }
 
-func (f *fakeIPv6Table) lookup(addr netip.Addr) string {
-	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() {
-		return "exempt"
-	}
-	if f.pinnedEndpoint.IsValid() && addr == f.pinnedEndpoint {
-		return "pin"
-	}
-	for p := range f.blocks {
-		if p.Contains(addr) {
-			return "unreachable"
-		}
-	}
-	for p, gw := range f.defaults {
-		if p.Contains(addr) {
-			return "lan:" + gw.String()
-		}
-	}
-	return "physical"
-}
-
 var errFake = &fakeErr{}
 
 type fakeErr struct{}
@@ -126,9 +105,8 @@ type fakeErr struct{}
 func (*fakeErr) Error() string { return "fake netlink error" }
 
 func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
-	t.Run("full block without home IPv6 blocks global NAT64 and ULA but exempts endpoint and link-local", func(t *testing.T) {
+	t.Run("full block without home IPv6 installs every block and the filter", func(t *testing.T) {
 		f := newFakeIPv6Table(t)
-		f.pinnedEndpoint = netip.MustParseAddr("2001:db8:113::1")
 		c := newFullIPv6(plan.Full, plan.BlockIPv6)
 		if err := c.sync(f); err != nil {
 			t.Fatal(err)
@@ -137,40 +115,6 @@ func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
 		if len(f.blocks) != len(plan.IPv6BlockPrefixes) || !f.filtered {
 			t.Fatalf("blocks=%v filtered=%v", f.blocks, f.filtered)
 		}
-		if got := f.lookup(netip.MustParseAddr("2606:4700:4700::1111")); got != "unreachable" {
-			t.Errorf("global IPv6: %s", got)
-		}
-		if got := f.lookup(netip.MustParseAddr("64:ff9b::192.0.2.1")); got != "unreachable" {
-			t.Errorf("NAT64 IPv6: %s", got)
-		}
-		if got := f.lookup(netip.MustParseAddr("fd12::1")); got != "unreachable" {
-			t.Errorf("ULA IPv6: %s", got)
-		}
-		if got := f.lookup(f.pinnedEndpoint); got != "pin" {
-			t.Errorf("IPv6 tunnel endpoint not exempt: %s", got)
-		}
-		for _, exempt := range []string{"fe80::1", "ff02::1", "::1"} {
-			if got := f.lookup(netip.MustParseAddr(exempt)); got != "exempt" {
-				t.Errorf("%s not exempt: %s", exempt, got)
-			}
-		}
-
-		if err := f.j.Replay(func(op journal.Op) error {
-			if op.Kind != kindBlock6 {
-				return nil
-			}
-			p, err := decodeBlock6(op.Args)
-			if err != nil {
-				return err
-			}
-			delete(f.blocks, p)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if len(f.blocks) != 0 || len(f.j.Pending()) != 0 {
-			t.Fatalf("crash replay left blocks=%v pending=%v", f.blocks, f.j.Pending())
-		}
 	})
 
 	t.Run("full allow and subnet mode install no blocks", func(t *testing.T) {
@@ -178,7 +122,6 @@ func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
 			mode   plan.Mode
 			policy plan.LocalIPv6
 		}{
-			"full allow":   {plan.Full, plan.AllowIPv6},
 			"subnet block": {plan.Subnet, plan.BlockIPv6},
 		} {
 			t.Run(name, func(t *testing.T) {

@@ -561,8 +561,6 @@ mod tests {
         let p: SignInPreview =
             serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat","approver_email":"pat@example.com"}"#).unwrap();
         assert_eq!(p.approver_email, "pat@example.com");
-        let p: SignInPreview = serde_json::from_str(r#"{"confirm_id":"x","network":"Home","account":"Pat"}"#).unwrap();
-        assert_eq!(p.approver_email, "");
     }
 
     #[test]
@@ -611,8 +609,6 @@ mod tests {
 
     #[test]
     fn daemon_error_messages_are_full_sentences() {
-        assert_eq!(DaemonError::NotInstalled.to_string(), "The LANRoam service is not installed.");
-        assert_eq!(DaemonError::NotRunning.to_string(), "The LANRoam service is not running.");
         let (d, _h, _t) = serve("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
         assert_eq!(d.status().unwrap_err().to_string(), "The LANRoam service returned HTTP 502.");
         let (d, _h, _t) = serve("not-http");

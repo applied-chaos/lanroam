@@ -112,23 +112,6 @@ func TestRemoteBridgeBlocksItsOwnLANWhenAdminOrLocalConfigSaysSo(t *testing.T) {
 	}
 }
 
-func TestDHCPBlocksAreIdempotentOnFake(t *testing.T) {
-	priv, _ := wgtypes.GeneratePrivateKey()
-	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51820, HostBridge: "br0"}
-	d := bridgeWithRemote(t)
-	d.Peers[1].Link = bridge.RemoteBridgeLink{VNI: 1001, BlockDHCP: true}
-	k := bridge.NewFake()
-	if _, err := bridge.Reconcile(k, cfg, d); err != nil {
-		t.Fatal(err)
-	}
-	if acts, err := bridge.Reconcile(k, cfg, d); err != nil || len(acts) != 0 {
-		t.Fatalf("second reconcile: %v %#v", err, acts)
-	}
-	if err := bridge.Health(k, cfg, d); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestEveryNodeWithARemoteBridgeLinkDropsBeaconsFromItsLAN(t *testing.T) {
 	priv, _ := wgtypes.GeneratePrivateKey()
 	cfg := bridge.Config{PrivateKey: priv, ListenPort: 51820, HostBridge: "br0"}

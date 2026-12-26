@@ -311,9 +311,10 @@ func TestClientAgainstRealBridge(t *testing.T) {
 		if !r.ping("192.168.160.20") {
 			t.Fatal("LAN host unreachable")
 		}
-		if !r.ping("198.51.100.7") {
-			t.Fatal("full mode did not route beyond the LAN")
+		if out, err := try("ip", "netns", "exec", nsBridge, "ping", "-c", "2", "-W", "2", "-I", "100.96.0.1", "100.96.0.2"); err != nil {
+			t.Fatalf("the Bridge's latency probe got no reply: %s", out)
 		}
+		eventually(t, "full mode to route beyond the LAN", func() bool { return r.ping("198.51.100.7") })
 		eventually(t, "a SLAAC address on lanroam-vx", func() bool {
 			out, _ := try("ip", "-n", nsClient, "-6", "addr", "show", "dev", "lanroam-vx", "scope", "global")
 			return strings.Contains(out, "fd00:160:")

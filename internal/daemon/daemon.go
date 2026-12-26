@@ -43,9 +43,11 @@ type Config struct {
 	AdminURL string
 	OS       OS
 	Version  string
-	Cred     func(net.Conn) (Cred, error)
-	Allowed  func(Cred) bool
-	Sleep    func(context.Context, time.Duration) error
+	// MachineID identifies this machine across reinstalls. Nil or "" falls back to a random ID kept in StateDir.
+	MachineID func() string
+	Cred      func(net.Conn) (Cred, error)
+	Allowed   func(Cred) bool
+	Sleep     func(context.Context, time.Duration) error
 	// HealthInterval is how often a connected Network is checked (default 10s).
 	HealthInterval time.Duration
 	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
