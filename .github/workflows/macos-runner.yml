@@ -1,0 +1,24 @@
+name: macOS runner
+# Watches each run and reruns macOS jobs that never get a runner. Release is left out: a rerun would need approving again.
+on:
+  workflow_run:
+    workflows: [CI, Bridge image, Nightly]
+    types: [requested]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # The default branch, never the watched run's code: this job may cancel and rerun workflows.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/rerun-stalled-macos.sh "$RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
