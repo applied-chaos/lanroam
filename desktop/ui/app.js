@@ -276,7 +276,7 @@ const serviceOutdated = (s) => {
 const refusedDomain = (s) => {
   const n = s.networks.find((n) => n.state === "connected" && n.refused_domain);
   return n
-    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>Home names may not resolve</strong><p>The home network uses the public domain ${esc(n.refused_domain)}: change it on the home router.</p>`)
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>Home names may not resolve</strong><p>The home network uses the public domain ${esc(n.refused_domain)}. Change it on the home router.</p>`)
     : "";
 };
 
