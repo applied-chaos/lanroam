@@ -32,11 +32,11 @@ Each tag publishes these files with `SHA256SUMS` and build attestations.
 
 | File | Contents |
 | --- | --- |
-| `lanroam_VERSION_{linux,darwin}_{amd64,arm64}.tar.gz` | `lanroam`, `lanroamd` and, for macOS, the LaunchDaemon plist |
+| `lanroam_VERSION_{linux,darwin}_{amd64,arm64}.tar.gz` | `lanroam`, `lanroamd` and the systemd unit or, for macOS, the LaunchDaemon plist |
 | `lanroam_VERSION_{amd64,arm64}.deb`, `lanroam-VERSION-1.{x86_64,aarch64}.rpm` | The binaries and the `lanroamd` systemd unit. They create the `lanroam` group. |
 | `lanroam-desktop_VERSION_{amd64,arm64}.deb`, `lanroam-desktop-VERSION-1.{x86_64,aarch64}.rpm` | The Linux desktop app |
 | `lanroam-desktop_VERSION_darwin_universal.dmg` | The macOS desktop app for Apple silicon and Intel, signed and notarised |
-| `lanroam-desktop_VERSION_windows_amd64.exe` | The Windows installer: desktop app, service, `lanroam` command and network driver. Not code signed yet. |
+| `lanroam-desktop_VERSION_windows_amd64.exe` | The Windows installer: desktop app, service, `lanroam` command and network driver. Not code signed. |
 | `lanroam-tap-windows6_VERSION_source.tar.gz` | Source of the GPLv2 network driver in the Windows installer |
 | `lanroam-bridge_linux_{amd64,arm64}` | The bridge for Linux |
 | `lanroam-bridge_linux_{amd64,arm64}.{ipk,apk}` | The bridge for OpenWRT |

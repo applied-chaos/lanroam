@@ -33,8 +33,9 @@ You need a LANRoam account to use either one. Admin itself is not in this reposi
    | System | How to install |
    | --- | --- |
    | macOS 13 or later | The `.dmg` from the [latest release](https://github.com/applied-chaos/lanroam/releases/latest) |
-   | Windows 11, Intel or AMD | The `.exe` from the [latest release](https://github.com/applied-chaos/lanroam/releases/latest). It is not code signed yet, so Windows warns that the publisher is unknown. |
-   | Linux | `curl -fsSL https://admin.lanroam.com/install/client.sh \| sh` |
+   | Windows 11, Intel or AMD | The `.exe` from the [latest release](https://github.com/applied-chaos/lanroam/releases/latest). It is not code signed, so Windows warns that the publisher is unknown. |
+   | Linux | `curl -fsSL https://admin.lanroam.com/install/client.sh \| sudo sh` |
+   | Steam Deck | The Linux command, in desktop mode. See [Steam Deck](docs/client.md#steam-deck). |
 
 4. Sign in and connect, in the desktop app or from a terminal:
 

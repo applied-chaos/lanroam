@@ -28,9 +28,11 @@ The nftables inet table `lanroam` drops UDP port 4789 to the computer unless it 
 
 ## OpenWRT
 
-Use the `.ipk` for opkg (23.05 to 24.10) or the `.apk` for apk (25.12 and later). Both can run as a bridge or a remote bridge.
+Use the `.ipk` for opkg (21.02 to 24.10) or the `.apk` for apk (25.12 and later). Both can run as a bridge or a remote bridge.
 
 OpenWRT names package architectures per CPU core, so the packages are marked `all` and refuse to install on the wrong CPU. Pick the one for `uname -m`: `x86_64` is amd64 and `aarch64` is arm64. The package depends on `kmod-wireguard`, `kmod-vxlan`, `kmod-nft-bridge`, `kmod-nft-core` and `ca-bundle`, and runs under procd.
+
+OpenWRT 21.02 has no tool that can check the release signature, so the install script stops. To install anyway, add `--insecure-skip-signature` to the command from Admin. The script still checks the download's checksum and version, but nothing proves that the release is genuine.
 
 Settings are in `/etc/config/lanroam`, readable by root only:
 

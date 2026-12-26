@@ -19,6 +19,7 @@ scripts/vm-matrix.sh --os debian-12,fedora-42 --installers DIR --keep
 | Debian 12, 13 | deb | matrix |
 | Fedora 42 | rpm | matrix |
 | AlmaLinux 9 (RHEL family) | rpm | matrix |
+| SteamOS 3.8 | tarball | by hand, in a Debian 13 VM set up like SteamOS: `ID=steamos`, read-only `/usr`, `/opt` bound from `/home`, and Valve's `/etc` keep list applied before a reboot |
 | macOS (Intel, Apple silicon) | tarball | CI `darwin` job (tarball, arch and boringtun symbols); the daemon needs root and a feth pair, so install by hand per `docs/macos-data-plane.md` |
 | Windows (amd64) | NSIS installer (`.exe`) | CI `windows-installer` job (`scripts/windows-installer-check.ps1`) and `windows-latest` Go and desktop checks |
 
