@@ -271,10 +271,10 @@ func (c *Client) ExchangeDeviceCode(ctx context.Context, deviceCode string) (Tok
 	return out, err
 }
 
-// Refresh rotates a refresh token. The old one is dead after a successful call.
-func (c *Client) Refresh(ctx context.Context, refreshToken string) (Token, error) {
+// Refresh rotates a refresh token and reports the machine ID. The old token is dead after a successful call.
+func (c *Client) Refresh(ctx context.Context, refreshToken, machineID string) (Token, error) {
 	var out Token
-	err := c.do(ctx, "POST", "/oauth/token", "", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}}, nil, &out)
+	err := c.do(ctx, "POST", "/oauth/token", "", withMachineID(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}}, machineID), nil, &out)
 	return out, err
 }
 
