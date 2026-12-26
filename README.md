@@ -71,9 +71,19 @@ gh attestation verify FILE --repo applied-chaos/lanroam
 ## Get help
 
 - Try [Troubleshooting a connection](https://lanroam.com/help/troubleshooting-a-connection) first.
-- If you are offline after a crash, or full mode fails on a Mac, see [client troubleshooting](docs/client.md#troubleshooting).
+- If you are offline after a crash, follow the steps [below](#offline-after-a-crash).
+- If full mode fails on a Mac, see [client troubleshooting](docs/client.md#troubleshooting).
 - [Open an issue](https://github.com/applied-chaos/lanroam/issues) for a bug in the client or the bridge. Attach the file that [`scripts/diagnose.sh`](docs/client.md#collect-diagnostics) writes, after checking it for anything private.
 - [Contact us](https://lanroam.com/contact) about your account, billing or a security problem.
+
+### Offline after a crash
+
+If `lanroamd` crashed and cannot start again, traffic can stay blocked. Restart the computer. To go back online without a restart:
+
+- On Linux, run `sudo lanroamd unblock`.
+- On macOS, run `sudo "/Library/Application Support/LANRoam/bin/lanroamd" unblock`.
+
+This removes LANRoam's firewall rules and undoes its route and DNS changes. On Linux, systemd already runs it whenever the service stops.
 
 ## Documentation
 

@@ -124,17 +124,7 @@ Windows may ask the local network's DNS server about the home network's own doma
 
 ### Offline after a crash
 
-If `lanroamd` crashed and cannot start again, traffic can stay blocked. Restart the computer. To go back online without a restart, run:
-
-```sh
-# Linux
-sudo lanroamd unblock
-
-# macOS
-sudo "/Library/Application Support/LANRoam/bin/lanroamd" unblock
-```
-
-This removes LANRoam's firewall rules and undoes its route and DNS changes. On Linux, systemd already runs it whenever the service stops.
+See [Offline after a crash](../README.md#offline-after-a-crash) in the README.
 
 ### Full mode fails on macOS with an error about `/etc/pf.conf`
 
