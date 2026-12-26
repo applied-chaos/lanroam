@@ -93,8 +93,18 @@ jobs:
           grep -q -e '--- PASS: TestReconcileNetlink' out.txt
           grep -q -e '--- PASS: TestNetlinkUndoRemovesOurLink' out.txt
   # Client against a real Bridge in network namespaces: needs root, iproute2, dnsmasq, nftables and tcpdump.
-  e2e:
+  # The tests share namespace names, so each shard has its own runner.
+  e2e-shard:
+    name: e2e (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: bridge, flag: -test.run, tests: ^TestClientAgainstRealBridge$ }
+          - { name: reconnect, flag: -test.run, tests: ^TestTrafficStaysBlockedWhileReconnecting$ }
+          # Everything else, so a new test runs without being listed here.
+          - { name: rest, flag: -test.skip, tests: ^(TestClientAgainstRealBridge|TestTrafficStaysBlockedWhileReconnecting)$ }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,9 +120,19 @@ jobs:
           go build -o /dev/null ./cmd/lanroam && go build -o /dev/null ./cmd/lanroamd && go build -o /dev/null ./cmd/lanroam-bridge
           cd internal/e2e
           sudo LANROAM_E2E=1 "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" \
-            "$RUNNER_TEMP/e2e.test" -test.v -test.timeout 20m | tee "$GITHUB_WORKSPACE/out.txt"
-          cd "$GITHUB_WORKSPACE"
-          grep -q -e '--- PASS: TestClientAgainstRealBridge ' out.txt
+            "$RUNNER_TEMP/e2e.test" -test.v -test.timeout 20m "$FLAG" "$TESTS" | tee "$GITHUB_WORKSPACE/out.txt"
+          grep -q -e '^--- PASS: Test' "$GITHUB_WORKSPACE/out.txt"
+          ! grep -e '^--- SKIP: ' "$GITHUB_WORKSPACE/out.txt"
+        env:
+          FLAG: ${{ matrix.flag }}
+          TESTS: ${{ matrix.tests }}
+  # Branch protection requires a check named e2e.
+  e2e:
+    if: always()
+    needs: e2e-shard
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.e2e-shard.result }}" = success
   # Tauri desktop app: Rust logic tests, then the UI against mocked IPC.
   desktop:
     runs-on: ubuntu-latest
