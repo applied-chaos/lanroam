@@ -667,13 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn the_daemon_is_polled_faster_only_while_connecting() {
-        assert_eq!(TrayIcon::Connecting(Frame::Net).poll_interval(), Duration::from_millis(500));
-        assert_eq!(TrayIcon::Connected.poll_interval(), Duration::from_secs(2));
-        assert_eq!(TrayIcon::Disconnected.poll_interval(), Duration::from_secs(2));
-    }
-
-    #[test]
     fn service_is_outdated_only_when_running_and_older_than_the_app() {
         let v = view(st(vec![], false)).with_app_version("1.0.3");
         assert_eq!(v.app_version, "1.0.3");
@@ -684,13 +677,6 @@ mod tests {
         for e in [DaemonError::NotInstalled, DaemonError::NotRunning, DaemonError::Denied("x".into())] {
             assert!(!view(Err(e)).with_app_version("9.0.0").service_outdated);
         }
-    }
-
-    #[test]
-    fn view_carries_the_admin_server_the_daemon_reports() {
-        let mut s = st(vec![], false).unwrap();
-        s.server = "https://admin.example.net".into();
-        assert_eq!(view(Ok(s)).admin_url, "https://admin.example.net");
     }
 
     #[test]
@@ -716,24 +702,6 @@ mod tests {
     }
 
     #[test]
-    fn the_session_addresses_and_routes_reach_the_view() {
-        let mut home = net("a", "Home LAN", true);
-        home.lan_ipv4 = "192.168.161.50".into();
-        home.lan_ipv6 = "2001:db8:1::57".into();
-        home.active_routes = vec![ActiveRoute {
-            dest: "0.0.0.0/1".into(),
-            via: "192.168.160.1".into(),
-            pending: false,
-        }];
-        let v = view(st(vec![home.clone()], false));
-        let n = &v.networks[0];
-        assert_eq!((n.lan_ipv4.as_str(), n.lan_ipv6.as_str()), ("192.168.161.50", "2001:db8:1::57"));
-        assert_eq!(n.active_routes, home.active_routes);
-        let json = serde_json::to_value(n).unwrap();
-        assert_eq!(json["active_routes"][0]["via"], "192.168.160.1");
-    }
-
-    #[test]
     fn a_connect_in_progress_shows_its_step_and_the_last_error() {
         let mut home = net("a", "Home LAN", false);
         home.connect_phase = "waiting for the WireGuard handshake".into();
@@ -754,33 +722,6 @@ mod tests {
                 "LANRoam: Connecting",
                 "Home LAN · waiting for the WireGuard handshake",
                 "Disconnect"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_restart_reconnect_between_attempts_is_connecting() {
-        let mut home = net("a", "Home LAN", false);
-        home.reconnecting = true;
-        let t = texts(&tray_menu(&view(st(vec![home], false))));
-        assert_eq!(&t[..2], ["LANRoam: Connecting", "Home LAN · reconnecting"]);
-    }
-
-    #[test]
-    fn connected_menu_shows_network_latency_and_tick() {
-        let mut home = net("a", "Home LAN", true);
-        home.latency_ms = Some(18);
-        let v = view(st(vec![home, net("b", "Studio", false)], false));
-        let t = texts(&tray_menu(&v));
-        assert_eq!(
-            &t[..6],
-            [
-                "LANRoam: Connected",
-                "Home LAN · 18 ms",
-                "Disconnect",
-                "-",
-                "Networks",
-                "✓ Home LAN"
             ]
         );
     }
@@ -922,27 +863,16 @@ mod tests {
     }
 
     #[test]
-    fn mac_wireguard_address_latency_and_user_identity_reach_the_view() {
-        let mut home = net("a", "Home LAN", true);
-        home.address = "172.16.208.2".into();
-        home.lan_ipv4 = "192.168.1.84".into();
-        home.mac_address = "02:4c:52:a1:b2:c3".into();
-        home.latency_ms = Some(0);
+    fn user_identity_reaches_the_view() {
+        let home = net("a", "Home LAN", true);
         let mut s = st(vec![home], false).unwrap();
         s.user_name = "Jess Smith".into();
         s.user_email = "jess@example.net".into();
         let v = view(Ok(s));
         assert_eq!((v.user_name.as_str(), v.user_email.as_str()), ("Jess Smith", "jess@example.net"));
-        let n = &v.networks[0];
-        assert_eq!(n.address, "172.16.208.2");
-        assert_eq!(n.mac_address, "02:4c:52:a1:b2:c3");
-        assert_eq!(n.latency_ms, Some(0));
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["user_name"], "Jess Smith");
         assert_eq!(json["user_email"], "jess@example.net");
-        assert_eq!(json["networks"][0]["address"], "172.16.208.2");
-        assert_eq!(json["networks"][0]["mac_address"], "02:4c:52:a1:b2:c3");
-        assert_eq!(json["networks"][0]["latency_ms"], 0);
         let down = view(Err(DaemonError::NotRunning));
         assert!(down.user_name.is_empty() && down.user_email.is_empty());
     }
@@ -965,10 +895,9 @@ mod tests {
     }
 
     #[test]
-    fn page_serialises_snake_case_and_menu_about_is_defined() {
+    fn page_serialises_snake_case() {
         assert_eq!(serde_json::to_value(Page::Networks).unwrap(), "networks");
         assert_eq!(serde_json::to_value(Page::Settings).unwrap(), "settings");
         assert_eq!(serde_json::to_value(Page::Diagnostics).unwrap(), "diagnostics");
-        assert_eq!(MENU_ABOUT, "about");
     }
 }

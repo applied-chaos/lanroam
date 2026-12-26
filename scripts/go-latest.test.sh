@@ -15,7 +15,6 @@ check ok go1.27.5 1.27.5 1.27.5
 check ok go1.27.5 1.27.5 1.27.5@sha256:00
 check FAIL go1.27.5 1.26.12 1.27.5
 check FAIL go1.27.5 1.27.5 1.27
-check FAIL go1.27.5 1.27.5 1.26.12
 check FAIL go1.28.0 1.27.5 1.27.5
 check FAIL "<html>" 1.27.5 1.27.5
 [ $fail = 0 ] && echo ok

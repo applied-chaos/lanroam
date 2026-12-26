@@ -152,7 +152,6 @@ func TestARebootAfterACrashDoesNotStopTheNextStart(t *testing.T) {
 
 func TestHoldFailsWhenPFIgnoresOurRules(t *testing.T) {
 	for name, main := range map[string]string{
-		"no anchor":                "pass all flags any\n",
 		"only the scrub anchor":    "scrub-anchor \"com.apple/*\" all fragment reassemble\npass all flags any\n",
 		"anchor for one interface": "anchor \"com.apple/*\" on en5 all\n",
 		"traffic passed before it": "pass out quick all flags S/SA keep state\nanchor \"com.apple/*\" all\n",

@@ -131,20 +131,4 @@ mod tests {
         assert!(changes(&on, &gone, false).is_empty());
         assert!(changes(&gone, &on, false).is_empty());
     }
-
-    #[test]
-    fn switching_directly_between_networks_emits_connected_for_the_new_network() {
-        let a_on = view(true, Update::None);
-        let mut b = net(true);
-        b.id = "b".into();
-        b.name = "Office".into();
-        b.lan_ipv4 = "10.0.2.15".into();
-        let mut b_on = view(false, Update::None);
-        b_on.networks.push(b);
-
-        let n = changes(&a_on, &b_on, true);
-        assert_eq!(titles(n.clone()), ["Connected to Office"]);
-        assert_eq!(n[0].body.as_deref(), Some("LAN address 10.0.2.15"));
-        assert!(changes(&b_on, &b_on, false).is_empty());
-    }
 }

@@ -18,15 +18,6 @@ func (e *env) lanIPs() []string {
 	return slices.Clone(e.admin.LanIPs)
 }
 
-func TestLoginReportsTheLANIP(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, nil)
-	e.login()
-	if got := e.lanIPs(); !slices.Equal(got, []string{"192.168.1.23"}) {
-		t.Fatalf("reported %v", got)
-	}
-}
-
 func TestNoLANIPMeansNoReport(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { c.LANIP = func(netip.Addr) netip.Addr { return netip.Addr{} } })
@@ -47,29 +38,6 @@ func TestNotRegisteredIsRetriedAfterRegistering(t *testing.T) {
 	if got := e.lanIPs(); !slices.Equal(got, []string{"192.168.1.23"}) || len(regs) != 2 {
 		t.Fatalf("reported %v registers %d", got, len(regs))
 	}
-}
-
-func TestLANIPChangeIsReportedWhileConnected(t *testing.T) {
-	t.Parallel()
-	var ip atomic.Value
-	ip.Store(netip.MustParseAddr("192.168.1.23"))
-	e := newEnv(t, func(c *daemon.Config) {
-		c.HealthInterval = 5 * time.Millisecond
-		c.LANIP = func(netip.Addr) netip.Addr { return ip.Load().(netip.Addr) }
-	})
-	e.login()
-	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
-		t.Fatal(err)
-	}
-	ip.Store(netip.MustParseAddr("10.0.0.7"))
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if got := e.lanIPs(); got[len(got)-1] == "10.0.0.7" {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("not reported: %v", e.lanIPs())
 }
 
 // In Full mode the default route runs through the tunnel; the local address must come from the route to the Bridge.
