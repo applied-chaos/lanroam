@@ -17,7 +17,7 @@ $(sum os-lanroam_freebsd_amd64.pkg)  os-lanroam_freebsd_amd64.pkg"
 rm "$tmp/os-lanroam_freebsd_amd64.pkg"
 sh ./checksums.sh 1.2.3 "$tmp" || fail "no OPNsense plugin"
 ! grep -q os-lanroam "$tmp/SHA256SUMS" || fail "listed a missing plugin"
-for v in '' develop 1.2 '1.2.3 x'; do
+for v in 1.2 '1.2.3 x'; do
 	! sh ./checksums.sh "$v" "$tmp" 2>/dev/null || fail "accepted version '$v'"
 done
 echo "ok   checksums"

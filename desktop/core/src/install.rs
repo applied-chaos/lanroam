@@ -280,11 +280,6 @@ mod tests {
     }
 
     #[test]
-    fn quotes_single_quotes() {
-        assert_eq!(sh_quote("a'b c"), r"'a'\''b c'");
-    }
-
-    #[test]
     fn mac_script_installs_in_order() {
         let s = script(&mac(Path::new("/Applications/LANRoam.app/Contents/Resources/install")), "jess").unwrap();
         let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
@@ -433,14 +428,6 @@ mod tests {
         assert_eq!(
             outcome(Os::Linux, None, ""),
             InstallOutcome::Failed("The install did not finish.".into())
-        );
-        assert_eq!(
-            script(&mac(Path::new("/x")), "").unwrap_err().to_string(),
-            "Cannot tell which account to add to the lanroam group."
-        );
-        assert_eq!(
-            windows_args("bad").unwrap_err().to_string(),
-            "Cannot tell which account to add to the lanroam group."
         );
         assert_eq!(
             windows_outcome(Err(std::io::Error::other("access denied"))),

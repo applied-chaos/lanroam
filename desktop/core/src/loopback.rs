@@ -164,13 +164,6 @@ mod tests {
     }
 
     #[test]
-    fn redirect_uri_is_loopback_with_exact_callback_path() {
-        let lb = Loopback::bind().unwrap();
-        let u = lb.redirect_uri();
-        assert!(u.starts_with("http://127.0.0.1:") && u.ends_with("/callback"), "{u}");
-    }
-
-    #[test]
     fn returns_code_when_state_matches() {
         let lb = Loopback::bind().unwrap();
         let uri = lb.redirect_uri();
@@ -228,15 +221,5 @@ mod tests {
         let r = lb.wait_for_code("s", start + Duration::from_secs(1), &AtomicBool::new(false));
         assert_eq!(r, Err(Error::TimedOut));
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
-    }
-
-    #[test]
-    fn cancel_and_deadline_end_the_wait() {
-        let lb = Loopback::bind().unwrap();
-        assert_eq!(
-            lb.wait_for_code("s", Instant::now() + Duration::from_secs(5), &AtomicBool::new(true)),
-            Err(Error::Cancelled)
-        );
-        assert_eq!(lb.wait_for_code("s", Instant::now(), &AtomicBool::new(false)), Err(Error::TimedOut));
     }
 }

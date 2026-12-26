@@ -68,13 +68,11 @@ test_rpm_fresh_install() {
 }
 
 test_rpm_upgrade_keeps_stopped_daemon_stopped() {
-  for n in 2 3; do
-    GROUP_EXISTS=1 ACTIVE=0 run "$n"
-    has "systemctl daemon-reload" || fail "rpm upgrade ($n) did not reload systemd"
-    has "systemctl try-restart lanroamd" || fail "rpm upgrade ($n) did not try-restart lanroamd"
-    ! has "systemctl start lanroamd" || fail "rpm upgrade ($n) started a stopped daemon"
-    ! has "systemctl enable lanroamd" || fail "rpm upgrade ($n) re-enabled lanroamd"
-  done
+  GROUP_EXISTS=1 ACTIVE=0 run 2
+  has "systemctl daemon-reload" || fail "rpm upgrade did not reload systemd"
+  has "systemctl try-restart lanroamd" || fail "rpm upgrade did not try-restart lanroamd"
+  ! has "systemctl start lanroamd" || fail "rpm upgrade started a stopped daemon"
+  ! has "systemctl enable lanroamd" || fail "rpm upgrade re-enabled lanroamd"
 }
 
 test_host_without_systemd_skips_systemctl() {

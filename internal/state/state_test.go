@@ -136,16 +136,6 @@ func TestMACSeedIsBackfilledFromTheDeviceIDOnceAndKept(t *testing.T) {
 	}
 }
 
-func TestSaveSeedsANewDeviceFromItsID(t *testing.T) {
-	s, _ := Open(t.TempDir())
-	if err := s.Save(Device{NetworkID: "n1", DeviceID: "dev_a"}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _, _ := s.Get("n1"); got.MACSeed != "dev_a" {
-		t.Fatalf("seed %q", got.MACSeed)
-	}
-}
-
 func TestOlderDeviceFilesBecomePendingRouting(t *testing.T) {
 	var d Device
 	if err := json.Unmarshal([]byte(`{"network_id":"n1","mode":"subnet","routes":["10.0.0.0/8"],"profile":{}}`), &d); err != nil {

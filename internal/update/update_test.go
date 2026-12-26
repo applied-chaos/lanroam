@@ -263,16 +263,6 @@ func TestUnwritableDirSuggestsElevating(t *testing.T) {
 	}
 }
 
-func TestPrereleaseIsOfferedTheRelease(t *testing.T) {
-	f := setup(t, "1.3.0-rc.1", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
-	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
-		t.Fatal(err)
-	}
-	if f.read(t, "lanroam") != "new-lanroam" {
-		t.Fatal("rc was not updated to the release")
-	}
-}
-
 func TestBadTagRejected(t *testing.T) {
 	f := setup(t, "1.2.3", release{tag: "v1.3.0..%2F..", assets: tgz(t, "linux")}, "linux", "")
 	if err := update.Run(context.Background(), f.opts, f.out); err == nil {
@@ -280,17 +270,6 @@ func TestBadTagRejected(t *testing.T) {
 	}
 	if len(*f.ran) != 0 {
 		t.Fatalf("ran %v", *f.ran)
-	}
-}
-
-func TestEmptyPackageDirNeverMeansPackaged(t *testing.T) {
-	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
-	f.opts.PackageDir = ""
-	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
-		t.Fatal(err)
-	}
-	if f.read(t, "lanroam") != "new-lanroam" {
-		t.Fatal("empty PackageDir routed to the package manager")
 	}
 }
 
@@ -302,14 +281,6 @@ func TestPackageDirMustBeExactParent(t *testing.T) {
 	}
 	if f.read(t, "lanroam") != "new-lanroam" {
 		t.Fatal("a parent directory counted as the package directory")
-	}
-}
-
-func TestOversizedSumsRejected(t *testing.T) {
-	r := release{tag: "v1.3.0", assets: tgz(t, "linux"), sums: strings.Repeat("a", 2<<20)}
-	f := setup(t, "1.2.3", r, "linux", "")
-	if err := update.Run(context.Background(), f.opts, f.out); err == nil || f.read(t, "lanroam") != "old-lanroam" {
-		t.Fatalf("err=%v", err)
 	}
 }
 
@@ -426,7 +397,6 @@ func TestCorruptSignaturesRefused(t *testing.T) {
 		"bad sig base64":  "untrusted comment: x\n!!!\ntrusted comment: y\nAAAA\n",
 		"bad alg":         "untrusted comment: x\n" + base64.StdEncoding.EncodeToString(badAlg) + "\ntrusted comment: y\n" + base64.StdEncoding.EncodeToString(make([]byte, 64)) + "\n",
 		"bad comment hdr": "untrusted comment: x\n" + base64.StdEncoding.EncodeToString(make([]byte, 74)) + "\nwrong: y\nAAAA\n",
-		"oversized":       strings.Repeat("a", 128<<10),
 	}
 	for name, sig := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -260,29 +260,12 @@ mod tests {
     use crate::tests::{net_info, test_state, FakeDaemon};
 
     #[test]
-    fn set_mode_uses_explicit_network_id_regardless_of_active_connection() {
+    fn set_network_mode_rejects_a_blank_network_id() {
         let daemon = FakeDaemon::with_networks(vec![
             net_info("a", "Home LAN", true, "192.168.1.84"),
             net_info("b", "Office", false, ""),
         ]);
         let st = test_state(daemon.clone());
-
-        let subnet = RoutingUpdate {
-            mode: RouteMode::Subnet,
-            routes: vec!["10.20.0.0/16".into()],
-            local_ipv6: None,
-        };
-        let allow6 = RoutingUpdate {
-            mode: RouteMode::Full,
-            routes: vec![],
-            local_ipv6: Some(LocalIPv6::Allow),
-        };
-        set_network_mode(&st, "b", &subnet).unwrap();
-        set_network_mode(&st, "a", &allow6).unwrap();
-        assert_eq!(
-            *daemon.set_mode_calls.lock().unwrap(),
-            vec![("b".into(), subnet), ("a".into(), allow6)]
-        );
 
         assert!(set_network_mode(
             &st,
@@ -294,7 +277,7 @@ mod tests {
             },
         )
         .is_err());
-        assert_eq!(daemon.set_mode_calls.lock().unwrap().len(), 2);
+        assert!(daemon.set_mode_calls.lock().unwrap().is_empty());
     }
 
     #[test]

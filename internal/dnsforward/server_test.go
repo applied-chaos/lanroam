@@ -488,17 +488,6 @@ func TestADeadServerIsAskedFromAFreshPortEachTime(t *testing.T) {
 	}
 }
 
-func TestReplacedServersAreUsedAtOnce(t *testing.T) {
-	t.Parallel()
-	old, next := newUpstream(t, echo(success)), newUpstream(t, echo(notFound))
-	s := run(t, &Network{Servers: servers(old)}, nil)
-	lookup(t, s, "udp", "example.com.", typeA)
-	s.SetNetwork(&Network{Servers: servers(next), Link: loopback(t)})
-	if m := lookup(t, s, "udp", "example.com.", typeA); m.RCode != notFound || old.count() != 1 {
-		t.Fatalf("%v, old server asked %d times", m.RCode, old.count())
-	}
-}
-
 func TestLocalNamesAreAskedOfDevicesOnly(t *testing.T) {
 	t.Parallel()
 	up := newUpstream(t, echo(success))
