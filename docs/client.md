@@ -125,7 +125,7 @@ The client runs on 64-bit Intel and AMD, and is tested on Windows 11.
 - The local API is the named pipe `\\.\pipe\lanroam`.
 - State and logs are in `%ProgramData%\LANRoam`, readable only by administrators.
 - From an elevated prompt, `lanroamd install` repairs the service and adapter. `lanroamd uninstall` removes them, and `--purge` also deletes the state.
-- `lanroam update` is not available. Install the newer version over the old one.
+- `lanroam update` is not available. Choose **Install update** in the app's settings, or install the newer version over the old one.
 
 The installer adds whoever is signed in to the `lanroam` group. `/S` installs silently, `/LANROAMUSER=NAME` names the person to add, and exit code 3010 asks for a restart. `uninstall.exe /S` keeps this PC's sign-ins on disk unless you add `/DELETEAPPDATA`.
 

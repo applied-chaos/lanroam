@@ -54,13 +54,13 @@ cd "$root/desktop"
 if [ "$os" = windows ]; then
   # Node is needed anyway, and jq is not on every PC.
   cfg=$(VER=$ver ROOT=$(cygpath -m "$root") node -e '
-    const { VER, ROOT, WINDOWS_CERTIFICATE } = process.env, bin = ROOT + "/dist/desktop-bin/";
+    const { VER, ROOT, WINDOWS_CERTIFICATE, TAURI_SIGNING_PRIVATE_KEY } = process.env, bin = ROOT + "/dist/desktop-bin/";
     const resources = { [bin + "lanroamd.exe"]: "install/lanroamd.exe", [bin + "lanroam.exe"]: "cli/lanroam.exe", [ROOT + "/LICENSE"]: "licences/LANRoam.txt" };
     for (const f of ["OemVista.inf", "tap0901.sys", "tap0901.cat"]) resources[bin + "driver/" + f] = "install/driver/" + f;
     for (const f of ["COPYING", "COPYRIGHT.GPL", "COPYRIGHT.MIT", "SOURCE.txt"]) resources[bin + "licences/" + f] = "licences/tap-windows6/" + f;
     const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT + "/scripts/windows-sign.ps1", "%1"];
     const windows = WINDOWS_CERTIFICATE ? { signCommand: { cmd: "powershell", args } } : {};
-    console.log(JSON.stringify({ version: VER, bundle: { resources, windows } }));')
+    console.log(JSON.stringify({ version: VER, bundle: { createUpdaterArtifacts: !!TAURI_SIGNING_PRIVATE_KEY, resources, windows } }));')
 else
   cfg=$(jq -nc --arg v "$ver" --arg bin "$bin" --arg os "$os" --argjson u "$([ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && echo true || echo false)" \
     '{version: $v, bundle: ({createUpdaterArtifacts: $u} + (if $os == "darwin" then {resources: ([("lanroam", "lanroamd")] | map({key: ($bin + "/" + .), value: ("install/" + .)}) | from_entries)} else {} end))}')
@@ -68,7 +68,10 @@ fi
 npm ci
 if [ "$os" = windows ]; then
   npx tauri build --ci --bundles nsis --config "$cfg"
-  cp "target/release/bundle/nsis/LANRoam_${ver}_x64-setup.exe" "$root/dist/lanroam-desktop_${ver}_windows_${arch}.exe"
+  setup=target/release/bundle/nsis/LANRoam_${ver}_x64-setup.exe
+  out=$root/dist/lanroam-desktop_${ver}_windows_${arch}.exe
+  cp "$setup" "$out"
+  if [ -f "$setup.sig" ]; then cp "$setup.sig" "$out.sig"; fi
 elif [ "$os" = linux ]; then
   npx tauri build --ci --bundles deb,rpm --config "$cfg"
   rpmarch=x86_64
