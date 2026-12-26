@@ -2,39 +2,87 @@ use crate::{open, show_about, show_main, show_settings, start_sign_in, updater, 
 use lanroam_core::model::{self, Frame, MenuItem, TrayIcon};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem as NativeItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem as NativeItem, MenuItemKind, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
+fn native_item(app: &AppHandle, item: &MenuItem) -> tauri::Result<Box<dyn IsMenuItem<tauri::Wry>>> {
+    Ok(match item {
+        MenuItem::Separator => Box::new(PredefinedMenuItem::separator(app)?),
+        MenuItem::Head(t) | MenuItem::Text(t) => Box::new(NativeItem::new(app, t, false, None::<&str>)?),
+        MenuItem::Action {
+            id,
+            text,
+            enabled,
+            checked: Some(c),
+        } => Box::new(CheckMenuItem::with_id(app, id, text, *enabled, *c, None::<&str>)?),
+        MenuItem::Action {
+            id,
+            text,
+            enabled,
+            checked: None,
+        } => {
+            let key = match id.as_str() {
+                model::MENU_SETTINGS => Some("CmdOrCtrl+,"),
+                model::MENU_QUIT => Some("CmdOrCtrl+Q"),
+                _ => None,
+            };
+            Box::new(NativeItem::with_id(app, id, text, *enabled, key)?)
+        }
+    })
+}
+
 fn build_menu(app: &AppHandle, items: &[MenuItem]) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
     for i in items {
-        match i {
-            MenuItem::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
-            MenuItem::Head(t) | MenuItem::Text(t) => menu.append(&NativeItem::new(app, t, false, None::<&str>)?)?,
-            MenuItem::Action {
-                id,
-                text,
-                enabled,
-                checked: Some(c),
-            } => menu.append(&CheckMenuItem::with_id(app, id, text, *enabled, *c, None::<&str>)?)?,
-            MenuItem::Action {
-                id,
-                text,
-                enabled,
-                checked: None,
-            } => {
-                let key = match id.as_str() {
-                    model::MENU_SETTINGS => Some("CmdOrCtrl+,"),
-                    model::MENU_QUIT => Some("CmdOrCtrl+Q"),
-                    _ => None,
-                };
-                menu.append(&NativeItem::with_id(app, id, text, *enabled, key)?)?
-            }
-        }
+        menu.append(native_item(app, i)?.as_ref())?;
     }
     Ok(menu)
+}
+
+/// Changes the menu item by item, so that it stays open if the user has it open.
+fn update_menu(app: &AppHandle, menu: &Menu<tauri::Wry>, shown: &[MenuItem], next: &[MenuItem]) -> tauri::Result<()> {
+    let (start, end) = model::kept_items(shown, next);
+    for _ in start..shown.len() - end {
+        menu.remove_at(start)?;
+    }
+    for (i, item) in next.iter().enumerate().take(next.len() - end).skip(start) {
+        menu.insert(native_item(app, item)?.as_ref(), i)?;
+    }
+    let was = |i: usize| match i {
+        i if i < start => shown.get(i),
+        i if i >= next.len() - end => shown.get(i + shown.len() - next.len()),
+        _ => None,
+    };
+    for (i, (native, item)) in menu.items()?.iter().zip(next).enumerate() {
+        let changed = was(i).is_some_and(|w| w != item);
+        match (native, item) {
+            (MenuItemKind::MenuItem(n), MenuItem::Head(t) | MenuItem::Text(t)) if changed => n.set_text(t)?,
+            (MenuItemKind::MenuItem(n), MenuItem::Action { text, enabled, .. }) if changed => {
+                n.set_text(text)?;
+                n.set_enabled(*enabled)?;
+            }
+            (
+                MenuItemKind::Check(n),
+                MenuItem::Action {
+                    text, enabled, checked, ..
+                },
+            ) => {
+                if changed {
+                    n.set_text(text)?;
+                    n.set_enabled(*enabled)?;
+                }
+                // A click ticks the item by itself, whether or not the network then connects.
+                let want = checked.unwrap_or(false);
+                if n.is_checked()? != want {
+                    n.set_checked(want)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Whether the tray sits on a light background and needs a dark icon. macOS tints one dark image itself.
@@ -147,8 +195,9 @@ pub(crate) fn setup_tray(app: &mut App, state: Arc<AppState>, woken: Receiver<()
     } else {
         builder.icon(image)
     };
+    let mut menu = build_menu(&handle, &first)?;
     let tray = builder
-        .menu(&build_menu(&handle, &first)?)
+        .menu(&menu)
         .on_menu_event(|app, e| on_menu(app, e.id().as_ref()))
         .build(app)?;
     let st = state;
@@ -186,12 +235,13 @@ pub(crate) fn setup_tray(app: &mut App, state: Arc<AppState>, woken: Receiver<()
                 }
             }
             let next = model::tray_menu(&prev);
-            if next != shown {
-                if let Ok(m) = build_menu(&handle, &next) {
-                    let _ = tray.set_menu(Some(m));
-                    shown = next;
-                }
+            if let Err(e) = update_menu(&handle, &menu, &shown, &next) {
+                eprintln!("menu: {e}");
+                let Ok(m) = build_menu(&handle, &next) else { continue };
+                let _ = tray.set_menu(Some(m.clone()));
+                menu = m;
             }
+            shown = next;
         }
     });
     Ok(())

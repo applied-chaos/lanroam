@@ -5,7 +5,7 @@
 - Linux: `lanroam-desktop_VER_ARCH.deb` and `lanroam-desktop-VER-1.ARCH.rpm`, each carrying `lanroam`, `lanroamd` and the systemd unit, with the `lanroam` package's postinst and prerm, so installing one starts the service. They conflict with and replace the `lanroam` package, so install one or the other.
 - macOS: one universal arm64 + x86_64 app that also holds lanroam and lanroamd in `Contents/Resources/install`, published twice. `lanroam-desktop_VER_darwin_universal.dmg` is the download: open it and drag LANRoam to Applications. `lanroam-desktop_VER_darwin_universal.app.tar.gz` is for the updater; the manifest points both darwin platforms at it.
 - Windows: `lanroam-desktop_VER_windows_amd64.exe`, Tauri's NSIS installer, per machine under Program Files. `packaging/windows/hooks.nsh` adds our steps: it stops a running service before copying, then runs `lanroamd install`, which creates the group, adapter and service and puts `cli\` on PATH. Uninstalling runs `lanroamd uninstall` first. `scripts/fetch-tap.sh` downloads the pinned tap-windows6 driver and its source; the source archive is a release file because the driver is GPLv2. `scripts/windows-installer-check.ps1` installs, upgrades and uninstalls the result; it needs elevation and a PC without LANRoam. Uninstalling removes shortcuts to the app from the shared Desktop and Start menu and from those of the account that answered the administrator prompt. If that was not the person signed in, shortcuts they made themselves stay.
-- `latest.json`, the updater manifest the app reads from the latest release, once the updater key is set.
+- `latest.json`, the manifest from which the macOS and Windows apps update, once the updater key is set.
 
 The files are in `SHA256SUMS` and attested like the daemon builds. The first line of `SHA256SUMS`, `# version X.Y.Z`, is signed with the checksums; installers refuse a release whose signed version is not the one they asked for.
 
@@ -21,7 +21,7 @@ The secrets live in the `release` environment. It admits only `v*` tags and need
 
 | Secret | Used for |
 | --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Signs the macOS update tarball. The matching public key is in `desktop/src-tauri/tauri.conf.json`. Without it no `latest.json` is published and the app cannot self-update. |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Signs the macOS update tarball and the Windows installer for the updater. The matching public key is in `desktop/src-tauri/tauri.conf.json`. Without it no `latest.json` is published and the app cannot self-update. |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` | Developer ID signing of the app, disk image and binaries (certificate and private key as base64 `.p12`; the identity is `Developer ID Application: NAME (TEAMID)`). |
 | `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarisation (an app-specific password). |
 | `MINISIGN_SECRET_KEY` | Signs `SHA256SUMS` as `SHA256SUMS.minisig` for `lanroam update` and the install scripts. The matching public key is pinned in `internal/update`. |
@@ -42,4 +42,4 @@ Create the updater key pair with `npx tauri signer generate -w updater.key` in `
 
 ## Updates
 
-On macOS the app checks `releases/latest/download/latest.json` once a day (Settings turns that off), installs the new tarball and restarts. On Linux and Windows the packages are the update path, so the app only reports that Admin wants a newer version and opens the releases page.
+On macOS the app checks `releases/latest/download/latest.json` once a day (Settings turns that off), installs the new tarball and restarts. On Windows the app goes by the version Admin recommends and does not check GitHub itself. **Install update** downloads the signed installer that `latest.json` names and runs it. Windows asks for an administrator, then the new version opens. On Linux the packages are the update path, so the app only reports that Admin wants a newer version and opens the releases page.

@@ -435,6 +435,7 @@ function view(s) {
 
 // What the person has typed or filtered lives in the DOM; read it before a re-render replaces it.
 let logUi = null;
+let shownPage = "";
 function snapshot() {
   const log = root.querySelector("[data-ae-log-viewer]");
   logUi = log && {
@@ -451,13 +452,17 @@ function render() {
   const html = view(state);
   if (html === shown) return;
   const keep = snapshot();
+  const top = shownPage === page ? root.querySelector(".lr-main")?.scrollTop : 0;
   shown = html;
+  shownPage = page;
   root.innerHTML = html;
+  const main = root.querySelector(".lr-main");
+  if (main && top) main.scrollTop = top;
   if (keep) {
     const el = document.getElementById(keep.id);
     if (el && !el.disabled) {
       el.value = keep.value;
-      el.focus();
+      el.focus({ preventScroll: true });
     }
   }
   window.AE?.init?.();
