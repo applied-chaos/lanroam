@@ -14,7 +14,8 @@ import (
 // followingEnv has polling out of reach, so only the stream can bring a change.
 func followingEnv(t *testing.T) *env {
 	e := newEnv(t, func(c *daemon.Config) {
-		c.Follow, c.FollowRetry, c.Sleep = true, 5*time.Millisecond, nil
+		c.Follow, c.FollowRetry = true, 5*time.Millisecond
+		c.Sleep = func(ctx context.Context, _ time.Duration) error { time.Sleep(5 * time.Millisecond); return ctx.Err() }
 		c.ProfileInterval = time.Hour
 		c.HealthInterval = 20 * time.Millisecond
 	})
