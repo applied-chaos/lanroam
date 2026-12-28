@@ -64,12 +64,17 @@ func ParseLease(out string) (plan.Lease, bool) {
 	return plan.Lease{Address: addr, Subnet: subnet, Router: routers[0], DNS: ips("domain_name_server"), Domain: domain}, true
 }
 
-// ParseRoutes reads `netstat -rn -f inet`, skipping cloned, ARP, interface-scoped and broadcast entries.
+// ParseRoutes reads `netstat -rn -f inet`, skipping cloned, ARP and broadcast entries. Of the interface-scoped ones it keeps
+// the physical defaults, last: macOS scopes those while the tunnel is primary.
 func ParseRoutes(out string) []plan.SystemRoute {
-	var rs []plan.SystemRoute
+	rs, scoped := parseRoutes(out)
+	return append(rs, scoped...)
+}
+
+func parseRoutes(out string) (rs, scopedDefaults []plan.SystemRoute) {
 	for _, line := range strings.Split(out, "\n") {
 		cols := strings.Fields(line)
-		if len(cols) < 4 || strings.ContainsAny(cols[2], "WLIb") {
+		if len(cols) < 4 || strings.ContainsAny(cols[2], "WLb") {
 			continue
 		}
 		dest, ok := parseDest(cols[0])
@@ -77,9 +82,15 @@ func ParseRoutes(out string) []plan.SystemRoute {
 			continue
 		}
 		gw, _ := netip.ParseAddr(cols[1])
-		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw, Host: strings.Contains(cols[2], "H")})
+		r := plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw, Host: strings.Contains(cols[2], "H")}
+		switch {
+		case !strings.Contains(cols[2], "I"):
+			rs = append(rs, r)
+		case isPhysicalDefault(r) && !isVPN(r.Interface):
+			scopedDefaults = append(scopedDefaults, r)
+		}
 	}
-	return rs
+	return rs, scopedDefaults
 }
 
 type localInterface struct {

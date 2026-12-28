@@ -36,6 +36,10 @@ type session struct {
 		warned  bool
 		removed map[plan.SystemRoute]uint64 // journal entries
 	}
+	primary struct {
+		journalID uint64
+		script    string
+	}
 	v6 struct {
 		addr          string
 		routes        bool
@@ -118,6 +122,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	if open != s.openLocalIPv6() {
 		_ = s.applyFilter(ctx) // the next check reports the session lost
 	}
+	s.syncPrimary(ctx, routes)
 	h.IPv6 = s.v6.addr
 	_ = s.routeSubnet6(ctx)
 	h.Routes = s.installedRoutes()

@@ -13,15 +13,16 @@ import (
 type opKind string
 
 const (
-	opFeth   opKind = "feth"
-	opRoute  opKind = "route"
-	opShadow opKind = "shadow"
-	opRoute6 opKind = "route6"
-	opBlock6 opKind = "block6"
-	opDNS    opKind = "dns"
-	opDHCP   opKind = "dhcp"
-	opPF     opKind = "pf" // token of a reference that keeps pf enabled
-	opFilter opKind = "filter"
+	opFeth    opKind = "feth"
+	opRoute   opKind = "route"
+	opShadow  opKind = "shadow"
+	opRoute6  opKind = "route6"
+	opBlock6  opKind = "block6"
+	opDNS     opKind = "dns"
+	opDHCP    opKind = "dhcp"
+	opPF      opKind = "pf" // token of a reference that keeps pf enabled
+	opFilter  opKind = "filter"
+	opPrimary opKind = "primary"
 )
 
 type undoOp struct {
@@ -48,7 +49,7 @@ func decodeOp(op journal.Op) (undoOp, error) {
 		u.name, err = need(a, "interface")
 	case opPF:
 		u.name, err = need(a, "token")
-	case opFilter:
+	case opFilter, opPrimary:
 	case opRoute, opShadow:
 		if u.dest, err = netip.ParsePrefix(a["dest"]); err != nil {
 			return u, fmt.Errorf("journal %s dest %q: %w", u.kind, a["dest"], err)
@@ -102,6 +103,8 @@ func (u undoOp) command() command {
 		return command{name: cmdRoute, args: []string{"-n", "delete", "-inet6", u.dest.String(), "::1"}}
 	case opDNS:
 		return command{name: cmdScutil, stdin: "remove " + u.name + "\n"}
+	case opPrimary:
+		return command{name: cmdScutil, stdin: removePrimary}
 	case opPF:
 		return command{name: cmdPfctl, args: []string{"-X", u.name}}
 	case opDHCP:
