@@ -22,6 +22,8 @@ const (
 	hostIface = "feth100"
 	peerIface = "feth101"
 	dnsKey    = "State:/Network/Service/lanroam/DNS"
+	ipv4Key   = "State:/Network/Service/lanroam/IPv4"
+	ipv6Key   = "State:/Network/Service/lanroam/IPv6"
 )
 
 const (
@@ -222,11 +224,10 @@ func (s *session) establish(ctx context.Context) error {
 	s.b.log().Info("DHCP lease acquired", "address", s.lease.Address, "router", s.lease.Router)
 
 	s.spec.Report("setting up routes and DNS")
-	out, err := s.tool(ctx, cmdNetstat, "-rn", "-f", "inet")
+	table, err := readRoutes(ctx, s.b.Runner, "inet")
 	if err != nil {
 		return err
 	}
-	table := ParseRoutes(out)
 	gateway := PhysicalGateway(table)
 	s.shared, _ = s.findShared(ctx, table)
 	p, err := plan.Make(plan.Input{
@@ -272,10 +273,13 @@ func (s *session) establish(ctx context.Context) error {
 		return err
 	}
 	s.dropHomeRoutes(ctx, s.routeTable(ctx))
-	if !s.v6.routes {
-		return nil
+	if s.v6.routes { // IPv6 that was open until now goes through the tunnel
+		if err := s.applyFilter(ctx); err != nil {
+			return err
+		}
 	}
-	return s.applyFilter(ctx) // IPv6 that was open until now goes through the tunnel
+	s.syncPrimary(ctx, s.routeTable(ctx))
+	return nil
 }
 
 func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
@@ -432,8 +436,8 @@ func routeConflict(dest netip.Prefix, err error) error {
 }
 
 func (s *session) routeTable(ctx context.Context) []plan.SystemRoute {
-	out, _ := s.tool(ctx, cmdNetstat, "-rn", "-f", "inet")
-	return ParseRoutes(out)
+	table, _ := readRoutes(ctx, s.b.Runner, "inet")
+	return table
 }
 
 // pinnedEndpoints is the Bridge's address if it needs its own route: closer than any of ours, and by the physical network.

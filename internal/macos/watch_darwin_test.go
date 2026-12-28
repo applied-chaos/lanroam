@@ -26,17 +26,21 @@ func TestCurrentUnderlay(t *testing.T) {
 	)
 	addrs := map[string][]netip.Addr{
 		"en0": {netip.MustParseAddr("fe80::2"), netip.MustParseAddr("2001:db8::2"), netip.MustParseAddr("192.168.1.23")},
+		"en7": {netip.MustParseAddr("192.168.7.23")},
 		"en5": {netip.MustParseAddr("fe80::5")},
 	}
 	for name, tc := range map[string]struct {
 		routes netstatByFamily
 		want   daemon.Underlay
 	}{
-		"ipv4":                {netstatByFamily{"inet": tunnel4 + "default 192.168.1.1 UGScg en0\n", "inet6": others6}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("192.168.1.1"), Source: netip.MustParseAddr("192.168.1.23")}},
-		"ipv6 only":           {netstatByFamily{"inet": tunnel4, "inet6": others6 + "default fe80::1%en0 UGcg en0\n"}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("fe80::1%en0"), Source: netip.MustParseAddr("2001:db8::2")}},
-		"offline":             {netstatByFamily{"inet": tunnel4, "inet6": others6}, daemon.Underlay{}},
-		"no address yet":      {netstatByFamily{"inet": "default 10.0.0.1 UGScg en5\n"}, daemon.Underlay{}},
-		"netstat says no row": {netstatByFamily{}, daemon.Underlay{}},
+		"ipv4":                      {netstatByFamily{"inet": tunnel4 + "default 192.168.1.1 UGScg en0\n", "inet6": others6}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("192.168.1.1"), Source: netip.MustParseAddr("192.168.1.23")}},
+		"ipv6 only":                 {netstatByFamily{"inet": tunnel4, "inet6": others6 + "default fe80::1%en0 UGcg en0\n"}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("fe80::1%en0"), Source: netip.MustParseAddr("2001:db8::2")}},
+		"ipv4, not primary":         {netstatByFamily{"inet": tunnel4 + "default 192.168.1.1 UGScIg en0\n", "inet6": others6}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("192.168.1.1"), Source: netip.MustParseAddr("192.168.1.23")}},
+		"ipv6 only, not primary":    {netstatByFamily{"inet": tunnel4, "inet6": others6 + "default fe80::1%en0 UGcIg en0\n"}, daemon.Underlay{Interface: "en0", Gateway: netip.MustParseAddr("fe80::1%en0"), Source: netip.MustParseAddr("2001:db8::2")}},
+		"two networks, not primary": {netstatByFamily{"inet": "default 192.168.1.1 UGScIg en0\ndefault 192.168.7.1 UGScIg en7\n", "--nwi": "Network interfaces: feth100 en7 en0\n"}, daemon.Underlay{Interface: "en7", Gateway: netip.MustParseAddr("192.168.7.1"), Source: netip.MustParseAddr("192.168.7.23")}},
+		"offline":                   {netstatByFamily{"inet": tunnel4, "inet6": others6}, daemon.Underlay{}},
+		"no address yet":            {netstatByFamily{"inet": "default 10.0.0.1 UGScg en5\n"}, daemon.Underlay{}},
+		"netstat says no row":       {netstatByFamily{}, daemon.Underlay{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := currentUnderlay(t.Context(), tc.routes, func(iface string) []netip.Addr { return addrs[iface] }); got != tc.want {
