@@ -46,32 +46,33 @@ feth100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1370
 
 // system fakes the macOS tools: it records commands and keeps a routing table so route add/delete show up in netstat.
 type system struct {
-	mu       sync.Mutex
-	cmds     []string
-	stdin    map[string]string
-	base     string   // routes the Mac had before we connected
-	base6    string   // the same for IPv6
-	scoped   []string // routes only a socket bound to that interface uses
-	arp      string   // what `arp -an -i feth100` prints
-	readds   string   // a route the system puts back each time we delete it
-	table    []string // "dest gateway|link iface" added since
-	lease    string
-	ifconfig string
-	ifaces   string // what `ifconfig -l` lists
-	all      string // what `ifconfig -a` prints
-	offer    string // the visited network's DHCP reply
-	mac      string // feth100's hardware address
-	dhcpMAC  string // the one macOS DHCP uses: fixed when the pair is joined
-	ndpR     string
-	ndpP     string
-	fail     map[string]string // command prefix -> error output
-	refuse   map[string]string // command prefix -> route error, printed with exit status 0
-	vanish   string            // a route that goes away just before we delete it
-	get6     string            // what `route get -inet6` says, when set
+	mu           sync.Mutex
+	cmds         []string
+	stdin        map[string]string
+	base         string   // routes the Mac had before we connected
+	base6        string   // the same for IPv6
+	scoped       []string // routes only a socket bound to that interface uses
+	arp          string   // what `arp -an -i feth100` prints
+	readds       string   // a route the system puts back each time we delete it
+	table        []string // "dest gateway|link iface" added since
+	lease        string
+	ifconfig     string
+	ifaces       string // what `ifconfig -l` lists
+	all          string // what `ifconfig -a` prints
+	offer        string // the visited network's DHCP reply
+	mac          string // feth100's hardware address
+	dhcpMAC      string // the one macOS DHCP uses: fixed when the pair is joined
+	ndpR         string
+	ndpP         string
+	fail         map[string]string // command prefix -> error output
+	refuse       map[string]string // command prefix -> route error, printed with exit status 0
+	vanish       string            // a route that goes away just before we delete it
+	get6         string            // what `route get -inet6` says, when set
+	dynamicStore map[string]string
 }
 
 func newSystem() *system {
-	return &system{stdin: map[string]string{}, lease: getpacket, base: defaultRoutes, all: localInterfaces, fail: map[string]string{}, refuse: map[string]string{}}
+	return &system{stdin: map[string]string{}, dynamicStore: map[string]string{}, lease: getpacket, base: defaultRoutes, all: localInterfaces, fail: map[string]string{}, refuse: map[string]string{}}
 }
 
 func (s *system) Run(_ context.Context, stdin, name string, args ...string) (string, error) {
@@ -93,6 +94,8 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 	}
 	switch {
+	case cmd == "/usr/sbin/scutil":
+		s.updateStore(stdin)
 	case cmd == "/usr/sbin/ipconfig getpacket en0":
 		return s.offer, nil
 	case strings.HasPrefix(cmd, "/usr/sbin/ipconfig getpacket"):
@@ -112,7 +115,11 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		return out, nil
 	case strings.HasPrefix(cmd, "/usr/sbin/netstat"):
 		var b strings.Builder
-		b.WriteString(s.base)
+		base := s.base
+		if s.primary() {
+			base = strings.ReplaceAll(base, " UGScg ", " UGScIg ")
+		}
+		b.WriteString(base)
 		for _, r := range s.table {
 			b.WriteString(r + "\n")
 		}
@@ -204,6 +211,23 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 	}
 	return "", nil
+}
+
+func (s *system) updateStore(script string) {
+	var dict strings.Builder
+	for line := range strings.Lines(script) {
+		verb, key, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch verb {
+		case "d.init":
+			dict.Reset()
+		case "d.add":
+			dict.WriteString(key + "\n")
+		case "set":
+			s.dynamicStore[key] = dict.String()
+		case "remove":
+			delete(s.dynamicStore, key)
+		}
+	}
 }
 
 // routeError is what macOS route prints when the kernel refuses a change. It still exits 0.
@@ -420,7 +444,7 @@ func TestConnectFullMode(t *testing.T) {
 	}) {
 		t.Errorf("feth MTU should be the WireGuard MTU less the VXLAN overhead:\n%s", strings.Join(cmds, "\n"))
 	}
-	script := r.sys.stdin["/usr/sbin/scutil"]
+	script := r.sys.dynamicStore["State:/Network/Service/lanroam/DNS"]
 	if !strings.Contains(script, "ServerAddresses * 192.168.160.1 1.1.1.1") || !strings.Contains(script, `SupplementalMatchDomains * ""`) {
 		t.Errorf("scutil script:\n%s", script)
 	}
@@ -807,6 +831,127 @@ func TestIPv6FullMode(t *testing.T) {
 	if h := s.Health(context.Background()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "IPv6") {
 		t.Fatalf("lost IPv6 routes not noticed: %+v", h)
 	}
+}
+
+const (
+	service4 = "State:/Network/Service/lanroam/IPv4"
+	service6 = "State:/Network/Service/lanroam/IPv6"
+)
+
+func (s *system) primary() bool {
+	return strings.Contains(s.dynamicStore[service4], "OverridePrimary # 1")
+}
+
+func (r *rig) wantPrimary(addr6, router6 string) {
+	r.t.Helper()
+	want4 := "Addresses * 192.168.161.50\nSubnetMasks * 255.255.252.0\nInterfaceName feth100\nRouter 192.168.160.1\nOverridePrimary # 1\n"
+	want6 := ""
+	if addr6 != "" {
+		want6 = "Addresses * " + addr6 + "\nPrefixLength * # 64\nInterfaceName feth100\nRouter " + router6 + "\nOverridePrimary # 1\n"
+	}
+	if got := r.sys.dynamicStore[service4]; got != want4 {
+		r.t.Errorf("IPv4 service:\n%s\nwant\n%s", got, want4)
+	}
+	if got := r.sys.dynamicStore[service6]; got != want6 {
+		r.t.Errorf("IPv6 service:\n%s\nwant\n%s", got, want6)
+	}
+}
+
+func (r *rig) wantNotPrimary() {
+	r.t.Helper()
+	if r.sys.dynamicStore[service4] != "" || r.sys.dynamicStore[service6] != "" {
+		r.t.Errorf("primary: %v", r.sys.dynamicStore)
+	}
+}
+
+func TestFullModeMakesTheTunnelPrimary(t *testing.T) {
+	ctx := context.Background()
+	const addr, router = "2a0f:85c1:d91:1000:71:e678:8997:7881", "fe80::5a9c:fcff:fe10:2717"
+	connect := func(t *testing.T) (*rig, daemon.Session) {
+		r := newRig(t)
+		r.sys.ifconfig = v6Addr
+		r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+		return r, r.connect(plan.Full)
+	}
+	t.Run("until undone", func(t *testing.T) {
+		r, _ := connect(t)
+		r.wantPrimary(addr, router)
+		if err := r.undoAll(); err != nil {
+			t.Fatal(err)
+		}
+		r.wantNotPrimary()
+	})
+	t.Run("written once", func(t *testing.T) {
+		r, s := connect(t)
+		r.sys.cmds = nil
+		if s.Health(ctx); slices.Contains(r.sys.cmds, "/usr/sbin/scutil") {
+			t.Error("rewrote an unchanged service")
+		}
+	})
+	t.Run("follows the IPv6 address", func(t *testing.T) {
+		r, s := connect(t)
+		r.sys.ifconfig = strings.Replace(v6Addr, addr, "2a0f:85c1:d91:1000::9", 1)
+		s.Health(ctx)
+		r.wantPrimary("2a0f:85c1:d91:1000::9", router)
+	})
+	t.Run("follows the IPv6 router", func(t *testing.T) {
+		r, s := connect(t)
+		r.sys.ndpR, r.sys.ndpP = advertisedBy("fe80::2%feth100")
+		s.Health(ctx)
+		r.wantPrimary(addr, "fe80::2")
+	})
+	t.Run("for IPv4 alone once home IPv6 ends", func(t *testing.T) {
+		r, s := connect(t)
+		r.sys.ndpR, r.sys.ndpP = "", ""
+		s.Health(ctx)
+		r.wantPrimary("", "")
+	})
+}
+
+func TestTunnelIsNotPrimaryWhenTheMacNeedsTheLocalNetwork(t *testing.T) {
+	connect := func(r *rig, spec daemon.Spec) daemon.Session {
+		r.t.Helper()
+		s, err := r.b.Connect(context.Background(), spec)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return s
+	}
+	t.Run("subnet mode", func(t *testing.T) {
+		r := newRig(t)
+		r.connect(plan.Subnet)
+		r.wantNotPrimary()
+	})
+	t.Run("home LAN without a DNS server, until it has one", func(t *testing.T) {
+		r := newRig(t)
+		r.sys.lease = strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
+		s := r.connect(plan.Full)
+		r.wantNotPrimary()
+		r.sys.lease = getpacket
+		s.Health(context.Background())
+		r.wantPrimary("", "")
+	})
+	t.Run("local IPv6 allowed", func(t *testing.T) {
+		r := newRig(t)
+		spec := r.spec(plan.Full)
+		spec.LocalIPv6 = plan.AllowIPv6
+		connect(r, spec)
+		r.wantNotPrimary()
+	})
+	t.Run("once another VPN takes the default route", func(t *testing.T) {
+		r := newRig(t)
+		s := r.connect(plan.Full)
+		r.wantPrimary("", "")
+		r.sys.base = "default link#20 UCSg utun4\n" + strings.Replace(defaultRoutes, "UGScg", "UGScIg", 1)
+		s.Health(context.Background())
+		r.wantNotPrimary()
+	})
+	t.Run("IPv6 Bridge without a route of its own", func(t *testing.T) {
+		r := newRig(t)
+		r.endpoint = "[2001:db8:113::1]:51820"
+		r.connect(plan.Full)
+		r.wantNotPrimary()
+	})
 }
 
 func TestIPv6EndpointIsPinnedBeforeTheIPv6Default(t *testing.T) {
