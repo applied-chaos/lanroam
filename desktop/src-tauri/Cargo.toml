@@ -15,6 +15,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 lanroam-core = { path = "../core" }
 gethostname = "0.5"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
