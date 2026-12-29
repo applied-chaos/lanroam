@@ -375,7 +375,7 @@ function settingsPage(s) {
   const start = `<section class="ae-card" aria-labelledby="c-start"><header class="ae-card__header"><h2 class="ae-card__title" id="c-start">Startup</h2></header><div class="ae-card__body">${toggle("launch", "Launch at login", st?.launch_at_login)}</div></section>`;
   const install = st?.app_update ? `<button class="ae-btn ae-btn--primary ae-btn--sm" type="button" data-act="install-update">Install update</button>` : "";
   const updates = `<section class="ae-card" aria-labelledby="c-upd"><header class="ae-card__header"><h2 class="ae-card__title" id="c-upd">Updates</h2></header>
-  <div class="ae-card__body">${toggle("auto", "Check for updates automatically", st?.auto_update_check, "Once a day.")}</div>
+  <div class="ae-card__body">${toggle("auto", "Check for updates automatically", st?.auto_update_check, "Once a day.")}${st?.release_candidates == null ? "" : toggle("rc", "Get release candidates", st.release_candidates, "Test versions before they are released.")}</div>
   <footer class="ae-card__footer"><p>Version ${esc(st?.version ?? "")}. <span id="upd" role="status">${updateStatus(st ?? {})}</span></p><div class="ae-card__actions">${install}<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="check-update">${icon("refresh")}Check now</button></div></footer></section>`;
   const advanced = `<section class="ae-card" aria-labelledby="c-adv"><header class="ae-card__header"><h2 class="ae-card__title" id="c-adv">Advanced</h2></header>
   <div class="ae-card__body ae-stack">
@@ -483,6 +483,8 @@ async function refresh() {
   render();
 }
 
+const SETTING_CMDS = { launch: "set_launch_at_login", auto: "set_auto_update", rc: "set_release_candidates" };
+
 const SIMPLE_CMDS = {
   "sign-in": "sign_in",
   cancel: "cancel_sign_in",
@@ -513,8 +515,8 @@ async function act(name, id) {
       const net = state.networks.find((n) => n.id === id.network_id);
       if (net) await call("set_mode", { network_id: net.id, mode: "subnet", routes: net.routes.filter((r) => r !== id.route) });
     } else if (name === "set-setting") {
-      const cmd = id.key === "launch" ? "set_launch_at_login" : "set_auto_update";
-      await call(cmd, { enabled: id.enabled });
+      await call(SETTING_CMDS[id.key], { enabled: id.enabled });
+      if (id.key === "rc") checked = "";
     } else if (name === "check-update") {
       const v = await call("check_update");
       checked = v ? "An update is available." : "";

@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, user_name: "", user_email: "", networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
 const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
 const studio = { id: "b", name: "Studio", state: "disabled", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "", lan_ipv4: "", lan_ipv6: "", mac_address: "", active_routes: [], latency_ms: null };
-const prefs = { launch_at_login: true, auto_update_check: true, last_checked: 1765703520, version: "1.0.2", app_update: null };
+const prefs = { launch_at_login: true, auto_update_check: true, release_candidates: false, last_checked: 1765703520, version: "1.0.2", app_update: null };
 const logLines = [
   { time: "09:12:01", level: "info", msg: "update check: 1.0.2 is current" },
   { time: "09:40:13", level: "error", msg: "home: reconnect failed: timeout" },
@@ -464,6 +464,22 @@ test.describe(`settings ${scheme}`, () => {
     await page.getByRole("button", { name: "Check now" }).click();
     expect(await calls(page)).toEqual([["set_launch_at_login", { enabled: false }], ["set_auto_update", { enabled: false }], ["check_update", {}]]);
     await expect(page.getByRole("status").filter({ hasText: "update is available" })).toBeVisible();
+  });
+
+  test("release candidates can be turned on", async ({ page }) => {
+    await open(page, withNet(), scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    const rc = page.getByRole("switch", { name: /Get release candidates/ });
+    await expect(rc).not.toBeChecked();
+    await rc.click();
+    expect(await calls(page)).toEqual([["set_release_candidates", { enabled: true }]]);
+  });
+
+  test("release candidates are not offered where the app does not install updates", async ({ page }) => {
+    await open(page, withNet(), scheme, { get_settings: { ...prefs, release_candidates: null } });
+    await goTo(page, "Settings");
+    await expect(page.getByRole("switch", { name: /Check for updates automatically/ })).toBeVisible();
+    await expect(page.getByRole("switch", { name: /Get release candidates/ })).toHaveCount(0);
   });
 
   test("an outdated service is updated from the banner", async ({ page }) => {
