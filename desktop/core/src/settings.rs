@@ -9,6 +9,8 @@ pub const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 pub struct Settings {
     #[serde(default = "yes")]
     pub auto_update_check: bool,
+    #[serde(default)]
+    pub release_candidates: bool,
     /// Unix seconds of the last update check.
     #[serde(default)]
     pub last_checked: Option<u64>,
@@ -28,6 +30,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             auto_update_check: true,
+            release_candidates: false,
             last_checked: None,
             admin_url: None,
             service_upgrade_tried: None,
@@ -85,6 +88,7 @@ mod tests {
         assert!(Settings::default().auto_update_check);
         let s = Settings {
             auto_update_check: false,
+            release_candidates: true,
             last_checked: Some(7),
             admin_url: Some("https://admin.example.net".into()),
             service_upgrade_tried: Some("1.2.3".into()),
@@ -109,6 +113,7 @@ mod tests {
 
         let disabled = Settings {
             auto_update_check: false,
+            release_candidates: true,
             last_checked: None,
             ..Default::default()
         };

@@ -129,6 +129,8 @@ pub(crate) async fn set_mode(
 pub(crate) struct SettingsView {
     launch_at_login: bool,
     auto_update_check: bool,
+    /// None where the app does not install updates itself.
+    release_candidates: Option<bool>,
     last_checked: Option<u64>,
     version: String,
     app_update: Option<String>,
@@ -154,6 +156,7 @@ pub(crate) fn get_settings(app: AppHandle, st: State<'_, Arc<AppState>>) -> Sett
     SettingsView {
         launch_at_login,
         auto_update_check: s.auto_update_check,
+        release_candidates: updater::INSTALLS_UPDATES.then_some(s.release_candidates),
         last_checked: s.last_checked,
         version: app.package_info().version.to_string(),
         app_update: st.shared.lock().unwrap().app_update.clone(),
@@ -176,6 +179,11 @@ pub(crate) fn set_auto_update(enabled: bool, st: State<'_, Arc<AppState>>) -> Re
 }
 
 #[tauri::command]
+pub(crate) fn set_release_candidates(enabled: bool, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    updater::choose_release_candidates(st.inner(), enabled)
+}
+
+#[tauri::command]
 pub(crate) async fn check_update(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<Option<String>, String> {
     let found = updater::check_for_update(&app, st.inner()).await?;
     updater::record_update_check(st.inner(), found.clone(), now());
@@ -183,8 +191,8 @@ pub(crate) async fn check_update(app: AppHandle, st: State<'_, Arc<AppState>>) -
 }
 
 #[tauri::command]
-pub(crate) async fn install_update(app: AppHandle) -> Result<(), String> {
-    updater::install_app_update(&app).await
+pub(crate) async fn install_update(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    updater::install_app_update(&app, st.inner()).await
 }
 
 #[tauri::command]

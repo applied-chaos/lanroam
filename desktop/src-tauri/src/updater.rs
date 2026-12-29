@@ -1,4 +1,5 @@
 use crate::{blocking, now, open, AppState};
+use serde::Deserialize;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,6 +8,8 @@ use tauri_plugin_updater::UpdaterExt;
 
 pub(crate) const UPDATE_CHECK_POLL: Duration = Duration::from_secs(60 * 60);
 pub(crate) const RELEASES_URL: &str = "https://github.com/applied-chaos/lanroam/releases/latest";
+const RELEASES_API: &str = "https://api.github.com/repos/applied-chaos/lanroam/releases?per_page=100";
+pub(crate) const INSTALLS_UPDATES: bool = cfg!(any(target_os = "macos", windows));
 
 pub(crate) fn record_update_check(st: &AppState, found: Option<String>, checked_at: u64) {
     st.shared.lock().unwrap().app_update = found;
@@ -15,12 +18,23 @@ pub(crate) fn record_update_check(st: &AppState, found: Option<String>, checked_
 
 /// Linux asks Admin because `latest.json` lists no Linux packages.
 pub(crate) async fn check_for_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
-    if cfg!(any(target_os = "macos", windows)) {
-        Ok(find_update(app).await?.map(|u| u.version))
+    if INSTALLS_UPDATES {
+        Ok(find_update(app, st).await?.map(|u| u.version))
     } else {
         let st = st.clone();
         blocking(move || ask_admin(&st)).await
     }
+}
+
+/// The last result came from the other set of releases, so it is dropped and the next automatic check is due now.
+pub(crate) fn choose_release_candidates(st: &AppState, enabled: bool) -> Result<(), String> {
+    st.save_settings(|s| {
+        s.release_candidates = enabled;
+        s.last_checked = None;
+    })?;
+    st.shared.lock().unwrap().app_update = None;
+    let _ = st.update_wake.send(());
+    Ok(())
 }
 
 fn ask_admin(st: &AppState) -> Result<Option<String>, String> {
@@ -51,14 +65,54 @@ pub(crate) fn start_auto_update_checks(app: &AppHandle, st: &Arc<AppState>, woke
     });
 }
 
-async fn find_update(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
-    let updater = app.updater().map_err(|e| e.to_string())?;
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+}
+
+/// The manifest of the highest version, stable or not, among releases the app can update from.
+fn newest_manifest_url(releases: &[Release]) -> Option<String> {
+    releases
+        .iter()
+        .filter(|r| r.assets.iter().any(|a| a.name == "latest.json"))
+        .filter_map(|r| semver::Version::parse(r.tag_name.strip_prefix('v')?).ok())
+        .max()
+        .map(|v| format!("https://github.com/applied-chaos/lanroam/releases/download/v{v}/latest.json"))
+}
+
+async fn list_releases() -> Result<Vec<Release>, reqwest::Error> {
+    // reqwest panics without a default provider. An error means one is already set.
+    #[expect(deprecated, reason = "the updater plugin uses ring, and a second provider would add a C library")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .user_agent("lanroam-desktop")
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    client.get(RELEASES_API).send().await?.error_for_status()?.json().await
+}
+
+async fn find_update(app: &AppHandle, st: &AppState) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    let mut builder = app.updater_builder();
+    let release_candidates = st.settings.lock().unwrap().release_candidates;
+    if release_candidates {
+        let releases = list_releases().await.map_err(|e| e.to_string())?;
+        let url = newest_manifest_url(&releases).ok_or("GitHub lists no release to update from.")?;
+        let url = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
+        builder = builder.endpoints(vec![url]).map_err(|e| e.to_string())?;
+    }
+    let updater = builder.build().map_err(|e| e.to_string())?;
     updater.check().await.map_err(|e| e.to_string())
 }
 
-pub(crate) async fn install_app_update(app: &AppHandle) -> Result<(), String> {
-    if cfg!(any(target_os = "macos", windows)) {
-        if let Some(u) = find_update(app).await? {
+pub(crate) async fn install_app_update(app: &AppHandle, st: &AppState) -> Result<(), String> {
+    if INSTALLS_UPDATES {
+        if let Some(u) = find_update(app, st).await? {
             // On Windows this ends the app: the installer asks for an administrator, then opens the new version.
             u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
             app.restart();
@@ -85,6 +139,50 @@ mod tests {
         );
         assert_eq!(updater["requireSignedVersion"], true);
         assert_eq!(updater["allowDowngrades"], false);
+    }
+
+    fn releases(list: &[(&str, &str)]) -> Vec<Release> {
+        let json: Vec<_> = list
+            .iter()
+            .map(|(tag, asset)| serde_json::json!({ "tag_name": tag, "assets": [{ "name": asset }] }))
+            .collect();
+        serde_json::from_value(json.into()).unwrap()
+    }
+
+    #[test]
+    fn release_candidates_give_the_highest_version_stable_or_not() {
+        let url = |v: &str| {
+            Some(format!(
+                "https://github.com/applied-chaos/lanroam/releases/download/{v}/latest.json"
+            ))
+        };
+        let m = "latest.json";
+        assert_eq!(
+            newest_manifest_url(&releases(&[("v1.1.3", m), ("v1.2.0-rc.2", m), ("v1.2.0-rc.10", m)])),
+            url("v1.2.0-rc.10")
+        );
+        assert_eq!(newest_manifest_url(&releases(&[("v1.2.0-rc.2", m), ("v1.2.0", m)])), url("v1.2.0"));
+        assert_eq!(
+            newest_manifest_url(&releases(&[("v1.3.0-rc.1", "SHA256SUMS"), ("nightly", m), ("v1.2.0", m)])),
+            url("v1.2.0")
+        );
+        assert_eq!(newest_manifest_url(&[]), None);
+    }
+
+    #[test]
+    fn choosing_release_candidates_drops_the_last_result() {
+        let st = test_state(FakeDaemon::with_networks(vec![]));
+        record_update_check(&st, Some("1.2.0-rc.1".into()), 1_000);
+        choose_release_candidates(&st, true).unwrap();
+        let s = st.settings.lock().unwrap().clone();
+        assert!(s.release_candidates && s.update_check_due(1_001));
+        assert_eq!(st.shared.lock().unwrap().app_update, None);
+    }
+
+    #[tokio::test]
+    #[ignore = "contacts GitHub"]
+    async fn github_lists_a_release_to_update_from() {
+        assert!(newest_manifest_url(&list_releases().await.unwrap()).is_some());
     }
 
     #[test]

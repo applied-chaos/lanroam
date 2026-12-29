@@ -349,6 +349,7 @@ pub fn run() {
             commands::get_settings,
             commands::set_launch_at_login,
             commands::set_auto_update,
+            commands::set_release_candidates,
             commands::check_update,
             commands::install_update,
             commands::get_logs,

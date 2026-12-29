@@ -159,7 +159,7 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             let _ = st.down();
         }
         model::MENU_UPDATE => {
-            if let Err(e) = tauri::async_runtime::block_on(updater::install_app_update(&app)) {
+            if let Err(e) = tauri::async_runtime::block_on(updater::install_app_update(&app, &st)) {
                 eprintln!("update: {e}");
                 open(&app, updater::RELEASES_URL);
             }
