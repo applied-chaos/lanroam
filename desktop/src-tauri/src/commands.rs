@@ -129,7 +129,6 @@ pub(crate) async fn set_mode(
 pub(crate) struct SettingsView {
     launch_at_login: bool,
     auto_update_check: bool,
-    /// None where the app does not install updates itself.
     release_candidates: Option<bool>,
     last_checked: Option<u64>,
     version: String,

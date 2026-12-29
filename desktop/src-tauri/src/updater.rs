@@ -26,7 +26,7 @@ pub(crate) async fn check_for_update(app: &AppHandle, st: &Arc<AppState>) -> Res
     }
 }
 
-/// The last result came from the other set of releases, so it is dropped and the next automatic check is due now.
+/// The last result came from the other set of releases.
 pub(crate) fn choose_release_candidates(st: &AppState, enabled: bool) -> Result<(), String> {
     st.save_settings(|s| {
         s.release_candidates = enabled;
@@ -76,7 +76,6 @@ struct Asset {
     name: String,
 }
 
-/// The manifest of the highest version, stable or not, among releases the app can update from.
 fn newest_manifest_url(releases: &[Release]) -> Option<String> {
     releases
         .iter()
