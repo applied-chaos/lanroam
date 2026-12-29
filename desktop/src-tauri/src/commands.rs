@@ -183,8 +183,8 @@ pub(crate) async fn check_update(app: AppHandle, st: State<'_, Arc<AppState>>) -
 }
 
 #[tauri::command]
-pub(crate) async fn install_update(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<(), String> {
-    updater::install_app_update(&app, st.inner()).await
+pub(crate) async fn install_update(app: AppHandle) -> Result<(), String> {
+    updater::install_app_update(&app).await
 }
 
 #[tauri::command]

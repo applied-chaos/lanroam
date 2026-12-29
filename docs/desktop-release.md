@@ -42,4 +42,4 @@ Create the updater key pair with `npx tauri signer generate -w updater.key` in `
 
 ## Updates
 
-On macOS the app checks `releases/latest/download/latest.json` once a day (Settings turns that off), installs the new tarball and restarts. On Windows the app goes by the version Admin recommends and does not check GitHub itself. **Install update** downloads the signed installer that `latest.json` names and runs it. Windows asks for an administrator, then the new version opens. On Linux the packages are the update path, so the app only reports that Admin wants a newer version and opens the releases page.
+On macOS and Windows the app checks `releases/latest/download/latest.json` once a day (Settings turns that off), so it offers the latest stable release on GitHub whatever version Admin recommends. **Install update** on macOS installs the new tarball and restarts. On Windows it downloads the signed installer that `latest.json` names and runs it. Windows asks for an administrator, then the new version opens. On Linux the packages are the update path, so the app only reports that Admin wants a newer version and opens the releases page.
