@@ -13,7 +13,7 @@ pub(crate) fn record_update_check(st: &AppState, found: Option<String>, checked_
     let _ = st.save_settings(|s| s.last_checked = Some(checked_at));
 }
 
-/// macOS and Windows ask GitHub for the latest stable release. The updater cannot replace Linux packages, so Linux asks Admin.
+/// Linux asks Admin because `latest.json` lists no Linux packages.
 pub(crate) async fn check_for_update(app: &AppHandle, st: &Arc<AppState>) -> Result<Option<String>, String> {
     if cfg!(any(target_os = "macos", windows)) {
         Ok(find_update(app).await?.map(|u| u.version))
@@ -57,7 +57,6 @@ async fn find_update(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Upd
 }
 
 pub(crate) async fn install_app_update(app: &AppHandle) -> Result<(), String> {
-    // Linux installs come from deb and rpm packages, which the updater cannot replace.
     if cfg!(any(target_os = "macos", windows)) {
         if let Some(u) = find_update(app).await? {
             // On Windows this ends the app: the installer asks for an administrator, then opens the new version.
