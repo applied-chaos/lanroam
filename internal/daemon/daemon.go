@@ -106,7 +106,9 @@ type Daemon struct {
 	reconnecting atomic.Pointer[string]
 	hold         hold
 	// stopActive ends the supervision of active, and with it a reconnect in progress, without d.mu.
-	stopActive atomic.Pointer[context.CancelFunc]
+	stopActive          atomic.Pointer[context.CancelFunc]
+	abortRebuild        atomic.Pointer[context.CancelCauseFunc]
+	rebuildInterrupters atomic.Int32
 
 	vmu              sync.Mutex
 	seenMin, seenRec string

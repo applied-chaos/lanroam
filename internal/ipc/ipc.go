@@ -103,9 +103,11 @@ type NetworkInfo struct {
 	Mode         plan.Mode      `json:"mode"`
 	Routes       []netip.Prefix `json:"routes,omitempty"`
 	LocalIPv6    plan.LocalIPv6 `json:"local_ipv6,omitempty"`
-	Revoked      bool           `json:"revoked,omitempty"`
-	Suspended    bool           `json:"suspended,omitempty"`
-	Disabled     bool           `json:"disabled,omitempty"`
+	// BlockReconnecting means a lost Full mode connection blocks traffic until it is back.
+	BlockReconnecting bool `json:"block_reconnecting"`
+	Revoked           bool `json:"revoked,omitempty"`
+	Suspended         bool `json:"suspended,omitempty"`
+	Disabled          bool `json:"disabled,omitempty"`
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`
@@ -130,12 +132,14 @@ type NetworkInfo struct {
 	NextAttempt string `json:"next_attempt,omitempty"`
 }
 
-// ModeRequest sets a Network's routing mode, extra routes (Subnet mode only) and local IPv6 policy.
+// ModeRequest sets a Network's routing mode, extra routes (Subnet mode only), local IPv6 policy and blocking while reconnecting.
 // Routes stay strings on the wire so the daemon can name the field when one does not parse.
 type ModeRequest struct {
 	Mode      plan.Mode      `json:"mode,omitempty"`
 	Routes    []string       `json:"routes,omitempty"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting is nil to leave it as it is.
+	BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
 }
 
 type Status struct {
@@ -316,7 +320,12 @@ func (c *Client) SetLocalIPv6(ctx context.Context, network string, localIPv6 pla
 	return c.SetRouting(ctx, network, ModeRequest{LocalIPv6: localIPv6})
 }
 
-// SetRouting updates a Network's routing mode, routes and/or local IPv6 policy and applies it if connected.
+// SetBlockReconnecting stores whether a Network blocks traffic while reconnecting, and applies it at once.
+func (c *Client) SetBlockReconnecting(ctx context.Context, network string, on bool) (NetworkInfo, error) {
+	return c.SetRouting(ctx, network, ModeRequest{BlockReconnecting: &on})
+}
+
+// SetRouting updates a Network's routing mode, routes, local IPv6 policy and/or blocking while reconnecting, and applies it if connected.
 func (c *Client) SetRouting(ctx context.Context, network string, req ModeRequest) (NetworkInfo, error) {
 	var out NetworkInfo
 	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", req, &out)

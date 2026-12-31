@@ -70,16 +70,16 @@ func retryTime(base time.Duration, failures int) time.Time {
 }
 
 func routingOf(r state.Device) state.Routing {
-	localIPv6 := cmp.Or(r.Profile.LocalIPv6, plan.BlockIPv6)
+	localIPv6, block := cmp.Or(r.Profile.LocalIPv6, plan.BlockIPv6), r.Profile.BlockReconnecting
 	if r.PendingRouting != nil {
 		out := *r.PendingRouting
-		out.LocalIPv6 = localIPv6
+		out.LocalIPv6, out.BlockReconnecting = localIPv6, block
 		return out
 	}
-	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes, LocalIPv6: localIPv6}
+	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes, LocalIPv6: localIPv6, BlockReconnecting: block}
 }
 
-func sameRouting(a, b state.Device) bool {
+func sameSessionRouting(a, b state.Device) bool {
 	x, y := routingOf(a), routingOf(b)
 	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes) && x.LocalIPv6 == y.LocalIPv6
 }
@@ -443,11 +443,12 @@ func (d *Daemon) downLocked(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []string, localIPv6 plan.LocalIPv6) (ipc.NetworkInfo, error) {
+func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (ipc.NetworkInfo, error) {
+	m, routes, localIPv6, block := req.Mode, req.Routes, req.LocalIPv6, req.BlockReconnecting
 	if localIPv6 != "" && !localIPv6.Valid() {
 		return ipc.NetworkInfo{}, fail(400, "local_ipv6 must be %q or %q", plan.BlockIPv6, plan.AllowIPv6)
 	}
-	if m == "" && localIPv6 == "" {
+	if m == "" && localIPv6 == "" && block == nil {
 		return ipc.NetworkInfo{}, fail(400, "mode must be %q or %q", plan.Full, plan.Subnet)
 	}
 	if m != "" && !m.Valid() {
@@ -470,7 +471,11 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 		}
 		norm = append(norm, p.Masked())
 	}
-	d.mu.Lock()
+	if block != nil && !*block {
+		d.lockInterruptingRebuild()
+	} else {
+		d.mu.Lock()
+	}
 	defer d.mu.Unlock()
 	r, err := d.resolve(ref)
 	if err != nil {
@@ -481,12 +486,14 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	}
 	change := changeRouteMode
 	switch {
-	case m == "":
+	case m == "" && localIPv6 == "":
+		change = changeBlockReconnecting
+	case m == "" && block == nil:
 		change = changeLocalIPv6
-	case localIPv6 != "":
+	case m == "" || localIPv6 != "" || block != nil:
 		change = changeRouting
 	}
-	cur := routingOf(r)
+	before, cur := r, routingOf(r)
 	if m == "" {
 		m, norm = cur.Mode, cur.Routes
 	}
@@ -496,7 +503,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	}
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6})
+	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6, BlockReconnecting: block})
 	if err != nil {
 		if rerr := d.refusedCall(ctx, &r, err); rerr != nil {
 			return ipc.NetworkInfo{}, rerr
@@ -505,16 +512,25 @@ func (d *Daemon) setMode(ctx context.Context, ref string, m plan.Mode, routes []
 	}
 	r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
 	r.Profile.LocalIPv6 = cmp.Or(got.LocalIPv6, localIPv6, cur.LocalIPv6, plan.BlockIPv6)
+	// An Admin that predates the setting leaves it out of its reply.
+	r.Profile.BlockReconnecting = got.BlockReconnecting != nil && *got.BlockReconnecting
 	r.PendingRouting = nil
 	accepted(&r)
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	if d.active != nil && d.active.network == r.NetworkID && !d.active.tearingDown {
-		d.keepClosedLocked(context.WithoutCancel(ctx), d.active, r)
-		if err := d.rebuildLocked(ctx, d.active, r); err != nil {
-			return ipc.NetworkInfo{}, err
+	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
+		if block != nil && sameSessionRouting(before, r) {
+			d.applyBlockOnlyLocked(context.WithoutCancel(ctx), a, r)
+		} else {
+			d.keepClosedLocked(context.WithoutCancel(ctx), a, r)
+			if err := d.rebuildLocked(ctx, a, r); err != nil {
+				return ipc.NetworkInfo{}, err
+			}
 		}
+	}
+	if block != nil && *block && !r.Profile.BlockReconnecting {
+		return ipc.NetworkInfo{}, fail(http.StatusBadGateway, "Admin does not support blocking traffic while reconnecting")
 	}
 	return d.info(r), nil
 }
@@ -524,6 +540,7 @@ type routingChange int
 const (
 	changeRouteMode routingChange = iota
 	changeLocalIPv6
+	changeBlockReconnecting
 	changeRouting
 )
 
@@ -541,6 +558,8 @@ func (d *Daemon) routingErr(r state.Device, change routingChange, err error) err
 		switch change {
 		case changeLocalIPv6:
 			return fail(http.StatusBadGateway, "Admin refused the local IPv6 setting change: %s", msg)
+		case changeBlockReconnecting:
+			return fail(http.StatusBadGateway, "Admin refused the blocking while reconnecting setting change: %s", msg)
 		case changeRouting:
 			return fail(http.StatusBadGateway, "Admin refused the routing settings change: %s", msg)
 		default:
@@ -550,6 +569,8 @@ func (d *Daemon) routingErr(r state.Device, change routingChange, err error) err
 	switch change {
 	case changeLocalIPv6:
 		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the local IPv6 setting was not changed; try again when you are online")
+	case changeBlockReconnecting:
+		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the blocking while reconnecting setting was not changed; try again when you are online")
 	case changeRouting:
 		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the routing settings were not changed; try again when you are online")
 	default:
@@ -571,14 +592,43 @@ func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
 
 // keepClosedLocked blocks traffic before a Full mode session is torn down, until observe finds the next one connected.
 func (d *Daemon) keepClosedLocked(ctx context.Context, a *active, r state.Device) {
-	if routingOf(r).Mode != plan.Full {
+	rt := routingOf(r)
+	if rt.Mode != plan.Full {
 		a.full = false
 	}
-	if a.full {
+	if a.full && rt.BlockReconnecting {
 		d.hold.start(ctx)
 		return
 	}
 	_ = d.hold.stop(ctx)
+}
+
+func (d *Daemon) applyBlockOnlyLocked(ctx context.Context, a *active, r state.Device) {
+	switch {
+	case !routingOf(r).BlockReconnecting:
+		_ = d.hold.stop(ctx) // logged, and tried again at the next check
+	case a.sess == nil:
+		d.keepClosedLocked(ctx, a, r)
+	}
+	if a.sess == nil {
+		a.retryAt = time.Time{}
+		select {
+		case a.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+var errInterruptedBySetting = errors.New("interrupted by a settings change")
+
+// lockInterruptingRebuild takes d.mu without waiting for a reconnect attempt, which it ends.
+func (d *Daemon) lockInterruptingRebuild() {
+	d.rebuildInterrupters.Add(1)
+	if abort := d.abortRebuild.Load(); abort != nil {
+		(*abort)(errInterruptedBySetting)
+	}
+	d.mu.Lock()
+	d.rebuildInterrupters.Add(-1)
 }
 
 func (d *Daemon) setReconnecting(network string, on bool) {
@@ -611,10 +661,16 @@ func (a *active) movedTo(u Underlay) bool {
 	return moved
 }
 
-// rebuildWatching is rebuildLocked, cancelled when the Client moves to another network. changed reports any change
+// rebuildWatching is rebuildLocked, cancelled when the Client moves to another network or lockInterruptingRebuild is called. changed reports any change
 // signalled meanwhile, which the session has not been checked against.
 func (d *Daemon) rebuildWatching(ctx context.Context, a *active, r state.Device, changes <-chan Underlay) (changed, moved bool, err error) {
 	d.keepClosedLocked(ctx, a, r) // with a context that only the user disconnecting ends
+	ctx, abort := context.WithCancelCause(ctx)
+	d.abortRebuild.Store(&abort)
+	defer d.abortRebuild.Store(nil)
+	if d.rebuildInterrupters.Load() > 0 {
+		abort(errInterruptedBySetting)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -632,7 +688,11 @@ func (d *Daemon) rebuildWatching(ctx context.Context, a *active, r state.Device,
 		}
 	})
 	err = d.rebuildLocked(ctx, a, r)
+	if err != nil && errors.Is(context.Cause(ctx), errInterruptedBySetting) {
+		err = errInterruptedBySetting
+	}
 	cancel()
+	abort(nil)
 	wg.Wait()
 	return changed, moved, err
 }
@@ -720,7 +780,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		if err != nil {
 			d.log().Warn("profile refresh failed", "network", r.NetworkName, "err", err)
 		} else {
-			routingChanged = !sameRouting(r, fresh)
+			routingChanged = !sameSessionRouting(r, fresh)
 			r = fresh
 		}
 	}
@@ -733,6 +793,10 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		d.log().Info("profile changed; reconnecting", "network", r.NetworkName)
 	}
 	changed, moved, err := d.rebuildWatching(ctx, a, r, changes)
+	if errors.Is(err, errInterruptedBySetting) {
+		d.lastErr.Store(nil)
+		return false // whoever interrupted wakes us, or the next tick does
+	}
 	if err != nil && moved {
 		d.log().Info("network changed while reconnecting; starting again", "network", r.NetworkName)
 		a.failures, a.retryAt = 0, time.Time{}

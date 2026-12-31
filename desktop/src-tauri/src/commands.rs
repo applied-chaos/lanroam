@@ -118,10 +118,16 @@ pub(crate) async fn set_mode(
     mode: RouteMode,
     routes: Vec<String>,
     local_ipv6: Option<LocalIPv6>,
+    block_reconnecting: Option<bool>,
     st: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let st = st.inner().clone();
-    let update = RoutingUpdate { mode, routes, local_ipv6 };
+    let update = RoutingUpdate {
+        mode,
+        routes,
+        local_ipv6,
+        block_reconnecting,
+    };
     blocking(move || set_network_mode(&st, &network_id, &update)).await
 }
 
@@ -281,6 +287,7 @@ mod tests {
                 mode: RouteMode::Full,
                 routes: vec![],
                 local_ipv6: None,
+                block_reconnecting: None,
             },
         )
         .is_err());
@@ -330,6 +337,7 @@ mod tests {
                     "mode": "full",
                     "routes": [],
                     "local_ipv6": "allow",
+                    "block_reconnecting": true,
                 })),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.into(),
@@ -345,6 +353,7 @@ mod tests {
                         mode: RouteMode::Subnet,
                         routes: vec!["10.20.0.0/16".into()],
                         local_ipv6: None,
+                        block_reconnecting: None,
                     }
                 ),
                 (
@@ -353,6 +362,7 @@ mod tests {
                         mode: RouteMode::Full,
                         routes: vec![],
                         local_ipv6: Some(LocalIPv6::Allow),
+                        block_reconnecting: Some(true),
                     }
                 ),
             ]

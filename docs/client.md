@@ -48,7 +48,11 @@ A public suffix such as `com` or `co.uk` is refused, because it would send every
 
 ### Full mode while reconnecting
 
-When a connection is lost, all other IPv4, IPv6 and DNS traffic stays blocked until it is back or you run `lanroam down`. `lanroam status` and the app say so.
+When a connection is lost, traffic uses the local network until it is back, name lookups included. To block it instead, turn on **Block traffic while reconnecting** in the app, or run `lanroam set block-reconnecting NETWORK on`. It is off unless you or your Admin turn it on, and it is sometimes called a kill switch, but it does not block anything before the first connection.
+
+Like the route mode, the setting is stored in Admin, so changing it needs Admin to be reachable. Turning it off while traffic is blocked removes the block at once.
+
+With it on, all other IPv4, IPv6 and DNS traffic stays blocked until the connection is back or you run `lanroam down`. `lanroam status` and the app say so.
 
 - A connection counts as lost after at most five minutes without an answer from the bridge. A shorter pause, such as a bridge restart, keeps it.
 - Only what reconnecting needs gets through: Admin, the bridge, their names, DHCP and neighbour discovery.
