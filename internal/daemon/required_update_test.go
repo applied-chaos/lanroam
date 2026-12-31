@@ -93,6 +93,16 @@ func TestUpSaysUpdateRequiredOnceBlocked(t *testing.T) {
 	}
 }
 
+func (e *env) changeSettings() {
+	e.t.Helper()
+	if _, err := e.client.SetBlockReconnecting(context.Background(), "Home", true); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.client.SetMode(context.Background(), "Home", plan.Full); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func TestBlockedForItsVersionStopsReconnectingUnblocksTrafficAndReturns(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, quickProfile)
@@ -109,13 +119,7 @@ func TestBlockedForItsVersionStopsReconnectingUnblocksTrafficAndReturns(t *testi
 	if got := e.os.connectCount(); got != was {
 		t.Fatalf("kept trying to connect: %d then %d", was, got)
 	}
-	// Changing a setting must not block traffic again.
-	if _, err := e.client.SetBlockReconnecting(context.Background(), "Home", true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.client.SetMode(context.Background(), "Home", plan.Full); err != nil {
-		t.Fatal(err)
-	}
+	e.changeSettings()
 	time.Sleep(20 * time.Millisecond)
 	e.waitBlockedForUpdate()
 	if ev := e.os.seen(); slices.Contains(ev, "block") && ev[len(ev)-1] == "block" {

@@ -73,14 +73,13 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 		}
 	}
 	n.UpdateRequired = r.Profile.UpdateRequired.For(d.cfg.Version)
-	if err := d.blockedForUpdate(r); err != nil && !r.Revoked {
+	if err := d.updateRequiredErr(r); err != nil && !r.Revoked {
 		n.Connected, n.Reconnecting, n.LastError, n.NextAttempt = false, false, err.Error(), ""
 	}
 	return n
 }
 
-// blockedForUpdate is why the Bridge will not have this build, nil while it will.
-func (d *Daemon) blockedForUpdate(r state.Device) error {
+func (d *Daemon) updateRequiredErr(r state.Device) error {
 	u := r.Profile.UpdateRequired.For(d.cfg.Version)
 	if u == nil || !u.Blocked {
 		return nil

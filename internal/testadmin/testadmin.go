@@ -582,13 +582,13 @@ func (a *Admin) SetLocalIPv6(policy string) {
 	a.mu.Unlock()
 }
 
-// SetBlockReconnecting changes the blocking while reconnecting the Profile carries.
 func (a *Admin) SetUpdateRequired(r *version.Requirement) {
 	a.mu.Lock()
 	a.UpdateRequired = r
 	a.mu.Unlock()
 }
 
+// SetBlockReconnecting changes the blocking while reconnecting the Profile carries.
 func (a *Admin) SetBlockReconnecting(on bool) {
 	a.mu.Lock()
 	a.BlockReconnecting = on

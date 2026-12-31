@@ -156,7 +156,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if r.Revoked {
 		return ipc.NetworkInfo{}, errRevoked(r)
 	}
-	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown && d.blockedForUpdate(r) == nil {
+	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown && d.updateRequiredErr(r) == nil {
 		return d.info(r), nil
 	}
 	d.phase.Store(&connectPhase{r.NetworkID, "starting"})
@@ -170,7 +170,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	if err := d.blockedForUpdate(r); err != nil {
+	if err := d.updateRequiredErr(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
 	if d.active != nil {
@@ -523,7 +523,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 		return ipc.NetworkInfo{}, err
 	}
 	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
-		if d.blockedForUpdate(r) != nil {
+		if d.updateRequiredErr(r) != nil {
 			d.waitForUpdateLocked(context.WithoutCancel(ctx), a, r)
 		} else if block != nil && sameSessionRouting(before, r) {
 			d.applyBlockOnlyLocked(context.WithoutCancel(ctx), a, r)
@@ -619,7 +619,7 @@ func (d *Daemon) keepClosedLocked(ctx context.Context, a *active, r state.Device
 	if rt.Mode != plan.Full {
 		a.full = false
 	}
-	if a.full && rt.BlockReconnecting && d.blockedForUpdate(r) == nil {
+	if a.full && rt.BlockReconnecting && d.updateRequiredErr(r) == nil {
 		d.hold.start(ctx)
 		return
 	}
@@ -753,7 +753,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	if !ok {
 		return false
 	}
-	if d.blockedForUpdate(r) != nil && time.Since(a.lastProfile) < d.cfg.ProfileInterval {
+	if d.updateRequiredErr(r) != nil && time.Since(a.lastProfile) < d.cfg.ProfileInterval {
 		d.waitForUpdateLocked(ctx, a, r)
 		return false
 	}
@@ -814,7 +814,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 			r = fresh
 		}
 	}
-	if d.blockedForUpdate(r) != nil {
+	if d.updateRequiredErr(r) != nil {
 		d.waitForUpdateLocked(ctx, a, r)
 		return false
 	}
