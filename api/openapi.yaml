@@ -488,7 +488,7 @@ paths:
       operationId: deleteClientDevice
       tags: [client]
       security: [{ clientAuth: [] }]
-      summary: Forget this Client's Device and revoke its sign-in
+      summary: Forget this Client's Device and revoke its sign-in. An Account-owned Device stays; only the sign-in is revoked
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Error" }
@@ -1215,6 +1215,301 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/client-version-policy:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getClientVersionPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The oldest Client version the Account allows, and the Devices reporting an older one (owners and admins). Needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientVersionPolicy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setClientVersionPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Set the oldest Client version and the grace period (owners and admins; idempotent). Devices reporting an older version are emailed their deadline and leave the Bridge's peer list after it. Needs Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientVersionSettings" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientVersionPolicy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteClientVersionPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Stop requiring a Client version; Devices dropped for it return (owners and admins; idempotent). Needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "204": { description: Removed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/groups:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listGroups
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The Account's Groups, by name (owners and admins). Groups need Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createGroup
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Create a Group by hand (owners and admins). 409 name_taken or group_limit. Groups need Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GroupName" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/groups/{groupId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getGroup
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "One Group and who is in it (owners and admins). Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateGroup
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Rename a Group (owners and admins). 409 name_taken, or group_synced for a Group synced from the provider. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GroupName" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteGroup
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Delete a Group; its members stay in the Account (owners and admins). 409 group_synced. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+      responses:
+        "204":
+          description: Deleted
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/groups/{groupId}/members/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: addGroupMember
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Put a member of the Account in a Group; repeating it changes nothing (owners and admins). 404 when there is no such Group or member; 409 group_synced. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+        - name: userId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/UserID" }
+      responses:
+        "204":
+          description: In the Group
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeGroupMember
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Take a member out of a Group; repeating it changes nothing (owners and admins). 409 group_synced. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+        - name: userId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/UserID" }
+      responses:
+        "204":
+          description: Not in the Group
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/domains:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listDomains
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The Account's email domains and whether each is proven (owners and admins). Domains need Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DomainList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDomain
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Add an email domain to prove (owners and admins). It counts for nothing until proven, and other Accounts can still add and prove it. 409 domain_exists or domain_limit; 422 invalid_domain or public_domain. Domains need Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DomainName" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Domain" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/domains/{domainId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    delete:
+      operationId: deleteDomain
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Remove a domain; it stops counting at once (owners and admins). Domains need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: domainId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/DomainID" }
+      responses:
+        "204":
+          description: Removed
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/domains/{domainId}/verify:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: verifyDomain
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Look up the DNS record now and, if it is there, mark the domain proven (owners and admins). 409 record_missing, or domain_taken when another Account has it proven; 429 rate_limited; 503 dns_unavailable when DNS gave no answer. Domains need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: domainId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/DomainID" }
+      responses:
+        "200":
+          description: Proven
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Domain" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/ownership:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -2634,6 +2929,7 @@ components:
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
         suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
+        enterprise: { type: boolean, description: "The Account's Plan includes Enterprise features; absent when it does not" }
         abuse_suspended: { type: boolean, description: "The Account is Suspended for abuse: its Networks are Suspended and Admin is read-only" }
         suspended_members: { type: integer, minimum: 1, maximum: 9007199254740991, description: "How many Memberships are Suspended for the Members quota; getAccount only, absent when none" }
         members_grace:
@@ -2643,6 +2939,69 @@ components:
           properties:
             suspending: { type: integer, minimum: 1, maximum: 9007199254740991, description: How many of the newest Memberships Admin Suspends when the grace ends }
             suspends_at: { type: string, maxLength: 64, format: date-time }
+    GroupID:
+      description: "A Group's public ID. Read case-insensitively, with i and l as 1 and o as 0."
+      type: string
+      maxLength: 12
+      pattern: "^grp_[0-9a-hjkmnp-tv-z]{8}$"
+      x-go-type: publicid.Group
+    Group:
+      type: object
+      required: [id, name, source, member_ids, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/GroupID" }
+        name: { type: string, maxLength: 255 }
+        source: { type: string, enum: [manual, scim], description: "manual is made by hand; scim is synced from the Account's provider and read-only here" }
+        member_ids:
+          type: array
+          maxItems: 100000
+          items: { $ref: "#/components/schemas/UserID" }
+        created_at: { type: string, maxLength: 64, format: date-time }
+    GroupList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/Group" }
+    GroupName:
+      type: object
+      required: [name]
+      properties:
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+    DomainID:
+      description: "A domain's public ID. Read case-insensitively, with i and l as 1 and o as 0."
+      type: string
+      maxLength: 12
+      pattern: "^dom_[0-9a-hjkmnp-tv-z]{8}$"
+      x-go-type: publicid.EmailDomain
+    Domain:
+      type: object
+      required: [id, domain, status, record_name, record_value, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/DomainID" }
+        domain: { type: string, maxLength: 253, description: "Lower case ASCII (punycode). Only exact addresses at this domain are covered, not its subdomains" }
+        status: { type: string, enum: [pending, proven, failing], x-enum-varnames: [DomainPending, DomainProven, DomainFailing], description: "pending is not proven and counts for nothing; proven counts; failing still counts but its record has gone, until stops_counting_at" }
+        record_name: { type: string, maxLength: 253, description: The name of the TXT record to publish }
+        record_value: { type: string, maxLength: 255, description: The value the TXT record must hold }
+        created_at: { type: string, maxLength: 64, format: date-time }
+        proven_at: { type: string, maxLength: 64, format: date-time }
+        checked_at: { type: string, maxLength: 64, format: date-time, description: When the daily check last recorded something; absent until first proven }
+        stops_counting_at: { type: string, maxLength: 64, format: date-time, description: Set while failing }
+    DomainList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 20
+          items: { $ref: "#/components/schemas/Domain" }
+    DomainName:
+      type: object
+      required: [domain]
+      properties:
+        domain: { type: string, minLength: 1, maxLength: 253 }
     InviteID:
       description: "An Invite's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -2678,6 +3037,9 @@ components:
         device_enrolment_tokens:
           $ref: "#/components/schemas/RemovalNames"
           description: Devices of other members whose enrolment token the member issued
+        account_devices:
+          allOf: [{ $ref: "#/components/schemas/RemovalNames" }]
+          description: Account-owned Devices the member added. They are not deleted
     RemovalNames:
       type: array
       maxItems: 100000
@@ -3437,7 +3799,8 @@ components:
       properties:
         id: { $ref: "#/components/schemas/DeviceID" }
         name: { type: string, maxLength: 255 }
-        owner: { type: string, maxLength: 320, format: email, description: Email of the User who added it }
+        owner: { type: string, maxLength: 320, format: email, description: "Email of the User who added it. See account_owned for who it belongs to" }
+        account_owned: { type: boolean, description: "The Device belongs to the Account rather than a member; only owners and admins can see and manage it" }
         address: { type: string, maxLength: 255, examples: [172.16.208.2], description: WireGuard and VTEP address }
         public_key: { type: string, maxLength: 64, description: Empty while the Device is pending }
         os: { type: string, maxLength: 100, description: Reported by the Client at sign-in; absent for manually added Devices }
@@ -3486,6 +3849,7 @@ components:
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         public_key: { type: string, maxLength: 64, description: Base64 WireGuard public key; the private key never leaves the Client }
+        account_owned: { type: boolean, description: "Create the Device as the Account's rather than the caller's; owners and admins only (403 forbidden otherwise)" }
     CreateNetworkRequest:
       type: object
       required: [name]
@@ -3514,6 +3878,8 @@ components:
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        account_owned: { type: boolean, description: "true gives the Device to the Account; false gives an Account-owned Device to the member in owner_id. Owners and admins only (403 forbidden otherwise)" }
+        owner_id: { $ref: "#/components/schemas/UserID" }
         block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     DeviceAuthorizationRequest:
       type: object
@@ -3565,6 +3931,7 @@ components:
       required: [name]
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+        account_owned: { type: boolean, description: "Create the Device as the Account's rather than the caller's; owners and admins only (403 forbidden otherwise)" }
     EnrolmentToken:
       type: object
       required: [id, name, status, expires_at, use_count, created_by, created_at]
@@ -3577,6 +3944,7 @@ components:
         use_count: { type: integer, maximum: 9007199254740991 }
         created_by: { type: string, maxLength: 320, format: email }
         created_at: { type: string, maxLength: 64, format: date-time }
+        account_owned: { type: boolean, description: Devices it creates belong to the Account }
     CreatedEnrolmentToken:
       type: object
       required: [token, enrolment_token, install_command]
@@ -3591,6 +3959,7 @@ components:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         expires_at: { type: string, maxLength: 64, format: date-time, description: No more than 90 days from now }
         max_uses: { type: integer, minimum: 1, maximum: 10000, description: Omit for no limit }
+        account_owned: { type: boolean, description: "Devices the token creates belong to the Account; owners and admins only (403 forbidden otherwise). The token stops working if its creator stops being one" }
     TokenResponse:
       type: object
       required: [access_token, token_type, expires_in, refresh_token]
@@ -3659,6 +4028,45 @@ components:
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
         block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
+    ClientVersionSettings:
+      type: object
+      required: [minimum_version, grace_days]
+      properties:
+        minimum_version: { type: string, maxLength: 64, description: "Bare MAJOR.MINOR.PATCH, optionally with a pre-release", examples: [1.4.0] }
+        grace_days: { type: integer, minimum: 0, maximum: 365, description: "Days a Device reporting an older version stays connected; 0 drops it at once" }
+    ClientVersionPolicy:
+      type: object
+      description: Versions are what each Client reports; Admin cannot verify them.
+      required: [grace_days, devices, unknown_version_devices]
+      properties:
+        minimum_version: { type: string, maxLength: 64, description: Absent when no version is required, examples: [1.4.0] }
+        grace_days: { type: integer, minimum: 0, maximum: 365 }
+        devices:
+          type: array
+          maxItems: 100000
+          description: Devices whose Client reports an older version, soonest deadline first
+          items: { $ref: "#/components/schemas/OutdatedDevice" }
+        unknown_version_devices: { type: integer, minimum: 0, maximum: 100000, description: "Devices whose Client reports a version that cannot be compared, such as a development build. They are never dropped for it" }
+    OutdatedDevice:
+      type: object
+      required: [device_id, name, network_id, network_name, app_version, deadline, dropped]
+      properties:
+        device_id: { $ref: "#/components/schemas/DeviceID" }
+        name: { type: string, maxLength: 255 }
+        network_id: { $ref: "#/components/schemas/NetworkID" }
+        network_name: { type: string, maxLength: 255 }
+        owner: { type: string, maxLength: 320, description: Email address of the Device's User; absent when it has none }
+        app_version: { type: string, maxLength: 64, description: The version the Client reports, examples: [1.2.0] }
+        deadline: { type: string, format: date-time, maxLength: 40 }
+        dropped: { type: boolean, description: The deadline has passed and the Bridge no longer accepts the Device }
+    ClientUpdateDeadline:
+      type: object
+      description: The Account requires a newer Client than this Device reports
+      required: [minimum_version, deadline, blocked]
+      properties:
+        minimum_version: { type: string, maxLength: 64, examples: [1.4.0] }
+        deadline: { type: string, format: date-time, maxLength: 40 }
+        blocked: { type: boolean, description: "The deadline has passed and the Bridge no longer accepts this Device. The Client can still sign in, read its Profile, update and report its new version" }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_id, account_name, route_mode, routes]
@@ -3702,6 +4110,7 @@ components:
         block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
         recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
+        update_required: { $ref: "#/components/schemas/ClientUpdateDeadline" }
     ClientUpdateRequired:
       type: object
       description: The Client sent X-Client-Version below the configured minimum
