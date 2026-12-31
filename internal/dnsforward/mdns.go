@@ -38,6 +38,13 @@ type packet struct {
 	from netip.AddrPort
 }
 
+type packetConn interface {
+	ReadFromUDPAddrPort([]byte) (int, netip.AddrPort, error)
+	WriteToUDPAddrPort([]byte, netip.AddrPort) (int, error)
+	SetReadDeadline(time.Time) error
+	Close() error
+}
+
 // askLocal asks the link's devices for q from a random port, which they must answer directly, so it needs no share of port
 // 5353. One that answers only the group is not found. exists means the name has a record, if not one of q's type.
 func (s *Server) askLocal(ctx context.Context, n *Network, q question) (found []dnsmessage.Resource, exists bool) {
@@ -64,7 +71,7 @@ func (s *Server) askLocal(ctx context.Context, n *Network, q question) (found []
 	packets := make(chan packet)
 	var sends []func()
 	for _, group := range s.groups {
-		c, to, err := openLink(n.Link, group)
+		c, to, err := s.open(n.Link, group)
 		if err != nil {
 			continue
 		}
@@ -134,7 +141,7 @@ func (s *Server) askLocal(ctx context.Context, n *Network, q question) (found []
 	}
 }
 
-func receive(ctx context.Context, c *net.UDPConn, out chan<- packet) {
+func receive(ctx context.Context, c packetConn, out chan<- packet) {
 	stop := context.AfterFunc(ctx, func() { _ = c.SetReadDeadline(time.Unix(1, 0)) })
 	defer stop()
 	buf := make([]byte, maxMDNSSize)
@@ -156,7 +163,7 @@ func receive(ctx context.Context, c *net.UDPConn, out chan<- packet) {
 }
 
 // openLink binds to the link's own address, so that only packets sent to it there arrive.
-func openLink(l Link, group netip.AddrPort) (*net.UDPConn, netip.AddrPort, error) {
+func openLink(l Link, group netip.AddrPort) (packetConn, netip.AddrPort, error) {
 	local, ok := l.source(group.Addr())
 	if !ok {
 		return nil, group, errNoAddress

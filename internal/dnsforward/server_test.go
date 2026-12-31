@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -170,7 +171,11 @@ func pack(t testing.TB, id uint16, rs ...dnsmessage.Resource) []byte {
 
 // newDevices is the multicast group: every device answers there for the records it has.
 func newDevices(t testing.TB, rs ...dnsmessage.Resource) *upstream {
-	return newUpstream(t, func(q []byte, _ bool) [][]byte {
+	return newUpstream(t, deviceReplies(t, rs...))
+}
+
+func deviceReplies(t testing.TB, rs ...dnsmessage.Resource) func([]byte, bool) [][]byte {
+	return func(q []byte, _ bool) [][]byte {
 		qu, err := parseQuestion(q)
 		if err != nil {
 			t.Error(err)
@@ -183,7 +188,7 @@ func newDevices(t testing.TB, rs ...dnsmessage.Resource) *upstream {
 			}
 		}
 		return out
-	})
+	}
 }
 
 func loopback(t testing.TB) Link {
@@ -588,15 +593,59 @@ func TestAMissedAddressIsAskedForAgainWhenTheOtherKindArrives(t *testing.T) {
 	}
 }
 
+// pipeLink is an in-memory socket to the group, as real ones do not work in virtual time.
+type pipeLink struct {
+	net.Conn
+	from netip.AddrPort
+}
+
+func (p pipeLink) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
+	n, err := p.Read(b)
+	if errors.Is(err, io.ErrClosedPipe) {
+		err = net.ErrClosed
+	}
+	return n, p.from, err
+}
+
+func (p pipeLink) WriteToUDPAddrPort(b []byte, _ netip.AddrPort) (int, error) { return p.Write(b) }
+
 func TestDevicesThatAnswerAtOnceAreNotWaitedFor(t *testing.T) {
 	t.Parallel()
-	s := run(t, &Network{}, newDevices(t, record("tv.local.", a4(4))))
-	for _, typ := range []dnsmessage.Type{typeA, typeAAAA} {
-		begin := time.Now()
-		m := lookup(t, s, "udp", "tv.local.", typ)
-		if d := time.Since(begin); m.RCode != success || d > 350*time.Millisecond {
-			t.Errorf("%v: %v after %v", typ, m.RCode, d)
-		}
+	for typ, answers := range map[dnsmessage.Type]int{typeA: 1, typeAAAA: 0} {
+		t.Run(typ.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				group := netip.MustParseAddrPort("127.0.0.1:5353")
+				reply := deviceReplies(t, record("tv.local.", a4(4)))
+				s := &Server{ctx: t.Context(), groups: []netip.AddrPort{group}, open: func(Link, netip.AddrPort) (packetConn, netip.AddrPort, error) {
+					ours, theirs := net.Pipe()
+					go func() {
+						defer func() { _ = theirs.Close() }()
+						b := make([]byte, maxMessage)
+						for {
+							n, err := theirs.Read(b)
+							if err != nil {
+								return
+							}
+							for _, a := range reply(b[:n], false) {
+								_, _ = theirs.Write(a)
+							}
+						}
+					}()
+					return pipeLink{ours, group}, group, nil
+				}}
+				s.SetNetwork(&Network{Link: Link{Prefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/8")}}})
+				begin := time.Now()
+				b := s.answer(query(t, "tv.local.", typ), false)
+				took := time.Since(begin)
+				var m dnsmessage.Message
+				if err := m.Unpack(b); err != nil {
+					t.Fatal(err)
+				}
+				if m.RCode != success || len(m.Answers) != answers || took != mdnsSettle {
+					t.Errorf("%v with %d answers after %v", m.RCode, len(m.Answers), took)
+				}
+			})
+		})
 	}
 }
 
