@@ -75,8 +75,8 @@ func TestTrafficStaysBlockedWhileReconnecting(t *testing.T) {
 	start(t, nsBridge, nil, "dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--interface=bu0", "--bind-interfaces",
 		"--address=/"+bridgeHost+"/"+localServer, "--no-resolv", "--no-hosts", "--pid-file=")
 	r.conf = "nameserver " + localServer + "\n"
-	r.admin.SetBlockReconnecting(true)
 	r.enrol()
+	r.admin.SetBlockReconnecting(true)
 	r.admin.Lock()
 	r.admin.Endpoint = bridgeHost + ":51820"
 	r.admin.Unlock()
