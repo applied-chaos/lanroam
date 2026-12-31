@@ -19,6 +19,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/private"
+	"github.com/applied-chaos/lanroam/internal/safetext"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -353,16 +354,7 @@ func printJSON(out io.Writer, v any) error {
 	if err != nil {
 		return err
 	}
-	// The encoder leaves some unsafe runes raw; escaping them keeps the values intact.
-	var s strings.Builder
-	for _, r := range string(b) {
-		if r != '\n' && unsafe(r) {
-			fmt.Fprintf(&s, "\\u%04x", r)
-		} else {
-			s.WriteRune(r)
-		}
-	}
-	_, err = fmt.Fprintln(out, s.String())
+	_, err = fmt.Fprintln(out, string(safetext.EscapeJSON(b)))
 	return err
 }
 

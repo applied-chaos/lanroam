@@ -37,3 +37,11 @@ func TestNewLoggerWritesJSONAndPopulatesLogRing(t *testing.T) {
 		t.Fatalf("ring lines = %d, want 3: %+v", len(got), got)
 	}
 }
+
+func TestTheDaemonLogEscapesUnsafeRunes(t *testing.T) {
+	var out bytes.Buffer
+	newLogger(&out, daemon.NewLogRing(1)).Warn("refused", "err", "a\u202eb")
+	if s := out.String(); strings.ContainsRune(s, '\u202e') || !strings.Contains(s, `a\u202eb`) {
+		t.Errorf("logged %q", s)
+	}
+}

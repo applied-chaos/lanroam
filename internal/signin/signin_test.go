@@ -24,12 +24,25 @@ func TestSafeURL(t *testing.T) {
 		"javascript:alert(1)":                   false,
 		"https:admin.example.com":               false,
 		"https://admin.example.com/a b\n":       false,
+		admin + "/a?b=%E2%80%AE":                true,
+		admin + "/a?b=\u009b":                   false,
+		admin + "/a?b=\u202e":                   false,
+		admin + "/a?b=\u200b":                   false,
+		admin + "/\u202e":                       false,
+		admin + "/#\u202e":                      false,
 		"-a calculator":                         false,
 		"":                                      false,
 	} {
 		if got := signin.SafeURL(admin, raw); (got != "") != ok {
 			t.Errorf("SafeURL(%q) = %q, want ok %v", raw, got, ok)
 		}
+	}
+}
+
+func TestSafeURLRefusesAPercentEncodedNonASCIIHost(t *testing.T) {
+	// The Kelvin sign folds to k, so it would otherwise pass as the same host.
+	if got := signin.SafeURL("https://kit.example.com", "https://%E2%84%AAit.example.com/"); got != "" {
+		t.Errorf("got %q", got)
 	}
 }
 

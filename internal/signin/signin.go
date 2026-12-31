@@ -31,13 +31,18 @@ func (d Deadline) Soon(now time.Time) bool {
 func SafeURL(adminURL, raw string) string {
 	a, aerr := url.Parse(adminURL)
 	u, err := url.Parse(raw)
-	if aerr != nil || err != nil || len(raw) > 2048 || strings.ContainsAny(raw, "\\ \"") {
+	// Printable ASCII only: the URL is printed as it is. u.Host is percent-decoded, so it is checked too.
+	if aerr != nil || err != nil || len(raw) > 2048 || strings.ContainsAny(raw, "\\\"") || !printableASCII(raw) || !printableASCII(u.Host) {
 		return ""
 	}
 	if u.Scheme != "https" || u.User != nil || u.Opaque != "" || u.Host == "" || !strings.EqualFold(hostPort(u), hostPort(a)) {
 		return ""
 	}
 	return u.String()
+}
+
+func printableASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
 }
 
 func hostPort(u *url.URL) string {

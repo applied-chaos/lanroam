@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 
 	"github.com/applied-chaos/lanroam/internal/private"
+	"github.com/applied-chaos/lanroam/internal/safetext"
 )
 
 const usage = `usage: lanroamd [command]
@@ -116,7 +117,7 @@ func runService(ctx context.Context, ready func()) error {
 		return err
 	}
 	defer func() {
-		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+		slog.SetDefault(slog.New(slog.NewJSONHandler(safetext.JSONWriter(os.Stderr), nil)))
 		_ = f.Close()
 	}()
 	err = serve(ctx, f, ready)
