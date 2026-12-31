@@ -504,6 +504,10 @@ func TestSetBlockReconnectingDisplaysUpdatesAndRefusesOffline(t *testing.T) {
 	if code, _, errs = r.run("set", "block-reconnecting", "Home", "yes"); code != 1 || !strings.Contains(errs, `"on" or "off"`) {
 		t.Fatalf("invalid value: %d %q", code, errs)
 	}
+	r.run("set", "mode", "Home", "subnet")
+	if _, out, _ = r.run("set", "block-reconnecting", "Home", "on"); out != "Home blocking while reconnecting is on, but only applies in full mode\n" {
+		t.Fatalf("subnet mode: %q", out)
+	}
 	r.admin.Close()
 	if code, _, errs = r.run("set", "block-reconnecting", "Home", "on"); code != 1 || !strings.Contains(errs, "cannot reach Admin") {
 		t.Fatalf("offline: %d %q", code, errs)

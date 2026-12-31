@@ -17,7 +17,7 @@ func TestOnlyRoutesTheTunnelStandsOnAreNeededOnLink(t *testing.T) {
 		"wide, over a public Bridge":                     {"192.0.0.0/2", "192.168.1.1", "203.0.113.9", false},
 		"a network with the Bridge on it":                {"203.0.113.0/24", "192.168.1.1", "203.0.113.9", true},
 		"the only way to a router outside our subnet":    {"100.64.0.0/10", "100.64.0.1", "203.0.113.9", true},
-		"neither":                                        {"10.0.0.0/8", "192.168.1.1", "203.0.113.9", false},
+		"neither": {"10.0.0.0/8", "192.168.1.1", "203.0.113.9", false},
 	} {
 		if got := plan.NeededOnLink(pfx(tc.route), own, ip(tc.gateway), ip(tc.bridge)); got != tc.want {
 			t.Errorf("%s: %v", name, got)
