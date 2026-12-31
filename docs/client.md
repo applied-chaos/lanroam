@@ -55,6 +55,8 @@ When a connection is lost, all other IPv4, IPv6 and DNS traffic stays blocked un
 - To sign in to a public Wi-Fi network, disconnect first.
 - The block ends when `lanroamd` stops. Each start removes one left by a crash.
 
+The log gives the reason for each lost connection as `session lost; rebuilding`, with the default route's interface when the connection last worked (`default_before`) and now (`default_after`).
+
 The block uses the nftables table `inet lanroam_hold` on Linux, the `pf` anchor `com.apple/lanroam.hold` on macOS and the Windows Filtering Platform on Windows.
 
 ## Addresses
@@ -116,6 +118,8 @@ sudo rm /etc/profile.d/lanroam.sh /etc/atomic-update.conf.d/lanroam.conf
 ## macOS
 
 In full mode, `pf` rules keep traffic in the tunnel. `.local` discovery on the local network, such as AirPlay, does not work while connected. AirDrop does. See [macOS data plane](macos-data-plane.md).
+
+macOS can drop the tunnel's DHCP lease when something else on the Mac's network changes. While the default route is unchanged and the bridge answers, the client gets the lease back without reconnecting. In full mode the `pf` rules stay in place meanwhile, so nothing starts using the local network. If the lease does not come back, or the home LAN gives a different address, the client reconnects.
 
 ## Windows
 

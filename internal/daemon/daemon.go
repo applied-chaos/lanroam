@@ -57,6 +57,8 @@ type Config struct {
 	BridgeSilence time.Duration
 	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
 	Watch func(ctx context.Context) <-chan Underlay
+	// Underlay reads the physical network now, to log what changed when a session is lost. Nil logs it as unknown.
+	Underlay func(ctx context.Context) Underlay
 	// Follow keeps an event stream to Admin open, so that changes made there apply at once. FollowRetry is the first wait
 	// before reopening it (default 1s).
 	Follow      bool

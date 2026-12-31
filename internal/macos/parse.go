@@ -179,12 +179,14 @@ func isPhysicalDefault(r plan.SystemRoute) bool {
 
 // PhysicalGateway is the default gateway that is not one of our feth interfaces.
 func PhysicalGateway(rs []plan.SystemRoute) netip.Addr {
-	for _, r := range rs {
-		if r.Dest.Bits() == 0 && !strings.HasPrefix(r.Interface, "feth") {
-			return r.Gateway
-		}
+	if i := slices.IndexFunc(rs, isDefault); i >= 0 {
+		return rs[i].Gateway
 	}
 	return netip.Addr{}
+}
+
+func isDefault(r plan.SystemRoute) bool {
+	return r.Dest.Bits() == 0 && !strings.HasPrefix(r.Interface, "feth")
 }
 
 // NDPRouters returns default routers from `ndp -rn` on iface, as scoped link-local addresses.

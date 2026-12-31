@@ -30,6 +30,9 @@ func (noDataPlane) Release(context.Context) error { return nil }
 
 func (noDataPlane) Nameservers(context.Context) []netip.AddrPort { return nil }
 
-var watch func(context.Context) <-chan daemon.Underlay
+var (
+	watch    func(context.Context) <-chan daemon.Underlay
+	underlay func(context.Context) daemon.Underlay
+)
 
 func newOS(string) daemon.OS { return noDataPlane{} }
