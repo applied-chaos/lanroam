@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -606,7 +607,13 @@ func TestLargeLocalAnswerIsTruncatedOverUDP(t *testing.T) {
 	for i := range 50 {
 		rs = append(rs, record("many.local.", a4(byte(i))))
 	}
-	s := run(t, &Network{}, newDevices(t, rs...))
+	// One packet: separate ones could arrive after the server stops waiting for more.
+	s := run(t, &Network{}, newUpstream(t, func(q []byte, _ bool) [][]byte {
+		if qu, err := parseQuestion(q); err != nil || qu.qtype != typeA {
+			return nil
+		}
+		return [][]byte{pack(t, binary.BigEndian.Uint16(q), slices.Clone(rs)...)}
+	}))
 	if m := lookup(t, s, "udp", "many.local.", typeA); !m.Truncated || len(m.Answers) != 0 {
 		t.Fatalf("truncated=%v with %d answers", m.Truncated, len(m.Answers))
 	}
