@@ -53,6 +53,7 @@ type localLink struct {
 	name    string
 	role    linkRole
 	subnets []netip.Prefix // IPv4
+	ipv6    []netip.Prefix
 }
 
 func (s *session) localLinks() (map[int]localLink, error) {
@@ -76,6 +77,20 @@ func (s *session) localLinks() (map[int]localLink, error) {
 		ones, _ := a.Mask.Size()
 		l.subnets = append(l.subnets, netip.PrefixFrom(netipAddr(a.IP), ones).Masked())
 		out[a.LinkIndex] = l
+	}
+	if !kernelHasIPv6() {
+		return out, nil
+	}
+	addrs6, err := dump(func() ([]netlink.Addr, error) { return s.nl.AddrList(nil, netlink.FAMILY_V6) })
+	if err != nil {
+		return nil, fmt.Errorf("list IPv6 addresses: %w", err)
+	}
+	for _, a := range addrs6 {
+		if l, ok := out[a.LinkIndex]; ok && a.IPNet != nil {
+			ones, _ := a.Mask.Size()
+			l.ipv6 = append(l.ipv6, netip.PrefixFrom(netipAddr(a.IP), ones).Masked())
+			out[a.LinkIndex] = l
+		}
 	}
 	return out, nil
 }
@@ -145,7 +160,7 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]e
 	var rules [][]expr.Any
 	add := func(v *expr.Verdict, match []expr.Any) { rules = append(rules, append(match, v)) }
 	var vpns, guests []string
-	local := []netip.Prefix{netip.MustParsePrefix("169.254.0.0/16")}
+	var visited []netip.Prefix
 	for _, l := range links {
 		switch l.role {
 		case linkVPN:
@@ -153,16 +168,11 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]e
 		case linkGuests:
 			guests = append(guests, l.name)
 		case linkOutside:
-			for _, p := range l.subnets {
-				if plan.IsPrivate(p) {
-					local = append(local, p)
-				}
-			}
+			visited = append(append(visited, l.subnets...), l.ipv6...)
 		}
 	}
 	slices.Sort(vpns)
 	slices.Sort(guests)
-	slices.SortFunc(local, netip.Prefix.Compare)
 
 	for _, m := range alwaysOpen() {
 		add(accept, m)
@@ -184,11 +194,15 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]e
 		add(accept, leavingBy(name))
 	}
 	add(drop, toSubnet(home))
-	for _, p := range slices.Compact(local) {
+	for _, p := range plan.OpenLocal(s.spec.BlockLocalLAN, visited) {
 		add(accept, toSubnet(p))
 	}
-	add(accept, toSubnet(netip.MustParsePrefix("fe80::/10")))
 	if s.openLocalIPv6() {
+		if s.spec.BlockLocalLAN {
+			for _, p := range plan.VisitedIPv6(visited) {
+				add(drop, toSubnet(p))
+			}
+		}
 		add(accept, isMeta(expr.MetaKeyNFPROTO, unix.NFPROTO_IPV6))
 	}
 	add(drop, nil)

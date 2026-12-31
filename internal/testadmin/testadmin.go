@@ -81,6 +81,8 @@ type Admin struct {
 	BlockReconnecting bool
 	// NoBlockReconnecting answers as an Admin that predates the setting.
 	NoBlockReconnecting bool
+	// LocalLANAccess is left out of the Profile while nil, which a Client must read as allowed.
+	LocalLANAccess *bool
 	// ManagedSettings are the settings a Policy fixes; nil leaves the field out. Changing one gets 409 setting_managed.
 	ManagedSettings []string
 	RoutingPuts     []string // JSON body of each accepted PUT /client/route-mode
@@ -428,6 +430,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		}
 		if a.BlockReconnecting && !a.NoBlockReconnecting {
 			p["block_reconnecting"] = true
+		}
+		if a.LocalLANAccess != nil {
+			p["local_lan_access"] = *a.LocalLANAccess
 		}
 		if a.ManagedSettings != nil {
 			p["managed_settings"] = a.ManagedSettings

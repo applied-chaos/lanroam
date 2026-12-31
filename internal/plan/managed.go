@@ -8,4 +8,5 @@ const (
 	ManagedRouteMode         ManagedSetting = "route_mode"
 	ManagedLocalIPv6         ManagedSetting = "local_ipv6"
 	ManagedBlockReconnecting ManagedSetting = "block_reconnecting"
+	ManagedLocalLANAccess    ManagedSetting = "local_lan_access"
 )

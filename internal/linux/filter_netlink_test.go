@@ -366,3 +366,53 @@ func TestNetlinkSubnetModeFiltersNothing(t *testing.T) {
 	f.healthy(t)
 	f.wantFlows(t, true, flow{"udp", 0, netip.AddrPortFrom(visitedRouter, 53)}, flow{"udp", 0, netip.AddrPortFrom(publicHost, 4000)})
 }
+
+func TestNetlinkFullModeWithLocalLANAccessOffReachesNothingOnTheVisitedNetwork(t *testing.T) {
+	f := newVisitor(t, plan.BlockIPv6)
+	at := netip.AddrPortFrom
+	linkLocal4 := netip.MustParseAddr("169.254.7.7")
+	f.addRoute(t, f.phys, netlink.Route{Dst: prefixNet(netip.MustParsePrefix("169.254.0.0/16")), Scope: netlink.SCOPE_LINK})
+	f.neighbour(t, f.phys, linkLocal4, f.attacker)
+	local := []flow{
+		{"udp", 0, at(visitedRouter, 4000)}, {"tcp", 0, at(visitedRouter, 80)}, {"tcp", 0, at(visitedRouter, 9100)},
+		{"udp", 0, at(linkLocal4, 4000)}, {"udp", 0, at(neighbourLL.WithZone("phys0"), 4000)}, {"udp", 0, at(multicastDNS, 4000)},
+		{"udp", 22, at(visitedRouter, 50000)}, // the answer to a connection from the visited network
+	}
+	f.neighbour(t, f.vx, homeHost, f.homeLAN)
+	needed := []flow{{"udp", 68, at(visitedRouter, 67)}, {"udp", 0, f.s.p.Endpoint}}
+	f.healthy(t)
+	f.wantFlows(t, true, local[0], local[3], local[4])
+
+	f.s.spec.BlockLocalLAN = true
+	f.healthy(t)
+	f.wantFlows(t, false, local...)
+	f.wantFlows(t, true, needed...)
+	if !f.leavesAt(t, f.homeLAN, "udp", 0, at(homeHost, 4000)) {
+		t.Error("the home LAN is unreachable through the tunnel")
+	}
+
+	moved := netip.MustParseAddr("10.44.0.1")
+	a, _ := netlink.ParseAddr("10.44.0.5/24")
+	if err := f.h.AddrAdd(f.phys, a); err != nil {
+		t.Fatal(err)
+	}
+	f.neighbour(t, f.phys, moved, f.attacker)
+	f.wantFlows(t, false, flow{"udp", 0, at(moved, 4000)})
+	f.healthy(t)
+	f.wantFlows(t, false, flow{"udp", 0, at(moved, 4000)})
+
+	f.undoAll(t)
+	f.wantFlows(t, true, local[0], local[4], flow{"udp", 0, at(moved, 4000)})
+}
+
+func TestNetlinkLocalLANAccessOffKeepsAllowedIPv6InternetOnly(t *testing.T) {
+	f := newVisitor(t, plan.AllowIPv6)
+	at := netip.AddrPortFrom
+	onLink := netip.MustParseAddr("2001:db8:1::9")
+	f.neighbour(t, f.phys, onLink, f.attacker)
+	f.addRoute(t, f.phys, netlink.Route{Dst: hostNet(outside.AsSlice())})
+	f.s.spec.BlockLocalLAN = true
+	f.healthy(t)
+	f.wantFlows(t, true, flow{"udp", 0, at(outside, 4000)})
+	f.wantFlows(t, false, flow{"udp", 0, at(onLink, 4000)}, flow{"udp", 0, at(neighbourLL.WithZone("phys0"), 4000)})
+}

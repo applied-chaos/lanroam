@@ -54,6 +54,17 @@ When a connection is lost, traffic uses the local network until it is back, name
 
 An organisation can fix the route mode (with its extra routes), the local IPv6 setting and blocking while reconnecting. `lanroam set` then refuses a change with "Managed by your organisation" and the current value, `lanroam status` names the fixed settings (`managed_settings` in `--json`), and you can still disconnect at any time. A local administrator of the computer can bypass these settings.
 
+### Local LAN access
+
+An organisation can also turn off local LAN access. While connected in full mode, nothing on the network you are visiting can be reached by address, printers and its router included, and devices there cannot connect to your computer. `lanroam status` shows it as off and managed (`local_lan_blocked` in `--json`). It has no effect in subnet mode.
+
+- Your home LAN still works through the tunnel, even when the visited network uses the same addresses.
+- The bridge, DHCP and neighbour discovery stay open. So does port 53 when the home LAN offers no DNS server, as names would not resolve otherwise.
+- Other VPNs, and containers and virtual machines on this computer, are not the visited network and stay reachable.
+- If local IPv6 is allowed and the home LAN has none, the IPv6 internet still works. The visited network's own IPv6 addresses do not.
+- A change reaches a connected computer at once and reconnects it.
+- It applies only while connected. If the connection is lost, the local network is reachable until it is back, unless blocking while reconnecting is on. Disconnecting ends it, and after a crash it ends the same way as the block while reconnecting.
+
 Like the route mode, the setting is stored in Admin, so changing it needs Admin to be reachable. Turning it off while traffic is blocked removes the block at once.
 
 With it on, all other IPv4, IPv6 and DNS traffic stays blocked until the connection is back or you run `lanroam down`. `lanroam status` and the app say so.
@@ -98,7 +109,7 @@ Full mode needs `nf_tables` in the kernel. Subnet mode does not.
 The nftables table `inet lanroam_session` drops anything that would leave outside the tunnel, name lookups included, whatever routes and DNS settings the local network sends.
 
 - **DNS.** If the home LAN offers no DNS server, name lookups use the local network's instead. `lanroam status` and the app say so.
-- **Local subnet.** It stays reachable by address if it is private or link-local.
+- **Local subnet.** It stays reachable by address if it is private or link-local, unless your organisation turned off local LAN access.
 - **Changes by other software.** Extra routes from the local network are removed. `/etc/resolv.conf`, or the DNS servers systemd-resolved has for the local network, are replaced again when other software changes them. If it keeps doing so, `lanroam status` and the app warn you. `lanroam down` restores the latest ones.
 - **Containers and virtual machines.** Those on a bridge of their own work and use the tunnel. A container started before connecting may keep the local network's DNS server, which is blocked, until you restart it. Set-ups that route to each container without a bridge, or over an overlay between hosts, need subnet mode.
 - **Other VPNs.** They keep their routes but not their DNS servers. Their own connection must be able to go through the tunnel.

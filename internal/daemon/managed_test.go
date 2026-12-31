@@ -129,3 +129,57 @@ func TestAPolicyTurningBlockingOffEndsTheBlockAtOnceAndDisconnectStillWorks(t *t
 		t.Fatalf("%+v", n)
 	}
 }
+
+func (e *env) setLocalLANAccess(allowed *bool) {
+	e.admin.Change(func() {
+		e.admin.LocalLANAccess, e.admin.ManagedSettings = allowed, nil
+		if allowed != nil {
+			e.admin.ManagedSettings = []string{"local_lan_access"}
+		}
+	})
+}
+
+func (e *env) sessionBlocksLocalLAN() bool {
+	e.os.mu.Lock()
+	defer e.os.mu.Unlock()
+	return e.os.specs[len(e.os.specs)-1].BlockLocalLAN
+}
+
+func TestLocalLANAccessFollowsThePolicyWhileConnected(t *testing.T) {
+	t.Parallel()
+	e := followingEnv(t)
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	if e.sessionBlocksLocalLAN() || e.only().LocalLANBlocked {
+		t.Fatal("blocked without a policy")
+	}
+	off, on := false, true
+	e.setLocalLANAccess(&off)
+	e.waitStatus("local LAN access off", func(n ipc.NetworkInfo) bool {
+		return n.Connected && n.LocalLANBlocked && slices.Contains(n.ManagedSettings, plan.ManagedLocalLANAccess)
+	})
+	e.eventually("a session that blocks the local LAN", e.sessionBlocksLocalLAN)
+
+	e.setLocalLANAccess(&on)
+	e.eventually("a session that allows the local LAN", func() bool { return !e.sessionBlocksLocalLAN() })
+	if e.only().LocalLANBlocked {
+		t.Fatal("status still says off")
+	}
+}
+
+func TestLocalLANAccessLeavesASubnetModeSessionAlone(t *testing.T) {
+	t.Parallel()
+	e := followingEnv(t)
+	e.admin.Change(func() { e.admin.RouteMode = "subnet" })
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	before := e.connectCount()
+	off := false
+	e.setLocalLANAccess(&off)
+	e.waitStatus("the policy", func(n ipc.NetworkInfo) bool { return slices.Contains(n.ManagedSettings, plan.ManagedLocalLANAccess) })
+	if e.connectCount() != before || e.only().LocalLANBlocked {
+		t.Fatalf("%d connects, %+v", e.connectCount()-before, e.only())
+	}
+}

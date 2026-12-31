@@ -23,6 +23,36 @@ func IsPrivate(p netip.Prefix) bool {
 	return slices.ContainsFunc(privateRanges, func(r netip.Prefix) bool { return r.Bits() <= p.Bits() && r.Contains(p.Addr()) })
 }
 
+var (
+	linkLocal4 = netip.MustParsePrefix("169.254.0.0/16")
+	linkLocal6 = netip.MustParsePrefix("fe80::/10")
+)
+
+// OpenLocal are the visited network's own addresses that Full mode leaves reachable, from the subnets of the interfaces
+// on it: none when the organisation blocks the local LAN.
+func OpenLocal(blocked bool, subnets []netip.Prefix) []netip.Prefix {
+	if blocked {
+		return nil
+	}
+	private := slices.DeleteFunc(slices.Clone(subnets), func(p netip.Prefix) bool { return !IsPrivate(p) })
+	slices.SortFunc(private, netip.Prefix.Compare)
+	return append([]netip.Prefix{linkLocal4, linkLocal6}, slices.Compact(private)...)
+}
+
+// VisitedIPv6 are the IPv6 addresses to block with the local LAN while the rest of IPv6 may use the visited network.
+// An address given alone (DHCPv6) stands for its /64, as its neighbours share it.
+func VisitedIPv6(subnets []netip.Prefix) []netip.Prefix {
+	out := []netip.Prefix{linkLocal6, netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("ff00::/8")}
+	var global []netip.Prefix
+	for _, p := range subnets {
+		if p.Addr().Is6() && !slices.ContainsFunc(out, func(o netip.Prefix) bool { return o.Contains(p.Addr()) }) {
+			global = append(global, netip.PrefixFrom(p.Addr(), min(p.Bits(), 64)).Masked())
+		}
+	}
+	slices.SortFunc(global, netip.Prefix.Compare)
+	return append(out, slices.Compact(global)...)
+}
+
 // LimitedBroadcast reaches only the local link, whatever the routes say.
 var LimitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 

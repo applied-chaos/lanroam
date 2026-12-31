@@ -470,6 +470,7 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 const (
 	localDNSWarning         = "No home DNS server: lookups use the local network's DNS."
 	contestedDNSWarning     = "Another program keeps changing the DNS settings: names may not resolve."
+	localLANBlocked         = "Off while connected: printers and other devices on the network you are visiting cannot be reached."
 	blockedWarning          = "Traffic is blocked: run lanroam down to go online without LANRoam."
 	blockedForUpdateWarning = "Traffic is blocked: run lanroam down before downloading the update."
 )
@@ -484,6 +485,8 @@ func managedNames(ms []plan.ManagedSetting) string {
 			names = append(names, "local IPv6")
 		case plan.ManagedBlockReconnecting:
 			names = append(names, "blocking while reconnecting")
+		case plan.ManagedLocalLANAccess:
+			names = append(names, "local LAN access")
 		}
 	}
 	return strings.Join(names, ", ")
@@ -503,13 +506,16 @@ func requiredUpdateWarning(u *version.Requirement) string {
 
 func details(out io.Writer, n ipc.NetworkInfo) {
 	managed := managedNames(n.ManagedSettings)
-	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked && n.UpdateRequired == nil && managed == "" {
+	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked && n.UpdateRequired == nil && managed == "" && !n.LocalLANBlocked {
 		return
 	}
 	fmt.Fprintf(out, "\n%s\n", clean(n.Network))
 	blocked := n.UpdateRequired != nil && n.UpdateRequired.Blocked
 	if managed != "" {
 		fmt.Fprintf(out, "  Managed by your organisation: %s\n", managed)
+	}
+	if n.LocalLANBlocked {
+		fmt.Fprintf(out, "  Local LAN    %s\n", localLANBlocked)
 	}
 	if u := n.UpdateRequired; u != nil {
 		fmt.Fprintf(out, "  Warning      %s\n               %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
