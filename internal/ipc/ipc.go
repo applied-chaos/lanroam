@@ -106,9 +106,11 @@ type NetworkInfo struct {
 	LocalIPv6    plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 	// BlockReconnecting means a lost Full mode connection blocks traffic until it is back.
 	BlockReconnecting bool `json:"block_reconnecting"`
-	Revoked           bool `json:"revoked,omitempty"`
-	Suspended         bool `json:"suspended,omitempty"`
-	Disabled          bool `json:"disabled,omitempty"`
+	// ManagedSettings are fixed by the organisation and cannot be changed; ignore names you do not know.
+	ManagedSettings []plan.ManagedSetting `json:"managed_settings,omitempty"`
+	Revoked         bool                  `json:"revoked,omitempty"`
+	Suspended       bool                  `json:"suspended,omitempty"`
+	Disabled        bool                  `json:"disabled,omitempty"`
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`

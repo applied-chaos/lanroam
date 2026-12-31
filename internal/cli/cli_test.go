@@ -509,3 +509,20 @@ func TestSetBlockReconnectingDisplaysUpdatesAndRefusesOffline(t *testing.T) {
 		t.Fatalf("offline: %d %q", code, errs)
 	}
 }
+
+func TestManagedSettingsAreLockedAndMarked(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+	r.admin.Change(func() { r.admin.ManagedSettings = []string{"route_mode", "block_reconnecting"} })
+	if code, _, errs := r.run("set", "mode", "Home", "subnet"); code != 1 || errs != "lanroam: Managed by your organisation: route mode is full\n" {
+		t.Fatalf("set mode: %d %q", code, errs)
+	}
+	_, jsonOut, _ := r.run("status", "--json")
+	if !strings.Contains(jsonOut, `"managed_settings": [`) || !strings.Contains(jsonOut, `"route_mode",`) {
+		t.Fatalf("status --json:\n%s", jsonOut)
+	}
+	_, out, _ := r.run("status")
+	if !strings.Contains(out, "Managed by your organisation: route mode, blocking while reconnecting\n") {
+		t.Fatalf("status:\n%s", out)
+	}
+}

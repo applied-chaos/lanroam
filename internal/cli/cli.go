@@ -474,6 +474,21 @@ const (
 	blockedForUpdateWarning = "Traffic is blocked: run lanroam down before downloading the update."
 )
 
+func managedNames(ms []plan.ManagedSetting) string {
+	var names []string
+	for _, m := range ms {
+		switch m {
+		case plan.ManagedRouteMode:
+			names = append(names, "route mode")
+		case plan.ManagedLocalIPv6:
+			names = append(names, "local IPv6")
+		case plan.ManagedBlockReconnecting:
+			names = append(names, "blocking while reconnecting")
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
 func refusedDomainWarning(n ipc.NetworkInfo) string {
 	return fmt.Sprintf("Home names may not resolve: the home network uses the public domain %q. Change it on the home router.", clean(n.RefusedDomain))
 }
@@ -487,11 +502,15 @@ func requiredUpdateWarning(u *version.Requirement) string {
 }
 
 func details(out io.Writer, n ipc.NetworkInfo) {
-	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked && n.UpdateRequired == nil {
+	managed := managedNames(n.ManagedSettings)
+	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked && n.UpdateRequired == nil && managed == "" {
 		return
 	}
 	fmt.Fprintf(out, "\n%s\n", clean(n.Network))
 	blocked := n.UpdateRequired != nil && n.UpdateRequired.Blocked
+	if managed != "" {
+		fmt.Fprintf(out, "  Managed by your organisation: %s\n", managed)
+	}
 	if u := n.UpdateRequired; u != nil {
 		fmt.Fprintf(out, "  Warning      %s\n               %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
 	}

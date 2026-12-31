@@ -1,0 +1,131 @@
+package daemon_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/applied-chaos/lanroam/internal/ipc"
+	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/testadmin"
+)
+
+const managedBy = "Managed by your organisation"
+
+func manage(e *env, edit func()) {
+	e.admin.Change(edit)
+	if _, err := e.client.Refresh(context.Background(), "Home"); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestManagedSettingsAreRefusedWithoutAskingAdmin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	manage(e, func() {
+		e.admin.RouteMode, e.admin.Routes = "subnet", []string{"10.1.0.0/16", "10.2.0.0/16"}
+		e.admin.ManagedSettings = []string{"route_mode", "local_ipv6", "block_reconnecting"}
+	})
+	if got := e.only().ManagedSettings; !slices.Equal(got, []plan.ManagedSetting{plan.ManagedRouteMode, plan.ManagedLocalIPv6, plan.ManagedBlockReconnecting}) {
+		t.Fatalf("status marks %v", got)
+	}
+	e.admin.Close()
+
+	on := true
+	for name, tc := range map[string]struct {
+		req  ipc.ModeRequest
+		want string
+	}{
+		"mode":     {ipc.ModeRequest{Mode: plan.Full}, "route mode is subnet (10.1.0.0/16, 10.2.0.0/16)"},
+		"routes":   {ipc.ModeRequest{Mode: plan.Subnet, Routes: []string{"10.1.0.0/16"}}, "route mode is subnet"},
+		"ipv6":     {ipc.ModeRequest{LocalIPv6: plan.AllowIPv6}, "local IPv6 is block"},
+		"blocking": {ipc.ModeRequest{BlockReconnecting: &on}, "blocking while reconnecting is off"},
+	} {
+		_, err := e.client.SetRouting(context.Background(), "Home", tc.req)
+		if err == nil || !strings.HasPrefix(err.Error(), managedBy) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestKeepingAManagedValueIsNotAChange(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	manage(e, func() {
+		e.admin.RouteMode, e.admin.Routes = "subnet", []string{"10.1.0.0/16", "10.2.0.0/16"}
+		e.admin.ManagedSettings = []string{"route_mode"}
+	})
+	n, err := e.client.SetRouting(context.Background(), "Home", ipc.ModeRequest{Mode: plan.Subnet, Routes: []string{"10.2.0.0/16", "10.1.0.0/16"}, LocalIPv6: plan.AllowIPv6})
+	if err != nil || n.LocalIPv6 != plan.AllowIPv6 {
+		t.Fatal(n.LocalIPv6, err)
+	}
+}
+
+func TestAPolicyChangeTheClientHasNotSeenIsExplained(t *testing.T) {
+	t.Parallel()
+	for _, connected := range []bool{true, false} {
+		t.Run(map[bool]string{true: "connected", false: "disconnected"}[connected], func(t *testing.T) {
+			e := newEnv(t, nil)
+			e.login()
+			if connected {
+				if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.admin.Change(func() { e.admin.RouteMode, e.admin.ManagedSettings = "subnet", []string{"route_mode"} })
+
+			// The request leaves the mode alone, but the Client sends the one it still believes in.
+			_, err := e.client.SetLocalIPv6(context.Background(), "Home", plan.AllowIPv6)
+			if err == nil || !strings.HasPrefix(err.Error(), managedBy) || !strings.Contains(err.Error(), "route mode is subnet") {
+				t.Fatal(err)
+			}
+			e.waitStatus("locked in Subnet mode", func(n ipc.NetworkInfo) bool {
+				return n.Mode == plan.Subnet && slices.Contains(n.ManagedSettings, plan.ManagedRouteMode) && n.Connected == connected
+			})
+			if connected {
+				e.eventually("the tunnel to be rebuilt", func() bool { return e.connectCount() > 1 })
+			}
+		})
+	}
+}
+
+func TestAnAdminWithoutManagedSettingsManagesNothingAndUnknownNamesAreKept(t *testing.T) {
+	t.Parallel()
+	// Not newEnv: the pinned contract refuses the unknown name a newer Admin would send.
+	e := &env{t: t, dir: t.TempDir(), admin: testadmin.New(), os: &fakeOS{}}
+	t.Cleanup(e.admin.Close)
+	e.start(nil)
+	e.login()
+	if got := e.only().ManagedSettings; len(got) != 0 {
+		t.Fatal(got)
+	}
+	manage(e, func() { e.admin.ManagedSettings = []string{"something_new"} })
+	if _, err := e.client.SetLocalIPv6(context.Background(), "Home", plan.AllowIPv6); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.only().ManagedSettings; !slices.Equal(got, []plan.ManagedSetting{"something_new"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestAPolicyTurningBlockingOffEndsTheBlockAtOnceAndDisconnectStillWorks(t *testing.T) {
+	t.Parallel()
+	e := followingEnv(t)
+	e.connectBlockingIn(plan.Full)
+	e.os.loseSession(context.DeadlineExceeded)
+	e.eventually("blocked", func() bool { return e.only().TrafficBlocked })
+
+	e.admin.Change(func() {
+		e.admin.BlockReconnecting, e.admin.ManagedSettings = false, []string{"route_mode", "local_ipv6", "block_reconnecting"}
+	})
+	e.eventually("the block to end", func() bool { return !e.only().TrafficBlocked })
+	if err := e.client.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.only(); n.Connected || n.Reconnecting {
+		t.Fatalf("%+v", n)
+	}
+}
