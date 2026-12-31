@@ -898,6 +898,152 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/add-ons/{addOn}/preview:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/addOn"
+    post:
+      operationId: previewAddOn
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "What setting the number of an add-on costs now and at each renewal. Charges nothing (409 no_subscription, not_offered, past_due, cancelling, free_period, change_scheduled or quota_override, or payment_pending while another change waits for its payment, or reduction_scheduled when buying more of anything, or giving the same add-on another number, while a reduction waits; 502 stripe_unavailable; 503 billing_disabled)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AddOnPreviewRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BillingPreview" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/add-ons/{addOn}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/addOn"
+    put:
+      operationId: setAddOn
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Buy more of an add-on at the previewed price, or reduce it. The number is the total wanted, so repeating a request buys nothing more. The Quota rises once Stripe confirms the payment. Fewer, or 0, charges nothing and waits for the period end (409 price_changed, payment_failed, no_subscription, not_offered, past_due, cancelling, free_period, change_scheduled or quota_override, or payment_pending while another change waits for its payment, or reduction_scheduled when buying more of anything, or giving the same add-on another number, while a reduction waits; 502 stripe_unavailable; 503 billing_disabled)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AddOnRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BillingChangeResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/add-ons/{addOn}/reduction:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/addOn"
+    delete:
+      operationId: undoAddOnReduction
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Undo a reduction of this add-on waiting for the period end; any other waiting change stays. Succeeds when there is none (409 no_subscription, past_due or not_offered, 502 stripe_unavailable, 503 billing_disabled)"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/plan/preview:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: previewPlanChange
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "What changing the Plan or billing period of an Account with add-ons costs, and when it happens. Charges nothing. Without add-ons, use the Customer Portal (409 use_portal, or as for add-ons)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CheckoutRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BillingPreview" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/plan:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: changePlan
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Change the Plan or billing period of an Account with add-ons, at the previewed price. Monthly to annual happens now; anything else at the period end, and leaving the Plan drops its add-ons and replaces a waiting reduction (409 use_portal, payment_pending, or as for add-ons)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanChangeRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BillingChangeResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/scheduled-change:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    delete:
+      operationId: undoScheduledChange
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Undo a change of Plan or billing period waiting for the period end; a waiting add-on reduction stays. Succeeds when there is none (409 no_subscription, 502 stripe_unavailable, 503 billing_disabled)"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/pending-payment:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    delete:
+      operationId: cancelPendingPayment
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Give up a change waiting for its payment; nothing is charged. Succeeds when there is none (409 no_subscription, 502 stripe_unavailable, 503 billing_disabled)"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/exports:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1688,7 +1834,7 @@ paths:
       operationId: deleteSso
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Disconnect the provider (owners and admins). Browser sessions opened through it end at once; Memberships and Devices stay. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "Disconnect the provider (owners and admins). Browser sessions opened through it end at once; Memberships and Devices stay. While single sign-on is required it is refused: 409 sso_is_required. Single sign-on needs Enterprise features: 403 enterprise_required without them."
       responses:
         "204":
           description: Disconnected, or nothing was connected
@@ -1696,6 +1842,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/sso/oidc:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1703,7 +1850,7 @@ paths:
       operationId: putSsoOidc
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Connect an OpenID Connect provider or change the connection (owners and admins). A change needs a new test before anyone can sign in, and a new issuer or client ID also ends the sessions opened through the old one. 422 invalid_issuer, invalid_client_id or client_secret_required. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "Connect an OpenID Connect provider or change the connection (owners and admins). A change needs a new test before anyone can sign in, and a new issuer or client ID also ends the sessions opened through the old one. While single sign-on is required, a change is refused: 409 sso_is_required. 422 invalid_issuer, invalid_client_id or client_secret_required. Single sign-on needs Enterprise features: 403 enterprise_required without them."
       requestBody:
         required: true
         content:
@@ -1719,6 +1866,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/sso/test:
@@ -1742,6 +1890,104 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/requirement:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: setSsoRequirement
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Require single sign-on for this Account, or stop requiring it (owners and admins). While required, users whose email address is at one of the Account's domains can open it only in a session opened through its single sign-on: every other session of theirs is answered 403 sso_required, at once. The owner is exempt, and so are users at other domains, API keys and account-owned Devices. Devices already signed in stay connected until their user's sign-in deadline, one repeat period after the requirement is turned on (see PUT sso/repeat-sign-in). Turning it on needs a connection with a successful test: 409 sso_not_connected or sso_not_tested. Single sign-on needs Enterprise features: 403 enterprise_required without them, and the requirement has no effect meanwhile."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoRequirementInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/scim:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getScim
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "User sync (SCIM): the URL to give the provider, the token's age and use, and requests refused (owners and admins). The provider itself uses SCIM 2.0 at that URL, which is outside this document. User sync needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Scim" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteScim
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Turn user sync off (owners and admins). The token stops at once. Memberships stay, and those the provider had made inactive stay Suspended until removed. User sync needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "204":
+          description: Off, or it was not on
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/scim/token:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: createScimToken
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Turn user sync on, or replace its token (owners and admins). The token is returned this once, and any earlier one stops at once. One made in a company sign-in session stops when that sign-in is disconnected. User sync needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScimTokenCreated" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/repeat-sign-in:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: setSsoRepeatSignIn
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Set how often the users covered by required single sign-on must sign in through it again, 1 to 30 days (owners and admins, Enterprise features). One sign-in covers all of a user's Devices in this Account; past the deadline the Bridge drops them until the user signs in. Shortening the period drops nobody at once: a deadline further away than the new period is brought in to one period from now. Lengthening it applies from each user's next sign-in. The owner and account-owned Devices are exempt."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoRepeatSignInInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/ownership:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -2442,7 +2688,7 @@ paths:
       operationId: createRemoteBridge
       tags: [remote-bridges]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: "Add a Remote bridge and issue its join token (owners and admins only). 403 forbidden for a member or quota_exceeded naming the limit; 409 name_taken; 422 for a bad name"
+      summary: "Add a Remote bridge and issue its join token (owners and admins only). 403 forbidden for a member or quota_exceeded with the limit in refused; 409 name_taken; 422 for a bad name"
       requestBody:
         required: true
         content:
@@ -2810,6 +3056,12 @@ components:
       required: true
       description: 404 unless the caller is a member; an API key works only on its own Account (403 otherwise); 403 membership_suspended when the caller's Membership is Suspended
       schema: { $ref: "#/components/schemas/AccountID" }
+    addOn:
+      name: addOn
+      in: path
+      required: true
+      description: An add-on's key, as Billing lists it
+      schema: { type: string, maxLength: 64, examples: [members] }
   securitySchemes:
     cookieAuth:
       type: apiKey
@@ -2907,6 +3159,75 @@ components:
       properties:
         plan: { type: string, maxLength: 255, examples: [pro] }
         interval: { type: string, maxLength: 16, description: "monthly or annual" }
+    AddOnPreviewRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity: { type: integer, minimum: 0, maximum: 1000, description: "The total wanted, not how many more. Fewer than now, or 0, takes effect at the period end" }
+    AddOnRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity: { type: integer, minimum: 0, maximum: 1000, description: "The total wanted, not how many more. Fewer than now, or 0, takes effect at the period end" }
+        proration_date: { type: string, maxLength: 64, format: date-time, description: "From the preview, good for an hour; required when buying" }
+        due_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "From the preview; required when buying. If the price is no longer this, nothing is charged (409 price_changed)" }
+    PlanChangeRequest:
+      type: object
+      required: [plan, interval]
+      properties:
+        plan: { type: string, maxLength: 255, examples: [business] }
+        interval: { type: string, maxLength: 16, description: "monthly or annual" }
+        proration_date: { type: string, maxLength: 64, format: date-time, description: From the preview; required when the change happens now }
+        due_pence: { type: integer, maximum: 9007199254740991, format: int64, description: From the preview; required when the change happens now }
+    BillingPreview:
+      type: object
+      required: [effective, effective_at, due_pence, total_pence, previous_total_pence, interval, renews_at]
+      properties:
+        effective: { type: string, maxLength: 16, description: "now or period_end" }
+        effective_at: { type: string, maxLength: 64, format: date-time }
+        due_pence: { type: integer, maximum: 9007199254740991, format: int64, description: Charged now; 0 for a change at the period end }
+        proration_date: { type: string, maxLength: 64, format: date-time, description: Send back with the change so it costs what was shown; absent for a change at the period end }
+        total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The whole subscription each period afterwards, add-ons included" }
+        previous_total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The whole subscription each period today" }
+        interval: { type: string, maxLength: 16, description: "monthly or annual, after the change" }
+        renews_at: { type: string, maxLength: 64, format: date-time, description: The first renewal at total_pence }
+    BillingChangeResult:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, maxLength: 32, description: "applied, confirming (paid, and applied shortly), scheduled (at the period end) or payment_needed (nothing changes until the owner pays at pay_url)" }
+        pay_url: { type: string, maxLength: 2048 }
+    BillingAddOn:
+      type: object
+      required: [key, name, members, devices, remote_bridges, quantity]
+      properties:
+        key: { type: string, maxLength: 64, examples: [members] }
+        name: { type: string, maxLength: 255, description: The name of one }
+        members: { type: integer, maximum: 9007199254740991, description: What one adds to the Members limit }
+        devices: { type: integer, maximum: 9007199254740991, description: What one adds to the Devices limit }
+        remote_bridges: { type: integer, maximum: 9007199254740991, description: What one adds to the Remote bridges limit }
+        monthly_pence: { type: integer, maximum: 9007199254740991, description: The price of one on sale }
+        annual_pence: { type: integer, maximum: 9007199254740991, description: The price of one on sale }
+        quantity: { type: integer, maximum: 9007199254740991, description: How many Stripe has confirmed }
+        amount_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "What they cost each period, when the Account has any" }
+        pending_quantity: { type: integer, maximum: 9007199254740991, description: The number once a waiting payment is made }
+        scheduled_quantity: { type: integer, maximum: 9007199254740991, description: "The number from scheduled_at, when a reduction is waiting. Absent when scheduled_change leaves the Plan, which ends them all" }
+        scheduled_at: { type: string, maxLength: 64, format: date-time }
+        blocked: { type: string, maxLength: 64, description: "Why more can't be bought now: no_subscription, past_due, cancelling, free_period, change_scheduled, reduction_scheduled or quota_override; absent when they can. quota_override, and another add-on's reduction, don't stop a reduction" }
+    BillingScheduledChange:
+      type: object
+      required: [plan, interval, at]
+      properties:
+        plan: { type: string, maxLength: 255 }
+        interval: { type: string, maxLength: 16, description: "monthly or annual" }
+        at: { type: string, maxLength: 64, format: date-time }
+    BillingPendingPayment:
+      type: object
+      required: [expires_at]
+      properties:
+        expires_at: { type: string, maxLength: 64, format: date-time, description: When Stripe gives up and the change is dropped }
+        pay_url: { type: string, maxLength: 2048, description: Stripe's page to approve or pay }
+        interval: { type: string, maxLength: 16, description: "The billing period being moved to, when that is the change" }
     CancellationRequest:
       type: object
       required: [cancel]
@@ -2957,6 +3278,10 @@ components:
         status: { type: string, maxLength: 64, description: "active, past_due, unpaid or cancelling" }
         period_end: { type: [string, "null"], maxLength: 64, format: date-time, description: "Next payment, or when a cancelling subscription ends" }
         next_retry: { type: [string, "null"], maxLength: 64, format: date-time }
+        total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "Each period's payment, add-ons included; amount_pence is the Plan alone" }
+        next_total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "Each period's payment once the waiting changes happen; absent when none wait" }
+        scheduled_change: { $ref: "#/components/schemas/BillingScheduledChange" }
+        pending_payment: { $ref: "#/components/schemas/BillingPendingPayment" }
     BillingCard:
       type: object
       required: [brand, last4, exp_month, exp_year]
@@ -2988,6 +3313,17 @@ components:
       properties:
         by: { type: string, maxLength: 64, format: date-time, description: When the Account moves to Free without billing }
         interval: { type: string, enum: [monthly, annual] }
+        amount_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The Plan's payment each period that Checkout will charge. In Billing only" }
+        total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "Each period's payment that Checkout will charge, carried-over add-ons included. In Billing only" }
+        add_ons: { type: array, items: { $ref: "#/components/schemas/BillingNeededAddOn" }, description: "Add-ons carried over from the former owner, which Checkout will charge; absent when there are none" }
+    BillingNeededAddOn:
+      type: object
+      required: [key, name, quantity, amount_pence]
+      properties:
+        key: { type: string, maxLength: 255 }
+        name: { type: string, maxLength: 255 }
+        quantity: { type: integer, maximum: 9007199254740991 }
+        amount_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "For the whole quantity, each period" }
     Billing:
       type: object
       required: [billing_enabled, exports_enabled, plans, invoices, portal]
@@ -3003,6 +3339,7 @@ components:
         over_quota: { $ref: "#/components/schemas/OverQuota" }
         synced_at: { type: [string, "null"], maxLength: 64, format: date-time }
         billing_needed: { $ref: "#/components/schemas/BillingNeeded" }
+        add_ons: { type: array, items: { $ref: "#/components/schemas/BillingAddOn" }, description: What the Account's Plan sells on top of its limits; absent when it sells none }
     EmailStatus:
       type: object
       required: [key, label, class, marker, icon]
@@ -3117,6 +3454,7 @@ components:
         code: { type: string, maxLength: 255, examples: [forbidden] }
         message: { type: string, maxLength: 2000 }
         until: { type: string, maxLength: 64, format: date-time, deprecated: true, description: "Unused; kept so released clients keep a compatible contract." }
+        refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "Set with quota_exceeded by createRemoteBridge: the limit reached. Buying Remote bridges raises only kind remote_bridges" }
     ChangeEvent:
       description: The `data` of an event-stream message. Names what changed, never its data.
       type: object
@@ -3212,6 +3550,7 @@ components:
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
         suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
+        sso_required: { type: boolean, description: "This session cannot open the Account: it requires single sign-on. Sign in through it first. Absent otherwise, and enterprise and abuse_suspended are then left out" }
         enterprise: { type: boolean, description: "The Account's Plan includes Enterprise features; absent when it does not" }
         abuse_suspended: { type: boolean, description: "The Account is Suspended for abuse: its Networks are Suspended and Admin is read-only" }
         suspended_members: { type: integer, minimum: 1, maximum: 9007199254740991, description: "How many Memberships are Suspended for the Members quota; getAccount only, absent when none" }
@@ -3333,10 +3672,73 @@ components:
         url: { type: string, maxLength: 8192 }
     Sso:
       type: object
-      required: [redirect_uri]
+      required: [redirect_uri, requirement, repeat_sign_in_days]
       properties:
+        repeat_sign_in_days: { type: integer, minimum: 1, maximum: 30, description: "While single sign-on is required, how often covered users sign in through it again to keep their Devices connected" }
         redirect_uri: { type: string, maxLength: 2048, description: Register this with the provider; it is the same before and after connecting }
         connection: { $ref: "#/components/schemas/SsoConnection" }
+        requirement: { $ref: "#/components/schemas/SsoRequirement" }
+    SsoRequirement:
+      type: object
+      required: [required, covered_users, api_keys, account_devices]
+      properties:
+        required: { type: boolean, description: "Whether users at the Account's domains must use single sign-on to open it" }
+        covered_users: { type: integer, minimum: 0, maximum: 9007199254740991, description: "How many users the requirement applies to, or would if turned on: every user but the owner with an address at one of the Account's domains" }
+        api_keys: { type: integer, minimum: 0, maximum: 9007199254740991, description: "How many API keys are not revoked or expired; the requirement does not affect them" }
+        account_devices: { type: integer, minimum: 0, maximum: 9007199254740991, description: "How many Devices the Account owns; the requirement does not affect them" }
+    SsoRepeatSignInInput:
+      type: object
+      required: [days]
+      properties:
+        days: { type: integer, minimum: 1, maximum: 30 }
+    SignInDeadline:
+      type: object
+      description: "The Device's User must sign in again through the Account's single sign-on to keep the Device connected. One sign-in covers all of that User's Devices in the Account"
+      required: [due_at, blocked, every_days, url]
+      properties:
+        due_at: { type: string, format: date-time, maxLength: 40, description: Warn from a day before this }
+        blocked: { type: boolean, description: "The deadline has passed and the Bridge no longer accepts this Device. The Client stays signed in and reads this Profile as before; the Device returns when its User signs in, without being added again" }
+        every_days: { type: integer, minimum: 1, maximum: 30 }
+        url: { type: string, maxLength: 2048, format: uri, description: "Open in the browser to sign in. A sign-in as anyone but the Device's User is refused" }
+    SsoRequirementInput:
+      type: object
+      required: [required]
+      properties:
+        required: { type: boolean }
+    Scim:
+      type: object
+      required: [url, users, groups, refusals]
+      properties:
+        url: { type: string, maxLength: 2048, description: The SCIM base URL to give the provider }
+        token: { $ref: "#/components/schemas/ScimTokenInfo" }
+        users: { type: integer, format: int32, minimum: 0, maximum: 1000000, description: Users the provider has added or claimed }
+        groups: { type: integer, format: int32, minimum: 0, maximum: 1000000, description: Groups the provider has added }
+        refusals:
+          type: array
+          maxItems: 100
+          description: "Requests refused and not since retried successfully, newest first"
+          items: { $ref: "#/components/schemas/ScimRefusal" }
+    ScimTokenInfo:
+      type: object
+      required: [created_at, created_by]
+      properties:
+        created_at: { type: string, maxLength: 64, format: date-time }
+        created_by: { type: string, maxLength: 320, description: "Who made it; empty once that User is erased" }
+        last_used_at: { type: string, maxLength: 64, format: date-time, description: "The provider's last request, to within a minute; absent until the first" }
+    ScimRefusal:
+      type: object
+      required: [user_name, operation, reason, at]
+      properties:
+        user_name: { type: string, maxLength: 320, description: The address the provider sent }
+        operation: { type: string, enum: [add, update, delete], x-enum-varnames: [ScimAdd, ScimUpdate, ScimDelete] }
+        reason: { type: string, maxLength: 500 }
+        at: { type: string, maxLength: 64, format: date-time }
+    ScimTokenCreated:
+      type: object
+      required: [token, scim]
+      properties:
+        token: { type: string, maxLength: 128, description: Shown this once }
+        scim: { $ref: "#/components/schemas/Scim" }
     SsoConnection:
       type: object
       required: [protocol, issuer, client_id, allow_missing_email_verified, updated_at]
@@ -3368,6 +3770,7 @@ components:
         user_id: { $ref: "#/components/schemas/UserID" }
         suspended: { type: boolean, description: "Admin turned this Membership off because the Account is over its Members quota; the member cannot open the Account" }
         suspended_at: { type: [string, "null"], maxLength: 64, format: date-time, description: When Admin Suspended this Membership; null while it is not }
+        suspended_by_sync: { type: boolean, description: "Set when the provider's user sync made them inactive; only the provider resumes them" }
         suspends_at: { type: [string, "null"], maxLength: 64, format: date-time, description: "When the grace ends and Admin would Suspend this Membership; set while the Account is over its Members quota" }
         name: { type: string, maxLength: 255, description: Empty until the User sets one }
         email: { type: string, maxLength: 320 }
@@ -3752,6 +4155,7 @@ components:
         suspended: { type: boolean, description: "True while the Network is Suspended: read-only, its Devices cannot connect" }
         limited: { type: boolean, description: "Only the chosen Groups may use the Network, besides owners and admins; see its access. Absent for members" }
         add_device_refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "Set by GET one Network, for every role: why adding or enabling a Device here would be refused now (a Quota limit, or the Account being over Quota); absent when there is room" }
+        add_remote_bridge_refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "The same for adding a Remote bridge, which also counts towards Devices per Network: kind remote_bridges is the Account's limit, scope per_network a full Network" }
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
         default_local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
@@ -4275,6 +4679,7 @@ components:
         managed_settings: { $ref: "#/components/schemas/ManagedSettings" }
         local_lan_access: { $ref: "#/components/schemas/LocalLanAccess" }
         policy: { $ref: "#/components/schemas/DevicePolicy" }
+        sign_in: { $ref: "#/components/schemas/SignInDeadline" }
     DeviceEndpoint:
       type: object
       required: [ip, first_seen, last_seen]
@@ -4564,6 +4969,7 @@ components:
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
         recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
         update_required: { $ref: "#/components/schemas/ClientUpdateDeadline" }
+        sign_in: { $ref: "#/components/schemas/SignInDeadline" }
     ClientUpdateRequired:
       type: object
       description: The Client sent X-Client-Version below the configured minimum
