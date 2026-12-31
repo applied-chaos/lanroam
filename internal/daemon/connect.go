@@ -90,7 +90,7 @@ func (d *Daemon) uploadPendingRouting(ctx context.Context, at string, r state.De
 	if r.PendingRouting == nil {
 		return r
 	}
-	if r.Profile.RouteMode != plan.Full || len(r.Profile.Routes) > 0 {
+	if slices.Contains(r.Profile.ManagedSettings, plan.ManagedRouteMode) || r.Profile.RouteMode != plan.Full || len(r.Profile.Routes) > 0 {
 		d.log().Info("using Admin route mode instead of local one", "network", r.NetworkName)
 		r.PendingRouting = nil
 		return r
@@ -500,14 +500,24 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 	if m == "" {
 		m, norm = cur.Mode, cur.Routes
 	}
+	if sameRoutes(norm, cur.Routes) {
+		norm = cur.Routes // a reordered list is not a change
+	}
+	want := admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6, BlockReconnecting: block}
+	if err := managedChangeError(r, want); err != nil {
+		return ipc.NetworkInfo{}, err
+	}
 	at, err := d.accessLocked(ctx, &r)
 	if err != nil {
 		return ipc.NetworkInfo{}, d.routingErr(r, change, err)
 	}
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	got, err := d.adm().SetRouteMode(pctx, at, admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6, BlockReconnecting: block})
+	got, err := d.adm().SetRouteMode(pctx, at, want)
 	if err != nil {
+		if admin.IsCode(err, "setting_managed") {
+			return ipc.NetworkInfo{}, d.applyNewPolicyAndExplainLocked(pctx, r, at, want)
+		}
 		if rerr := d.refusedCall(ctx, &r, err); rerr != nil {
 			return ipc.NetworkInfo{}, rerr
 		}

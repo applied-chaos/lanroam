@@ -43,6 +43,8 @@ type Profile struct {
 	// BlockReconnecting blocks traffic while a Full mode session reconnects.
 	BlockReconnecting bool `json:"block_reconnecting,omitempty"`
 
+	ManagedSettings []plan.ManagedSetting `json:"managed_settings,omitempty"`
+
 	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes,omitempty"`
 
 	MinClientVersion         string `json:"min_client_version,omitempty"`

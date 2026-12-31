@@ -81,8 +81,10 @@ type Admin struct {
 	BlockReconnecting bool
 	// NoBlockReconnecting answers as an Admin that predates the setting.
 	NoBlockReconnecting bool
-	RoutingPuts         []string // JSON body of each accepted PUT /client/route-mode
-	NoRouteMode         bool     // answer PUT /client/route-mode 404, as an Admin that predates it
+	// ManagedSettings are the settings a Policy fixes; nil leaves the field out. Changing one gets 409 setting_managed.
+	ManagedSettings []string
+	RoutingPuts     []string // JSON body of each accepted PUT /client/route-mode
+	NoRouteMode     bool     // answer PUT /client/route-mode 404, as an Admin that predates it
 	// LANPrefixes are the home LAN subnets the Profile carries; nil leaves the field out.
 	LANPrefixes []string
 
@@ -340,6 +342,14 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "Routes only apply in subnet mode."})
 			return
 		}
+		for _, m := range a.ManagedSettings {
+			if (m == "route_mode" && (in.RouteMode != a.RouteMode || !slices.Equal(in.Routes, a.Routes))) ||
+				(m == "local_ipv6" && in.LocalIPv6 != "" && in.LocalIPv6 != a.LocalIPv6) ||
+				(m == "block_reconnecting" && in.BlockReconnecting != nil && *in.BlockReconnecting != a.BlockReconnecting) {
+				a.json(w, 409, map[string]string{"code": "setting_managed", "message": "Your organisation manages this setting."})
+				return
+			}
+		}
 		a.RouteMode, a.Routes = in.RouteMode, in.Routes
 		if in.LocalIPv6 != "" {
 			a.LocalIPv6 = in.LocalIPv6
@@ -418,6 +428,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		}
 		if a.BlockReconnecting && !a.NoBlockReconnecting {
 			p["block_reconnecting"] = true
+		}
+		if a.ManagedSettings != nil {
+			p["managed_settings"] = a.ManagedSettings
 		}
 		if a.BridgeKEM != "" {
 			p["bridge_kem_public_key"] = a.BridgeKEM
