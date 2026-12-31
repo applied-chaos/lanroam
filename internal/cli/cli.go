@@ -135,7 +135,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			}
 			var n ipc.NetworkInfo
 			if n, err = c.SetBlockReconnecting(ctx, args[2], on); err == nil {
-				fmt.Fprintf(stdout, "%s blocking while reconnecting is %s\n", clean(n.Network), onOffText(n.BlockReconnecting))
+				note := ""
+				if n.Mode == plan.Subnet {
+					note = ", but only applies in full mode"
+				}
+				fmt.Fprintf(stdout, "%s blocking while reconnecting is %s%s\n", clean(n.Network), onOffText(n.BlockReconnecting), note)
 			}
 		default:
 			fmt.Fprint(stderr, usage)

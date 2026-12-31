@@ -569,7 +569,7 @@ test.describe(`settings ${scheme}`, () => {
     await goTo(page, "Settings");
     const sw = page.getByRole("switch", { name: /Block traffic while reconnecting/ });
     await expect(sw).not.toBeChecked();
-    await expect(page.getByText("If off, your local network is used until it reconnects.")).toBeVisible();
+    await expect(page.getByText("If off, traffic and name lookups use your local network until it reconnects.")).toBeVisible();
 
     await sw.click();
     expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], block_reconnecting: true }]]);

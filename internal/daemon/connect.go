@@ -34,8 +34,17 @@ type active struct {
 	tearingDown         bool      // a teardown failed part-way; it is retried in the background and by the next up or down
 	finishing           bool      // finishDown is running
 	underlay            Underlay
+	underlayChangedAt   time.Time
 	lastHealthyUnderlay Underlay
+	currentLossLogged   bool
 	wake                chan struct{} // asks supervise to check now
+}
+
+func (a *active) checkNow() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
 }
 
 // sessionView is the last healthy Health of the connected Network, for status and Admin reports.
@@ -524,7 +533,8 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 			d.applyBlockOnlyLocked(context.WithoutCancel(ctx), a, r)
 		} else {
 			d.keepClosedLocked(context.WithoutCancel(ctx), a, r)
-			if err := d.rebuildLocked(ctx, a, r); err != nil {
+			// The change is saved, so an interrupted rebuild is supervise's to finish.
+			if err := d.rebuildLocked(ctx, a, r); err != nil && !errors.Is(err, errInterruptedBySetting) {
 				return ipc.NetworkInfo{}, err
 			}
 		}
@@ -535,13 +545,13 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 	return d.info(r), nil
 }
 
-type routingChange int
+type routingChange string
 
 const (
-	changeRouteMode routingChange = iota
-	changeLocalIPv6
-	changeBlockReconnecting
-	changeRouting
+	changeRouteMode         routingChange = "route mode"
+	changeLocalIPv6         routingChange = "local IPv6 setting"
+	changeBlockReconnecting routingChange = "blocking while reconnecting setting"
+	changeRouting           routingChange = "routing settings"
 )
 
 func (d *Daemon) routingErr(r state.Device, change routingChange, err error) error {
@@ -554,28 +564,13 @@ func (d *Daemon) routingErr(r state.Device, change routingChange, err error) err
 	case errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Description != "":
 		return fail(http.StatusBadRequest, "%s", ae.Description)
 	case errors.As(err, &ae):
-		msg := cmp.Or(ae.Description, ae.Code)
-		switch change {
-		case changeLocalIPv6:
-			return fail(http.StatusBadGateway, "Admin refused the local IPv6 setting change: %s", msg)
-		case changeBlockReconnecting:
-			return fail(http.StatusBadGateway, "Admin refused the blocking while reconnecting setting change: %s", msg)
-		case changeRouting:
-			return fail(http.StatusBadGateway, "Admin refused the routing settings change: %s", msg)
-		default:
-			return fail(http.StatusBadGateway, "Admin refused the route mode change: %s", msg)
-		}
+		return fail(http.StatusBadGateway, "Admin refused the %s change: %s", change, cmp.Or(ae.Description, ae.Code))
 	}
-	switch change {
-	case changeLocalIPv6:
-		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the local IPv6 setting was not changed; try again when you are online")
-	case changeBlockReconnecting:
-		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the blocking while reconnecting setting was not changed; try again when you are online")
-	case changeRouting:
-		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the routing settings were not changed; try again when you are online")
-	default:
-		return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the route mode was not changed; try again when you are online")
+	verb := "was"
+	if change == changeRouting {
+		verb = "were"
 	}
+	return fail(http.StatusServiceUnavailable, "cannot reach Admin, so the %s %s not changed; try again when you are online", change, verb)
 }
 
 func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
@@ -612,16 +607,20 @@ func (d *Daemon) applyBlockOnlyLocked(ctx context.Context, a *active, r state.De
 	}
 	if a.sess == nil {
 		a.retryAt = time.Time{}
-		select {
-		case a.wake <- struct{}{}:
-		default:
-		}
+		a.checkNow()
 	}
 }
 
 var errInterruptedBySetting = errors.New("interrupted by a settings change")
 
-// lockInterruptingRebuild takes d.mu without waiting for a reconnect attempt, which it ends.
+func (d *Daemon) abortReconnect(network string) {
+	if abort := d.abortRebuild.Load(); abort != nil && d.isLive(network) {
+		(*abort)(errInterruptedBySetting)
+	}
+}
+
+// lockInterruptingRebuild takes d.mu without waiting for a rebuild that keeps traffic blocked. It ends the rebuild, and
+// supervise starts another once d.mu is free.
 func (d *Daemon) lockInterruptingRebuild() {
 	d.rebuildInterrupters.Add(1)
 	if abort := d.abortRebuild.Load(); abort != nil {
@@ -629,6 +628,9 @@ func (d *Daemon) lockInterruptingRebuild() {
 	}
 	d.mu.Lock()
 	d.rebuildInterrupters.Add(-1)
+	if d.active != nil {
+		d.active.checkNow()
+	}
 }
 
 func (d *Daemon) setReconnecting(network string, on bool) {
@@ -639,9 +641,26 @@ func (d *Daemon) setReconnecting(network string, on bool) {
 	d.reconnecting.Store(&network)
 }
 
-// rebuildLocked tears the session down and connects again from the stored Device. Call keepClosedLocked first.
+// rebuildLocked tears the session down and connects again from the stored Device. Call keepClosedLocked first: only a
+// rebuild that blocks traffic can be interrupted.
 func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (err error) {
-	defer func() { d.setReconnecting(a.network, err != nil) }()
+	ctx, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
+	if d.hold.isOn() {
+		d.abortRebuild.Store(&abort)
+		defer d.abortRebuild.Store(nil)
+		if d.rebuildInterrupters.Load() > 0 {
+			abort(errInterruptedBySetting)
+		}
+	}
+	defer func() {
+		if err != nil && errors.Is(context.Cause(ctx), errInterruptedBySetting) {
+			d.lastErr.Store(nil)
+			a.retryAt = time.Time{}
+			err = errInterruptedBySetting
+		}
+		d.setReconnecting(a.network, err != nil)
+	}()
 	if err := d.dropLocked(ctx, a); err != nil {
 		return err
 	}
@@ -649,28 +668,24 @@ func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (
 	if err != nil {
 		return err
 	}
-	a.sess, a.conn, a.full, a.lastHealthyUnderlay = sess, conn, full, d.currentUnderlay(ctx)
-	d.observe(context.WithoutCancel(ctx), a)
+	a.sess, a.conn, a.full, a.lastHealthyUnderlay, a.currentLossLogged = sess, conn, full, d.currentUnderlay(ctx), false
+	d.observe(ctx, a) // cut short, it proves nothing, and the next check decides
 	return nil
 }
 
 // movedTo also counts going offline and back to the same network as a move.
 func (a *active) movedTo(u Underlay) bool {
-	moved := u != a.underlay && u != Underlay{}
-	a.underlay = u
-	return moved
+	if u == a.underlay {
+		return false
+	}
+	a.underlay, a.underlayChangedAt = u, time.Now()
+	return u != Underlay{}
 }
 
-// rebuildWatching is rebuildLocked, cancelled when the Client moves to another network or lockInterruptingRebuild is called. changed reports any change
+// rebuildWatching is rebuildLocked, also cancelled when the Client moves to another network. changed reports any change
 // signalled meanwhile, which the session has not been checked against.
 func (d *Daemon) rebuildWatching(ctx context.Context, a *active, r state.Device, changes <-chan Underlay) (changed, moved bool, err error) {
 	d.keepClosedLocked(ctx, a, r) // with a context that only the user disconnecting ends
-	ctx, abort := context.WithCancelCause(ctx)
-	d.abortRebuild.Store(&abort)
-	defer d.abortRebuild.Store(nil)
-	if d.rebuildInterrupters.Load() > 0 {
-		abort(errInterruptedBySetting)
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -688,11 +703,7 @@ func (d *Daemon) rebuildWatching(ctx context.Context, a *active, r state.Device,
 		}
 	})
 	err = d.rebuildLocked(ctx, a, r)
-	if err != nil && errors.Is(context.Cause(ctx), errInterruptedBySetting) {
-		err = errInterruptedBySetting
-	}
 	cancel()
-	abort(nil)
 	wg.Wait()
 	return changed, moved, err
 }
@@ -736,7 +747,9 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		if ctx.Err() != nil {
 			return false // the user disconnected, which can end a check early
 		}
-		if h.State == SessionConnected && a.underlay != (Underlay{}) {
+		// Just after a move the session still counts as connected on a handshake made over the network before.
+		answered := h.Latency != nil || h.HandshakeAge < time.Since(a.underlayChangedAt)
+		if h.State == SessionConnected && answered && a.underlay != (Underlay{}) {
 			a.lastHealthyUnderlay = a.underlay
 		}
 		lost, reason = h.State == SessionLost, h.Reason
@@ -761,7 +774,8 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	if time.Now().Before(a.retryAt) {
 		return false
 	}
-	if lost && a.failures == 0 {
+	if lost && !a.currentLossLogged {
+		a.currentLossLogged = true
 		d.log().Warn("session lost; rebuilding", "network", r.NetworkName, "reason", reason,
 			"default_before", a.lastHealthyUnderlay.defaultInterface(), "default_after", d.currentUnderlay(ctx).defaultInterface())
 	}
@@ -783,6 +797,9 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 			routingChanged = !sameSessionRouting(r, fresh)
 			r = fresh
 		}
+		if !routingOf(r).BlockReconnecting {
+			_ = d.hold.stop(ctx) // observe ends the block only once a session answers
+		}
 	}
 	lost = lost || a.sess == nil
 	if !lost {
@@ -794,8 +811,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	}
 	changed, moved, err := d.rebuildWatching(ctx, a, r, changes)
 	if errors.Is(err, errInterruptedBySetting) {
-		d.lastErr.Store(nil)
-		return false // whoever interrupted wakes us, or the next tick does
+		return false // whoever interrupted wakes us
 	}
 	if err != nil && moved {
 		d.log().Info("network changed while reconnecting; starting again", "network", r.NetworkName)
