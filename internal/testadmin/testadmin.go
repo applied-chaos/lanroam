@@ -81,7 +81,6 @@ type Admin struct {
 	BlockReconnecting bool
 	// NoBlockReconnecting answers as an Admin that predates the setting.
 	NoBlockReconnecting bool
-	// LocalLANAccess is left out of the Profile while nil, which a Client must read as allowed.
 	LocalLANAccess *bool
 	// ManagedSettings are the settings a Policy fixes; nil leaves the field out. Changing one gets 409 setting_managed.
 	ManagedSettings []string

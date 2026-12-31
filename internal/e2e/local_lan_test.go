@@ -63,7 +63,6 @@ func TestLocalLANAccessOffKeepsTheVisitedNetworkOut(t *testing.T) {
 		t.Errorf("neighbour discovery is blocked: %q", out)
 	}
 
-	// The visited network has the home LAN's own subnet.
 	addr(nsClient, "cu0", "192.168.160.77/24")
 	eventually(t, "home addresses to win", func() bool { return r.ping(homeHost) })
 	leaks := r.localNetworkSees("icmp and dst net 192.168.160.0/24")

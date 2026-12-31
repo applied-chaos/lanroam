@@ -10,15 +10,12 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// LANBlock keeps a session off the visited network: all traffic is blocked but Out, and all connections made to this
-// computer but In.
+// LANBlock blocks all traffic but what it allows. OnlyIPv6, when set, narrows the IPv6 half to those addresses.
 type LANBlock struct {
-	Out, In []Pass
-	// IPv6, when set, are the only IPv6 addresses blocked.
-	IPv6 []netip.Prefix
+	AllowOut, AllowIn []Pass
+	OnlyIPv6          []netip.Prefix
 }
 
-// Interface is a network interface as Windows describes it.
 type Interface struct {
 	GUID     string
 	Type     uint32 // the IANA ifType
@@ -26,7 +23,6 @@ type Interface struct {
 	MAC      string
 }
 
-// The ifTypes that lead somewhere other than the visited network.
 const (
 	ifTypeEthernet = 6
 	ifTypePPP      = 23
@@ -37,9 +33,7 @@ const (
 // Messages that only ever arrive: multicast listener queries and router advertisements.
 var arrivingICMPv6 = []uint8{130, 134}
 
-// elsewhere are the interfaces of other VPNs and of virtual machines on this computer. Any not known to be one counts as
-// the visited network, as does a virtual switch that shares a network card or is a way out.
-func (s *session) elsewhere(ifs []Interface, table []Route) (open, visited []string) {
+func (s *session) splitVisited(ifs []Interface, table []Route) (vpnsAndGuests, visited []string) {
 	wayOut := func(i Interface) bool {
 		return slices.ContainsFunc(table, func(r Route) bool { return r.Dest.Bits() == 0 && r.Iface == i.GUID })
 	}
@@ -52,12 +46,12 @@ func (s *session) elsewhere(ifs []Interface, table []Route) (open, visited []str
 		switch {
 		case i.GUID == s.adapter.GUID:
 		case i.GUID != s.path.Iface && (vpn || guests):
-			open = append(open, i.GUID)
+			vpnsAndGuests = append(vpnsAndGuests, i.GUID)
 		default:
 			visited = append(visited, i.GUID)
 		}
 	}
-	return open, visited
+	return vpnsAndGuests, visited
 }
 
 func (s *session) localLANBlock() (LANBlock, error) {
@@ -69,17 +63,17 @@ func (s *session) localLANBlock() (LANBlock, error) {
 	if err != nil {
 		return LANBlock{}, err
 	}
-	open, visited := s.elsewhere(ifs, table)
+	vpnsAndGuests, visited := s.splitVisited(ifs, table)
 	passes := holdPasses(s.adapter.GUID, daemon.Hold{Bridge: s.spec.Conn.Endpoint})
-	for _, guid := range open {
+	for _, guid := range vpnsAndGuests {
 		passes = append(passes, Pass{Adapter: guid})
 	}
-	b := LANBlock{Out: passes, In: slices.Clone(passes)}
+	b := LANBlock{AllowOut: passes, AllowIn: slices.Clone(passes)}
 	for _, t := range arrivingICMPv6 {
-		b.In = append(b.In, Pass{Family: V6, ICMPv6Type: t})
+		b.AllowIn = append(b.AllowIn, Pass{Family: V6, ICMPv6Type: t})
 	}
 	if s.localDNS {
-		b.Out = append(b.Out, Pass{RemotePort: plan.DNSPort})
+		b.AllowOut = append(b.AllowOut, Pass{RemotePort: plan.DNSPort})
 	}
 	if s.blockLocalIPv6() || s.v6.router.IsValid() {
 		return b, nil
@@ -94,12 +88,10 @@ func (s *session) localLANBlock() (LANBlock, error) {
 			subnets = append(subnets, a.Prefix)
 		}
 	}
-	b.IPv6 = plan.VisitedIPv6(subnets)
+	b.OnlyIPv6 = plan.VisitedIPv6(subnets)
 	return b, nil
 }
 
-// keepLocalLANBlocked follows changes of interface. When it cannot, the block already in place stays: it is closed to
-// anything new.
 func (s *session) keepLocalLANBlocked() error {
 	if s.spec.Mode != plan.Full || !s.spec.BlockLocalLAN {
 		return nil
@@ -112,7 +104,7 @@ func (s *session) keepLocalLANBlocked() error {
 	if err == nil {
 		release, err = s.b.System.BlockLocalLAN(b)
 	}
-	if err != nil && s.lan.release != nil {
+	if err != nil && s.lan.release != nil && len(s.lan.block.OnlyIPv6) == 0 {
 		s.b.log().Warn("cannot update the block on the local LAN; the old one stays", "err", err)
 		return nil
 	}

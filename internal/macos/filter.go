@@ -40,7 +40,7 @@ func (s *session) sessionRules(ifs []localInterface) string {
 		case isVPN(i.name):
 			vpns = append(vpns, i.name)
 		case i.name == hostIface, i.name == "lo0":
-		case blocked && i.onlyGuests():
+		case blocked && i.isVMOnlyBridge():
 			guests, virtual = append(guests, i.name), append(virtual, i.subnets...)
 		default:
 			visited = append(append(visited, i.subnets...), i.ipv6...)

@@ -80,7 +80,7 @@ type session struct {
 	dns      dnsState
 	lan      struct {
 		block   LANBlock
-		release func() // ends block, nil when there is none
+		release func()
 	}
 	v6 struct {
 		addr   string

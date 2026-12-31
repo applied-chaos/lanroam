@@ -26,10 +26,10 @@ func (r *rig) specWithoutLocalLAN(mode plan.Mode) daemon.Spec {
 
 func (r *rig) lanBlock() windows.LANBlock {
 	r.t.Helper()
-	if len(r.sys.lan) != 1 {
-		r.t.Fatalf("%d blocks of the local LAN, want one", len(r.sys.lan))
+	if len(r.sys.lanBlocks) != 1 {
+		r.t.Fatalf("%d blocks of the local LAN, want one", len(r.sys.lanBlocks))
 	}
-	return r.sys.lan[0]
+	return r.sys.lanBlocks[0]
 }
 
 func TestLocalLANAccessOffBlocksAllOutsideTheTunnel(t *testing.T) {
@@ -49,13 +49,13 @@ func TestLocalLANAccessOffBlocksAllOutsideTheTunnel(t *testing.T) {
 	}
 	// A router's advertisements and multicast queries, which only arrive.
 	arriving := append(slices.Clone(open), windows.Pass{Family: windows.V6, ICMPv6Type: 130}, windows.Pass{Family: windows.V6, ICMPv6Type: 134})
-	if got, want := r.lanBlock(), (windows.LANBlock{Out: open, In: arriving}); !reflect.DeepEqual(got, want) {
+	if got, want := r.lanBlock(), (windows.LANBlock{AllowOut: open, AllowIn: arriving}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %+v\nwant %+v", got, want)
 	}
 	s.Health(t.Context())
 	r.lanBlock()
 	s.Close()
-	if len(r.sys.lan) != 0 {
+	if len(r.sys.lanBlocks) != 0 {
 		t.Fatal("still blocked after disconnecting")
 	}
 }
@@ -64,8 +64,8 @@ func TestLocalLANStaysOpenUnlessTurnedOffInFullMode(t *testing.T) {
 	r := newRig(t)
 	r.connect(r.spec(plan.Full)).Close()
 	r.connect(r.specWithoutLocalLAN(plan.Subnet))
-	if slices.Contains(r.sys.log, "unblock lan") || len(r.sys.lan) != 0 {
-		t.Fatalf("blocked: %+v", r.sys.lan)
+	if slices.Contains(r.sys.log, "unblock lan") || len(r.sys.lanBlocks) != 0 {
+		t.Fatalf("blocked: %+v", r.sys.lanBlocks)
 	}
 }
 
@@ -78,7 +78,7 @@ func TestLocalLANAccessOffLeavesVPNsAndVirtualMachinesOpen(t *testing.T) {
 		{GUID: "{WG}", Type: wintun},
 		{GUID: "{WORK}", Type: ppp},
 		{GUID: "{WSL}", Type: ethernet, MAC: "wsl"},
-		{GUID: "{BRIDGED}", Type: ethernet, MAC: "wifi"}, // a virtual switch shared with the Wi-Fi card
+		{GUID: "{SWITCH-ON-WIFI}", Type: ethernet, MAC: "wifi"},
 		{GUID: "{UPLINK}", Type: ethernet, MAC: "other"},
 	}
 	r.sys.table = append(r.sys.table, windows.Route{Dest: pfx("0.0.0.0/0"), Iface: "{UPLINK}", Gateway: addr("10.9.9.1"), Metric: 500},
@@ -86,11 +86,11 @@ func TestLocalLANAccessOffLeavesVPNsAndVirtualMachinesOpen(t *testing.T) {
 	s := r.connect(r.specWithoutLocalLAN(plan.Full))
 	adapters := func() (out []string) {
 		b := r.lanBlock()
-		for _, p := range b.Out {
+		for _, p := range b.AllowOut {
 			if p.Adapter != "" {
 				out = append(out, p.Adapter)
 			}
-			if !slices.Contains(b.In, p) {
+			if !slices.Contains(b.AllowIn, p) {
 				t.Errorf("%+v is only open one way", p)
 			}
 		}
@@ -119,7 +119,7 @@ func TestLocalLANAccessOffKeepsAllowedIPv6InternetOnly(t *testing.T) {
 	sp.LocalIPv6 = plan.AllowIPv6
 	r.connect(sp)
 	want := []netip.Prefix{pfx("fe80::/10"), pfx("fc00::/7"), pfx("ff00::/8"), pfx("2001:db8:5:1::/64")}
-	if got := r.lanBlock().IPv6; !slices.Equal(got, want) {
+	if got := r.lanBlock().OnlyIPv6; !slices.Equal(got, want) {
 		t.Fatalf("IPv6 blocked %v, want %v", got, want)
 	}
 }
@@ -129,12 +129,12 @@ func TestLocalLANAccessOffLeavesLookupsOpenWithoutAHomeDNSServer(t *testing.T) {
 	r.sys.lease.DNS = nil
 	s := r.connect(r.specWithoutLocalLAN(plan.Full))
 	lookup := windows.Pass{RemotePort: 53}
-	if b := r.lanBlock(); !slices.Contains(b.Out, lookup) || slices.Contains(b.In, lookup) {
+	if b := r.lanBlock(); !slices.Contains(b.AllowOut, lookup) || slices.Contains(b.AllowIn, lookup) {
 		t.Fatalf("lookups want to be open outwards only: %+v", b)
 	}
 	r.sys.edit(func() { r.sys.lease.DNS = []netip.Addr{addr("192.168.160.1")} })
 	s.Health(t.Context())
-	if slices.Contains(r.lanBlock().Out, lookup) {
+	if slices.Contains(r.lanBlock().AllowOut, lookup) {
 		t.Fatal("lookups stayed open beside the home DNS server")
 	}
 }
@@ -148,7 +148,7 @@ func TestAFailedLocalLANBlockFailsTheConnectButNotAHealthySession(t *testing.T) 
 		r.sys.ifaces = []windows.Interface{{GUID: "{WG}", Type: wintun}}
 	})
 	if h := s.Health(t.Context()); h.State != daemon.SessionConnected || !reflect.DeepEqual(r.lanBlock(), before) {
-		t.Fatalf("%s %s, block %+v", h.State, h.Reason, r.sys.lan)
+		t.Fatalf("%s %s, block %+v", h.State, h.Reason, r.sys.lanBlocks)
 	}
 	s.Close()
 	if _, err := r.b.Connect(t.Context(), r.specWithoutLocalLAN(plan.Full)); err == nil {
@@ -173,7 +173,22 @@ func TestTheReconnectBlockAndTheLocalLANBlockEndSeparately(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if len(r.sys.blocks) != 1 || len(r.sys.lan) != 0 {
-		t.Fatalf("reconnect blocks %d, local LAN blocks %d", len(r.sys.blocks), len(r.sys.lan))
+	if len(r.sys.blocks) != 1 || len(r.sys.lanBlocks) != 0 {
+		t.Fatalf("reconnect blocks %d, local LAN blocks %d", len(r.sys.blocks), len(r.sys.lanBlocks))
+	}
+}
+
+func TestAFailedUpdateLosesASessionWhoseBlockIsOpenToANewIPv6Network(t *testing.T) {
+	r := newRig(t)
+	r.sys.ifaces = []windows.Interface{{GUID: ethGUID, Type: ethernet, Hardware: true, MAC: "nic"}}
+	sp := r.specWithoutLocalLAN(plan.Full)
+	sp.LocalIPv6 = plan.AllowIPv6
+	s := r.connect(sp)
+	r.sys.edit(func() {
+		r.sys.lanErr = errors.New("firewall service stopped")
+		r.sys.addrs[ethGUID] = append(r.sys.addrs[ethGUID], windows.Address{Prefix: pfx("2001:db8:7::5/64"), Preferred: true})
+	})
+	if h := s.Health(t.Context()); h.State != daemon.SessionLost {
+		t.Fatalf("%s with the new network's IPv6 addresses open", h.State)
 	}
 }

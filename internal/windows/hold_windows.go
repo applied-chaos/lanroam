@@ -87,12 +87,11 @@ func (p Pass) conditions(app *fwpBlob, pin *runtime.Pinner) ([]fwpCondition, err
 	return cs, nil
 }
 
-// layerBlock blocks a layer but for except: only, or everything when only is empty.
 type layerBlock struct {
-	layer  sys.GUID
-	family Family
-	except []Pass
-	only   []netip.Prefix // IPv6
+	layer    sys.GUID
+	family   Family
+	except   []Pass
+	onlyIPv6 []netip.Prefix
 }
 
 func (winSystem) BlockAll(except []Pass) (func(), error) {
@@ -104,8 +103,8 @@ func (winSystem) BlockAll(except []Pass) (func(), error) {
 // BlockLocalLAN needs the accept layers too: Windows does not check answers to a connection it accepted at the connect ones.
 func (winSystem) BlockLocalLAN(b LANBlock) (func(), error) {
 	return blockLayers("The local LAN is blocked by your organisation", []layerBlock{
-		{layer: layerConnect4, family: V4, except: b.Out}, {layer: layerConnect6, family: V6, except: b.Out, only: b.IPv6},
-		{layer: layerAccept4, family: V4, except: b.In}, {layer: layerAccept6, family: V6, except: b.In, only: b.IPv6},
+		{layer: layerConnect4, family: V4, except: b.AllowOut}, {layer: layerConnect6, family: V6, except: b.AllowOut, onlyIPv6: b.OnlyIPv6},
+		{layer: layerAccept4, family: V4, except: b.AllowIn}, {layer: layerAccept6, family: V6, except: b.AllowIn, onlyIPv6: b.OnlyIPv6},
 	})
 }
 
@@ -137,7 +136,7 @@ func blockLayers(name string, layers []layerBlock) (func(), error) {
 			rules = append(rules, filterRule{fwpPermit, cs})
 		}
 		blocked := filterRule{action: fwpBlock}
-		for _, p := range l.only {
+		for _, p := range l.onlyIPv6 {
 			blocked.conditions = append(blocked.conditions, toward(p, &pin))
 		}
 		r, err := addFilters(name, []sys.GUID{l.layer}, append(rules, blocked), &pin)

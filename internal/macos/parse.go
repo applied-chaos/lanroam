@@ -94,15 +94,17 @@ func parseRoutes(out string) (rs, scopedDefaults []plan.SystemRoute) {
 }
 
 type localInterface struct {
-	name    string
-	subnets []netip.Prefix // IPv4
-	ipv6    []netip.Prefix
-	members []string // of a bridge
+	name          string
+	subnets       []netip.Prefix // IPv4
+	ipv6          []netip.Prefix
+	bridgeMembers []string
 }
 
-// onlyGuests: a bridge that only virtual machines are on, not the network the Mac is visiting.
-func (i localInterface) onlyGuests() bool {
-	return len(i.members) > 0 && !slices.ContainsFunc(i.members, func(m string) bool { return !strings.HasPrefix(m, "vmenet") })
+// vmMember is what macOS names the end of a virtual machine's network that joins a bridge.
+const vmMember = "vmenet"
+
+func (i localInterface) isVMOnlyBridge() bool {
+	return len(i.bridgeMembers) > 0 && !slices.ContainsFunc(i.bridgeMembers, func(m string) bool { return !strings.HasPrefix(m, vmMember) })
 }
 
 // parseInterfaces reads `ifconfig -a`.
@@ -120,7 +122,7 @@ func parseInterfaces(out string) []localInterface {
 		last := &ifs[len(ifs)-1]
 		switch c[0] {
 		case "member:":
-			last.members = append(last.members, c[1])
+			last.bridgeMembers = append(last.bridgeMembers, c[1])
 		case "inet6":
 			if p, ok := parseInet6(c); ok {
 				last.ipv6 = append(last.ipv6, p)

@@ -373,10 +373,11 @@ func TestNetlinkFullModeWithLocalLANAccessOffReachesNothingOnTheVisitedNetwork(t
 	linkLocal4 := netip.MustParseAddr("169.254.7.7")
 	f.addRoute(t, f.phys, netlink.Route{Dst: prefixNet(netip.MustParsePrefix("169.254.0.0/16")), Scope: netlink.SCOPE_LINK})
 	f.neighbour(t, f.phys, linkLocal4, f.attacker)
+	replyToVisited := flow{"udp", 22, at(visitedRouter, 50000)}
 	local := []flow{
 		{"udp", 0, at(visitedRouter, 4000)}, {"tcp", 0, at(visitedRouter, 80)}, {"tcp", 0, at(visitedRouter, 9100)},
 		{"udp", 0, at(linkLocal4, 4000)}, {"udp", 0, at(neighbourLL.WithZone("phys0"), 4000)}, {"udp", 0, at(multicastDNS, 4000)},
-		{"udp", 22, at(visitedRouter, 50000)}, // the answer to a connection from the visited network
+		replyToVisited,
 	}
 	f.neighbour(t, f.vx, homeHost, f.homeLAN)
 	needed := []flow{{"udp", 68, at(visitedRouter, 67)}, {"udp", 0, f.s.p.Endpoint}}

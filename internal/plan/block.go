@@ -28,8 +28,7 @@ var (
 	linkLocal6 = netip.MustParsePrefix("fe80::/10")
 )
 
-// OpenLocal are the visited network's own addresses that Full mode leaves reachable, from the subnets of the interfaces
-// on it: none when the organisation blocks the local LAN.
+// OpenLocal are the addresses Full mode leaves reachable outside the tunnel on interfaces with these subnets.
 func OpenLocal(blocked bool, subnets []netip.Prefix) []netip.Prefix {
 	if blocked {
 		return nil
