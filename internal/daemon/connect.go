@@ -521,7 +521,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 		return cur, want
 	}
 	cur, want := wanted(r)
-	// Nothing else reads the Profile of a Network that is not active, so its locks may have been lifted.
+	// The update stream may have missed a lifted lock, and nothing polls a Network that is not active.
 	if (d.active == nil || d.active.network != r.NetworkID) && managedChangeError(r, want) != nil {
 		if r, err = d.refreshProfile(ctx, r); err != nil {
 			return ipc.NetworkInfo{}, err
