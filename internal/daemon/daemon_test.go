@@ -30,27 +30,31 @@ import (
 )
 
 type fakeOS struct {
-	mu           sync.Mutex
-	undos        []string
-	fail         bool
-	specs        []daemon.Spec
-	connErr      error
-	failOnce     error // the next Connect fails with this, then it clears
-	health       daemon.SessionState
-	stayLost     bool
-	hangingCheck chan struct{} // signalled by a Health that then hangs until cancelled
-	latency      *time.Duration
-	closed       int
-	connects     int
-	stuck        chan struct{} // when set, Connect ignores its context and waits for it to close
-	gate         chan struct{} // when set, Connect reports a phase and waits for it to close
-	routes       []plan.Route
-	events       []string      // what happened to the traffic, in order
-	holds        []daemon.Hold // every block asked for
-	holdErr      error
+	mu                 sync.Mutex
+	undos              []string
+	fail               bool
+	specs              []daemon.Spec
+	connErr            error
+	failOnce           error // the next Connect fails with this, then it clears
+	health             daemon.SessionState
+	stayLost           bool
+	healthAfterConnect daemon.SessionState
+	handshakeAge       time.Duration
+	hangingCheck       chan struct{} // signalled by a Health that then hangs until cancelled
+	latency            *time.Duration
+	closed             int
+	connects           int
+	stuck              chan struct{} // when set, Connect ignores its context and waits for it to close
+	gate               chan struct{} // when set, Connect reports a phase and waits for it to close
+	routes             []plan.Route
+	events             []string      // what happened to the traffic, in order
+	holds              []daemon.Hold // every block asked for
+	holdErr            error
 	// subnet, when valid, is the lease Connect gets and checks as a backend does.
-	subnet    netip.Prefix
-	onConnect func()
+	subnet        netip.Prefix
+	onConnect     func()
+	healthGate    chan struct{}
+	healthWaiting int
 }
 
 func (f *fakeOS) Hold(_ context.Context, h daemon.Hold, _ *journal.Journal) error {
@@ -113,6 +117,9 @@ func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session,
 			return nil, err
 		}
 	}
+	if f.healthAfterConnect != "" {
+		f.health = f.healthAfterConnect
+	}
 	return &fakeSession{f}, nil
 }
 
@@ -120,6 +127,12 @@ type fakeSession struct{ f *fakeOS }
 
 func (s *fakeSession) Health(ctx context.Context) daemon.Health {
 	s.f.mu.Lock()
+	if wait := s.f.healthGate; wait != nil {
+		s.f.healthWaiting++
+		s.f.mu.Unlock()
+		<-wait
+		s.f.mu.Lock()
+	}
 	checking := s.f.hangingCheck
 	s.f.mu.Unlock()
 	if checking != nil {
@@ -136,7 +149,7 @@ func (s *fakeSession) Health(ctx context.Context) daemon.Health {
 	if st == daemon.SessionLost && !s.f.stayLost {
 		s.f.health = daemon.SessionConnected
 	}
-	h := daemon.Health{State: st, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
+	h := daemon.Health{State: st, HandshakeAge: s.f.handshakeAge, Lease: "192.168.161.50", IPv6: "2001:db8:1::57", Routes: []plan.Route{
 		{Dest: netip.MustParsePrefix("192.168.160.0/22"), Via: plan.NextHop{Interface: "feth100"}},
 		{Dest: netip.MustParsePrefix("0.0.0.0/1"), Via: plan.NextHop{Gateway: netip.MustParseAddr("192.168.160.1")}},
 	}, PendingRoutes: []netip.Prefix{netip.MustParsePrefix("2001:db8:5::/48")}}
