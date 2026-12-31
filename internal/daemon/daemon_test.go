@@ -49,8 +49,10 @@ type fakeOS struct {
 	holds        []daemon.Hold // every block asked for
 	holdErr      error
 	// subnet, when valid, is the lease Connect gets and checks as a backend does.
-	subnet    netip.Prefix
-	onConnect func()
+	subnet        netip.Prefix
+	onConnect     func()
+	healthGate    chan struct{}
+	healthWaiting int
 }
 
 func (f *fakeOS) Hold(_ context.Context, h daemon.Hold, _ *journal.Journal) error {
@@ -120,6 +122,12 @@ type fakeSession struct{ f *fakeOS }
 
 func (s *fakeSession) Health(ctx context.Context) daemon.Health {
 	s.f.mu.Lock()
+	if wait := s.f.healthGate; wait != nil {
+		s.f.healthWaiting++
+		s.f.mu.Unlock()
+		<-wait
+		s.f.mu.Lock()
+	}
 	checking := s.f.hangingCheck
 	s.f.mu.Unlock()
 	if checking != nil {

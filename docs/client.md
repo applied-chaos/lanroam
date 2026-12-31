@@ -21,6 +21,8 @@ An enrolment token does not ask. Pass it in `LANROAM_TOKEN` or through stdin wit
 
 The service reconnects the last connected network when it starts, unless you ran `lanroam down` or logged out. Package upgrades restart `lanroamd` only if it is running.
 
+An account can require a minimum version. `lanroam status` shows the version needed and the date. After that date the network is disconnected. If blocking while reconnecting is on and you were connected in full mode, traffic stays blocked: run `lanroam down` before you download the update. Otherwise traffic is not blocked, and the network connects again by itself once you update. Nothing installs by itself.
+
 `lanroam update` installs the latest stable release. It uses `dpkg` or `rpm` when the command came from a package. Otherwise it replaces the binaries and restarts the service. Run it with `sudo`.
 
 - `--rc` installs the newest release candidate.

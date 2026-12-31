@@ -18,7 +18,7 @@ import (
 
 func toProfile(p admin.Profile) state.Profile {
 	out := state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
-		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), BlockReconnecting: p.BlockReconnecting, LANIPv4Prefixes: p.LANIPv4Prefixes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
+		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), BlockReconnecting: p.BlockReconnecting, LANIPv4Prefixes: p.LANIPv4Prefixes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion, UpdateRequired: p.UpdateRequired}
 	if p.User != nil {
 		out.UserName, out.UserEmail = p.User.Name, p.User.Email
 	}
@@ -72,7 +72,23 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 			n.ActiveRoutes = append(n.ActiveRoutes, ipc.ActiveRoute{Dest: p.String(), Pending: true})
 		}
 	}
+	n.UpdateRequired = r.Profile.UpdateRequired.For(d.cfg.Version)
+	if err := d.updateRequiredErr(r); err != nil && !r.Revoked {
+		n.Connected, n.Reconnecting, n.LastError, n.NextAttempt = false, false, err.Error(), ""
+	}
 	return n
+}
+
+func (d *Daemon) updateRequiredErr(r state.Device) error {
+	u := r.Profile.UpdateRequired.For(d.cfg.Version)
+	if u == nil || !u.Blocked {
+		return nil
+	}
+	how := ipc.HowToUpdate
+	if d.isLive(r.NetworkID) && d.hold.blocking.Load() {
+		how = `Traffic is blocked: run "lanroam down" before downloading the update. ` + how
+	}
+	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and %s needs %s or newer. %s", version.Bare(d.cfg.Version), r.NetworkName, version.Bare(u.MinimumVersion), how)
 }
 
 func (d *Daemon) connecting(network string) bool {

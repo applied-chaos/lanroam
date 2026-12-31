@@ -86,6 +86,9 @@ type Admin struct {
 	// LANPrefixes are the home LAN subnets the Profile carries; nil leaves the field out.
 	LANPrefixes []string
 
+	// UpdateRequired is the Account's minimum version as the Profile carries it; nil leaves the field out.
+	UpdateRequired *version.Requirement
+
 	MinClient, RecClient string
 	Versions             []string // X-Client-Version of each Client call, in order
 }
@@ -404,6 +407,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25, "route_mode": a.RouteMode, "routes": a.Routes,
 			"device": map[string]string{"id": a.DeviceID},
 		}
+		if a.UpdateRequired != nil {
+			p["update_required"] = a.UpdateRequired
+		}
 		if a.LANPrefixes != nil {
 			p["lan_ipv4_prefixes"] = a.LANPrefixes
 		}
@@ -573,6 +579,12 @@ func (a *Admin) SetLANPrefixes(prefixes ...string) {
 func (a *Admin) SetLocalIPv6(policy string) {
 	a.mu.Lock()
 	a.LocalIPv6 = policy
+	a.mu.Unlock()
+}
+
+func (a *Admin) SetUpdateRequired(r *version.Requirement) {
+	a.mu.Lock()
+	a.UpdateRequired = r
 	a.mu.Unlock()
 }
 

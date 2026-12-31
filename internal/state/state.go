@@ -20,6 +20,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/private"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // Profile is the cached connection profile for a Device.
@@ -46,6 +47,8 @@ type Profile struct {
 
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
+
+	UpdateRequired *version.Requirement `json:"update_required,omitempty"`
 
 	// UserName and UserEmail identify the signed-in User who enrolled this Device.
 	UserName  string `json:"user_name,omitempty"`

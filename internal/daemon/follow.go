@@ -69,6 +69,8 @@ func (d *Daemon) followNetwork(ctx context.Context, network string) {
 	for ctx.Err() == nil {
 		opened := time.Now()
 		err := d.followOnce(ctx, network, func() {
+			// An earlier change may still be waiting for the attempt to end.
+			d.abortReconnect(network)
 			select {
 			case changed <- struct{}{}:
 			default:

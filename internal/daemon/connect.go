@@ -156,7 +156,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if r.Revoked {
 		return ipc.NetworkInfo{}, errRevoked(r)
 	}
-	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
+	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown && d.updateRequiredErr(r) == nil {
 		return d.info(r), nil
 	}
 	d.phase.Store(&connectPhase{r.NetworkID, "starting"})
@@ -168,6 +168,9 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	}()
 	r, err = d.refreshProfile(ctx, r)
 	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	if err := d.updateRequiredErr(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
 	if d.active != nil {
@@ -520,7 +523,9 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 		return ipc.NetworkInfo{}, err
 	}
 	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
-		if block != nil && sameSessionRouting(before, r) {
+		if d.updateRequiredErr(r) != nil {
+			d.waitForUpdateLocked(context.WithoutCancel(ctx), a, r)
+		} else if block != nil && sameSessionRouting(before, r) {
 			d.applyBlockOnlyLocked(context.WithoutCancel(ctx), a, r)
 		} else {
 			d.keepClosedLocked(context.WithoutCancel(ctx), a, r)
@@ -590,6 +595,24 @@ func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
 	return nil
 }
 
+// waitForUpdateLocked drops a session the Bridge no longer serves, keeping the Network wanted so that it connects
+// again once allowed.
+func (d *Daemon) waitForUpdateLocked(ctx context.Context, a *active, r state.Device) {
+	d.setReconnecting(a.network, false)
+	d.lastErr.Store(nil)
+	a.failures, a.retryAt = 0, time.Time{}
+	d.keepClosedLocked(ctx, a, r)
+	had := a.sess != nil
+	if err := d.dropLocked(ctx, a); err != nil {
+		d.log().Error("cannot disconnect for a required update", "network", r.NetworkName, "err", err)
+		return
+	}
+	if had {
+		d.log().Warn("disconnected until lanroam is updated", "network", r.NetworkName)
+		d.reportSession(ctx, r)
+	}
+}
+
 // keepClosedLocked blocks traffic before a Full mode session is torn down, until observe finds the next one connected.
 func (d *Daemon) keepClosedLocked(ctx context.Context, a *active, r state.Device) {
 	rt := routingOf(r)
@@ -620,6 +643,12 @@ func (d *Daemon) applyBlockOnlyLocked(ctx context.Context, a *active, r state.De
 }
 
 var errInterruptedBySetting = errors.New("interrupted by a settings change")
+
+func (d *Daemon) abortReconnect(network string) {
+	if abort := d.abortRebuild.Load(); abort != nil && d.isLive(network) && d.isReconnecting(network) {
+		(*abort)(errInterruptedBySetting)
+	}
+}
 
 // lockInterruptingRebuild takes d.mu without waiting for a reconnect attempt, which it ends.
 func (d *Daemon) lockInterruptingRebuild() {
@@ -730,6 +759,10 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	if !ok {
 		return false
 	}
+	if d.updateRequiredErr(r) != nil && time.Since(a.lastProfile) < d.cfg.ProfileInterval {
+		d.waitForUpdateLocked(ctx, a, r)
+		return false
+	}
 	lost, reason := a.sess == nil, "no session"
 	if a.sess != nil {
 		h := d.observe(ctx, a)
@@ -748,6 +781,9 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		// All traffic, lookups included, goes into the dead tunnel, so only a rebuild can find a Bridge that has moved.
 		if a.full && h.State == SessionUnderlayDown && time.Since(a.silentSince) >= d.cfg.BridgeSilence {
 			lost, reason, a.silentSince = true, "the bridge has stopped answering", time.Time{}
+		} else if h.State == SessionUnderlayDown && time.Since(a.silentSince) >= d.cfg.BridgeSilence {
+			// Admin may know why, such as a required update.
+			a.lastProfile, a.silentSince = time.Time{}, time.Time{}
 		}
 		d.setReconnecting(a.network, h.State != SessionConnected)
 	}
@@ -783,6 +819,10 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 			routingChanged = !sameSessionRouting(r, fresh)
 			r = fresh
 		}
+	}
+	if d.updateRequiredErr(r) != nil {
+		d.waitForUpdateLocked(ctx, a, r)
+		return false
 	}
 	lost = lost || a.sess == nil
 	if !lost {
