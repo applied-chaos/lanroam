@@ -74,6 +74,7 @@ type Server struct {
 	network atomic.Pointer[Network]
 	groups  []netip.AddrPort
 	connect func(ctx context.Context, network, address string) (net.Conn, error) // to the LAN's servers
+	open    func(Link, netip.AddrPort) (packetConn, netip.AddrPort, error)
 	stats   counters
 	active  chan struct{}
 	clients chan struct{}
@@ -108,7 +109,7 @@ func start(addrs []netip.AddrPort, n *Network, groups []netip.AddrPort) (*Server
 			continue
 		}
 		s := &Server{
-			addr: udp.LocalAddr().(*net.UDPAddr).AddrPort(), udp: udp, tcp: tcp, groups: groups, connect: (&net.Dialer{}).DialContext,
+			addr: udp.LocalAddr().(*net.UDPAddr).AddrPort(), udp: udp, tcp: tcp, groups: groups, connect: (&net.Dialer{}).DialContext, open: openLink,
 			active: make(chan struct{}, maxActive), clients: make(chan struct{}, maxClients), done: make(chan struct{}),
 		}
 		s.ctx, s.cancel = context.WithCancel(context.Background())
