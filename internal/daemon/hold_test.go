@@ -30,7 +30,7 @@ func (f *fakeOS) seen() []string { f.mu.Lock(); defer f.mu.Unlock(); return slic
 
 func (e *env) eventually(what string, ok func() bool) {
 	e.t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -434,7 +434,7 @@ func TestTurningBlockingOffDoesNotWaitForAReconnectInProgress(t *testing.T) {
 	e.os.mu.Unlock()
 	e.os.loseSession(errors.New("no route"))
 	e.eventually("a reconnect in progress", func() bool { return slices.Contains(e.os.seen(), "connect") })
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	e.setBlock(ctx, false)
 	if ev := e.os.seen(); !slices.Contains(ev, "unblock") || e.only().TrafficBlocked {

@@ -358,7 +358,7 @@ function settingsPage(s) {
       : "";
   const blockReconnecting =
     n && !subnet
-      ? `<label class="ae-switch ae-switch--spread"><input type="checkbox" role="switch" name="reconnect-block"${netAttr}${n.block_reconnecting ? " checked" : ""}><span class="ae-switch__text">Block traffic while reconnecting<span class="ae-help">If off, your local network is used until it reconnects.</span></span></label>`
+      ? `<label class="ae-switch ae-switch--spread"><input type="checkbox" role="switch" name="reconnect-block"${netAttr}${n.block_reconnecting ? " checked" : ""}><span class="ae-switch__text">Block traffic while reconnecting<span class="ae-help">If off, traffic and name lookups use your local network until it reconnects.</span></span></label>`
       : "";
   const routes = n?.routes ?? [];
   const routing = `<section class="ae-card" aria-labelledby="c-routing">
