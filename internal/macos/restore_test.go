@@ -22,7 +22,7 @@ func (r *rig) dropLease(reply string) {
 	s.lease, s.cmds = "", nil
 	s.all = strings.Replace(s.all, tunnelAddress, "", 1)
 	s.table = slices.DeleteFunc(s.table, func(l string) bool { return !strings.HasPrefix(l, "v6 ") && strings.HasSuffix(l, " feth100") })
-	s.onRequest = func() {
+	s.onDHCPRequest = func() {
 		if s.lease = reply; reply == getpacket {
 			s.all += tunnelAddress
 		}
@@ -73,9 +73,9 @@ func TestSettingsThatSurvivedADropAreLeftAlone(t *testing.T) {
 	r := newRig(t)
 	s := r.connect(plan.Full)
 	r.dropLease(getpacket)
-	before := r.sys.writes
+	before := r.sys.scutilKeysSet
 	r.wantKept(s.Health(t.Context()))
-	if n := r.sys.writes - before; n != 0 {
+	if n := r.sys.scutilKeysSet - before; n != 0 {
 		t.Errorf("wrote %d settings that were in place", n)
 	}
 }
@@ -142,7 +142,7 @@ func TestADefaultRouteThatMovesDuringARestoreLosesTheSession(t *testing.T) {
 	r := newRig(t)
 	s := r.connect(plan.Full)
 	r.dropLease("")
-	r.sys.onRequest = func() { r.sys.base = strings.ReplaceAll(defaultRoutes, "en0", "en7") }
+	r.sys.onDHCPRequest = func() { r.sys.base = strings.ReplaceAll(defaultRoutes, "en0", "en7") }
 	if h := s.Health(t.Context()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "default route moved") {
 		t.Fatalf("%s: %s", h.State, h.Reason)
 	}
@@ -152,9 +152,9 @@ func TestFullModeStaysClosedWhileALeaseIsRestored(t *testing.T) {
 	r := newRig(t)
 	s := r.connect(plan.Full)
 	r.dropLease("")
-	r.pf.anchors = map[string]string{} // another program flushed the rules as well
+	r.pf.flush()
 	checked := false
-	r.sys.onRequest = func() {
+	r.sys.onDHCPRequest = func() {
 		checked = true
 		rules := r.pf.anchors[sessionAnchor]
 		if !strings.HasSuffix(rules, "block drop out quick all\n") || !strings.Contains(rules, "block drop out quick from any to 192.168.160.0/22\n") || len(r.pf.refs) != 1 {
@@ -208,7 +208,7 @@ func TestIPv6DroppedWithTheLeaseComesBack(t *testing.T) {
 				r.dropLease(getpacket)
 				r.homeIPv6(false)
 				r.sys.table = slices.DeleteFunc(r.sys.table, func(l string) bool { return strings.HasPrefix(l, "v6 ") && strings.HasSuffix(l, "%feth100") })
-				r.sys.onRequest6 = func() {
+				r.sys.onAutomaticV6 = func() {
 					if strings.Contains(r.pf.anchors[sessionAnchor], openInet6) {
 						t.Error("IPv6 may use the local network during the restore")
 					}
@@ -269,5 +269,15 @@ func TestADropLogsWhatChanged(t *testing.T) {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("no %s in\n%s", want, log.String())
 		}
+	}
+}
+
+func TestALostTunnelInterfaceIsNotWaitedFor(t *testing.T) {
+	r := newRig(t)
+	s := r.connect(plan.Full)
+	r.dropLease("")
+	r.sys.all, _, _ = strings.Cut(r.sys.all, "feth100:")
+	if h := s.Health(t.Context()); h.State != daemon.SessionLost || r.sys.saw("/usr/sbin/ipconfig set") {
+		t.Fatalf("%s: %s\n%s", h.State, h.Reason, strings.Join(r.sys.commands(), "\n"))
 	}
 }

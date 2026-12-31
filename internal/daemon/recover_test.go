@@ -228,7 +228,7 @@ func TestDisconnectingDuringACheckIsNotALoss(t *testing.T) {
 	}
 	checking := make(chan struct{})
 	e.os.mu.Lock()
-	e.os.checking = checking
+	e.os.hangingCheck = checking
 	e.os.mu.Unlock()
 	<-checking
 	if err := e.client.Down(t.Context()); err != nil {

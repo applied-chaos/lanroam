@@ -15,25 +15,25 @@ import (
 
 type session struct {
 	// localDNS: Full mode and the LAN has given no DNS server.
-	localDNS  bool
-	dnsScript string // what scutil was given; "" while the LAN has given no DNS server
-	b         *Backend
-	spec      daemon.Spec
-	cfg       PlaneConfig
-	mtu       int
-	plane     Plane
-	lease     plan.Lease
-	routes    []plan.Route
-	pin       *endpointPin // nil when the Bridge needs none
-	shared    sharedSubnet
-	routerMAC string       // of the home router, when routes reach it by routerStandIn
-	contest   plan.Contest // home LAN routes we remove
-	contested bool
-	healthy   surroundings
-	restores  plan.Repairs
-	pf        pfRef
-	filterID  uint64 // journal entry of the packet filter rules
-	visited   struct {
+	localDNS         bool
+	appliedDNSScript string
+	b                *Backend
+	spec             daemon.Spec
+	cfg              PlaneConfig
+	mtu              int
+	plane            Plane
+	lease            plan.Lease
+	routes           []plan.Route
+	pin              *endpointPin // nil when the Bridge needs none
+	shared           sharedSubnet
+	routerMAC        string       // of the home router, when routes reach it by routerStandIn
+	contest          plan.Contest // home LAN routes we remove
+	contested        bool
+	lastHealthy      networkSnapshot
+	restores         plan.Repairs
+	pf               pfRef
+	filterID         uint64 // journal entry of the packet filter rules
+	visited          struct {
 		contest plan.Contest
 		warned  bool
 		removed map[plan.SystemRoute]uint64 // journal entries
@@ -97,8 +97,8 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	h.HandshakeAge = age
 	ifs := s.interfaces(ctx)
 	// configd drops the ad-hoc DHCP on network changes, taking our address and every route through it.
-	if reason := s.dropped(ctx, ifs); reason != "" {
-		if err := s.restore(ctx, surroundingsOf(routes, ifs), reason); err != nil {
+	if reason := s.droppedReason(ctx, ifs); reason != "" {
+		if err := s.restore(ctx, snapshotOf(routes, ifs), reason); err != nil {
 			h.State, h.Reason = daemon.SessionLost, fmt.Sprintf("%s: %v", reason, err)
 			return h
 		}
@@ -109,7 +109,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		h.State, h.Reason = daemon.SessionLost, reason
 		return h
 	}
-	s.healthy = surroundingsOf(routes, ifs)
+	s.lastHealthy = snapshotOf(routes, ifs)
 	if err := s.applyFilter(ctx); err != nil {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h

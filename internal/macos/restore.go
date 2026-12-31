@@ -17,16 +17,15 @@ const (
 	restoreTries = 10
 )
 
-// surroundings are what a healthy session last saw of the Mac's own network, to tell what changed when macOS drops its lease.
-type surroundings struct {
-	physical   hop // the physical default route
-	interfaces []string
+type networkSnapshot struct {
+	physicalDefault hop
+	interfaces      []string
 }
 
-func surroundingsOf(table []plan.SystemRoute, ifs []localInterface) surroundings {
-	var s surroundings
+func snapshotOf(table []plan.SystemRoute, ifs []localInterface) networkSnapshot {
+	var s networkSnapshot
 	if i := slices.IndexFunc(table, isDefault); i >= 0 {
-		s.physical = hop{gateway: table[i].Gateway, iface: table[i].Interface}
+		s.physicalDefault = hop{gateway: table[i].Gateway, iface: table[i].Interface}
 	}
 	for _, i := range ifs {
 		s.interfaces = append(s.interfaces, i.name)
@@ -43,14 +42,17 @@ func (s *session) interfaces(ctx context.Context) []localInterface {
 	return parseInterfaces(out)
 }
 
-// dropped says what macOS took from the tunnel interface, or "". A missing interface is for the route check to report.
-func (s *session) dropped(ctx context.Context, ifs []localInterface) string {
+// droppedReason is "" when the interface itself is gone, as only a rebuild helps then.
+func (s *session) droppedReason(ctx context.Context, ifs []localInterface) string {
+	i := slices.IndexFunc(ifs, func(i localInterface) bool { return i.name == hostIface })
+	if i < 0 {
+		return ""
+	}
 	lease, ok := s.currentLease(ctx)
 	if !ok {
 		return "no DHCP lease on " + hostIface
 	}
-	i := slices.IndexFunc(ifs, func(i localInterface) bool { return i.name == hostIface })
-	if i >= 0 && sameLease(lease, s.lease) && !slices.Contains(ifs[i].subnets, lease.Subnet) {
+	if sameLease(lease, s.lease) && !slices.Contains(ifs[i].subnets, lease.Subnet) {
 		return "no address on " + hostIface
 	}
 	return ""
@@ -62,13 +64,13 @@ func sameLease(a, b plan.Lease) bool {
 
 // restore gets back the lease and everything macOS removed with it, while the WireGuard session carries on. An error means
 // only a rebuild can help. lostReason still has to check the result.
-func (s *session) restore(ctx context.Context, now surroundings, reason string) error {
-	was, start := s.healthy, time.Now()
+func (s *session) restore(ctx context.Context, now networkSnapshot, reason string) error {
+	was, start := s.lastHealthy, time.Now()
 	s.b.log().Warn("macOS dropped the tunnel's address", "reason", reason,
-		"default_before", was.physical.iface, "default_after", now.physical.iface,
+		"default_before", was.physicalDefault.iface, "default_after", now.physicalDefault.iface,
 		"added", without(now.interfaces, was.interfaces), "removed", without(was.interfaces, now.interfaces))
 	errMoved := errors.New("the default route moved")
-	if now.physical != was.physical {
+	if now.physicalDefault != was.physicalDefault {
 		return errMoved
 	}
 	if !s.restores.Allow(start) {
@@ -88,7 +90,7 @@ func (s *session) restore(ctx context.Context, now surroundings, reason string) 
 	moved := false
 	if err := s.waitFor(ctx, restoreTries, func() bool {
 		ifs := s.interfaces(ctx)
-		if moved = surroundingsOf(s.routeTable(ctx), ifs).physical != was.physical; moved {
+		if moved = snapshotOf(s.routeTable(ctx), ifs).physicalDefault != was.physicalDefault; moved {
 			return true
 		}
 		var ok bool
@@ -147,7 +149,8 @@ func (s *session) restoreRoute(ctx context.Context, r plan.Route) {
 		if t.Interface == hostIface {
 			return
 		}
-		if h.gateway.IsValid() && t.Gateway == h.gateway { // ours, moved to the local network
+		movedToLocalNetwork := h.gateway.IsValid() && t.Gateway == h.gateway
+		if movedToLocalNetwork {
 			_, _ = s.tool(ctx, cmdRoute, slices.Concat([]string{"-n", "delete"}, target(r.Dest, false), h.args())...)
 		}
 	}
@@ -163,7 +166,7 @@ func (s *session) restoreIPv6(ctx context.Context) error {
 		}
 	}
 	if slices.ContainsFunc(s.v6.prefixes, func(p netip.Prefix) bool { return !s.tunnels6(ctx, p.Addr().String()) }) {
-		s.v6.subnetRouter = "" // the health check adds the routes again once it finds the router
+		s.forgetSubnetRoutes6()
 	}
 	if s.v6Intact(ctx) {
 		return nil
@@ -180,6 +183,12 @@ func (s *session) restoreIPv6(ctx context.Context) error {
 	}
 	return nil
 }
+
+// forgetSubnetRoutes6 makes routeSubnet6 add them again.
+func (s *session) forgetSubnetRoutes6() { s.v6.subnetRouter = "" }
+
+// forgetPrimary makes syncPrimary write its settings again.
+func (s *session) forgetPrimary() { s.primary.script = "" }
 
 func (s *session) restoreDefault6(ctx context.Context) bool {
 	out, _ := s.tool(ctx, cmdIfconfig, hostIface)
@@ -203,13 +212,13 @@ func (s *session) restoreDefault6(ctx context.Context) bool {
 
 // restoreDNS writes only what is gone: each write is a network change to macOS, which could drop the lease again.
 func (s *session) restoreDNS(ctx context.Context) {
-	if s.dnsScript != "" && s.storeLacks(ctx, dnsKey) {
-		if _, err := s.b.run(ctx, command{name: cmdScutil, stdin: s.dnsScript}); err != nil {
+	if s.appliedDNSScript != "" && s.storeLacks(ctx, dnsKey) {
+		if _, err := s.b.run(ctx, command{name: cmdScutil, stdin: s.appliedDNSScript}); err != nil {
 			s.b.log().Warn("cannot put back the home DNS server", "err", err)
 		}
 	}
 	if s.primary.script != "" && s.storeLacks(ctx, ipv4Key) {
-		s.primary.script = "" // the health check writes it again
+		s.forgetPrimary()
 	}
 }
 

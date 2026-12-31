@@ -46,32 +46,32 @@ feth100: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1370
 
 // system fakes the macOS tools: it records commands and keeps a routing table so route add/delete show up in netstat.
 type system struct {
-	mu           sync.Mutex
-	cmds         []string
-	stdin        map[string]string
-	base         string   // routes the Mac had before we connected
-	base6        string   // the same for IPv6
-	scoped       []string // routes only a socket bound to that interface uses
-	arp          string   // what `arp -an -i feth100` prints
-	readds       string   // a route the system puts back each time we delete it
-	table        []string // "dest gateway|link iface" added since
-	lease        string
-	ifconfig     string
-	ifaces       string // what `ifconfig -l` lists
-	all          string // what `ifconfig -a` prints
-	offer        string // the visited network's DHCP reply
-	mac          string // feth100's hardware address
-	dhcpMAC      string // the one macOS DHCP uses: fixed when the pair is joined
-	ndpR         string
-	ndpP         string
-	fail         map[string]string // command prefix -> error output
-	refuse       map[string]string // command prefix -> route error, printed with exit status 0
-	vanish       string            // a route that goes away just before we delete it
-	get6         string            // what `route get -inet6` says, when set
-	dynamicStore map[string]string
-	writes       int    // how many keys scutil has set
-	onRequest    func() // what asking for a DHCP lease does
-	onRequest6   func() // the same for IPv6
+	mu            sync.Mutex
+	cmds          []string
+	stdin         map[string]string
+	base          string   // routes the Mac had before we connected
+	base6         string   // the same for IPv6
+	scoped        []string // routes only a socket bound to that interface uses
+	arp           string   // what `arp -an -i feth100` prints
+	readds        string   // a route the system puts back each time we delete it
+	table         []string // "dest gateway|link iface" added since
+	lease         string
+	ifconfig      string
+	ifaces        string // what `ifconfig -l` lists
+	all           string // what `ifconfig -a` prints
+	offer         string // the visited network's DHCP reply
+	mac           string // feth100's hardware address
+	dhcpMAC       string // the one macOS DHCP uses: fixed when the pair is joined
+	ndpR          string
+	ndpP          string
+	fail          map[string]string // command prefix -> error output
+	refuse        map[string]string // command prefix -> route error, printed with exit status 0
+	vanish        string            // a route that goes away just before we delete it
+	get6          string            // what `route get -inet6` says, when set
+	dynamicStore  map[string]string
+	scutilKeysSet int
+	onDHCPRequest func()
+	onAutomaticV6 func()
 }
 
 func newSystem() *system {
@@ -104,10 +104,10 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		return "<dictionary> {\n}\n", nil
 	case cmd == "/usr/sbin/scutil":
 		s.updateStore(stdin)
-	case cmd == "/usr/sbin/ipconfig set feth100 DHCP" && s.onRequest != nil:
-		s.onRequest()
-	case cmd == "/usr/sbin/ipconfig set feth100 AUTOMATIC-V6" && s.onRequest6 != nil:
-		s.onRequest6()
+	case cmd == "/usr/sbin/ipconfig set feth100 DHCP" && s.onDHCPRequest != nil:
+		s.onDHCPRequest()
+	case cmd == "/usr/sbin/ipconfig set feth100 AUTOMATIC-V6" && s.onAutomaticV6 != nil:
+		s.onAutomaticV6()
 	case cmd == "/usr/sbin/ipconfig getpacket en0":
 		return s.offer, nil
 	case strings.HasPrefix(cmd, "/usr/sbin/ipconfig getpacket"):
@@ -236,7 +236,7 @@ func (s *system) updateStore(script string) {
 			dict.WriteString(key + "\n")
 		case "set":
 			s.dynamicStore[key] = dict.String()
-			s.writes++
+			s.scutilKeysSet++
 		case "remove":
 			delete(s.dynamicStore, key)
 		}

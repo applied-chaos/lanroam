@@ -30,24 +30,24 @@ import (
 )
 
 type fakeOS struct {
-	mu       sync.Mutex
-	undos    []string
-	fail     bool
-	specs    []daemon.Spec
-	connErr  error
-	failOnce error // the next Connect fails with this, then it clears
-	health   daemon.SessionState
-	stayLost bool
-	checking chan struct{} // when set, Health signals it, waits for its context to end and finds the session lost
-	latency  *time.Duration
-	closed   int
-	connects int
-	stuck    chan struct{} // when set, Connect ignores its context and waits for it to close
-	gate     chan struct{} // when set, Connect reports a phase and waits for it to close
-	routes   []plan.Route
-	events   []string      // what happened to the traffic, in order
-	holds    []daemon.Hold // every block asked for
-	holdErr  error
+	mu           sync.Mutex
+	undos        []string
+	fail         bool
+	specs        []daemon.Spec
+	connErr      error
+	failOnce     error // the next Connect fails with this, then it clears
+	health       daemon.SessionState
+	stayLost     bool
+	hangingCheck chan struct{} // signalled by a Health that then hangs until cancelled
+	latency      *time.Duration
+	closed       int
+	connects     int
+	stuck        chan struct{} // when set, Connect ignores its context and waits for it to close
+	gate         chan struct{} // when set, Connect reports a phase and waits for it to close
+	routes       []plan.Route
+	events       []string      // what happened to the traffic, in order
+	holds        []daemon.Hold // every block asked for
+	holdErr      error
 	// subnet, when valid, is the lease Connect gets and checks as a backend does.
 	subnet    netip.Prefix
 	onConnect func()
@@ -120,7 +120,7 @@ type fakeSession struct{ f *fakeOS }
 
 func (s *fakeSession) Health(ctx context.Context) daemon.Health {
 	s.f.mu.Lock()
-	checking := s.f.checking
+	checking := s.f.hangingCheck
 	s.f.mu.Unlock()
 	if checking != nil {
 		checking <- struct{}{}

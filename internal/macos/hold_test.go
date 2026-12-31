@@ -64,6 +64,8 @@ func (p *pf) Run(ctx context.Context, stdin, name string, args ...string) (strin
 	}
 }
 
+func (p *pf) flush() { clear(p.anchors) }
+
 const holdAnchor = "com.apple/lanroam.hold"
 
 var reconnecting = daemon.Hold{
