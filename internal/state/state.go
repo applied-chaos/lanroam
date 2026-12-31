@@ -39,6 +39,8 @@ type Profile struct {
 	RouteMode plan.Mode      `json:"route_mode,omitempty"`
 	Routes    []netip.Prefix `json:"routes,omitempty"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting blocks traffic while a Full mode session reconnects.
+	BlockReconnecting bool `json:"block_reconnecting,omitempty"`
 
 	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes,omitempty"`
 
@@ -50,11 +52,13 @@ type Profile struct {
 	UserEmail string `json:"user_email,omitempty"`
 }
 
-// Routing is a Route mode with its extra routes and local IPv6 policy.
+// Routing is a Route mode with its extra routes, local IPv6 policy and blocking while reconnecting.
 type Routing struct {
 	Mode      plan.Mode      `json:"mode"`
 	Routes    []netip.Prefix `json:"routes,omitempty"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting is never pending: older Clients did not store it.
+	BlockReconnecting bool `json:"-"`
 }
 
 // UnmarshalJSON lifts the mode and routes older Clients stored on the Device into PendingRouting, and defaults

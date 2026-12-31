@@ -18,7 +18,7 @@ import (
 
 func toProfile(p admin.Profile) state.Profile {
 	out := state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
-		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), LANIPv4Prefixes: p.LANIPv4Prefixes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
+		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), BlockReconnecting: p.BlockReconnecting, LANIPv4Prefixes: p.LANIPv4Prefixes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
 	if p.User != nil {
 		out.UserName, out.UserEmail = p.User.Name, p.User.Email
 	}
@@ -42,7 +42,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
 		Connected: live && !reconnecting && !d.connecting(r.NetworkID), Reconnecting: reconnecting, TrafficBlocked: live && d.hold.blocking.Load(), Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
-		Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, Revoked: r.Revoked, Suspended: r.Suspended, Disabled: r.Disabled,
+		Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, BlockReconnecting: rt.BlockReconnecting, Revoked: r.Revoked, Suspended: r.Suspended, Disabled: r.Disabled,
 	}
 	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
 		n.ConnectPhase = p.step

@@ -74,11 +74,15 @@ type Admin struct {
 	FailPSK                  int      // the next n PUT /client/psk get 409 bridge_not_ready
 
 	// RouteMode, Routes and LocalIPv6 are the Device's routing the Profile carries; PUT /client/route-mode replaces them.
-	RouteMode   string
-	Routes      []string
-	LocalIPv6   string
-	RoutingPuts []string // JSON body of each accepted PUT /client/route-mode
-	NoRouteMode bool     // answer PUT /client/route-mode 404, as an Admin that predates it
+	RouteMode string
+	Routes    []string
+	LocalIPv6 string
+	// BlockReconnecting is left out of the Profile while false, which a Client must read as off.
+	BlockReconnecting bool
+	// NoBlockReconnecting answers as an Admin that predates the setting.
+	NoBlockReconnecting bool
+	RoutingPuts         []string // JSON body of each accepted PUT /client/route-mode
+	NoRouteMode         bool     // answer PUT /client/route-mode 404, as an Admin that predates it
 	// LANPrefixes are the home LAN subnets the Profile carries; nil leaves the field out.
 	LANPrefixes []string
 
@@ -312,6 +316,8 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			RouteMode string   `json:"route_mode"`
 			Routes    []string `json:"routes"`
 			LocalIPv6 string   `json:"local_ipv6,omitempty"`
+
+			BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
 		}
 		if json.NewDecoder(r.Body).Decode(&in) != nil || (in.RouteMode != "full" && in.RouteMode != "subnet") || in.Routes == nil {
 			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "bad routing"})
@@ -335,11 +341,20 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		if in.LocalIPv6 != "" {
 			a.LocalIPv6 = in.LocalIPv6
 		}
+		var block *bool
+		if !a.NoBlockReconnecting {
+			if in.BlockReconnecting != nil {
+				a.BlockReconnecting = *in.BlockReconnecting
+			}
+			block = &a.BlockReconnecting
+		}
 		out := struct {
 			RouteMode string   `json:"route_mode"`
 			Routes    []string `json:"routes"`
 			LocalIPv6 string   `json:"local_ipv6,omitempty"`
-		}{RouteMode: a.RouteMode, Routes: a.Routes, LocalIPv6: a.LocalIPv6}
+
+			BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
+		}{RouteMode: a.RouteMode, Routes: a.Routes, LocalIPv6: a.LocalIPv6, BlockReconnecting: block}
 		b, _ := json.Marshal(in)
 		a.RoutingPuts = append(a.RoutingPuts, string(b))
 		a.json(w, 200, out)
@@ -394,6 +409,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		}
 		if a.LocalIPv6 != "" {
 			p["local_ipv6"] = a.LocalIPv6
+		}
+		if a.BlockReconnecting && !a.NoBlockReconnecting {
+			p["block_reconnecting"] = true
 		}
 		if a.BridgeKEM != "" {
 			p["bridge_kem_public_key"] = a.BridgeKEM
@@ -555,5 +573,12 @@ func (a *Admin) SetLANPrefixes(prefixes ...string) {
 func (a *Admin) SetLocalIPv6(policy string) {
 	a.mu.Lock()
 	a.LocalIPv6 = policy
+	a.mu.Unlock()
+}
+
+// SetBlockReconnecting changes the blocking while reconnecting the Profile carries.
+func (a *Admin) SetBlockReconnecting(on bool) {
+	a.mu.Lock()
+	a.BlockReconnecting = on
 	a.mu.Unlock()
 }

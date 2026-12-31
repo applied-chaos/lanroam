@@ -500,6 +500,7 @@ pub(crate) mod tests {
                 mode: update.mode,
                 routes: update.routes.clone(),
                 local_ipv6: update.local_ipv6.unwrap_or(LocalIPv6::Block),
+                block_reconnecting: update.block_reconnecting.unwrap_or(false),
                 ..Default::default()
             })
         }
