@@ -30,7 +30,7 @@ func (f *fakeOS) seen() []string { f.mu.Lock(); defer f.mu.Unlock(); return slic
 
 func (e *env) eventually(what string, ok func() bool) {
 	e.t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -434,12 +434,35 @@ func TestTurningBlockingOffDoesNotWaitForAReconnectInProgress(t *testing.T) {
 	e.os.mu.Unlock()
 	e.os.loseSession(errors.New("no route"))
 	e.eventually("a reconnect in progress", func() bool { return slices.Contains(e.os.seen(), "connect") })
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	e.setBlock(ctx, false)
 	if ev := e.os.seen(); !slices.Contains(ev, "unblock") || e.only().TrafficBlocked {
 		t.Fatalf("still blocked: %v", ev)
 	}
+}
+
+func TestAdminTurningBlockingOffBehindAnEarlierChangeRemovesTheBlock(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *daemon.Config) { fastRetries(c); c.Follow, c.FollowRetry = true, time.Millisecond })
+	e.connectBlockingIn(plan.Full)
+	e.eventually("the event stream", func() bool { return e.admin.Streams() > 0 })
+	check, gate := make(chan struct{}), make(chan struct{})
+	defer close(gate)
+	e.os.mu.Lock()
+	e.os.healthGate = check
+	e.os.mu.Unlock()
+	e.eventually("a health check in progress", func() bool { e.os.mu.Lock(); defer e.os.mu.Unlock(); return e.os.healthWaiting > 0 })
+	e.admin.Change(func() {})
+	time.Sleep(50 * time.Millisecond) // lets the daemon start applying it, behind the check
+	e.os.loseSession(errors.New("no route"))
+	e.os.mu.Lock()
+	e.os.gate, e.os.healthGate = gate, nil
+	e.os.mu.Unlock()
+	close(check)
+	e.eventually("a reconnect in progress", func() bool { return slices.Contains(e.os.seen(), "connect") })
+	e.admin.Change(func() { e.admin.BlockReconnecting = false })
+	e.eventually("unblock", func() bool { return slices.Contains(e.os.seen(), "unblock") })
 }
 
 func TestAdminTurningBlockingOffMidReconnectRemovesTheBlock(t *testing.T) {

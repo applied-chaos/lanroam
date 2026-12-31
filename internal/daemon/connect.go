@@ -613,6 +613,12 @@ func (d *Daemon) applyBlockOnlyLocked(ctx context.Context, a *active, r state.De
 
 var errInterruptedBySetting = errors.New("interrupted by a settings change")
 
+func (d *Daemon) abortReconnect(network string) {
+	if abort := d.abortRebuild.Load(); abort != nil && d.isLive(network) {
+		(*abort)(errInterruptedBySetting)
+	}
+}
+
 // lockInterruptingRebuild takes d.mu without waiting for a rebuild that keeps traffic blocked. It ends the rebuild, and
 // supervise starts another once d.mu is free.
 func (d *Daemon) lockInterruptingRebuild() {

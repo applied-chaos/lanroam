@@ -24,7 +24,7 @@ func (e *env) setHealth(h daemon.SessionState, connErr error) {
 func (e *env) waitStatus(what string, ok func(ipc.NetworkInfo) bool) {
 	e.t.Helper()
 	var ns []ipc.NetworkInfo
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 		if ns, _ = e.client.Networks(context.Background()); len(ns) == 1 && ok(ns[0]) {
 			return
 		}
