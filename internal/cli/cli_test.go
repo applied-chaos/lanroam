@@ -530,3 +530,20 @@ func TestManagedSettingsAreLockedAndMarked(t *testing.T) {
 		t.Fatalf("status:\n%s", out)
 	}
 }
+
+func TestStatusShowsLocalLANAccessTurnedOffByTheOrganisation(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+	off := false
+	r.admin.Change(func() { r.admin.LocalLANAccess, r.admin.ManagedSettings = &off, []string{"local_lan_access"} })
+	r.run("up", "Home")
+	_, out, _ := r.run("status")
+	for _, want := range []string{"Managed by your organisation: local LAN access\n", "Local LAN    Off while connected: "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in status:\n%s", want, out)
+		}
+	}
+	if _, out, _ = r.run("status", "--json"); !strings.Contains(out, `"local_lan_blocked": true`) {
+		t.Errorf("status --json:\n%s", out)
+	}
+}

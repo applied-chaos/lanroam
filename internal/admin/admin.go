@@ -157,6 +157,8 @@ type Profile struct {
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 	// BlockReconnecting absent means off.
 	BlockReconnecting bool `json:"block_reconnecting,omitempty"`
+	// LocalLANAccess absent means allowed.
+	LocalLANAccess *bool `json:"local_lan_access,omitempty"`
 	// ManagedSettings is absent from Admins that predate it: nothing is managed.
 	ManagedSettings []plan.ManagedSetting `json:"managed_settings"`
 

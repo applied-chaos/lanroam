@@ -79,18 +79,19 @@ func retryTime(base time.Duration, failures int) time.Time {
 }
 
 func routingOf(r state.Device) state.Routing {
-	localIPv6, block := cmp.Or(r.Profile.LocalIPv6, plan.BlockIPv6), r.Profile.BlockReconnecting
+	localIPv6, block, blockLAN := cmp.Or(r.Profile.LocalIPv6, plan.BlockIPv6), r.Profile.BlockReconnecting, r.Profile.BlockLocalLAN
 	if r.PendingRouting != nil {
 		out := *r.PendingRouting
-		out.LocalIPv6, out.BlockReconnecting = localIPv6, block
+		out.LocalIPv6, out.BlockReconnecting, out.BlockLocalLAN = localIPv6, block, blockLAN
 		return out
 	}
-	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes, LocalIPv6: localIPv6, BlockReconnecting: block}
+	return state.Routing{Mode: r.Profile.RouteMode, Routes: r.Profile.Routes, LocalIPv6: localIPv6, BlockReconnecting: block, BlockLocalLAN: blockLAN}
 }
 
 func sameSessionRouting(a, b state.Device) bool {
 	x, y := routingOf(a), routingOf(b)
-	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes) && x.LocalIPv6 == y.LocalIPv6
+	return x.Mode == y.Mode && slices.Equal(x.Routes, y.Routes) && x.LocalIPv6 == y.LocalIPv6 &&
+		(x.Mode != plan.Full || x.BlockLocalLAN == y.BlockLocalLAN)
 }
 
 // uploadPendingRouting sends the Route mode an older Client stored locally, once. Admin keeps a mode someone already
@@ -310,7 +311,7 @@ func (d *Daemon) connectOnce(ctx context.Context, r state.Device) (Session, stat
 	defer d.phase.Store(nil)
 	rt := routingOf(r)
 	connect := func(conn state.Connection) (Session, error) {
-		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, LANs: r.Profile.LANIPv4Prefixes, Journal: d.journal, Progress: progress})
+		return d.cfg.OS.Connect(ctx, Spec{Network: r.NetworkID, MACSeed: r.MACSeed, Conn: conn, Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, BlockLocalLAN: rt.BlockLocalLAN, LANs: r.Profile.LANIPv4Prefixes, Journal: d.journal, Progress: progress})
 	}
 	sess, err := connect(conn)
 	if ctx.Err() == nil && errors.Is(err, ErrNoHandshake) && r.PSK != nil && r.PSK.CanFallBack() {

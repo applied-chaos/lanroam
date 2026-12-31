@@ -42,6 +42,7 @@ type Profile struct {
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 	// BlockReconnecting blocks traffic while a Full mode session reconnects.
 	BlockReconnecting bool `json:"block_reconnecting,omitempty"`
+	BlockLocalLAN bool `json:"block_local_lan,omitempty"`
 
 	ManagedSettings []plan.ManagedSetting `json:"managed_settings,omitempty"`
 
@@ -64,6 +65,8 @@ type Routing struct {
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 	// BlockReconnecting is never pending: older Clients did not store it.
 	BlockReconnecting bool `json:"-"`
+	// BlockLocalLAN is never pending: only the organisation sets it.
+	BlockLocalLAN bool `json:"-"`
 }
 
 // UnmarshalJSON lifts the mode and routes older Clients stored on the Device into PendingRouting, and defaults
