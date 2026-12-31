@@ -30,6 +30,7 @@ type Env struct {
 	Stdin    io.Reader                                                                     // read by `login --token -`
 	Token    string                                                                        // LANROAM_TOKEN
 	Update   func(ctx context.Context, w io.Writer, prerelease bool, version string) error // nil where self-update is unavailable
+	OpenURL  func(url string) error                                                        // nil where there is no browser to open as the user
 }
 
 const usage = `usage: lanroam <command>
@@ -40,6 +41,8 @@ const usage = `usage: lanroam <command>
                          adding the network (default no; script: echo y | lanroam login).
                          Prefer LANROAM_TOKEN or "--token -" (stdin): a TOKEN
                          on the command line shows in ps and shell history.
+  login NETWORK          sign in again to a network your organisation asks you to,
+                         without adding it again
   networks [--json]      list this machine's devices
   status [--json]        daemon and network state
   up [NETWORK]           connect a network (one at a time)
@@ -104,6 +107,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			}
 			if u := n.UpdateRequired; u != nil {
 				fmt.Fprintf(stdout, "Warning: %s %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
+			}
+			if signInDueSoon(n) {
+				fmt.Fprintf(stdout, "Warning: %s\n", signInWarning(n))
 			}
 		}
 	case "down":
@@ -262,6 +268,12 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 	if err := parse(); err != nil {
 		return err
 	}
+	switch {
+	case fs.NArg() == 1 && fs.NFlag() == 0:
+		return signInAgain(ctx, c, fs.Arg(0), out, env)
+	case fs.NArg() > 0:
+		return errors.New("usage: lanroam login NETWORK, or lanroam login [--name NAME] [--token TOKEN|-]")
+	}
 	if *token == "-" {
 		if env.Stdin == nil {
 			return errors.New("no stdin to read the token from")
@@ -413,6 +425,8 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 			s = "suspended"
 		case n.UpdateRequired != nil && n.UpdateRequired.Blocked:
 			s = "update required"
+		case n.SignIn != nil && n.SignIn.Blocked:
+			s = "sign-in required"
 		case n.ConnectPhase != "":
 			s = "connecting: " + clean(n.ConnectPhase)
 		case n.Reconnecting:
@@ -510,7 +524,7 @@ func requiredUpdateWarning(u *version.Requirement) string {
 
 func details(out io.Writer, n ipc.NetworkInfo) {
 	managed := managedNames(n.ManagedSettings)
-	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked && n.UpdateRequired == nil && managed == "" && !n.LocalLANBlocked {
+	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked && n.UpdateRequired == nil && managed == "" && !n.LocalLANBlocked && !signInDueSoon(n) {
 		return
 	}
 	fmt.Fprintf(out, "\n%s\n", clean(n.Network))
@@ -523,6 +537,9 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 	}
 	if u := n.UpdateRequired; u != nil {
 		fmt.Fprintf(out, "  Warning      %s\n               %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
+	}
+	if signInDueSoon(n) {
+		fmt.Fprintf(out, "  Warning      %s\n", signInWarning(n))
 	}
 	if n.LastError != "" && !blocked {
 		fmt.Fprintf(out, "  Error        %s\n", clean(n.LastError))

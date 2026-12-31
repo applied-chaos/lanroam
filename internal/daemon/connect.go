@@ -168,7 +168,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if r.Revoked {
 		return ipc.NetworkInfo{}, errRevoked(r)
 	}
-	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown && d.updateRequiredErr(r) == nil {
+	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown && d.droppedErr(r) == nil {
 		return d.info(r), nil
 	}
 	d.phase.Store(&connectPhase{r.NetworkID, "starting"})
@@ -182,7 +182,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	if err := d.updateRequiredErr(r); err != nil {
+	if err := d.droppedErr(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
 	if d.active != nil {
@@ -558,8 +558,8 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 		return ipc.NetworkInfo{}, err
 	}
 	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
-		if d.updateRequiredErr(r) != nil {
-			d.waitForUpdateLocked(context.WithoutCancel(ctx), a, r)
+		if d.droppedErr(r) != nil {
+			d.waitUntilServedLocked(context.WithoutCancel(ctx), a, r)
 		} else if block != nil && sameSessionRouting(before, r) {
 			d.applyBlockOnlyLocked(context.WithoutCancel(ctx), a, r)
 		} else {
@@ -616,20 +616,24 @@ func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
 	return nil
 }
 
-// waitForUpdateLocked drops a session the Bridge no longer serves, keeping the Network wanted so that it connects
+// waitUntilServedLocked drops a session the Bridge no longer serves, keeping the Network wanted so that it connects
 // again once allowed.
-func (d *Daemon) waitForUpdateLocked(ctx context.Context, a *active, r state.Device) {
+func (d *Daemon) waitUntilServedLocked(ctx context.Context, a *active, r state.Device) {
 	d.setReconnecting(a.network, false)
 	d.lastErr.Store(nil)
 	a.failures, a.retryAt = 0, time.Time{}
 	d.keepClosedLocked(ctx, a, r)
 	had := a.sess != nil
 	if err := d.dropLocked(ctx, a); err != nil {
-		d.log().Error("cannot disconnect for a required update", "network", r.NetworkName, "err", err)
+		d.log().Error("cannot disconnect a device the bridge no longer serves", "network", r.NetworkName, "err", err)
 		return
 	}
 	if had {
-		d.log().Warn("disconnected until lanroam is updated", "network", r.NetworkName)
+		why := "disconnected until lanroam is updated"
+		if d.updateRequiredErr(r) == nil {
+			why = "signed out by the organisation: disconnected until you sign in again"
+		}
+		d.log().Warn(why, "network", r.NetworkName)
 		d.reportSession(ctx, r)
 	}
 }
@@ -790,8 +794,8 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	if !ok {
 		return false
 	}
-	if d.updateRequiredErr(r) != nil && time.Since(a.lastProfile) < d.cfg.ProfileInterval {
-		d.waitForUpdateLocked(ctx, a, r)
+	if d.droppedErr(r) != nil && time.Since(a.lastProfile) < d.recheckAfter(r) {
+		d.waitUntilServedLocked(ctx, a, r)
 		return false
 	}
 	lost, reason := a.sess == nil, "no session"
@@ -820,7 +824,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		}
 		d.setReconnecting(a.network, h.State != SessionConnected)
 	}
-	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval
+	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval || deadlinePassedSinceRead(r, a.lastProfile)
 	// A saved change the session was not built with, such as when the Bridge name could not be looked up.
 	pending := a.sess != nil && !sameSessionRouting(a.built, r)
 	if !lost && !stale && !pending {
@@ -832,7 +836,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	if time.Now().Before(a.retryAt) {
 		return false
 	}
-	if lost && !a.currentLossLogged {
+	if lost && !a.currentLossLogged && d.droppedErr(r) == nil {
 		a.currentLossLogged = true
 		d.log().Warn("session lost; rebuilding", "network", r.NetworkName, "reason", reason,
 			"default_before", a.lastHealthyUnderlay.defaultInterface(), "default_after", d.currentUnderlay(ctx).defaultInterface())
@@ -858,8 +862,8 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 			_ = d.hold.stop(ctx) // observe ends the block only once a session answers
 		}
 	}
-	if d.updateRequiredErr(r) != nil {
-		d.waitForUpdateLocked(ctx, a, r)
+	if d.droppedErr(r) != nil {
+		d.waitUntilServedLocked(ctx, a, r)
 		return false
 	}
 	lost = lost || a.sess == nil

@@ -11,8 +11,11 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
+	"strings"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/signin"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -138,6 +141,23 @@ type NetworkInfo struct {
 	// UpdateRequired is set while the Network's Account needs a newer build than this one. Once Blocked the Network
 	// is not connected, and lanroamd connects it again by itself after the update.
 	UpdateRequired *version.Requirement `json:"update_required,omitempty"`
+	// SignIn is set while the Account asks the user to sign in again from time to time. Once Blocked the Network is
+	// not connected, and after the sign-in lanroamd connects a Network that was connected. URL is empty if it is not safe to open.
+	SignIn *signin.Deadline `json:"sign_in,omitempty"`
+}
+
+var plainName = regexp.MustCompile(`^[\p{L}\p{N}_][\p{L}\p{M}\p{N} _.'-]*$`)
+
+// Command is the CLI command that does verb to a Network, for a user to paste into a shell. The name comes from the
+// server, so one that a shell could act on is replaced by the ID.
+func Command(verb, network, id string) string {
+	switch {
+	case !plainName.MatchString(network):
+		network = id
+	case strings.ContainsAny(network, " '"):
+		network = `"` + network + `"`
+	}
+	return "lanroam " + verb + " " + network
 }
 
 // ModeRequest sets a Network's routing mode, extra routes (Subnet mode only), local IPv6 policy and blocking while reconnecting.

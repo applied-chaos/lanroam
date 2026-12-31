@@ -29,7 +29,16 @@ pub fn changes(prev: &ViewState, next: &ViewState, user_disconnect: bool) -> Vec
             (None, Some(n)) => out.push(connected_note(n)),
             (Some(a), Some(b)) if a.id != b.id => out.push(connected_note(b)),
             (Some(n), None) if user_disconnect => out.push(note(format!("Disconnected from {}", n.name), None)),
-            (Some(n), None) => out.push(note(format!("Connection to {} lost", n.name), Some("Retrying.".into()))),
+            (Some(n), None) => {
+                let waiting_for_sign_in = next
+                    .networks
+                    .iter()
+                    .any(|x| x.id == n.id && x.sign_in.as_ref().is_some_and(|s| s.blocked));
+                out.push(note(
+                    format!("Connection to {} lost", n.name),
+                    (!waiting_for_sign_in).then(|| "Retrying.".into()),
+                ));
+            }
             _ => {}
         }
         if prev.update != Update::Required && next.update == Update::Required {
@@ -46,6 +55,7 @@ pub fn changes(prev: &ViewState, next: &ViewState, user_disconnect: bool) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::SignIn;
     use crate::install::InstallView;
     use crate::model::{NetState, NetworkView, SignInView};
 
@@ -74,6 +84,7 @@ mod tests {
             last_error: String::new(),
             next_attempt: String::new(),
             latency_ms: None,
+            sign_in: None,
         }
     }
     fn view(connected: bool, update: Update) -> ViewState {
@@ -122,6 +133,19 @@ mod tests {
         assert_eq!(titles(n.clone()), ["Update required to connect"]);
         assert_eq!(n[0].body.as_deref(), Some("Home LAN needs 1.1.0 or later. You have 1.0.2."));
         assert!(changes(&req, &req, false).is_empty());
+    }
+
+    #[test]
+    fn a_drop_for_the_sign_in_does_not_say_retrying() {
+        let on = view(true, Update::None);
+        let mut off = view(false, Update::None);
+        off.networks[0].sign_in = Some(SignIn {
+            blocked: true,
+            ..Default::default()
+        });
+        let n = changes(&on, &off, false);
+        assert_eq!(titles(n.clone()), ["Connection to Home LAN lost"]);
+        assert_eq!(n[0].body, None);
     }
 
     #[test]

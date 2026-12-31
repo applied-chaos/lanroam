@@ -1,5 +1,5 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
-use crate::daemon::{ActiveRoute, DaemonError, LocalIPv6, NetworkInfo, RouteMode, Status};
+use crate::daemon::{ActiveRoute, DaemonError, LocalIPv6, NetworkInfo, RouteMode, SignIn, Status};
 use crate::install::InstallView;
 use serde::Serialize;
 use std::time::Duration;
@@ -72,6 +72,7 @@ pub struct NetworkView {
     pub last_error: String,
     pub next_attempt: String,
     pub latency_ms: Option<u32>,
+    pub sign_in: Option<SignIn>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -154,6 +155,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         last_error: n.last_error.clone(),
         next_attempt: n.next_attempt.clone(),
         latency_ms: n.latency_ms,
+        sign_in: n.sign_in.clone(),
     }
 }
 
@@ -749,6 +751,16 @@ mod tests {
                 "Disconnect"
             ]
         );
+    }
+
+    #[test]
+    fn the_sign_in_deadline_reaches_the_view_and_a_drop_is_not_connecting() {
+        let mut n = net("a", "Home LAN", false);
+        n.sign_in =
+            serde_json::from_str(r#"{"due_at":"2030-01-05T12:00:00Z","blocked":true,"every_days":7,"url":"https://a.example/x"}"#).unwrap();
+        let v = view(st(vec![n], false));
+        assert_eq!(v.networks[0].state, NetState::Offline);
+        assert!(v.networks[0].sign_in.as_ref().is_some_and(|s| s.blocked && !s.due_soon));
     }
 
     #[test]

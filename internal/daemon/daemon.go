@@ -52,6 +52,9 @@ type Config struct {
 	HealthInterval time.Duration
 	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
 	ProfileInterval time.Duration
+	// SignInPoll is how often to ask Admin whether a Device dropped for its sign-in is allowed again, for when the
+	// event stream is down.
+	SignInPoll time.Duration
 	// BridgeSilence is how long a Full mode session may be SessionUnderlayDown before it counts as lost. The default, 90s,
 	// is how long WireGuard itself keeps trying one handshake.
 	BridgeSilence time.Duration
@@ -148,6 +151,9 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	}
 	if cfg.ProfileInterval == 0 {
 		cfg.ProfileInterval = 10 * time.Minute
+	}
+	if cfg.SignInPoll == 0 {
+		cfg.SignInPoll = 30 * time.Second
 	}
 	if cfg.BridgeSilence == 0 {
 		cfg.BridgeSilence = 90 * time.Second
@@ -262,6 +268,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	ln = newGate(ln, d)
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
+	go d.warnOncePerDeadline(ctx)
 	if d.cfg.Follow {
 		go d.followAdmin(ctx)
 	}

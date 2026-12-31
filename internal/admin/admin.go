@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/signin"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -169,6 +170,8 @@ type Profile struct {
 	RecommendedClientVersion string `json:"recommended_client_version"`
 	// UpdateRequired is the Account's minimum, apart from Admin's global one above.
 	UpdateRequired *version.Requirement `json:"update_required"`
+	// SignIn is absent when no repeat single sign-on applies, and from Admins that predate it.
+	SignIn *signin.Deadline `json:"sign_in"`
 
 	// Device is absent from Admins that predate it.
 	Device *DeviceRef `json:"device,omitempty"`

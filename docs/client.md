@@ -28,6 +28,20 @@ An account can require a minimum version. `lanroam status` shows the version nee
 - `--rc` installs the newest release candidate.
 - `--version X.Y.Z` installs exactly that release, even an older one. Without it, `lanroam update` never installs an older release.
 
+## Signing in again
+
+An organisation that requires single sign-on can ask each user to sign in again every few days. Devices owned by the account, the account owner and accounts without the requirement are not asked.
+
+From a day before the deadline, `lanroam up` and `lanroam status` say so, and lanroamd logs it once. Run `lanroam login NETWORK`: it prints the sign-in address and opens it in your browser. It does not add the network again. Signing in while you are connected needs nothing else.
+
+After the deadline the network is disconnected, and `lanroam status` shows `sign-in required`. The device stays enrolled. After you sign in, a network that was connected connects again by itself, usually within seconds; if the event stream is down, lanroamd asks every 30 seconds. If it was not connected, run `lanroam up NETWORK`.
+
+If blocking while reconnecting is on and you were connected in full mode, traffic stays blocked after the deadline, so this computer cannot load the sign-in page. Run `lanroam down`, then `lanroam login NETWORK`, then `lanroam up NETWORK`. The address also works on another device.
+
+Only an https address on the server this computer signed in to is opened. No browser is opened when the CLI runs as root or as an elevated administrator, or on Linux without a desktop session: open the printed address yourself.
+
+`lanroam status --json` carries `sign_in` for each network that has a deadline: `due_at`, `due_soon`, `blocked`, `every_days` and `url`.
+
 ## Route modes
 
 `lanroam set mode NETWORK full` sends all traffic through the home network. `subnet` sends only traffic for the home LAN.

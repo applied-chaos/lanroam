@@ -11,6 +11,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/signin"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/version"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
@@ -18,7 +19,7 @@ import (
 
 func toProfile(p admin.Profile) state.Profile {
 	out := state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
-		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), BlockReconnecting: p.BlockReconnecting, BlockLocalLAN: p.LocalLANAccess != nil && !*p.LocalLANAccess, LANIPv4Prefixes: p.LANIPv4Prefixes, ManagedSettings: p.ManagedSettings, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion, UpdateRequired: p.UpdateRequired}
+		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), BlockReconnecting: p.BlockReconnecting, BlockLocalLAN: p.LocalLANAccess != nil && !*p.LocalLANAccess, LANIPv4Prefixes: p.LANIPv4Prefixes, ManagedSettings: p.ManagedSettings, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion, UpdateRequired: p.UpdateRequired, SignIn: p.SignIn}
 	if p.User != nil {
 		out.UserName, out.UserEmail = p.User.Name, p.User.Email
 	}
@@ -74,10 +75,23 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 		}
 	}
 	n.UpdateRequired = r.Profile.UpdateRequired.For(d.cfg.Version)
-	if err := d.updateRequiredErr(r); err != nil && !r.Revoked {
+	if s := r.Profile.SignIn; s != nil {
+		out := *s
+		out.URL, out.DueSoon = signin.SafeURL(*d.server.Load(), s.URL), s.Soon(time.Now())
+		n.SignIn = &out
+	}
+	if err := d.droppedErr(r); err != nil && !r.Revoked {
 		n.Connected, n.Reconnecting, n.LastError, n.NextAttempt = false, false, err.Error(), ""
 	}
 	return n
+}
+
+// droppedErr is why the Bridge no longer serves a Device that stays enrolled, nil when it does.
+func (d *Daemon) droppedErr(r state.Device) error {
+	if err := d.updateRequiredErr(r); err != nil {
+		return err
+	}
+	return d.signInErr(r)
 }
 
 func (d *Daemon) updateRequiredErr(r state.Device) error {

@@ -87,6 +87,22 @@ pub struct RoutingUpdate {
     pub block_reconnecting: Option<bool>,
 }
 
+/// The repeat single sign-on a company asks for. `blocked` means the Network is dropped until the user signs in.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct SignIn {
+    #[serde(default)]
+    pub due_at: String,
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default)]
+    pub due_soon: bool,
+    #[serde(default)]
+    pub every_days: u32,
+    /// Empty when lanroamd found it unsafe to open.
+    #[serde(default)]
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct NetworkInfo {
     pub network_id: String,
@@ -143,6 +159,8 @@ pub struct NetworkInfo {
     pub next_attempt: String,
     #[serde(default)]
     pub latency_ms: Option<u32>,
+    #[serde(default)]
+    pub sign_in: Option<SignIn>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
