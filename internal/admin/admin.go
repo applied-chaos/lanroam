@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // Client talks to one Admin instance.
@@ -162,6 +163,8 @@ type Profile struct {
 
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`
+	// UpdateRequired is the Account's minimum, apart from Admin's global one above.
+	UpdateRequired *version.Requirement `json:"update_required"`
 
 	// Device is absent from Admins that predate it.
 	Device *DeviceRef `json:"device,omitempty"`

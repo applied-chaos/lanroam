@@ -102,6 +102,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			if n.DNSContested {
 				fmt.Fprintf(stdout, "Warning: %s\n", contestedDNSWarning)
 			}
+			if u := n.UpdateRequired; u != nil {
+				fmt.Fprintf(stdout, "Warning: %s %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
+			}
 		}
 	case "down":
 		if err = c.Down(ctx); err == nil {
@@ -404,6 +407,8 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 			s = "disabled"
 		case n.Suspended:
 			s = "suspended"
+		case n.UpdateRequired != nil && n.UpdateRequired.Blocked:
+			s = "update required"
 		case n.ConnectPhase != "":
 			s = "connecting: " + clean(n.ConnectPhase)
 		case n.Reconnecting:
@@ -472,12 +477,24 @@ func refusedDomainWarning(n ipc.NetworkInfo) string {
 	return fmt.Sprintf("Home names may not resolve: the home network uses the public domain %q. Change it on the home router.", clean(n.RefusedDomain))
 }
 
+func requiredUpdateWarning(u *version.Requirement) string {
+	need := clean(version.Bare(u.MinimumVersion))
+	if u.Blocked {
+		return fmt.Sprintf("Not connected until you update to LANRoam %s or newer.", need)
+	}
+	return fmt.Sprintf("Update required: LANRoam %s or newer by %s.", need, u.Deadline.Local().Format("2 Jan 2006 15:04"))
+}
+
 func details(out io.Writer, n ipc.NetworkInfo) {
-	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked {
+	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked && n.UpdateRequired == nil {
 		return
 	}
 	fmt.Fprintf(out, "\n%s\n", clean(n.Network))
-	if n.LastError != "" {
+	blocked := n.UpdateRequired != nil && n.UpdateRequired.Blocked
+	if u := n.UpdateRequired; u != nil {
+		fmt.Fprintf(out, "  Warning      %s\n               %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
+	}
+	if n.LastError != "" && !blocked {
 		fmt.Fprintf(out, "  Error        %s\n", clean(n.LastError))
 		if t, err := time.Parse(time.RFC3339, n.NextAttempt); err == nil {
 			fmt.Fprintf(out, "  Retry at     %s\n", t.Local().Format(time.TimeOnly))

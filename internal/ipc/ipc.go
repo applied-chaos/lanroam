@@ -13,6 +13,7 @@ import (
 	"net/url"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 type LoginRequest struct {
@@ -130,6 +131,9 @@ type NetworkInfo struct {
 	// LastError is why the last connect attempt failed; NextAttempt (RFC 3339) is when the daemon tries again.
 	LastError   string `json:"last_error,omitempty"`
 	NextAttempt string `json:"next_attempt,omitempty"`
+	// UpdateRequired is set while the Network's Account needs a newer build than this one. Once Blocked the Network
+	// is not connected, and lanroamd connects it again by itself after the update.
+	UpdateRequired *version.Requirement `json:"update_required,omitempty"`
 }
 
 // ModeRequest sets a Network's routing mode, extra routes (Subnet mode only), local IPv6 policy and blocking while reconnecting.
@@ -352,3 +356,6 @@ func prefixStrings(ps []netip.Prefix) []string {
 	}
 	return out
 }
+
+// HowToUpdate says how to install the latest release, for messages about one that is needed.
+const HowToUpdate = `Run "sudo lanroam update", or on Windows choose Install update in the app's settings.`
