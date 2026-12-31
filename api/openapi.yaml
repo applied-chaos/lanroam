@@ -3436,13 +3436,16 @@ components:
       x-go-type: publicid.Policy
     ManagedSetting:
       type: string
-      enum: [route_mode, local_ipv6, block_reconnecting]
+      enum: [route_mode, local_ipv6, block_reconnecting, local_lan_access]
       description: "A setting a Policy fixes, so it cannot be changed. route_mode covers the routes too. Ignore unknown values"
     ManagedSettings:
       type: array
       maxItems: 16
       description: "The settings the organisation manages for this Device; a local administrator can bypass them. Empty when none are"
       items: { $ref: "#/components/schemas/ManagedSetting" }
+    LocalLanAccess:
+      type: boolean
+      description: "Whether the visited network stays reachable while connected. Absent or true means allowed. false, set only by a Policy, applies in route_mode full and also stops printing on the visited network while connected; a local administrator can bypass it"
     DevicePolicy:
       type: object
       description: "The Policy that applies to a Device; only shown to owners and admins"
@@ -3458,6 +3461,7 @@ components:
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
         block_reconnecting: { type: boolean, description: "Block traffic while reconnecting, fixed on or off" }
+        local_lan_access: { type: boolean, description: "false turns off access to the visited network while connected in route_mode full, which also stops printing there; true fixes it as allowed. Absent leaves it allowed, and only a Policy can set it" }
     PolicyInput:
       type: object
       required: [name, group_ids, account_devices, all_networks, network_ids, settings]
@@ -4045,6 +4049,7 @@ components:
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
         block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
         managed_settings: { $ref: "#/components/schemas/ManagedSettings" }
+        local_lan_access: { $ref: "#/components/schemas/LocalLanAccess" }
         policy: { $ref: "#/components/schemas/DevicePolicy" }
     DeviceEndpoint:
       type: object
@@ -4330,6 +4335,7 @@ components:
           items: { type: string, maxLength: 18, examples: [192.168.1.0/24] }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
         block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
+        local_lan_access: { $ref: "#/components/schemas/LocalLanAccess" }
         managed_settings: { $ref: "#/components/schemas/ManagedSettings" }
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
         recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
