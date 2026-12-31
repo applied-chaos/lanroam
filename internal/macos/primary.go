@@ -42,7 +42,7 @@ func (s *session) syncPrimary(ctx context.Context, table []plan.SystemRoute) {
 func (s *session) canBePrimary(table []plan.SystemRoute) bool {
 	i := slices.IndexFunc(table, func(r plan.SystemRoute) bool { return r.Dest.Bits() == 0 })
 	overVPN := i >= 0 && isVPN(table[i].Interface)
-	needsLocalDNS, needsLocalIPv6 := !s.dnsSet, s.openLocalIPv6()
+	needsLocalDNS, needsLocalIPv6 := s.dnsScript == "", s.openLocalIPv6()
 	bridgeUnpinned := s.cfg.Endpoint.Addr().Is6() && s.v6.pinnedRouter == ""
 	return s.spec.Mode == plan.Full && !overVPN && !needsLocalDNS && !needsLocalIPv6 && !bridgeUnpinned
 }

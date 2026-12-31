@@ -16,7 +16,7 @@ import (
 type session struct {
 	// localDNS: Full mode and the LAN has given no DNS server.
 	localDNS  bool
-	dnsSet    bool
+	dnsScript string // what scutil was given; "" while the LAN has given no DNS server
 	b         *Backend
 	spec      daemon.Spec
 	cfg       PlaneConfig
@@ -29,6 +29,8 @@ type session struct {
 	routerMAC string       // of the home router, when routes reach it by routerStandIn
 	contest   plan.Contest // home LAN routes we remove
 	contested bool
+	healthy   surroundings
+	restores  plan.Repairs
 	pf        pfRef
 	filterID  uint64 // journal entry of the packet filter rules
 	visited   struct {
@@ -93,12 +95,21 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	age, ok := s.plane.HandshakeAge()
 	h.HandshakeAge = age
+	ifs := s.interfaces(ctx)
 	// configd drops the ad-hoc DHCP on network changes, taking our address and every route through it.
+	if reason := s.dropped(ctx, ifs); reason != "" {
+		if err := s.restore(ctx, surroundingsOf(routes, ifs), reason); err != nil {
+			h.State, h.Reason = daemon.SessionLost, fmt.Sprintf("%s: %v", reason, err)
+			return h
+		}
+		routes = s.routeTable(ctx)
+	}
 	lease, reason := s.lostReason(ctx, routes)
 	if reason != "" {
 		h.State, h.Reason = daemon.SessionLost, reason
 		return h
 	}
+	s.healthy = surroundingsOf(routes, ifs)
 	if err := s.applyFilter(ctx); err != nil {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
@@ -207,12 +218,16 @@ func (s *session) v6Intact(ctx context.Context) bool {
 		return true
 	}
 	for _, r := range plan.IPv6Default {
-		out, _ := s.tool(ctx, cmdRoute, "-n", "get", "-inet6", r.Probe)
-		if !strings.Contains(out, "interface: "+hostIface) {
+		if !s.tunnels6(ctx, r.Probe) {
 			return false
 		}
 	}
 	return true
+}
+
+func (s *session) tunnels6(ctx context.Context, addr string) bool {
+	out, _ := s.tool(ctx, cmdRoute, "-n", "get", "-inet6", addr)
+	return strings.Contains(out, "interface: "+hostIface)
 }
 
 func (s *session) Close() {

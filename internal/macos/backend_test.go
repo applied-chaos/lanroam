@@ -69,6 +69,9 @@ type system struct {
 	vanish       string            // a route that goes away just before we delete it
 	get6         string            // what `route get -inet6` says, when set
 	dynamicStore map[string]string
+	writes       int    // how many keys scutil has set
+	onRequest    func() // what asking for a DHCP lease does
+	onRequest6   func() // the same for IPv6
 }
 
 func newSystem() *system {
@@ -94,8 +97,17 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 		}
 	}
 	switch {
+	case cmd == "/usr/sbin/scutil" && strings.HasPrefix(stdin, "show "):
+		if s.dynamicStore[strings.TrimSpace(strings.TrimPrefix(stdin, "show "))] == "" {
+			return "  No such key\n", nil
+		}
+		return "<dictionary> {\n}\n", nil
 	case cmd == "/usr/sbin/scutil":
 		s.updateStore(stdin)
+	case cmd == "/usr/sbin/ipconfig set feth100 DHCP" && s.onRequest != nil:
+		s.onRequest()
+	case cmd == "/usr/sbin/ipconfig set feth100 AUTOMATIC-V6" && s.onRequest6 != nil:
+		s.onRequest6()
 	case cmd == "/usr/sbin/ipconfig getpacket en0":
 		return s.offer, nil
 	case strings.HasPrefix(cmd, "/usr/sbin/ipconfig getpacket"):
@@ -224,6 +236,7 @@ func (s *system) updateStore(script string) {
 			dict.WriteString(key + "\n")
 		case "set":
 			s.dynamicStore[key] = dict.String()
+			s.writes++
 		case "remove":
 			delete(s.dynamicStore, key)
 		}
