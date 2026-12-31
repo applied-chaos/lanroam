@@ -44,10 +44,13 @@ type system struct {
 	table   []windows.Route
 	addrs   map[string][]windows.Address
 	lease   *plan.Lease
-	onlyDNS bool             // DNS is held to the adapter
-	routed  []string         // "domain -> servers"
-	held6   netip.Addr       // the one IPv6 address still allowed while the rest is blocked
-	blocks  [][]windows.Pass // blocks of all traffic now in place
+	onlyDNS bool               // DNS is held to the adapter
+	routed  []string           // "domain -> servers"
+	held6   netip.Addr         // the one IPv6 address still allowed while the rest is blocked
+	blocks  [][]windows.Pass   // blocks of all traffic now in place
+	lan     []windows.LANBlock // blocks of the local LAN now in place, oldest first
+	lanErr  error
+	ifaces  []windows.Interface
 	servers map[string][]netip.Addr
 	log     []string
 	t       *testing.T
@@ -184,6 +187,28 @@ func (s *system) BlockAll(except []windows.Pass) (func(), error) {
 		s.edit(func() {
 			if s.blocks = s.blocks[1:]; len(s.blocks) == 0 {
 				s.log = append(s.log, "unblock all")
+			}
+		})
+	}, nil
+}
+
+func (s *system) Interfaces() ([]windows.Interface, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.ifaces), nil
+}
+
+func (s *system) BlockLocalLAN(b windows.LANBlock) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lanErr != nil {
+		return nil, s.lanErr
+	}
+	s.lan = append(s.lan, b)
+	return func() {
+		s.edit(func() {
+			if s.lan = s.lan[1:]; len(s.lan) == 0 {
+				s.log = append(s.log, "unblock lan")
 			}
 		})
 	}, nil

@@ -87,7 +87,29 @@ func (p Pass) conditions(app *fwpBlob, pin *runtime.Pinner) ([]fwpCondition, err
 	return cs, nil
 }
 
+// layerBlock blocks a layer but for except: only, or everything when only is empty.
+type layerBlock struct {
+	layer  sys.GUID
+	family Family
+	except []Pass
+	only   []netip.Prefix // IPv6
+}
+
 func (winSystem) BlockAll(except []Pass) (func(), error) {
+	return blockLayers("Traffic is blocked until reconnected", []layerBlock{
+		{layer: layerConnect4, family: V4, except: except}, {layer: layerConnect6, family: V6, except: except},
+	})
+}
+
+// BlockLocalLAN needs the accept layers too: Windows does not check answers to a connection it accepted at the connect ones.
+func (winSystem) BlockLocalLAN(b LANBlock) (func(), error) {
+	return blockLayers("The local LAN is blocked by your organisation", []layerBlock{
+		{layer: layerConnect4, family: V4, except: b.Out}, {layer: layerConnect6, family: V6, except: b.Out, only: b.IPv6},
+		{layer: layerAccept4, family: V4, except: b.In}, {layer: layerAccept6, family: V6, except: b.In, only: b.IPv6},
+	})
+}
+
+func blockLayers(name string, layers []layerBlock) (func(), error) {
 	app, free, err := thisProgram()
 	if err != nil {
 		return nil, fmt.Errorf("identify lanroamd to the firewall: %w", err)
@@ -101,12 +123,9 @@ func (winSystem) BlockAll(except []Pass) (func(), error) {
 			r()
 		}
 	}
-	for _, l := range []struct {
-		layer  sys.GUID
-		family Family
-	}{{layerConnect4, V4}, {layerConnect6, V6}} {
+	for _, l := range layers {
 		var rules []filterRule
-		for _, p := range except {
+		for _, p := range l.except {
 			if p.Family != AnyFamily && p.Family != l.family {
 				continue
 			}
@@ -117,7 +136,11 @@ func (winSystem) BlockAll(except []Pass) (func(), error) {
 			}
 			rules = append(rules, filterRule{fwpPermit, cs})
 		}
-		r, err := addFilters("Traffic is blocked until reconnected", []sys.GUID{l.layer}, append(rules, filterRule{action: fwpBlock}), &pin)
+		blocked := filterRule{action: fwpBlock}
+		for _, p := range l.only {
+			blocked.conditions = append(blocked.conditions, toward(p, &pin))
+		}
+		r, err := addFilters(name, []sys.GUID{l.layer}, append(rules, blocked), &pin)
 		if err != nil {
 			release()
 			return nil, err

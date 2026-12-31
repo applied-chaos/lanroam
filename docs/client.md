@@ -157,6 +157,7 @@ The installer adds whoever is signed in to the `lanroam` group. `/S` installs si
 In full mode:
 
 - Devices on the network the PC is physically on cannot be discovered by name.
+- With local LAN access off, a VPN whose adapter looks like an Ethernet card, such as OpenVPN's TAP adapter, counts as the local network and is blocked too.
 - `.local` names do not resolve while another program, such as Docker Desktop or Internet Connection Sharing, holds the DNS port on every address.
 - Extra routes that the local network's DHCP server sends are still followed, so traffic to those addresses leaves outside the tunnel.
 
