@@ -808,16 +808,16 @@ func TestHealth(t *testing.T) {
 
 func TestIPv6FullMode(t *testing.T) {
 	r := newRig(t)
-	r.sys.ifconfig = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	r.sys.ifconfig = "\tinet6 2001:db8:1:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
 	r.sys.ndpR = "fe80::5a9c:fcff:fe10:2717%feth100 if=feth100, flags=, pref=high, expire=29m\n"
-	r.sys.ndpP = "2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
+	r.sys.ndpP = "2001:db8:1:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
 	s := r.connect(plan.Full)
 	inOrder(t, r.sys.commands(),
 		"/usr/sbin/ipconfig set feth100 AUTOMATIC-V6",
 		"/sbin/route -n add -inet6 ::/1 fe80::5a9c:fcff:fe10:2717%feth100",
 		"/sbin/route -n add -inet6 8000::/1 fe80::5a9c:fcff:fe10:2717%feth100",
 	)
-	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || h.IPv6 != "2a0f:85c1:d91:1000:71:e678:8997:7881" {
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected || h.IPv6 != "2001:db8:1:1000:71:e678:8997:7881" {
 		t.Fatalf("%+v", h)
 	}
 	if !slices.Contains(r.kinds(), "route6") {
@@ -866,7 +866,7 @@ func (r *rig) wantNotPrimary() {
 
 func TestFullModeMakesTheTunnelPrimary(t *testing.T) {
 	ctx := context.Background()
-	const addr, router = "2a0f:85c1:d91:1000:71:e678:8997:7881", "fe80::5a9c:fcff:fe10:2717"
+	const addr, router = "2001:db8:1:1000:71:e678:8997:7881", "fe80::5a9c:fcff:fe10:2717"
 	connect := func(t *testing.T) (*rig, daemon.Session) {
 		r := newRig(t)
 		r.sys.ifconfig = v6Addr
@@ -890,9 +890,9 @@ func TestFullModeMakesTheTunnelPrimary(t *testing.T) {
 	})
 	t.Run("follows the IPv6 address", func(t *testing.T) {
 		r, s := connect(t)
-		r.sys.ifconfig = strings.Replace(v6Addr, addr, "2a0f:85c1:d91:1000::9", 1)
+		r.sys.ifconfig = strings.Replace(v6Addr, addr, "2001:db8:1:1000::9", 1)
 		s.Health(ctx)
-		r.wantPrimary("2a0f:85c1:d91:1000::9", router)
+		r.wantPrimary("2001:db8:1:1000::9", router)
 	})
 	t.Run("follows the IPv6 router", func(t *testing.T) {
 		r, s := connect(t)
@@ -957,9 +957,9 @@ func TestTunnelIsNotPrimaryWhenTheMacNeedsTheLocalNetwork(t *testing.T) {
 func TestIPv6EndpointIsPinnedBeforeTheIPv6Default(t *testing.T) {
 	r := newRig(t)
 	r.endpoint = "[2001:db8:113::1]:51820"
-	r.sys.ifconfig = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	r.sys.ifconfig = "\tinet6 2001:db8:1:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
 	r.sys.ndpR = "fe80::a0ee:1aff:febb:a664%en0 if=en0, flags=OT, pref=medium, expire=2h29m12s\nfe80::5a9c:fcff:fe10:2717%feth100 if=feth100, flags=, pref=high, expire=29m\n"
-	r.sys.ndpP = "2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
+	r.sys.ndpP = "2001:db8:1:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
 	r.connect(plan.Full)
 	if r.plane.cfg.Endpoint != netip.MustParseAddrPort("[2001:db8:113::1]:51820") {
 		t.Fatalf("plane endpoint %s", r.plane.cfg.Endpoint)
@@ -979,10 +979,10 @@ func TestIPv6EndpointIsPinnedBeforeTheIPv6Default(t *testing.T) {
 func TestIPv6EndpointPinFollowsThePhysicalRouter(t *testing.T) {
 	r := newRig(t)
 	r.endpoint = "[2001:db8:113::1]:51820"
-	r.sys.ifconfig = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	r.sys.ifconfig = "\tinet6 2001:db8:1:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
 	feth := "fe80::5a9c:fcff:fe10:2717%feth100 if=feth100, flags=, pref=high, expire=29m\n"
 	r.sys.ndpR = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n" + feth
-	r.sys.ndpP = "2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
+	r.sys.ndpP = "2001:db8:1:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    fe80::5a9c:fcff:fe10:2717%feth100 (reachable)\n"
 	s := r.connect(plan.Full)
 	r.sys.ndpR = "fe80::2%en1 if=en1, flags=OT, pref=medium, expire=2h\n" + feth
 	s.Health(context.Background())
@@ -1000,12 +1000,12 @@ func TestIPv6EndpointPinFollowsThePhysicalRouter(t *testing.T) {
 
 const (
 	lanRouter6 = "fe80::5a9c:fcff:fe10:2717%feth100"
-	v6Addr     = "\tinet6 2a0f:85c1:d91:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	v6Addr     = "\tinet6 2001:db8:1:1000:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
 )
 
 func advertisedBy(router string) (ndpR, ndpP string) {
 	return router + " if=feth100, flags=, pref=high, expire=29m\n",
-		"2a0f:85c1:d91:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    " + router + " (reachable)\n"
+		"2001:db8:1:1000::/64 if=feth100\nflags=ALO\n  advertised by\n    " + router + " (reachable)\n"
 }
 
 func TestIPv6SubnetRoutesGoThroughTheLANRouterAndNoDefault(t *testing.T) {
@@ -1593,19 +1593,19 @@ func TestSubnetModeLeavesABridgeOnTheLocalNetworkUnpinned(t *testing.T) {
 
 func TestSubnetModePinsAnIPv6BridgeBeforeHomeIPv6(t *testing.T) {
 	r := newRig(t)
-	r.endpoint = "[2a0f:85c1:d91:1000::9]:51820" // inside the home LAN's own prefix
+	r.endpoint = "[2001:db8:1:1000::9]:51820" // inside the home LAN's own prefix
 	r.sys.ifconfig = v6Addr
 	ndpR, ndpP := advertisedBy(lanRouter6)
 	r.sys.ndpR, r.sys.ndpP = "fe80::1%en0 if=en0, flags=OT, pref=medium, expire=2h\n"+ndpR, ndpP
 	r.connect(plan.Subnet)
-	inOrder(t, r.sys.commands(), "/sbin/route -n add -inet6 2a0f:85c1:d91:1000::9/128 fe80::1%en0", "/usr/sbin/ipconfig set feth100 AUTOMATIC-V6")
+	inOrder(t, r.sys.commands(), "/sbin/route -n add -inet6 2001:db8:1:1000::9/128 fe80::1%en0", "/usr/sbin/ipconfig set feth100 AUTOMATIC-V6")
 }
 
 func TestSubnetModeDropsIPv6RoutesTheHomeLANAdds(t *testing.T) {
 	const kept = `default fe80::1%en0 UGcg en0
 default fe80::5a9c:fcff:fe10:2717%feth100 UGcIg feth100
-2a0f:85c1:d91:1000::/64 link#20 UC feth100
-2a0f:85c1:d91:1000:71:e678:8997:7881 62:3a:df:a4:21:d3 UHL lo0
+2001:db8:1:1000::/64 link#20 UC feth100
+2001:db8:1:1000:71:e678:8997:7881 62:3a:df:a4:21:d3 UHL lo0
 2001:db8:113::/64 link#15 UC en0
 fe80::%feth100/64 link#20 UCI feth100
 ff02::%feth100/32 link#20 UmCI feth100
