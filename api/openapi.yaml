@@ -78,6 +78,29 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/AuthProvider"
+  /auth/sso:
+    post:
+      operationId: startSso
+      tags: [auth]
+      security: []
+      summary: "Start signing in through a company's own provider, found by the domain of the email address. Sets a cookie that the provider's reply needs, so send the browser to the returned url from the same browser. 404 sso_not_found when no Account signs people in for that domain; 429 rate_limited; 502 provider_unavailable. The session it leads to opens only that company's Account."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoStart" }
+      responses:
+        "200":
+          description: Send the browser here
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SsoRedirect" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /auth/logout:
     post:
       operationId: logout
@@ -1307,7 +1330,7 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
-  /accounts/{accountId}/policies/order:
+  /accounts/{accountId}/policy-order:
     parameters:
       - $ref: "#/components/parameters/accountId"
     put:
@@ -1643,6 +1666,82 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getSso
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The Account's single sign-on: the redirect URI to register with the provider and, once set, the connection (owners and admins). Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteSso
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Disconnect the provider (owners and admins). Browser sessions opened through it end at once; Memberships and Devices stay. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "204":
+          description: Disconnected, or nothing was connected
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/oidc:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: putSsoOidc
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Connect an OpenID Connect provider or change the connection (owners and admins). A change needs a new test before anyone can sign in, and a new issuer or client ID also ends the sessions opened through the old one. 422 invalid_issuer, invalid_client_id or client_secret_required. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoOidcInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/test:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: testSso
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Start a test sign-in (owners and admins). Send the browser to the returned url; it comes back to /app/accounts/<id>/account/sso?test=ok or ?test=<reason>. A test signs nobody in and adds nobody. People can sign in once a test has succeeded. 409 sso_not_connected; 429 rate_limited; 502 provider_unavailable. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: Send the browser here
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SsoRedirect" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/ownership:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1973,6 +2072,56 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/access:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getNetworkAccess
+      tags: [networks]
+      security: [{ cookieAuth: [] }]
+      summary: "Who may use the Network (owners and admins). Answers without Enterprise features too, as a limit outlasts them."
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setNetworkAccess
+      tags: [networks]
+      security: [{ cookieAuth: [] }]
+      summary: "Open the Network to everyone in the Account or limit it to Groups (owners and admins; idempotent). Access is to the whole Network, including its Remote bridges. Owners, admins and the Account's own Devices always have it. For a member without it the Network does not exist, and their Devices there are Suspended until it returns. Limiting a Network or taking a Group away needs Enterprise features: 403 enterprise_required without them; opening it up does not."
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SetNetworkAccess" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}/audit-events:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -3090,7 +3239,43 @@ components:
           type: array
           maxItems: 100000
           items: { $ref: "#/components/schemas/UserID" }
+        network_ids:
+          type: array
+          maxItems: 10000
+          description: The limited Networks this Group gives access to. Deleting the Group takes that access away
+          items: { $ref: "#/components/schemas/NetworkID" }
         created_at: { type: string, maxLength: 64, format: date-time }
+    NetworkAccessMode:
+      type: string
+      enum: [everyone, groups]
+      x-enum-varnames: [NetworkAccessEveryone, NetworkAccessGroups]
+      description: "everyone in the Account, or only members of the chosen Groups as well as owners and admins"
+    NetworkAccess:
+      type: object
+      required: [mode, groups]
+      properties:
+        mode: { $ref: "#/components/schemas/NetworkAccessMode" }
+        groups:
+          type: array
+          maxItems: 1000
+          description: "By name. Empty when mode is everyone. With mode groups, empty means only owners and admins, as after the last Group with access is deleted"
+          items: { $ref: "#/components/schemas/NetworkAccessGroup" }
+    NetworkAccessGroup:
+      type: object
+      required: [id, name]
+      properties:
+        id: { $ref: "#/components/schemas/GroupID" }
+        name: { type: string, maxLength: 255 }
+    SetNetworkAccess:
+      type: object
+      required: [mode]
+      properties:
+        mode: { $ref: "#/components/schemas/NetworkAccessMode" }
+        group_ids:
+          type: array
+          maxItems: 1000
+          description: "Replaces the Groups with access. Required when mode is groups; an empty list leaves only owners and admins. Leave out when mode is everyone"
+          items: { $ref: "#/components/schemas/GroupID" }
     GroupList:
       type: object
       required: [items]
@@ -3136,6 +3321,40 @@ components:
       required: [domain]
       properties:
         domain: { type: string, minLength: 1, maxLength: 253 }
+    SsoStart:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, minLength: 3, maxLength: 320 }
+    SsoRedirect:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, maxLength: 8192 }
+    Sso:
+      type: object
+      required: [redirect_uri]
+      properties:
+        redirect_uri: { type: string, maxLength: 2048, description: Register this with the provider; it is the same before and after connecting }
+        connection: { $ref: "#/components/schemas/SsoConnection" }
+    SsoConnection:
+      type: object
+      required: [protocol, issuer, client_id, allow_missing_email_verified, updated_at]
+      properties:
+        protocol: { type: string, enum: [oidc], x-enum-varnames: [SsoOidc] }
+        issuer: { type: string, maxLength: 500 }
+        client_id: { type: string, maxLength: 255 }
+        allow_missing_email_verified: { type: boolean, description: "Accept a provider that never says whether an address is verified, as Microsoft Entra does not. One that says it is unverified is always refused" }
+        tested_at: { type: string, maxLength: 64, format: date-time, description: "When a test sign-in last succeeded with these settings; absent until then, and nobody can sign in meanwhile" }
+        updated_at: { type: string, maxLength: 64, format: date-time }
+    SsoOidcInput:
+      type: object
+      required: [issuer, client_id]
+      properties:
+        issuer: { type: string, minLength: 1, maxLength: 500, description: "An https URL, exactly as the provider gives it" }
+        client_id: { type: string, minLength: 1, maxLength: 255 }
+        client_secret: { type: string, minLength: 1, maxLength: 1024, writeOnly: true, description: "Never returned. Leave it out to keep the current one, which needs the same issuer" }
+        allow_missing_email_verified: { type: boolean, default: false }
     InviteID:
       description: "An Invite's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -3340,6 +3559,9 @@ components:
         address_suppressed: { type: boolean, description: "Email to the User bounced or was reported, so only security email is sent" }
         site_url: { type: string, maxLength: 2048, description: "The public site, for links such as Contact" }
         owned_accounts: { $ref: "#/components/schemas/OwnedAccounts" }
+        sso_account_id:
+          $ref: "#/components/schemas/AccountID"
+          description: "Set when the session was opened through this Account's single sign-on. Such a session opens no other Account and cannot change the User: those requests answer 403 sso_session"
     UserProfile:
       type: object
       required: [name, email, mail_enabled, methods, email_options]
@@ -3528,6 +3750,7 @@ components:
         mtu: { type: integer, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, maximum: 3600, examples: [25] }
         suspended: { type: boolean, description: "True while the Network is Suspended: read-only, its Devices cannot connect" }
+        limited: { type: boolean, description: "Only the chosen Groups may use the Network, besides owners and admins; see its access. Absent for members" }
         add_device_refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "Set by GET one Network, for every role: why adding or enabling a Device here would be refused now (a Quota limit, or the Account being over Quota); absent when there is room" }
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
@@ -4034,6 +4257,7 @@ components:
         mac: { type: string, maxLength: 17, pattern: "^([0-9a-f]{2}:){5}[0-9a-f]{2}$", examples: ["02:4c:52:a1:b2:c3"], description: "The MAC address of the Device's bridged interface on the Network's LAN, reported by the Client (PUT /client/lan-ip); only in the Device list; absent until reported" }
         app_version: { type: string, maxLength: 50, description: Reported by the Client at sign-in; absent for manually added Devices }
         status: { type: string, enum: [enabled, disabled, pending, suspended], description: "pending: created with an Enrolment token, no key yet; it holds an address and counts towards Quota" }
+        access_lost: { type: boolean, description: "Suspended because its User may not use the Network; it resumes when they may, if the Quota has room. Only in the Device list and detail; absent otherwise" }
         created_at: { type: string, maxLength: 64, format: date-time }
         last_handshake: { type: string, maxLength: 64, format: date-time, description: From the Bridge status; absent when unknown or never }
         rx_bytes: { type: integer, maximum: 9007199254740991, format: int64, description: Bytes the Bridge received from this Device; absent when no status }
