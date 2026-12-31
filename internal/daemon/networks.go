@@ -84,7 +84,11 @@ func (d *Daemon) updateRequiredErr(r state.Device) error {
 	if u == nil || !u.Blocked {
 		return nil
 	}
-	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and %s needs %s or newer. %s", version.Bare(d.cfg.Version), r.NetworkName, version.Bare(u.MinimumVersion), ipc.HowToUpdate)
+	how := ipc.HowToUpdate
+	if d.isLive(r.NetworkID) && d.hold.blocking.Load() {
+		how = `Traffic is blocked: run "lanroam down" before downloading the update. ` + how
+	}
+	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and %s needs %s or newer. %s", version.Bare(d.cfg.Version), r.NetworkName, version.Bare(u.MinimumVersion), how)
 }
 
 func (d *Daemon) connecting(network string) bool {

@@ -42,14 +42,6 @@ func (e *env) up() {
 
 func (f *fakeOS) connectCount() int { f.mu.Lock(); defer f.mu.Unlock(); return f.connects }
 
-func (e *env) waitBlockedForUpdate() {
-	e.t.Helper()
-	e.eventually("waiting for an update", func() bool {
-		n := e.home()
-		return !n.Connected && !n.Reconnecting && !n.TrafficBlocked && strings.Contains(n.LastError, "update required")
-	})
-}
-
 func TestARequiredUpdateIsReportedDuringTheGracePeriod(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
@@ -93,41 +85,89 @@ func TestUpSaysUpdateRequiredOnceBlocked(t *testing.T) {
 	}
 }
 
-func (e *env) changeSettings() {
+func (e *env) waitForTraffic(what string, blocked bool) {
 	e.t.Helper()
-	if _, err := e.client.SetBlockReconnecting(context.Background(), "Home", true); err != nil {
-		e.t.Fatal(err)
-	}
-	if _, err := e.client.SetMode(context.Background(), "Home", plan.Full); err != nil {
-		e.t.Fatal(err)
-	}
+	e.eventually(what, func() bool {
+		n := e.home()
+		ev := e.os.seen()
+		return !n.Connected && !n.Reconnecting && n.TrafficBlocked == blocked && strings.Contains(n.LastError, "update required") &&
+			strings.Contains(n.LastError, `"lanroam down"`) == blocked && (slices.Contains(ev, "block") && ev[len(ev)-1] != "unblock") == blocked
+	})
 }
 
-func TestBlockedForItsVersionStopsReconnectingUnblocksTrafficAndReturns(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, quickProfile)
+func (e *env) blockedWhileConnected() {
+	e.t.Helper()
 	e.admin.SetBlockReconnecting(true)
 	e.login()
 	e.up()
 	e.admin.SetUpdateRequired(required(true))
-	e.waitBlockedForUpdate()
-	if n := e.home(); n.UpdateRequired == nil || !n.UpdateRequired.Blocked {
-		t.Fatalf("%+v", n)
-	}
+	e.waitForTraffic("held blocked", true)
+}
+
+func TestBlockedForItsVersionWithBlockingOnKeepsTrafficBlockedUntilLifted(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, quickProfile)
+	e.blockedWhileConnected()
 	was := e.os.connectCount()
 	time.Sleep(50 * time.Millisecond)
 	if got := e.os.connectCount(); got != was {
 		t.Fatalf("kept trying to connect: %d then %d", was, got)
 	}
-	e.changeSettings()
-	time.Sleep(20 * time.Millisecond)
-	e.waitBlockedForUpdate()
-	if ev := e.os.seen(); slices.Contains(ev, "block") && ev[len(ev)-1] == "block" {
-		t.Fatalf("left blocked: %v", ev)
+	if _, err := e.client.Up(context.Background(), "Home"); err == nil || !strings.Contains(err.Error(), `"lanroam down"`) {
+		t.Fatalf("up %v", err)
 	}
+	e.waitForTraffic("still blocked after up", true)
 
 	e.admin.SetUpdateRequired(nil)
-	e.eventually("reconnected", func() bool { return e.home().Connected })
+	e.eventually("reconnected", func() bool { n := e.home(); return n.Connected && !n.TrafficBlocked })
+}
+
+func TestTurningBlockingOffWhileBlockedForItsVersionUnblocksAtOnce(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*env) error{
+		"blocking off": func(e *env) error {
+			_, err := e.client.SetBlockReconnecting(context.Background(), "Home", false)
+			return err
+		},
+		"subnet mode": func(e *env) error {
+			_, err := e.client.SetMode(context.Background(), "Home", plan.Subnet)
+			return err
+		},
+		"disconnect": func(e *env) error { return e.client.Down(context.Background()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, quickProfile)
+			e.blockedWhileConnected()
+			if err := change(e); err != nil {
+				t.Fatal(err)
+			}
+			if ev := e.os.seen(); ev[len(ev)-1] != "unblock" || e.home().TrafficBlocked {
+				t.Fatalf("still blocked: %v", ev)
+			}
+		})
+	}
+}
+
+func TestBlockedForItsVersionWithBlockingOffLeavesTrafficAlone(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, quickProfile)
+	e.login()
+	e.up()
+	e.admin.SetUpdateRequired(required(true))
+	e.waitForTraffic("disconnected, not blocked", false)
+}
+
+func TestARestartWhileBlockedForItsVersionDoesNotBlockTraffic(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, quickProfile)
+	e.blockedWhileConnected()
+	e.stop()
+	e.os.mu.Lock()
+	e.os.events = nil
+	e.os.mu.Unlock()
+	e.start(quickProfile)
+	e.waitForTraffic("disconnected, not blocked", false)
 }
 
 func TestAnUpdatedClientConnectsAgainByItself(t *testing.T) {
@@ -136,7 +176,7 @@ func TestAnUpdatedClientConnectsAgainByItself(t *testing.T) {
 	e.login()
 	e.up()
 	e.admin.SetUpdateRequired(required(true))
-	e.waitBlockedForUpdate()
+	e.waitForTraffic("waiting for an update", false)
 	e.stop()
 	// Admin has not yet seen the new version, so the Profile may still say blocked.
 	e.start(func(c *daemon.Config) { quickProfile(c); c.Version = "1.4.0" })
@@ -156,5 +196,5 @@ func TestASilentBridgeInSubnetModeAsksAdminWhy(t *testing.T) {
 	e.os.mu.Lock()
 	e.os.health = daemon.SessionUnderlayDown
 	e.os.mu.Unlock()
-	e.waitBlockedForUpdate()
+	e.waitForTraffic("waiting for an update", false)
 }

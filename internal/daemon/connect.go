@@ -596,12 +596,12 @@ func (d *Daemon) dropLocked(ctx context.Context, a *active) error {
 }
 
 // waitForUpdateLocked drops a session the Bridge no longer serves, keeping the Network wanted so that it connects
-// again once allowed. Traffic is not blocked meanwhile, or the update could not be downloaded.
+// again once allowed.
 func (d *Daemon) waitForUpdateLocked(ctx context.Context, a *active, r state.Device) {
 	d.setReconnecting(a.network, false)
 	d.lastErr.Store(nil)
 	a.failures, a.retryAt = 0, time.Time{}
-	_ = d.hold.stop(ctx) // logged, and tried again at the next check
+	d.keepClosedLocked(ctx, a, r)
 	had := a.sess != nil
 	if err := d.dropLocked(ctx, a); err != nil {
 		d.log().Error("cannot disconnect for a required update", "network", r.NetworkName, "err", err)
@@ -619,7 +619,7 @@ func (d *Daemon) keepClosedLocked(ctx context.Context, a *active, r state.Device
 	if rt.Mode != plan.Full {
 		a.full = false
 	}
-	if a.full && rt.BlockReconnecting && d.updateRequiredErr(r) == nil {
+	if a.full && rt.BlockReconnecting {
 		d.hold.start(ctx)
 		return
 	}
@@ -643,6 +643,12 @@ func (d *Daemon) applyBlockOnlyLocked(ctx context.Context, a *active, r state.De
 }
 
 var errInterruptedBySetting = errors.New("interrupted by a settings change")
+
+func (d *Daemon) abortReconnect(network string) {
+	if abort := d.abortRebuild.Load(); abort != nil && d.isLive(network) && d.isReconnecting(network) {
+		(*abort)(errInterruptedBySetting)
+	}
+}
 
 // lockInterruptingRebuild takes d.mu without waiting for a reconnect attempt, which it ends.
 func (d *Daemon) lockInterruptingRebuild() {

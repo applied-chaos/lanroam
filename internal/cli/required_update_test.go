@@ -1,12 +1,37 @@
 package cli_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
+
+func (r *rig) simulateAdminChange() {
+	r.t.Helper()
+	if _, err := ipc.Dial(r.sock).Refresh(context.Background(), "Home"); err != nil {
+		r.t.Fatal(err)
+	}
+	r.run("set", "mode", "Home", "full")
+}
+
+func TestStatusSaysToDisconnectBeforeUpdatingWhileTrafficIsBlocked(t *testing.T) {
+	r := newRig(t)
+	r.admin.SetBlockReconnecting(true)
+	r.run("login")
+	r.run("up")
+	r.admin.SetUpdateRequired(&version.Requirement{MinimumVersion: "10.0.0", Deadline: time.Date(2030, 1, 5, 12, 0, 0, 0, time.UTC), Blocked: true})
+	r.simulateAdminChange()
+
+	const want = "Warning      Traffic is blocked: run lanroam down before downloading the update."
+	code, out, errs := r.run("status")
+	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "without LANRoam") {
+		t.Fatalf("status %d\n%s\n%s", code, out, errs)
+	}
+}
 
 func TestUpAndStatusSayWhenAnUpdateIsRequired(t *testing.T) {
 	r := newRig(t)

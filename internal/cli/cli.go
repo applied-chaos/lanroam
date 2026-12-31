@@ -468,9 +468,10 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 }
 
 const (
-	localDNSWarning     = "No home DNS server: lookups use the local network's DNS."
-	contestedDNSWarning = "Another program keeps changing the DNS settings: names may not resolve."
-	blockedWarning      = "Traffic is blocked: run lanroam down to go online without LANRoam."
+	localDNSWarning         = "No home DNS server: lookups use the local network's DNS."
+	contestedDNSWarning     = "Another program keeps changing the DNS settings: names may not resolve."
+	blockedWarning          = "Traffic is blocked: run lanroam down to go online without LANRoam."
+	blockedForUpdateWarning = "Traffic is blocked: run lanroam down before downloading the update."
 )
 
 func refusedDomainWarning(n ipc.NetworkInfo) string {
@@ -501,7 +502,11 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 		}
 	}
 	if n.TrafficBlocked {
-		fmt.Fprintf(out, "  Warning      %s\n", blockedWarning)
+		warning := blockedWarning
+		if blocked {
+			warning = blockedForUpdateWarning
+		}
+		fmt.Fprintf(out, "  Warning      %s\n", warning)
 	}
 	if n.LocalDNS {
 		fmt.Fprintf(out, "  Warning      %s\n", localDNSWarning)
