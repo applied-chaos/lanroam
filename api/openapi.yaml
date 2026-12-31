@@ -179,7 +179,7 @@ paths:
       operationId: updateProfile
       tags: [auth]
       security: [{ cookieAuth: [] }]
-      summary: Change the display name and pick the contact address from a linked sign-in method
+      summary: "Change the display name and pick the contact address from a linked sign-in method (403 address_required from a session that cannot open an Account the caller owns or has owned)"
       requestBody:
         required: true
         content:
@@ -240,7 +240,7 @@ paths:
       operationId: unlinkSignIn
       tags: [auth]
       security: [{ cookieAuth: [] }]
-      summary: Unlink a sign-in method (400 when it is the only one, 404 when it is not linked)
+      summary: "Unlink a sign-in method (400 when it is the only one, or the only one that opens one of the caller's Accounts; 404 when it is not linked; 403 address_required from a session that cannot open an Account the caller owns or has owned)"
       parameters:
         - name: kind
           in: path
@@ -1391,7 +1391,7 @@ paths:
       operationId: getClientVersionPolicy
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "The oldest Client version the Account allows, and the Devices reporting an older one (owners and admins). Needs Enterprise features: 403 enterprise_required without them."
+      summary: "The oldest Client version the Account allows, and the Devices reporting an older one (owners and admins). Without Enterprise features it can still be read, and nothing is required meanwhile."
       responses:
         "200":
           description: OK
@@ -1428,7 +1428,7 @@ paths:
       operationId: deleteClientVersionPolicy
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Stop requiring a Client version; Devices dropped for it return (owners and admins; idempotent). Needs Enterprise features: 403 enterprise_required without them."
+      summary: "Stop requiring a Client version; Devices dropped for it return (owners and admins; idempotent). It works without Enterprise features too, so that what was set up can be turned off."
       responses:
         "204": { description: Removed }
         "400": { $ref: "#/components/responses/Error" }
@@ -1575,7 +1575,7 @@ paths:
       operationId: listGroups
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "The Account's Groups, by name (owners and admins). Groups need Enterprise features: 403 enterprise_required without them."
+      summary: "The Account's Groups, by name (owners and admins). Groups need Enterprise features, but can still be read without them, to see who a limited Network is limited to."
       responses:
         "200":
           description: OK
@@ -1616,7 +1616,7 @@ paths:
       operationId: getGroup
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "One Group and who is in it (owners and admins). Groups need Enterprise features: 403 enterprise_required without them."
+      summary: "One Group and who is in it (owners and admins). Groups need Enterprise features, but can still be read without them."
       parameters:
         - name: groupId
           in: path
@@ -1732,7 +1732,7 @@ paths:
       operationId: listDomains
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "The Account's email domains and whether each is proven (owners and admins). Domains need Enterprise features: 403 enterprise_required without them."
+      summary: "The Account's email domains and whether each is proven (owners and admins). Domains need Enterprise features: but they can still be read without them."
       responses:
         "200":
           description: OK
@@ -1773,7 +1773,7 @@ paths:
       operationId: deleteDomain
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Remove a domain; it stops counting at once (owners and admins). Domains need Enterprise features: 403 enterprise_required without them."
+      summary: "Remove a domain; it stops counting at once (owners and admins). It works without Enterprise features too, so that what was set up can be turned off."
       parameters:
         - name: domainId
           in: path
@@ -1819,7 +1819,7 @@ paths:
       operationId: getSso
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "The Account's single sign-on: the redirect URI to register with the provider and, once set, the connection (owners and admins). Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "The Account's single sign-on: the redirect URI to register with the provider and, once set, the connection (owners and admins). This can still be read without Enterprise features."
       responses:
         "200":
           description: OK
@@ -1834,7 +1834,7 @@ paths:
       operationId: deleteSso
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Disconnect the provider (owners and admins). Browser sessions opened through it end at once; Memberships and Devices stay. While single sign-on is required it is refused: 409 sso_is_required. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "Disconnect the provider (owners and admins). Browser sessions opened through it end at once; Memberships and Devices stay. While single sign-on is required it is refused: 409 sso_is_required. It works without Enterprise features too, so that what was set up can be turned off."
       responses:
         "204":
           description: Disconnected, or nothing was connected
@@ -1869,6 +1869,102 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/saml:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: putSsoSaml
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Connect a SAML provider or change the connection (owners and admins). Give either metadata or all of issuer, sign_in_url and certificate; metadata is never fetched from a URL. A new issuer or sign-in URL needs a new test and ends the sessions, keys and tokens made through the old one; changing only certificates keeps the test. While single sign-on is required, a change that needs a new test, or replaces an OpenID Connect connection, is refused: 409 sso_is_required. 409 saml_disabled. 422 invalid_saml_input, invalid_metadata, invalid_issuer, invalid_sign_in_url or invalid_certificate. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoSamlInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/saml/metadata:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getSsoSamlMetadata
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "LANRoam's SAML metadata for this Account, as a file to upload to the provider; it is the same before and after connecting (owners and admins). This can still be read without Enterprise features."
+      responses:
+        "200":
+          description: The metadata file
+          headers:
+            Content-Disposition:
+              schema: { type: string, maxLength: 256 }
+          content:
+            application/samlmetadata+xml:
+              schema: { type: string, maxLength: 4096 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/certificates:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: addSsoCertificate
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Add the SAML provider's next signing certificate, for a rollover (owners and admins). It keeps the recorded test, and works while single sign-on is required. Adding one already there changes nothing. 409 sso_not_connected, sso_not_saml, too_many_certificates (two at most) or saml_disabled; 422 invalid_certificate. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoCertificateInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/certificates/{fingerprint}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: fingerprint
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[0-9a-f]{64}$", maxLength: 64 }
+    delete:
+      operationId: deleteSsoCertificate
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Remove one of the SAML provider's certificates (owners and admins). It keeps the recorded test, and ends nothing: sessions, API keys and tokens made through a sign-in it verified keep working, so that a rollover signs nobody out. If its private key was stolen, disconnect (DELETE sso), which ends them; Client sign-ins and enrolled Devices stay; delete those Devices to end them. Removing one that is not there changes nothing. 409 sso_not_connected, sso_not_saml, last_certificate or saml_disabled. It works without Enterprise features too."
+      responses:
+        "200":
+          description: The connection as it now is
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/sso/test:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1897,7 +1993,7 @@ paths:
       operationId: setSsoRequirement
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Require single sign-on for this Account, or stop requiring it (owners and admins). While required, users whose email address is at one of the Account's domains can open it only in a session opened through its single sign-on: every other session of theirs is answered 403 sso_required, at once. The owner is exempt, and so are users at other domains, API keys and account-owned Devices. Devices already signed in stay connected until their user's sign-in deadline, one repeat period after the requirement is turned on (see PUT sso/repeat-sign-in). Turning it on needs a connection with a successful test: 409 sso_not_connected or sso_not_tested. Single sign-on needs Enterprise features: 403 enterprise_required without them, and the requirement has no effect meanwhile."
+      summary: "Require single sign-on for this Account, or stop requiring it (owners and admins). While required, users whose email address is at one of the Account's domains can open it only in a session opened through its single sign-on: every other session of theirs is answered 403 sso_required, at once. The owner is exempt, and so are users at other domains, API keys and account-owned Devices. Devices already signed in stay connected until their user's sign-in deadline, one repeat period after the requirement is turned on (see PUT sso/repeat-sign-in). Turning it on needs a connection with a successful test: 409 sso_not_connected or sso_not_tested. Single sign-on needs Enterprise features: without them turning it on is 403 enterprise_required, turning it off still works, and a requirement left on has no effect meanwhile."
       requestBody:
         required: true
         content:
@@ -1922,7 +2018,7 @@ paths:
       operationId: getScim
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "User sync (SCIM): the URL to give the provider, the token's age and use, and requests refused (owners and admins). The provider itself uses SCIM 2.0 at that URL, which is outside this document. User sync needs Enterprise features: 403 enterprise_required without them."
+      summary: "User sync (SCIM): the URL to give the provider, the token's age and use, and requests refused (owners and admins). The provider itself uses SCIM 2.0 at that URL, which is outside this document. User sync needs Enterprise features: but this can still be read without them."
       responses:
         "200":
           description: OK
@@ -1937,7 +2033,7 @@ paths:
       operationId: deleteScim
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Turn user sync off (owners and admins). The token stops at once. Memberships stay, and those the provider had made inactive stay Suspended until removed. User sync needs Enterprise features: 403 enterprise_required without them."
+      summary: "Turn user sync off (owners and admins). The token stops at once. Synced Groups stay, with their members, and become Groups made by hand; one whose name a hand-made Group has gets ' (synced)' added. Memberships stay, and those the provider had made inactive stay Suspended until removed. It works without Enterprise features too, so that what was set up can be turned off."
       responses:
         "204":
           description: Off, or it was not on
@@ -3551,6 +3647,7 @@ components:
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
         suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
         sso_required: { type: boolean, description: "This session cannot open the Account: it requires single sign-on. Sign in through it first. Absent otherwise, and enterprise and abuse_suspended are then left out" }
+        address_required: { type: boolean, description: "This session cannot open the Account, whose routes answer 403 address_required: the company added this User by an email address, and this sign-in's provider did not vouch for it. The provider must have vouched for it since the company gave the address. Once someone the company added has been owner, only sign-ins known to be theirs open the Account: the one that accepted ownership, and any linked since from a session of one of these. The profile's blocked_accounts says which are not. Sign in through the company, or with a provider that has that address verified. Absent otherwise, and enterprise and abuse_suspended are then left out" }
         enterprise: { type: boolean, description: "The Account's Plan includes Enterprise features; absent when it does not" }
         abuse_suspended: { type: boolean, description: "The Account is Suspended for abuse: its Networks are Suspended and Admin is read-only" }
         suspended_members: { type: integer, minimum: 1, maximum: 9007199254740991, description: "How many Memberships are Suspended for the Members quota; getAccount only, absent when none" }
@@ -3672,8 +3769,9 @@ components:
         url: { type: string, maxLength: 8192 }
     Sso:
       type: object
-      required: [redirect_uri, requirement, repeat_sign_in_days]
+      required: [redirect_uri, requirement, repeat_sign_in_days, saml]
       properties:
+        saml: { $ref: "#/components/schemas/SsoSaml" }
         repeat_sign_in_days: { type: integer, minimum: 1, maximum: 30, description: "While single sign-on is required, how often covered users sign in through it again to keep their Devices connected" }
         redirect_uri: { type: string, maxLength: 2048, description: Register this with the provider; it is the same before and after connecting }
         connection: { $ref: "#/components/schemas/SsoConnection" }
@@ -3743,12 +3841,55 @@ components:
       type: object
       required: [protocol, issuer, client_id, allow_missing_email_verified, updated_at]
       properties:
-        protocol: { type: string, enum: [oidc], x-enum-varnames: [SsoOidc] }
-        issuer: { type: string, maxLength: 500 }
-        client_id: { type: string, maxLength: 255 }
+        protocol: { type: string, enum: [oidc, saml], x-enum-varnames: [SsoProtocolOidc, SsoProtocolSaml] }
+        issuer: { type: string, maxLength: 500, description: "The OpenID Connect issuer, or the SAML provider's entity ID" }
+        client_id: { type: string, maxLength: 255, description: Empty for SAML }
+        sign_in_url: { type: string, maxLength: 2000, description: SAML only }
+        certificates:
+          type: array
+          maxItems: 2
+          description: "SAML only: the signing certificates trusted. An expired one no longer works"
+          items: { $ref: "#/components/schemas/SsoCertificate" }
         allow_missing_email_verified: { type: boolean, description: "Accept a provider that never says whether an address is verified, as Microsoft Entra does not. One that says it is unverified is always refused" }
         tested_at: { type: string, maxLength: 64, format: date-time, description: "When a test sign-in last succeeded with these settings; absent until then, and nobody can sign in meanwhile" }
+        failed_test: { $ref: "#/components/schemas/SsoFailedTest" }
         updated_at: { type: string, maxLength: 64, format: date-time }
+    SsoFailedTest:
+      type: object
+      description: "The last test sign-in, when it failed. Absent once one succeeds or the settings or certificates change. An earlier success still counts"
+      required: [at, code, message]
+      properties:
+        at: { type: string, maxLength: 64, format: date-time }
+        code: { type: string, maxLength: 64, description: "A stable reason, such as saml_not_signed or sso_domain. More may be added, so fall back to message" }
+        message: { type: string, maxLength: 500, description: What went wrong and what to check }
+    SsoSaml:
+      type: object
+      description: What the SAML provider needs from LANRoam, the same before and after connecting
+      required: [entity_id, acs_url, available]
+      properties:
+        entity_id: { type: string, maxLength: 2048 }
+        acs_url: { type: string, maxLength: 2048, description: The reply URL (Assertion Consumer Service) }
+        available: { type: boolean, description: "False while LANRoam has SAML turned off: nobody can sign in, test or change it, and it can only be disconnected" }
+    SsoCertificate:
+      type: object
+      required: [fingerprint, subject, not_before, not_after]
+      properties:
+        fingerprint: { type: string, maxLength: 64, description: "SHA-256 of the certificate, in hex" }
+        subject: { type: string, maxLength: 512 }
+        not_before: { type: string, maxLength: 64, format: date-time }
+        not_after: { type: string, maxLength: 64, format: date-time, description: When it stops working }
+    SsoSamlInput:
+      type: object
+      properties:
+        metadata: { type: string, minLength: 1, maxLength: 262144, description: The provider's metadata XML. Leave out the other three when given }
+        issuer: { type: string, minLength: 1, maxLength: 500, description: "The provider's entity ID, exactly as it gives it" }
+        sign_in_url: { type: string, minLength: 1, maxLength: 2000, description: An https URL taking HTTP-Redirect }
+        certificate: { type: string, minLength: 1, maxLength: 16384, description: "PEM, or the base64 between its lines" }
+    SsoCertificateInput:
+      type: object
+      required: [certificate]
+      properties:
+        certificate: { type: string, minLength: 1, maxLength: 16384, description: "PEM, or the base64 between its lines" }
     SsoOidcInput:
       type: object
       required: [issuer, client_id]
@@ -3988,6 +4129,12 @@ components:
         linked: { type: boolean }
         detail: { type: string, maxLength: 2000, description: The account name and email the provider asserted }
         others: { type: string, maxLength: 255, description: "The other linked providers, e.g. \"Google and Discord\"; empty when this is the only one, which therefore cannot be unlinked" }
+        blocked_accounts:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: "Accounts that a linked sign-in from this provider does not open (403 address_required), as the caller has been their owner and it is not known to be the caller's own. Unlinking it and linking it again from a session that opens the Account lifts this. Absent when there are none"
+          items: { $ref: "#/components/schemas/AccountID" }
     ProfileEmail:
       type: object
       required: [key, email, selected]
