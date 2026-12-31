@@ -1,6 +1,13 @@
 package daemon
 
-import "time"
+import (
+	"time"
+
+	"github.com/applied-chaos/lanroam/internal/endpoint"
+)
+
+// SetSystemLookup replaces the system resolver. Call it before connecting.
+func (d *Daemon) SetSystemLookup(l endpoint.Lookup) { d.hold.system = l }
 
 func (d *Daemon) ExpireSignIns() {
 	d.mu.Lock()

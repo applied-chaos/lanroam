@@ -77,7 +77,7 @@ func TestUpSaysUpdateRequiredOnceBlocked(t *testing.T) {
 	e.login()
 	e.admin.SetUpdateRequired(required(true))
 	_, err := e.client.Up(context.Background(), "Home")
-	if err == nil || !strings.Contains(err.Error(), "update required") || !strings.Contains(err.Error(), "1.4.0") {
+	if err == nil || !strings.Contains(err.Error(), "update required") || !strings.Contains(err.Error(), "1.4.0") || !strings.Contains(err.Error(), "choose Check now") {
 		t.Fatalf("err %v", err)
 	}
 	if e.os.connectCount() != 0 {

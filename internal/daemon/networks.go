@@ -55,7 +55,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 		}
 	}
 	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
-		n.RefusedDomain = v.h.RefusedDomain
+		n.RefusedDomain, n.LocalLANBlocked = v.h.RefusedDomain, v.lanBlocked
 		n.LANIPv4, n.LANIPv6, n.MACAddress = v.h.Lease, v.h.IPv6, vxlan.MAC(r.MACSeed).String()
 		n.LocalDNS, n.DNSContested = v.h.LocalDNS, v.h.DNSContested
 		if v.h.Latency != nil {
@@ -394,6 +394,10 @@ func (d *Daemon) fillVersions(st *ipc.Status, recs []state.Device) {
 		}
 		if version.Compare(r.Profile.RecommendedClientVersion, rec) > 0 || rec == "" {
 			rec = r.Profile.RecommendedClientVersion
+		}
+		// An Account's minimum is in neither of Admin's versions, so offer it as an update too.
+		if u := r.Profile.UpdateRequired.For(d.cfg.Version); u != nil && (version.Compare(u.MinimumVersion, rec) > 0 || rec == "") {
+			rec = u.MinimumVersion
 		}
 	}
 	st.MinVersion, st.RecommendedVersion = min, rec

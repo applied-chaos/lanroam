@@ -32,6 +32,8 @@ type hold struct {
 	log      *slog.Logger
 	blocking atomic.Bool // the rules are in place
 
+	system endpoint.Lookup // nil for the system resolver
+
 	mu    sync.Mutex
 	on    bool
 	let   Hold
@@ -103,7 +105,11 @@ func (h *hold) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
 		return []netip.Addr{a}, nil
 	}
 	if !h.isOn() {
-		addrs, err := endpoint.SystemLookup(ctx, host)
+		system := h.system
+		if system == nil {
+			system = endpoint.SystemLookup
+		}
+		addrs, err := system(ctx, host)
 		if err == nil && len(addrs) > 0 {
 			h.known.Store(host, addrs)
 		}

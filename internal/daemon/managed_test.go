@@ -2,9 +2,13 @@ package daemon_test
 
 import (
 	"context"
+	"errors"
+	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/plan"
@@ -20,7 +24,7 @@ func manage(e *env, edit func()) {
 	}
 }
 
-func TestManagedSettingsAreRefusedWithoutAskingAdmin(t *testing.T) {
+func TestManagedSettingsAreRefusedWhileAdminCannotBeReached(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, nil)
 	e.login()
@@ -182,4 +186,47 @@ func TestLocalLANAccessLeavesASubnetModeSessionAlone(t *testing.T) {
 	if e.connectCount() != before || e.only().LocalLANBlocked {
 		t.Fatalf("%d connects, %+v", e.connectCount()-before, e.only())
 	}
+}
+
+func TestALiftedPolicyStopsRefusingChangesToADisconnectedNetwork(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	manage(e, func() { e.admin.RouteMode, e.admin.ManagedSettings = "subnet", []string{"route_mode"} })
+	e.admin.Change(func() { e.admin.ManagedSettings = nil })
+
+	n, err := e.client.SetMode(context.Background(), "Home", plan.Full)
+	if err != nil || n.Mode != plan.Full || len(n.ManagedSettings) != 0 {
+		t.Fatalf("%+v %v", n, err)
+	}
+}
+
+func TestAPolicyIsAppliedOnceTheBridgeNameCanBeLookedUpAgain(t *testing.T) {
+	t.Parallel()
+	e := followingEnv(t)
+	var broken atomic.Bool
+	e.d.SetSystemLookup(func(context.Context, string) ([]netip.Addr, error) {
+		if broken.Load() {
+			return nil, errors.New("no such host")
+		}
+		return []netip.Addr{netip.MustParseAddr("203.0.113.9")}, nil
+	})
+	e.admin.Change(func() { e.admin.Endpoint = "bridge.example.com:51820" })
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	connects := e.connectCount()
+
+	broken.Store(true)
+	off := false
+	e.setLocalLANAccess(&off)
+	e.waitStatus("the policy", func(n ipc.NetworkInfo) bool { return slices.Contains(n.ManagedSettings, plan.ManagedLocalLANAccess) })
+	time.Sleep(100 * time.Millisecond) // several health checks
+	if n := e.only(); !n.Connected || n.LocalLANBlocked || e.connectCount() != connects {
+		t.Fatalf("%d connects, %+v", e.connectCount()-connects, n)
+	}
+
+	broken.Store(false)
+	e.eventually("a session that blocks the local LAN", e.sessionBlocksLocalLAN)
+	e.waitStatus("local LAN blocked", func(n ipc.NetworkInfo) bool { return n.Connected && n.LocalLANBlocked })
 }

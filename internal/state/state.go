@@ -42,7 +42,7 @@ type Profile struct {
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
 	// BlockReconnecting blocks traffic while a Full mode session reconnects.
 	BlockReconnecting bool `json:"block_reconnecting,omitempty"`
-	BlockLocalLAN bool `json:"block_local_lan,omitempty"`
+	BlockLocalLAN     bool `json:"block_local_lan,omitempty"`
 
 	ManagedSettings []plan.ManagedSetting `json:"managed_settings,omitempty"`
 

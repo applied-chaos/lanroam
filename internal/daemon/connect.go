@@ -25,6 +25,7 @@ type active struct {
 	network             string
 	sess                Session
 	conn                state.Connection // what sess was built from
+	built               state.Device     // the record sess was built from
 	cancel              context.CancelFunc
 	failures            int       // consecutive failed rebuilds
 	retryAt             time.Time // no rebuild before this
@@ -49,9 +50,10 @@ func (a *active) checkNow() {
 
 // sessionView is the last healthy Health of the connected Network, for status and Admin reports.
 type sessionView struct {
-	network string
-	bridge  netip.Addr // the Bridge endpoint, whose route stays on the physical network
-	h       Health
+	network    string
+	bridge     netip.Addr // the Bridge endpoint, whose route stays on the physical network
+	lanBlocked bool       // the session blocks the local LAN, which a change not yet applied may not say
+	h          Health
 }
 
 // connectPhase is the step a connect is on; connectError is why the last one failed and when the next is due.
@@ -192,7 +194,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		d.reportCleared(ctx, prev)
 		_ = d.store.ClearLast()
 	}
-	sess, conn, full, err := d.connectLocked(ctx, r)
+	sess, conn, built, err := d.connectLocked(ctx, r)
 	// Connecting may have read the Profile again, which rotates the refresh token.
 	if fresh, ok, _ := d.store.Get(r.NetworkID); ok {
 		r = fresh
@@ -202,7 +204,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
-	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now(), full: full, lastHealthyUnderlay: d.currentUnderlay(ctx), wake: make(chan struct{}, 1)}
+	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, built: built, cancel: cancel, lastProfile: time.Now(), full: routingOf(built).Mode == plan.Full, lastHealthyUnderlay: d.currentUnderlay(ctx), wake: make(chan struct{}, 1)}
 	d.stopActive.Store(&cancel)
 	d.live.Store(&r.NetworkID)
 	d.observe(sctx, d.active)
@@ -275,24 +277,24 @@ func (d *Daemon) resolveEndpoint(ctx context.Context, s string) (string, error) 
 	return ap.String(), nil
 }
 
-// connectLocked is connectOnce, reading the Profile again before it accepts that a lease is outside the home LAN. full
-// is the Route mode it connected with, which that Profile may have changed.
-func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (_ Session, _ state.Connection, full bool, _ error) {
+// connectLocked is connectOnce, reading the Profile again before it accepts that a lease is outside the home LAN. built
+// is the record it connected with, which that reading may have changed.
+func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (_ Session, _ state.Connection, built state.Device, _ error) {
 	sess, conn, err := d.connectOnce(ctx, r)
 	var outside *plan.OutsideLANsError
 	if !errors.As(err, &outside) || ctx.Err() != nil || len(d.journal.PendingFor(r.NetworkID)) > 0 {
-		return sess, conn, routingOf(r).Mode == plan.Full, err
+		return sess, conn, r, err
 	}
 	// The home LAN may just have been renumbered. An unreachable Admin leaves the cached list in force.
 	fresh, ferr := d.refreshProfile(ctx, r)
 	if ferr != nil {
-		return nil, conn, false, ferr
+		return nil, conn, r, ferr
 	}
 	if plan.CheckLease(outside.Subnet, fresh.Profile.LANIPv4Prefixes) != nil {
-		return nil, conn, false, err
+		return nil, conn, r, err
 	}
 	sess, conn, err = d.connectOnce(ctx, fresh)
-	return sess, conn, routingOf(fresh).Mode == plan.Full, err
+	return sess, conn, fresh, err
 }
 
 // connectOnce parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
@@ -405,7 +407,8 @@ func (d *Daemon) observe(ctx context.Context, a *active) Health {
 	h := a.sess.Health(ctx)
 	if h.State == SessionConnected {
 		_ = d.hold.stop(ctx) // logged, and tried again at the next check
-		d.sess.Store(&sessionView{network: a.network, bridge: a.conn.Endpoint.Addr(), h: h})
+		rt := routingOf(a.built)
+		d.sess.Store(&sessionView{network: a.network, bridge: a.conn.Endpoint.Addr(), lanBlocked: rt.BlockLocalLAN && rt.Mode == plan.Full, h: h})
 	}
 	return h
 }
@@ -506,14 +509,26 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 	case m == "" || localIPv6 != "" || block != nil:
 		change = changeRouting
 	}
-	before, cur := r, routingOf(r)
-	if m == "" {
-		m, norm = cur.Mode, cur.Routes
+	wanted := func(r state.Device) (state.Routing, admin.Routing) {
+		cur := routingOf(r)
+		want := admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6, BlockReconnecting: block}
+		if m == "" {
+			want.RouteMode, want.Routes = cur.Mode, cur.Routes
+		}
+		if sameRoutes(want.Routes, cur.Routes) {
+			want.Routes = cur.Routes // a reordered list is not a change
+		}
+		return cur, want
 	}
-	if sameRoutes(norm, cur.Routes) {
-		norm = cur.Routes // a reordered list is not a change
+	cur, want := wanted(r)
+	// Nothing else reads the Profile of a Network that is not active, so its locks may have been lifted.
+	if (d.active == nil || d.active.network != r.NetworkID) && managedChangeError(r, want) != nil {
+		if r, err = d.refreshProfile(ctx, r); err != nil {
+			return ipc.NetworkInfo{}, err
+		}
+		cur, want = wanted(r)
 	}
-	want := admin.Routing{RouteMode: m, Routes: norm, LocalIPv6: localIPv6, BlockReconnecting: block}
+	before := r
 	if err := managedChangeError(r, want); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
@@ -698,11 +713,11 @@ func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (
 	if err := d.dropLocked(ctx, a); err != nil {
 		return err
 	}
-	sess, conn, full, err := d.connectLocked(ctx, r)
+	sess, conn, built, err := d.connectLocked(ctx, r)
 	if err != nil {
 		return err
 	}
-	a.sess, a.conn, a.full, a.lastHealthyUnderlay, a.currentLossLogged = sess, conn, full, d.currentUnderlay(ctx), false
+	a.sess, a.conn, a.built, a.full, a.lastHealthyUnderlay, a.currentLossLogged = sess, conn, built, routingOf(built).Mode == plan.Full, d.currentUnderlay(ctx), false
 	d.observe(ctx, a) // cut short, it proves nothing, and the next check decides
 	return nil
 }
@@ -806,7 +821,9 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		d.setReconnecting(a.network, h.State != SessionConnected)
 	}
 	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval
-	if !lost && !stale {
+	// A saved change the session was not built with, such as when the Bridge name could not be looked up.
+	pending := a.sess != nil && !sameSessionRouting(a.built, r)
+	if !lost && !stale && !pending {
 		if d.reportChanged(a.network) && !time.Now().Before(a.retryAt) {
 			d.reportSession(ctx, r)
 		}
@@ -820,7 +837,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		d.log().Warn("session lost; rebuilding", "network", r.NetworkName, "reason", reason,
 			"default_before", a.lastHealthyUnderlay.defaultInterface(), "default_after", d.currentUnderlay(ctx).defaultInterface())
 	}
-	routingChanged, refresh := false, true
+	refresh := lost || stale
 	if lost && a.sess != nil {
 		// Admin may only be reachable through the dead tunnel, so drop it first and rebuild from the cached Profile.
 		// The zero lastProfile makes the next check ask Admin, and stops a second loss skipping that again.
@@ -835,7 +852,6 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		if err != nil {
 			d.log().Warn("profile refresh failed", "network", r.NetworkName, "err", err)
 		} else {
-			routingChanged = !sameSessionRouting(r, fresh)
 			r = fresh
 		}
 		if !routingOf(r).BlockReconnecting {
@@ -849,7 +865,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	lost = lost || a.sess == nil
 	if !lost {
 		conn, err := d.connectionOf(ctx, r)
-		if err != nil || (conn == a.conn && !routingChanged) {
+		if err != nil || (conn == a.conn && sameSessionRouting(a.built, r)) {
 			return false
 		}
 		d.log().Info("profile changed; reconnecting", "network", r.NetworkName)

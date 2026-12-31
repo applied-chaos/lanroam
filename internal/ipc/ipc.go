@@ -361,4 +361,4 @@ func prefixStrings(ps []netip.Prefix) []string {
 	return out
 }
 
-const HowToUpdate = `Run "sudo lanroam update", or on Windows choose Install update in the app's settings.`
+const HowToUpdate = `Run "sudo lanroam update", or on Windows open the app's settings and choose Install update (choose Check now first if it is not shown).`

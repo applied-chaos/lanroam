@@ -81,7 +81,7 @@ type Admin struct {
 	BlockReconnecting bool
 	// NoBlockReconnecting answers as an Admin that predates the setting.
 	NoBlockReconnecting bool
-	LocalLANAccess *bool
+	LocalLANAccess      *bool
 	// ManagedSettings are the settings a Policy fixes; nil leaves the field out. Changing one gets 409 setting_managed.
 	ManagedSettings []string
 	RoutingPuts     []string // JSON body of each accepted PUT /client/route-mode
