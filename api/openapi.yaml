@@ -544,7 +544,7 @@ paths:
       operationId: setClientRouteMode
       tags: [client]
       security: [{ clientAuth: [] }]
-      summary: Set this Device's Route mode, routes, local IPv6 policy and blocking while reconnecting (idempotent); 400 for routes in full mode, a catch-all IPv6 route or an unknown local_ipv6 value
+      summary: Set this Device's Route mode, routes, local IPv6 policy and blocking while reconnecting (idempotent); 400 for routes in full mode, a catch-all IPv6 route or an unknown local_ipv6 value; 409 setting_managed to change a setting the organisation manages
       parameters:
         - $ref: "#/components/parameters/clientVersion"
       requestBody:
@@ -1262,6 +1262,139 @@ paths:
       summary: "Stop requiring a Client version; Devices dropped for it return (owners and admins; idempotent). Needs Enterprise features: 403 enterprise_required without them."
       responses:
         "204": { description: Removed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/policies:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listPolicies
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The Account's Policies in order, first match first, with the version of the list (owners and admins). Policies need Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PolicyList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Add a Policy last (owners and admins). 409 name_taken or policy_limit; 422 invalid_name, invalid_groups, invalid_networks or invalid_routes. Policies need Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PolicyInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/policies/order:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: reorderPolicies
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Put the Policies in a new order, all at once (owners and admins). 409 order_changed when the list is no longer the version sent: read it again. Policies need Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PolicyOrder" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PolicyList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/policies/{policyId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "One Policy (owners and admins). Policies need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/PolicyID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: replacePolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Replace a Policy, keeping its place (owners and admins). 409 name_taken; 422 invalid_name, invalid_groups, invalid_networks or invalid_routes. Policies need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/PolicyID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PolicyInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deletePolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Delete a Policy (owners and admins). Devices it applied to keep their current values, which are theirs to change unless a later Policy matches. Policies need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/PolicyID" }
+      responses:
+        "204": { description: Deleted }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -2350,6 +2483,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteDevice
@@ -3294,6 +3428,92 @@ components:
         max: { type: integer, maximum: 9007199254740991 }
         plan: { type: string, maxLength: 255, examples: [Pro] }
         over: { type: boolean, description: "The Account is already over this limit, not just at it" }
+    PolicyID:
+      description: "A Policy's public ID. Read case-insensitively, with i and l as 1 and o as 0."
+      type: string
+      maxLength: 12
+      pattern: "^pol_[0-9a-hjkmnp-tv-z]{8}$"
+      x-go-type: publicid.Policy
+    ManagedSetting:
+      type: string
+      enum: [route_mode, local_ipv6, block_reconnecting]
+      description: "A setting a Policy fixes, so it cannot be changed. route_mode covers the routes too. Ignore unknown values"
+    ManagedSettings:
+      type: array
+      maxItems: 16
+      description: "The settings the organisation manages for this Device; a local administrator can bypass them. Empty when none are"
+      items: { $ref: "#/components/schemas/ManagedSetting" }
+    DevicePolicy:
+      type: object
+      description: "The Policy that applies to a Device; only shown to owners and admins"
+      required: [id, name]
+      properties:
+        id: { $ref: "#/components/schemas/PolicyID" }
+        name: { type: string, maxLength: 255 }
+    PolicySettings:
+      type: object
+      description: "What the Policy fixes. A setting that is absent is left to the user"
+      properties:
+        route_mode: { $ref: "#/components/schemas/RouteMode" }
+        routes: { $ref: "#/components/schemas/Routes" }
+        local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { type: boolean, description: "Block traffic while reconnecting, fixed on or off" }
+    PolicyInput:
+      type: object
+      required: [name, group_ids, account_devices, all_networks, network_ids, settings]
+      description: "A Device matches when it is on one of the Networks and either its owner is in one of the Groups or it is Account-owned and account_devices is true. At least one Group or account_devices is needed"
+      properties:
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+        group_ids:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/GroupID" }
+        account_devices: { type: boolean, description: "Also match Account-owned Devices" }
+        all_networks: { type: boolean, description: "Every Network, including ones added later; network_ids must then be empty" }
+        network_ids:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/NetworkID" }
+        settings: { $ref: "#/components/schemas/PolicySettings" }
+    Policy:
+      type: object
+      required: [id, name, position, group_ids, account_devices, all_networks, network_ids, settings, device_count, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/PolicyID" }
+        name: { type: string, maxLength: 255 }
+        position: { type: integer, minimum: 1, maximum: 100, description: "Place in the list; 1 is tried first" }
+        group_ids:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/GroupID" }
+        account_devices: { type: boolean }
+        all_networks: { type: boolean }
+        network_ids:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/NetworkID" }
+        settings: { $ref: "#/components/schemas/PolicySettings" }
+        device_count: { type: integer, maximum: 1000000, description: "Devices this Policy applies to now" }
+        created_at: { type: string, maxLength: 64, format: date-time }
+    PolicyList:
+      type: object
+      required: [version, items]
+      properties:
+        version: { type: string, maxLength: 64, description: "Changes whenever a Policy or the order does; send it back to reorder" }
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/Policy" }
+    PolicyOrder:
+      type: object
+      required: [version, policy_ids]
+      properties:
+        version: { type: string, maxLength: 64 }
+        policy_ids:
+          type: array
+          maxItems: 100
+          description: "Every Policy of the Account, in the new order"
+          items: { $ref: "#/components/schemas/PolicyID" }
     Network:
       type: object
       required: [id, name, subnet, mtu, keepalive, default_route_mode, default_routes]
@@ -3824,6 +4044,8 @@ components:
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
         block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
+        managed_settings: { $ref: "#/components/schemas/ManagedSettings" }
+        policy: { $ref: "#/components/schemas/DevicePolicy" }
     DeviceEndpoint:
       type: object
       required: [ip, first_seen, last_seen]
@@ -3871,7 +4093,7 @@ components:
     UpdateDeviceRequest:
       type: object
       minProperties: 1
-      description: "Changing route_mode, routes, local_ipv6 or block_reconnecting needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise); switching to full clears routes unless the request sets them"
+      description: "Changing route_mode, routes, local_ipv6 or block_reconnecting needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise), and 409 setting_managed refuses a change to a setting a Policy manages; switching to full clears routes unless the request sets them"
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         disabled: { type: boolean }
@@ -4108,6 +4330,7 @@ components:
           items: { type: string, maxLength: 18, examples: [192.168.1.0/24] }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
         block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
+        managed_settings: { $ref: "#/components/schemas/ManagedSettings" }
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
         recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
         update_required: { $ref: "#/components/schemas/ClientUpdateDeadline" }
