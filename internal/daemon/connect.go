@@ -34,6 +34,7 @@ type active struct {
 	tearingDown bool      // a teardown failed part-way; it is retried in the background and by the next up or down
 	finishing   bool      // finishDown is running
 	underlay    Underlay
+	healthyOn   Underlay      // the physical network when the session was last found healthy
 	wake        chan struct{} // asks supervise to check now
 }
 
@@ -188,7 +189,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		return ipc.NetworkInfo{}, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
-	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now(), full: full, wake: make(chan struct{}, 1)}
+	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, cancel: cancel, lastProfile: time.Now(), full: full, healthyOn: d.currentUnderlay(ctx), wake: make(chan struct{}, 1)}
 	d.stopActive.Store(&cancel)
 	d.live.Store(&r.NetworkID)
 	d.observe(sctx, d.active)
@@ -598,7 +599,7 @@ func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (
 	if err != nil {
 		return err
 	}
-	a.sess, a.conn, a.full = sess, conn, full
+	a.sess, a.conn, a.full, a.healthyOn = sess, conn, full, d.currentUnderlay(ctx)
 	d.observe(context.WithoutCancel(ctx), a)
 	return nil
 }
@@ -672,6 +673,12 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	lost, reason := a.sess == nil, "no session"
 	if a.sess != nil {
 		h := d.observe(ctx, a)
+		if ctx.Err() != nil {
+			return false // the user disconnected, which can end a check early
+		}
+		if h.State == SessionConnected && a.underlay != (Underlay{}) {
+			a.healthyOn = a.underlay
+		}
 		lost, reason = h.State == SessionLost, h.Reason
 		if h.State != SessionUnderlayDown {
 			a.silentSince = time.Time{}
@@ -695,7 +702,8 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		return false
 	}
 	if lost && a.failures == 0 {
-		d.log().Warn("session lost; rebuilding", "network", r.NetworkName, "reason", reason)
+		d.log().Warn("session lost; rebuilding", "network", r.NetworkName, "reason", reason,
+			"default_before", a.healthyOn.defaultInterface(), "default_after", d.currentUnderlay(ctx).defaultInterface())
 	}
 	routingChanged, refresh := false, true
 	if lost && a.sess != nil {

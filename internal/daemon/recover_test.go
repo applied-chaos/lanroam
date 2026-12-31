@@ -174,3 +174,67 @@ func TestFailedDisconnectIsFinishedInTheBackground(t *testing.T) {
 	failing(false)
 	e.waitStatus("cleaned up without another command", func(n ipc.NetworkInfo) bool { return !n.Connected && !n.Degraded })
 }
+
+func TestALossLogsTheDefaultRouteBeforeAndAfter(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		now    daemon.Underlay
+		before string
+		after  string
+	}{
+		"same interface":  {homeWiFi, "en0", "en0"},
+		"another one":     {underlay("en7", "10.0.0.1", "10.0.0.2"), "en0", "en7"},
+		"no default left": {offline, "en0", "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			logs, logger := captureLog()
+			var current atomic.Pointer[daemon.Underlay]
+			current.Store(&homeWiFi)
+			changes := make(chan daemon.Underlay)
+			e := newEnv(t, func(c *daemon.Config) {
+				c.HealthInterval, c.Log = time.Hour, logger
+				c.Watch = func(context.Context) <-chan daemon.Underlay { return changes }
+				c.Underlay = func(context.Context) daemon.Underlay { return *current.Load() }
+			})
+			e.login()
+			if _, err := e.client.Up(t.Context(), "Home"); err != nil {
+				t.Fatal(err)
+			}
+			current.Store(&tc.now)
+			e.setHealth(daemon.SessionLost, nil)
+			changes <- tc.now
+			e.waitStatus("rebuilt", func(n ipc.NetworkInfo) bool { return n.Connected && e.connectCount() == 2 })
+			for _, r := range logs.records() {
+				if r["msg"] == "session lost; rebuilding" {
+					if r["reason"] != "lease changed" || r["default_before"] != tc.before || r["default_after"] != tc.after {
+						t.Errorf("logged %v", r)
+					}
+					return
+				}
+			}
+			t.Fatalf("loss not logged:\n%s", logs.String())
+		})
+	}
+}
+
+func TestDisconnectingDuringACheckIsNotALoss(t *testing.T) {
+	t.Parallel()
+	logs, logger := captureLog()
+	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval, c.Log = 5*time.Millisecond, logger })
+	e.login()
+	if _, err := e.client.Up(t.Context(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	checking := make(chan struct{})
+	e.os.mu.Lock()
+	e.os.checking = checking
+	e.os.mu.Unlock()
+	<-checking
+	if err := e.client.Down(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "session lost") || e.connectCount() != 1 {
+		t.Fatalf("connects = %d:\n%s", e.connectCount(), logs.String())
+	}
+}

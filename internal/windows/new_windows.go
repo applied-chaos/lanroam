@@ -45,5 +45,8 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 		slog.Warn("cannot watch for network changes", "err", err)
 		return nil
 	}
-	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return CurrentUnderlay(winSystem{}) })
+	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return Underlay(ctx) })
 }
+
+// Underlay is the physical network now.
+func Underlay(context.Context) daemon.Underlay { return CurrentUnderlay(winSystem{}) }

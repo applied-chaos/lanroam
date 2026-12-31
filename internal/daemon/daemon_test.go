@@ -38,6 +38,7 @@ type fakeOS struct {
 	failOnce error // the next Connect fails with this, then it clears
 	health   daemon.SessionState
 	stayLost bool
+	checking chan struct{} // when set, Health signals it, waits for its context to end and finds the session lost
 	latency  *time.Duration
 	closed   int
 	connects int
@@ -117,7 +118,15 @@ func (f *fakeOS) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session,
 
 type fakeSession struct{ f *fakeOS }
 
-func (s *fakeSession) Health(context.Context) daemon.Health {
+func (s *fakeSession) Health(ctx context.Context) daemon.Health {
+	s.f.mu.Lock()
+	checking := s.f.checking
+	s.f.mu.Unlock()
+	if checking != nil {
+		checking <- struct{}{}
+		<-ctx.Done()
+		return daemon.Health{State: daemon.SessionLost, Reason: ctx.Err().Error()}
+	}
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
 	st := s.f.health

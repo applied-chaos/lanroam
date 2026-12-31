@@ -68,6 +68,7 @@ func serve(ctx context.Context, logTo io.Writer, ready func()) error {
 		AdminURL:  daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
 		OS:        newOS(stateDir),
 		Watch:     watch,
+		Underlay:  underlay,
 		Version:   version.String(),
 		MachineID: sync.OnceValue(machineid.Get),
 		Logs:      logs,
