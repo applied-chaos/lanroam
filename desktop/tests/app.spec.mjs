@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, user_name: "", user_email: "", networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
-const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
-const studio = { id: "b", name: "Studio", state: "disabled", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "", lan_ipv4: "", lan_ipv6: "", mac_address: "", active_routes: [], latency_ms: null };
+const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], local_ipv6: "block", block_reconnecting: false, address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
+const studio = { id: "b", name: "Studio", state: "disabled", degraded: false, mode: "full", routes: [], local_ipv6: "block", block_reconnecting: false, address: "", lan_ipv4: "", lan_ipv6: "", mac_address: "", active_routes: [], latency_ms: null };
 const prefs = { launch_at_login: true, auto_update_check: true, release_candidates: false, last_checked: 1765703520, version: "1.0.2", app_update: null };
 const logLines = [
   { time: "09:12:01", level: "info", msg: "update check: 1.0.2 is current" },
@@ -377,7 +377,7 @@ test.describe(`settings ${scheme}`, () => {
     await open(page, withNet(), scheme, { get_settings: prefs });
     await goTo(page, "Settings");
     await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
-    await expect(page.getByLabel("Network")).toHaveCount(0);
+    await expect(page.getByLabel("Network", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Extra routes" })).toBeDisabled();
     await expect(page.getByText("Switch to Subnet mode to add routes.")).toBeVisible();
     await page.getByRole("radio", { name: "Subnet" }).click();
@@ -402,7 +402,7 @@ test.describe(`settings ${scheme}`, () => {
     const office = { ...home, id: "b", name: "Office", state: "offline", mode: "subnet", routes: ["10.9.0.0/16"], lan_ipv4: "", lan_ipv6: "", active_routes: [], latency_ms: null };
     await open(page, { ...base, networks: [home, office] }, scheme, { get_settings: prefs });
     await goTo(page, "Settings");
-    const picker = page.getByLabel("Network");
+    const picker = page.getByLabel("Network", { exact: true });
     await expect(picker).toHaveValue("a");
     await expect(page.getByRole("radio", { name: "Full" })).toBeChecked();
 
@@ -428,7 +428,7 @@ test.describe(`settings ${scheme}`, () => {
     const b = { ...home, id: "b", name: "Home LAN", state: "offline", account_id: "acc_2", account: "Studio Collective" };
     await open(page, { ...base, networks: [a, b] }, scheme, { get_settings: prefs });
     await goTo(page, "Settings");
-    await expect(page.getByLabel("Network").locator("option")).toHaveText([
+    await expect(page.getByLabel("Network", { exact: true }).locator("option")).toHaveText([
       "Home LAN (Smith household)",
       "Home LAN (Studio Collective)",
     ]);
@@ -562,6 +562,32 @@ test.describe(`settings ${scheme}`, () => {
     await open(page, withNet({ mode: "subnet", local_ipv6: "block" }), scheme, { get_settings: prefs });
     await goTo(page, "Settings");
     await expect(page.getByRole("switch", { name: /Block local IPv6/ })).toHaveCount(0);
+  });
+
+  test("block while reconnecting switch shows only in Full mode, updates through set_mode and reverts on error", async ({ page }) => {
+    await open(page, withNet({ mode: "full", block_reconnecting: false }), scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    const sw = page.getByRole("switch", { name: /Block traffic while reconnecting/ });
+    await expect(sw).not.toBeChecked();
+    await expect(page.getByText("If off, your local network is used until it reconnects.")).toBeVisible();
+
+    await sw.click();
+    expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], block_reconnecting: true }]]);
+
+    await page.evaluate(() => (window.__fail = "cannot reach Admin, so the routing settings were not changed; try again when you are online"));
+    await sw.click();
+    await expect(page.getByRole("alert")).toContainText("cannot reach Admin");
+    await expect(sw).not.toBeChecked();
+
+    await open(page, withNet({ mode: "full", block_reconnecting: true }), scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    await expect(sw).toBeChecked();
+    await sw.click();
+    expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], block_reconnecting: false }]]);
+
+    await open(page, withNet({ mode: "subnet", block_reconnecting: true }), scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    await expect(page.getByRole("switch", { name: /Block traffic while reconnecting/ })).toHaveCount(0);
   });
 
   test("the tray can open the Settings page", async ({ page }) => {

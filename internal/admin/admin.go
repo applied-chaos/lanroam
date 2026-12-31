@@ -154,6 +154,8 @@ type Profile struct {
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting absent means off.
+	BlockReconnecting bool `json:"block_reconnecting,omitempty"`
 
 	// LANIPv4Prefixes are the home LAN's subnets: absent or empty when they are not known.
 	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes"`
@@ -330,11 +332,13 @@ func (c *Client) RecommendedVersion(ctx context.Context) (string, error) {
 	return out.Recommended, err
 }
 
-// Routing is a Device's Route mode, extra routes and local IPv6 policy.
+// Routing is a Device's Route mode, extra routes, local IPv6 policy and blocking while reconnecting.
 type Routing struct {
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting is nil to leave it as it is, and in a reply from an Admin that predates it.
+	BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
 }
 
 // SetRouteMode replaces this Device's Route mode and routes (idempotent) and returns what Admin stored.

@@ -544,7 +544,7 @@ paths:
       operationId: setClientRouteMode
       tags: [client]
       security: [{ clientAuth: [] }]
-      summary: Set this Device's Route mode, routes and local IPv6 policy (idempotent); 400 for routes in full mode, a catch-all IPv6 route or an unknown local_ipv6 value
+      summary: Set this Device's Route mode, routes, local IPv6 policy and blocking while reconnecting (idempotent); 400 for routes in full mode, a catch-all IPv6 route or an unknown local_ipv6 value
       parameters:
         - $ref: "#/components/parameters/clientVersion"
       requestBody:
@@ -2946,6 +2946,7 @@ components:
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
         default_local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        default_block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     Version:
       type: object
       required: [version, instance_id]
@@ -3459,6 +3460,7 @@ components:
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     DeviceEndpoint:
       type: object
       required: [ip, first_seen, last_seen]
@@ -3501,16 +3503,18 @@ components:
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
         default_local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        default_block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     UpdateDeviceRequest:
       type: object
       minProperties: 1
-      description: "Changing route_mode, routes or local_ipv6 needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise); switching to full clears routes unless the request sets them"
+      description: "Changing route_mode, routes, local_ipv6 or block_reconnecting needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise); switching to full clears routes unless the request sets them"
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         disabled: { type: boolean }
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     DeviceAuthorizationRequest:
       type: object
       required: [name, os, app_version]
@@ -3639,6 +3643,9 @@ components:
       type: string
       enum: [block, allow]
       description: "What happens to local IPv6 traffic in full mode when the home LAN has no IPv6: block (default) drops it outside the tunnel; allow lets it leave through the network the Device is on"
+    BlockReconnecting:
+      type: boolean
+      description: "Block traffic while reconnecting in full mode: true allows only the traffic needed to reconnect until the session is back; false (the default, and the meaning of an absent value in a Profile) lets traffic use the local network meanwhile. Omitted in a request, it is left as it is"
     Routes:
       type: array
       maxItems: 100
@@ -3651,6 +3658,7 @@ components:
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_id, account_name, route_mode, routes]
@@ -3691,6 +3699,7 @@ components:
             The list is as fresh as the Bridge's last report and Admin does not push changes. After the LAN is renumbered a cached Profile is out of date, so read the Profile again before refusing a lease outside the list.
           items: { type: string, maxLength: 18, examples: [192.168.1.0/24] }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
         recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
     ClientUpdateRequired:

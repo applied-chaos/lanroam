@@ -45,9 +45,12 @@ const usage = `usage: lanroam <command>
   up [NETWORK]           connect a network (one at a time)
   down                   disconnect
   set mode NETWORK full|subnet [--routes CIDR,...] [--local-ipv6 block|allow]
+           [--block-reconnecting on|off]
                          send all traffic (full) or only the LAN (subnet)
   set local-ipv6 NETWORK block|allow
                          block or allow local IPv6 in full mode when the home LAN has none
+  set block-reconnecting NETWORK on|off
+                         in full mode, block traffic while a lost connection reconnects
   logout NETWORK         forget and revoke the device for a network
   diag [-o FILE]         write a redacted support bundle
   update [--rc | --version VERSION]
@@ -121,6 +124,19 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			if n, err = c.SetLocalIPv6(ctx, args[2], plan.LocalIPv6(args[3])); err == nil {
 				fmt.Fprintf(stdout, "%s local IPv6 is set to %s\n", clean(n.Network), clean(n.LocalIPv6))
 			}
+		case "block-reconnecting":
+			if len(args) != 4 {
+				fmt.Fprint(stderr, usage)
+				return 2
+			}
+			var on bool
+			if on, err = onOff(args[3]); err != nil {
+				break
+			}
+			var n ipc.NetworkInfo
+			if n, err = c.SetBlockReconnecting(ctx, args[2], on); err == nil {
+				fmt.Fprintf(stdout, "%s blocking while reconnecting is %s\n", clean(n.Network), onOffText(n.BlockReconnecting))
+			}
 		default:
 			fmt.Fprint(stderr, usage)
 			return 2
@@ -167,12 +183,38 @@ func flags(name string, args []string) (*flag.FlagSet, func() error) {
 	return fs, func() error { return fs.Parse(args) }
 }
 
+func onOff(v string) (bool, error) {
+	switch v {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf(`blocking while reconnecting must be "on" or "off", not %q`, v)
+}
+
+func onOffText(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
 func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
 	fs, parse := flags("set mode", args[2:])
 	routes := fs.String("routes", "", "extra IPv4 or IPv6 CIDRs through the network, comma separated (subnet mode)")
 	localIPv6 := fs.String("local-ipv6", "", "local IPv6 in full mode when the home LAN has none: block or allow")
+	blockFlag := fs.String("block-reconnecting", "", "in full mode, block traffic while reconnecting: on or off")
 	if err := parse(); err != nil {
 		return err
+	}
+	var block *bool
+	if *blockFlag != "" {
+		on, err := onOff(*blockFlag)
+		if err != nil {
+			return err
+		}
+		block = &on
 	}
 	var rs []string
 	if *routes != "" {
@@ -184,7 +226,7 @@ func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) e
 			rs = append(rs, p.String())
 		}
 	}
-	n, err := c.SetRouting(ctx, args[0], ipc.ModeRequest{Mode: plan.Mode(args[1]), Routes: rs, LocalIPv6: plan.LocalIPv6(*localIPv6)})
+	n, err := c.SetRouting(ctx, args[0], ipc.ModeRequest{Mode: plan.Mode(args[1]), Routes: rs, LocalIPv6: plan.LocalIPv6(*localIPv6), BlockReconnecting: block})
 	if err != nil {
 		return err
 	}
@@ -198,6 +240,9 @@ func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) e
 	}
 	if *localIPv6 != "" && n.LocalIPv6 != "" {
 		fmt.Fprintf(out, " (local IPv6: %s)", clean(n.LocalIPv6))
+	}
+	if block != nil {
+		fmt.Fprintf(out, " (blocking while reconnecting: %s)", onOffText(n.BlockReconnecting))
 	}
 	fmt.Fprintln(out)
 	return nil
@@ -339,7 +384,7 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 	if byAccount {
 		fmt.Fprint(tw, "ACCOUNT\t")
 	}
-	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE\tLOCAL IPV6")
+	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE\tLOCAL IPV6\tBLOCKING")
 	for i, n := range ns {
 		if byAccount {
 			acct := clean(n.Account)
@@ -376,7 +421,11 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		if n.Mode == plan.Full && n.LocalIPv6 != "" {
 			v6 = clean(n.LocalIPv6)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", clean(n.Network), addr, s, clean(n.Mode), v6)
+		blocking := "-"
+		if n.Mode == plan.Full {
+			blocking = onOffText(n.BlockReconnecting)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", clean(n.Network), addr, s, clean(n.Mode), v6, blocking)
 	}
 	return tw.Flush()
 }

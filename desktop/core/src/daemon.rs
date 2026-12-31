@@ -83,6 +83,8 @@ pub struct RoutingUpdate {
     pub routes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_ipv6: Option<LocalIPv6>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_reconnecting: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -105,6 +107,8 @@ pub struct NetworkInfo {
     pub routes: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_local_ipv6")]
     pub local_ipv6: LocalIPv6,
+    #[serde(default)]
+    pub block_reconnecting: bool,
     #[serde(default)]
     pub revoked: bool,
     #[serde(default)]
@@ -667,6 +671,7 @@ mod tests {
                     mode: RouteMode::Subnet,
                     routes: vec!["10.0.0.0/8".into()],
                     local_ipv6: None,
+                    block_reconnecting: None,
                 },
             )
             .unwrap();
@@ -676,7 +681,7 @@ mod tests {
         let req = h.join().unwrap();
         assert!(req.starts_with("PUT /v1/networks/Home/mode HTTP/1.1"));
         assert!(req.contains("\"mode\":\"subnet\"") && req.contains("\"routes\":[\"10.0.0.0/8\"]"));
-        assert!(!req.contains("local_ipv6"));
+        assert!(!req.contains("local_ipv6") && !req.contains("block_reconnecting"));
 
         let body = "{\"network_id\":\"n\",\"network\":\"Home\",\"mode\":\"full\",\"routes\":[],\"local_ipv6\":\"allow\"}";
         let (d, h, _t) = serve(Box::leak(
@@ -689,13 +694,14 @@ mod tests {
                     mode: RouteMode::Full,
                     routes: vec![],
                     local_ipv6: Some(LocalIPv6::Allow),
+                    block_reconnecting: Some(true),
                 },
             )
             .unwrap();
         assert_eq!(n.mode, RouteMode::Full);
         assert_eq!(n.local_ipv6, LocalIPv6::Allow);
         let req = h.join().unwrap();
-        assert!(req.contains("\"local_ipv6\":\"allow\""));
+        assert!(req.contains("\"local_ipv6\":\"allow\"") && req.contains("\"block_reconnecting\":true"));
     }
 
     #[test]

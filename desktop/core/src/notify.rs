@@ -60,6 +60,7 @@ mod tests {
             mode: crate::daemon::RouteMode::Full,
             routes: vec![],
             local_ipv6: crate::daemon::LocalIPv6::Block,
+            block_reconnecting: false,
             address: String::new(),
             lan_ipv4: "192.168.1.84".into(),
             lan_ipv6: String::new(),

@@ -356,6 +356,10 @@ function settingsPage(s) {
     n && !subnet
       ? `<label class="ae-switch ae-switch--spread"><input type="checkbox" role="switch" name="ipv6-block"${netAttr}${n.local_ipv6 !== "allow" ? " checked" : ""}><span class="ae-switch__text">Block local IPv6<span class="ae-help">When ${esc(n.name)} has none.</span></span></label>`
       : "";
+  const blockReconnecting =
+    n && !subnet
+      ? `<label class="ae-switch ae-switch--spread"><input type="checkbox" role="switch" name="reconnect-block"${netAttr}${n.block_reconnecting ? " checked" : ""}><span class="ae-switch__text">Block traffic while reconnecting<span class="ae-help">If off, your local network is used until it reconnects.</span></span></label>`
+      : "";
   const routes = n?.routes ?? [];
   const routing = `<section class="ae-card" aria-labelledby="c-routing">
   <header class="ae-card__header"><h2 class="ae-card__title" id="c-routing">Routing</h2></header>
@@ -365,6 +369,7 @@ function settingsPage(s) {
     <div class="ae-field"><span class="ae-label" id="mode-l">Routing mode</span>
       <div class="ae-segmented" role="radiogroup" aria-labelledby="mode-l">${mode("full", "Full")}${mode("subnet", "Subnet")}</div>
       <span class="ae-help">${n ? "Full sends all traffic through the network. Subnet sends only the network's LAN and your extra routes." : "Join a network to change its routing."}</span></div>
+    ${blockReconnecting}
     ${blockIPv6}
     <div class="ae-field"><label class="ae-label" for="route">Extra routes</label>
       ${routes.length ? `<ul class="ae-list" aria-label="Extra routes">${routes.map((c) => route(c, n.id)).join("")}</ul>` : ""}
@@ -510,6 +515,7 @@ async function act(name, id) {
     if (name === "set-mode") {
       const payload = { network_id: id.network_id, mode: id.mode, routes: id.routes };
       if (id.local_ipv6 != null) payload.local_ipv6 = id.local_ipv6;
+      if (id.block_reconnecting != null) payload.block_reconnecting = id.block_reconnecting;
       await call("set_mode", payload);
     } else if (name === "remove-route") {
       const net = state.networks.find((n) => n.id === id.network_id);
@@ -545,6 +551,8 @@ root.addEventListener("change", (e) => {
     render();
   } else if (el.name === "mode" && el.dataset.networkId) {
     act("set-mode", { network_id: el.dataset.networkId, mode: el.value, routes: [] });
+  } else if (el.name === "reconnect-block" && el.dataset.networkId) {
+    act("set-mode", { network_id: el.dataset.networkId, mode: "full", routes: [], block_reconnecting: el.checked });
   } else if (el.name === "ipv6-block" && el.dataset.networkId) {
     act("set-mode", { network_id: el.dataset.networkId, mode: "full", routes: [], local_ipv6: el.checked ? "block" : "allow" });
   } else if (el.dataset.setting) {

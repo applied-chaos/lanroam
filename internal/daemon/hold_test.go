@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -46,8 +47,9 @@ func (e *env) only() ipc.NetworkInfo {
 	return ns[0]
 }
 
-func (e *env) connectIn(m plan.Mode) {
+func (e *env) connectBlockingIn(m plan.Mode) {
 	e.t.Helper()
+	e.admin.SetBlockReconnecting(true)
 	e.login()
 	if _, err := e.client.SetMode(context.Background(), "Home", m); err != nil {
 		e.t.Fatal(err)
@@ -69,7 +71,7 @@ func count(events []string, what string) (n int) {
 func TestLostFullModeSessionStaysBlockedUntilItReconnects(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, fastRetries)
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	e.os.loseSession(errors.New("no route"))
 	e.eventually("three failed reconnects", func() bool { return count(e.os.seen(), "connect") >= 3 })
 
@@ -99,14 +101,14 @@ func TestLostFullModeSessionStaysBlockedUntilItReconnects(t *testing.T) {
 	if ev[slices.Index(ev, "unblock")-1] != "connect" {
 		t.Fatalf("unblocked before the new session: %v", ev)
 	}
-	if n := e.only(); n.TrafficBlocked || !n.Connected {
-		t.Fatalf("%+v", n)
-	}
+	// The status turns connected a moment after the unblock.
+	e.waitStatus("connected and unblocked", func(n ipc.NetworkInfo) bool { return n.Connected && !n.TrafficBlocked })
 }
 
 func TestARefusedLeaseKeepsTheBlock(t *testing.T) {
 	t.Parallel()
 	e := lanEnv(t, oldLAN, []string{oldLAN}, fastRetries)
+	e.admin.SetBlockReconnecting(true)
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestARefusedLeaseKeepsTheBlock(t *testing.T) {
 func TestDisconnectingEndsTheBlock(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, fastRetries)
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	e.os.loseSession(errors.New("no route"))
 	e.eventually("block", func() bool { return e.only().TrafficBlocked })
 	if err := e.client.Down(context.Background()); err != nil {
@@ -145,7 +147,7 @@ func TestDisconnectingEndsTheBlock(t *testing.T) {
 func TestDisconnectingDoesNotWaitForAReconnectInProgress(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, fastRetries)
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	gate := make(chan struct{})
 	defer close(gate)
 	e.os.mu.Lock()
@@ -166,7 +168,7 @@ func TestDisconnectingDoesNotWaitForAReconnectInProgress(t *testing.T) {
 func TestStoppingTheServiceUnblocksBeforeAReconnectEnds(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, fastRetries)
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	stuck := make(chan struct{})
 	defer close(stuck)
 	e.os.mu.Lock()
@@ -181,7 +183,7 @@ func TestStoppingTheServiceUnblocksBeforeAReconnectEnds(t *testing.T) {
 func TestASuspendedDeviceStaysBlockedAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, fastRetries)
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	e.admin.Lock()
 	e.admin.Suspended = true
 	e.admin.Unlock()
@@ -192,7 +194,7 @@ func TestASuspendedDeviceStaysBlockedAndSaysWhy(t *testing.T) {
 func TestSwitchingToSubnetModeEndsTheBlock(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, fastRetries)
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	e.os.loseSession(errors.New("no route"))
 	e.eventually("block", func() bool { return e.only().TrafficBlocked })
 	if _, err := e.client.SetMode(context.Background(), "Home", plan.Subnet); err == nil {
@@ -207,7 +209,7 @@ func TestTrafficIsNotBlockedWithoutAFullModeSession(t *testing.T) {
 	t.Parallel()
 	t.Run("Subnet mode", func(t *testing.T) {
 		e := newEnv(t, fastRetries)
-		e.connectIn(plan.Subnet)
+		e.connectBlockingIn(plan.Subnet)
 		e.os.loseSession(errors.New("no route"))
 		e.eventually("three failed reconnects", func() bool { return count(e.os.seen(), "connect") >= 3 })
 		if ev := e.os.seen(); slices.Contains(ev, "block") {
@@ -216,7 +218,7 @@ func TestTrafficIsNotBlockedWithoutAFullModeSession(t *testing.T) {
 	})
 	t.Run("after a restart", func(t *testing.T) {
 		e := newEnv(t, fastRetries)
-		e.connectIn(plan.Full)
+		e.connectBlockingIn(plan.Full)
 		e.stop()
 		e.os.loseSession(errors.New("no route"))
 		e.start(fastRetries)
@@ -237,7 +239,7 @@ func TestTrafficIsNotBlockedWithoutAFullModeSession(t *testing.T) {
 func TestStatusDoesNotClaimABlockThatFailed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, fastRetries)
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	e.os.mu.Lock()
 	e.os.holdErr = errors.New("no firewall")
 	e.os.mu.Unlock()
@@ -251,7 +253,7 @@ func TestStatusDoesNotClaimABlockThatFailed(t *testing.T) {
 func TestAFullModeBridgeThatStopsAnsweringCountsAsLost(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, func(c *daemon.Config) { fastRetries(c); c.BridgeSilence = 50 * time.Millisecond })
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	e.os.loseSession(errors.New("no handshake"))
 	e.setHealth(daemon.SessionUnderlayDown, errors.New("no handshake"))
 	e.eventually("a reconnect", func() bool { return slices.Contains(e.os.seen(), "connect") })
@@ -274,7 +276,7 @@ func TestAShortSilenceKeepsTheSession(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, func(c *daemon.Config) { fastRetries(c); c.BridgeSilence = tc.silence })
-			e.connectIn(tc.mode)
+			e.connectBlockingIn(tc.mode)
 			e.os.loseSession(nil)
 			e.setHealth(daemon.SessionUnderlayDown, nil)
 			e.waitStatus("reconnecting", func(n ipc.NetworkInfo) bool { return n.Reconnecting })
@@ -291,6 +293,7 @@ func TestAShortSilenceKeepsTheSession(t *testing.T) {
 func TestAModeReadDuringAReconnectDecidesTheNextBlock(t *testing.T) {
 	t.Parallel()
 	e := lanEnv(t, oldLAN, []string{oldLAN}, fastRetries)
+	e.admin.SetBlockReconnecting(true)
 	if _, err := e.client.SetMode(context.Background(), "Home", plan.Subnet); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +344,7 @@ func TestANetworkChangeDoesNotStopTheBlock(t *testing.T) {
 		c.Watch = func(context.Context) <-chan daemon.Underlay { return changes }
 		c.Log = slog.New(onLog{slog.DiscardHandler, "profile changed; reconnecting", lockOnce})
 	})
-	e.connectIn(plan.Full)
+	e.connectBlockingIn(plan.Full)
 	e.os.loseSession(nil) // clears the events
 	e.setHealth(daemon.SessionConnected, nil)
 	e.admin.SetLocalIPv6(string(plan.AllowIPv6))
@@ -358,5 +361,152 @@ func TestANetworkChangeDoesNotStopTheBlock(t *testing.T) {
 	e.eventually("a teardown", func() bool { return slices.Contains(e.os.seen(), "close") })
 	if ev := e.os.seen(); ev[0] != "block" {
 		t.Fatalf("torn down before the block: %v", ev)
+	}
+}
+
+func (e *env) connectWithoutBlocking() {
+	e.t.Helper()
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) setBlock(ctx context.Context, on bool) {
+	e.t.Helper()
+	n, err := e.client.SetBlockReconnecting(ctx, "Home", on)
+	if err != nil || n.BlockReconnecting != on {
+		e.t.Fatalf("set blocking %v: %+v, %v", on, n, err)
+	}
+}
+
+func (e *env) loseAndAwaitRetry() {
+	e.t.Helper()
+	e.os.loseSession(errors.New("no route"))
+	e.waitStatus("a failed reconnect", func(n ipc.NetworkInfo) bool { return n.Reconnecting && n.NextAttempt != "" })
+}
+
+func slowRetries(c *daemon.Config) {
+	c.HealthInterval, c.RetryBase = 5*time.Millisecond, time.Hour
+}
+
+func TestALostSessionIsNotBlockedWhenTheProfileHasNoSetting(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, fastRetries)
+	e.connectWithoutBlocking()
+	if e.only().BlockReconnecting {
+		t.Fatal("on by default")
+	}
+	e.os.loseSession(errors.New("no route"))
+	e.eventually("three failed reconnects", func() bool { return count(e.os.seen(), "connect") >= 3 })
+	if ev := e.os.seen(); slices.Contains(ev, "block") {
+		t.Fatalf("%v", ev)
+	}
+	if n := e.only(); n.TrafficBlocked || !n.Reconnecting {
+		t.Fatalf("%+v", n)
+	}
+}
+
+func TestTurningBlockingOffRemovesTheBlockAtOnce(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, slowRetries)
+	e.connectBlockingIn(plan.Full)
+	e.loseAndAwaitRetry()
+	before := count(e.os.seen(), "connect")
+	e.setBlock(context.Background(), false)
+	ev := e.os.seen()
+	if !slices.Contains(ev, "unblock") || e.only().TrafficBlocked {
+		t.Fatalf("still blocked: %v", ev)
+	}
+	if i := slices.Index(ev, "unblock"); count(ev[:i], "connect") != before {
+		t.Fatalf("waited for another attempt: %v", ev)
+	}
+}
+
+func TestTurningBlockingOffDoesNotWaitForAReconnectInProgress(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, fastRetries)
+	e.connectBlockingIn(plan.Full)
+	gate := make(chan struct{})
+	defer close(gate)
+	e.os.mu.Lock()
+	e.os.gate = gate
+	e.os.mu.Unlock()
+	e.os.loseSession(errors.New("no route"))
+	e.eventually("a reconnect in progress", func() bool { return slices.Contains(e.os.seen(), "connect") })
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	e.setBlock(ctx, false)
+	if ev := e.os.seen(); !slices.Contains(ev, "unblock") || e.only().TrafficBlocked {
+		t.Fatalf("still blocked: %v", ev)
+	}
+}
+
+func TestAdminTurningBlockingOffMidReconnectRemovesTheBlock(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *daemon.Config) { fastRetries(c); c.Follow, c.FollowRetry = true, time.Millisecond })
+	e.connectBlockingIn(plan.Full)
+	e.eventually("the event stream", func() bool { return e.admin.Streams() > 0 })
+	gate := make(chan struct{})
+	defer close(gate)
+	e.os.mu.Lock()
+	e.os.gate = gate
+	e.os.mu.Unlock()
+	e.os.loseSession(errors.New("no route"))
+	e.eventually("a reconnect in progress", func() bool { return slices.Contains(e.os.seen(), "connect") })
+	e.admin.Change(func() { e.admin.BlockReconnecting = false })
+	e.eventually("unblock", func() bool { return slices.Contains(e.os.seen(), "unblock") })
+}
+
+func TestTurningBlockingOnWhileReconnectingBlocksAtOnce(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, slowRetries)
+	e.connectWithoutBlocking()
+	e.loseAndAwaitRetry()
+	e.setBlock(context.Background(), true)
+	if !e.only().TrafficBlocked {
+		t.Fatalf("not blocked: %v", e.os.seen())
+	}
+}
+
+func TestChangingBlockingKeepsAConnectedSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, fastRetries)
+	e.connectWithoutBlocking()
+	connects := e.connects()
+	e.setBlock(context.Background(), true)
+	off := false
+	appRequest := ipc.ModeRequest{Mode: plan.Full, BlockReconnecting: &off}
+	if _, err := e.client.SetRouting(context.Background(), "Home", appRequest); err != nil {
+		t.Fatal(err)
+	}
+	if ev := e.os.seen(); e.connects() != connects || slices.Contains(ev, "block") || slices.Contains(ev, "close") {
+		t.Fatalf("%v", ev)
+	}
+}
+
+func TestBlockingCannotBeChangedWhileAdminCannotBeReached(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, slowRetries)
+	e.connectBlockingIn(plan.Full)
+	e.loseAndAwaitRetry()
+	e.admin.Close()
+	_, err := e.client.SetBlockReconnecting(context.Background(), "Home", false)
+	if err == nil || !strings.Contains(err.Error(), "blocking while reconnecting setting was not changed") {
+		t.Fatalf("%v", err)
+	}
+	if n := e.only(); !n.TrafficBlocked || !n.BlockReconnecting {
+		t.Fatalf("%+v", n)
+	}
+}
+
+func TestAnAdminWithoutTheSettingCannotTurnItOn(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.admin.NoBlockReconnecting = true
+	e.login()
+	_, err := e.client.SetBlockReconnecting(context.Background(), "Home", true)
+	if err == nil || !strings.Contains(err.Error(), "does not support") || e.only().BlockReconnecting {
+		t.Fatalf("%v, %+v", err, e.only())
 	}
 }

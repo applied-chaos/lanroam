@@ -58,6 +58,7 @@ pub struct NetworkView {
     pub mode: RouteMode,
     pub routes: Vec<String>,
     pub local_ipv6: LocalIPv6,
+    pub block_reconnecting: bool,
     pub address: String,
     pub lan_ipv4: String,
     pub lan_ipv6: String,
@@ -139,6 +140,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         mode: n.mode,
         routes: n.routes.clone(),
         local_ipv6: n.local_ipv6,
+        block_reconnecting: n.block_reconnecting,
         address: n.address.clone(),
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
@@ -919,9 +921,11 @@ mod tests {
     fn local_ipv6_defaults_to_block_and_passes_through_to_view() {
         let mut allowed = net("b", "Office", false);
         allowed.local_ipv6 = LocalIPv6::Allow;
+        allowed.block_reconnecting = true;
         let v = view(st(vec![net("a", "Home", false), allowed], false));
         assert_eq!(v.networks[0].local_ipv6, LocalIPv6::Block);
         assert_eq!(v.networks[1].local_ipv6, LocalIPv6::Allow);
+        assert!(!v.networks[0].block_reconnecting && v.networks[1].block_reconnecting);
         assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["local_ipv6"], "block");
         assert_eq!(serde_json::to_value(&v.networks[1]).unwrap()["local_ipv6"], "allow");
     }

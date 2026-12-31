@@ -280,6 +280,7 @@ func TestStatusSaysWhenAnotherProgramKeepsChangingDNS(t *testing.T) {
 func TestStatusSaysThatTrafficIsBlockedAndHowToDisconnect(t *testing.T) {
 	const warning = "Warning      Traffic is blocked: run lanroam down to go online without LANRoam."
 	r := newRig(t)
+	r.admin.SetBlockReconnecting(true)
 	r.run("login")
 	r.run("up")
 	r.os.connErr = errors.New("no route")
@@ -477,5 +478,34 @@ func TestSetLocalIPv6DisplaysUpdatesAndRefusesOffline(t *testing.T) {
 	_, jsonOut, _ = r.run("networks", "--json")
 	if !strings.Contains(jsonOut, `"local_ipv6": "block"`) {
 		t.Fatalf("offline refusal mutated setting:\n%s", jsonOut)
+	}
+}
+
+func TestSetBlockReconnectingDisplaysUpdatesAndRefusesOffline(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+
+	_, out, _ := r.run("networks")
+	if !strings.Contains(out, "BLOCKING") || !strings.Contains(out, "off") {
+		t.Fatalf("networks:\n%s", out)
+	}
+	code, out, errs := r.run("set", "block-reconnecting", "Home", "on")
+	if code != 0 || out != "Home blocking while reconnecting is on\n" {
+		t.Fatalf("set on: %d %q %q", code, out, errs)
+	}
+	_, jsonOut, _ := r.run("status", "--json")
+	if !strings.Contains(jsonOut, `"block_reconnecting": true`) {
+		t.Fatalf("status --json:\n%s", jsonOut)
+	}
+	code, out, errs = r.run("set", "mode", "Home", "full", "--block-reconnecting", "off")
+	if code != 0 || !strings.Contains(out, "blocking while reconnecting: off") {
+		t.Fatalf("set mode: %d %q %q", code, out, errs)
+	}
+	if code, _, errs = r.run("set", "block-reconnecting", "Home", "yes"); code != 1 || !strings.Contains(errs, `"on" or "off"`) {
+		t.Fatalf("invalid value: %d %q", code, errs)
+	}
+	r.admin.Close()
+	if code, _, errs = r.run("set", "block-reconnecting", "Home", "on"); code != 1 || !strings.Contains(errs, "cannot reach Admin") {
+		t.Fatalf("offline: %d %q", code, errs)
 	}
 }
