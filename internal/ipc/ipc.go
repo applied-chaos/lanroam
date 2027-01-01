@@ -139,11 +139,14 @@ type NetworkInfo struct {
 	LastError   string `json:"last_error,omitempty"`
 	NextAttempt string `json:"next_attempt,omitempty"`
 	// UpdateRequired is set while the Network's Account needs a newer build than this one. Once Blocked the Network
-	// is not connected, and lanroamd connects it again by itself after the update.
+	// is not connected.
 	UpdateRequired *version.Requirement `json:"update_required,omitempty"`
 	// SignIn is set while the Account asks the user to sign in again from time to time. Once Blocked the Network is
-	// not connected, and after the sign-in lanroamd connects a Network that was connected. URL is empty if it is not safe to open.
+	// not connected. URL is empty if it is not safe to open.
 	SignIn *signin.Deadline `json:"sign_in,omitempty"`
+	// ConnectsAgain means lanroamd still holds a Network it dropped for an update or a sign-in, and connects it by itself
+	// afterwards. It is false once the user disconnects.
+	ConnectsAgain bool `json:"connects_again,omitempty"`
 }
 
 var plainName = regexp.MustCompile(`^[\p{L}\p{N}_][\p{L}\p{M}\p{N} _.'-]*$`)

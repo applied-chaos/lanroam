@@ -75,6 +75,7 @@ pub struct NetworkView {
     pub latency_ms: Option<u32>,
     pub sign_in: Option<SignIn>,
     pub update_required: Option<Requirement>,
+    pub connects_again: bool,
     pub managed: Vec<Managed>,
     pub local_lan_blocked: bool,
     /// Why Connect is not offered: the Account dropped its Networks until the user acts.
@@ -165,6 +166,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         latency_ms: n.latency_ms,
         sign_in: n.sign_in.clone(),
         update_required: n.update_required.clone(),
+        connects_again: n.connects_again,
         managed: n.managed_settings.clone(),
         local_lan_blocked: n.local_lan_blocked,
         held: None,
@@ -1150,5 +1152,24 @@ mod tests {
             true,
         );
         assert!(v.asks.is_empty());
+    }
+
+    #[test]
+    fn a_sign_in_promises_a_reconnect_only_while_the_daemon_holds_the_network() {
+        let promised = |held: bool, blocked: bool| {
+            let v = two_accounts(
+                |n| {
+                    n.sign_in = Some(sign_in(true));
+                    n.connects_again = held && n.network_id == "h";
+                    n.traffic_blocked = blocked && n.network_id == "h";
+                },
+                false,
+            );
+            matches!(v.asks[0].what, What::SignIn { connects_again: true, .. })
+        };
+        assert!(promised(true, false));
+        assert!(!promised(false, false));
+        // Disconnect comes first while traffic is blocked, and that ends the hold.
+        assert!(!promised(true, true));
     }
 }

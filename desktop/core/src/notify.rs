@@ -123,12 +123,16 @@ fn ask_note(prev: &ViewState, next: &ViewState, a: &Ask) -> Note {
                 format!("After that this device disconnects.{first}"),
             )
         }
-        (What::SignIn { .. }, true) => (
+        (What::SignIn { connects_again, .. }, true) => (
             lost_network.map_or_else(|| format!("Sign in to {account}"), |n| format!("{} disconnected", n.name)),
             if blocked {
                 format!("Disconnect, then sign in to {account}.")
-            } else {
+            } else if *connects_again {
                 format!("Sign in to {account} to reconnect.")
+            } else if lost_network.is_some() {
+                format!("Sign in to {account}. Connect again after you sign in.")
+            } else {
+                "Connect again after you sign in.".into()
             },
         ),
     };
@@ -206,6 +210,7 @@ mod tests {
             latency_ms: None,
             sign_in: None,
             update_required: None,
+            connects_again: false,
             managed: vec![],
             local_lan_blocked: false,
             held: None,
@@ -271,6 +276,7 @@ mod tests {
     }
     fn sign_in() -> What {
         What::SignIn {
+            connects_again: true,
             due_at: "2026-12-28T09:41:00Z".into(),
             network_id: "a".into(),
         }
@@ -321,6 +327,19 @@ mod tests {
             let mut restarted: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
             assert!(organisation(&next, &next, &mut restarted).is_empty());
         }
+    }
+
+    #[test]
+    fn a_network_the_daemon_will_not_connect_says_to_connect_again() {
+        let mut what = sign_in();
+        if let What::SignIn { connects_again, .. } = &mut what {
+            *connects_again = false;
+        }
+        let off = asking(false, true, what);
+        assert_eq!(
+            lines(organisation(&off, &off, &mut Memory::default())),
+            ["Sign in to Northwind Studio / Connect again after you sign in."]
+        );
     }
 
     #[test]

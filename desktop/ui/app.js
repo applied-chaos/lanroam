@@ -320,7 +320,7 @@ const askText = (s, a) => {
       : askButton("sign-in-again", "Sign in", a.network_id, "external-link");
   if (!a.dropped) return [`Sign in by ${esc(a.when)}`, `After that, ${account} disconnects.${blocked ? " Disconnect to sign in." : ""}`, button];
   if (blocked) return ["Traffic is blocked until you sign in", `Disconnect from ${account}, then sign in.`, button];
-  return [`Sign in to ${account}`, "Its networks reconnect when you sign in.", button];
+  return [`Sign in to ${account}`, a.connects_again ? "Its networks reconnect when you sign in." : "Connect again after you sign in.", button];
 };
 
 const hasUpdateBanner = (s) => s.service_outdated || s.update === "required";

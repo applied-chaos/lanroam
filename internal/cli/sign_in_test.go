@@ -73,8 +73,21 @@ func TestStatusSaysSignInRequiredAndLoginOpensTheBrowser(t *testing.T) {
 	if code != 0 || len(b.opened) != 1 || b.opened[0] != r.admin.SignInURL() || !strings.Contains(out, r.admin.SignInURL()) {
 		t.Fatalf("login %d %v\n%s\n%s", code, b.opened, out, errs)
 	}
+	if !strings.Contains(out, "Home connects again by itself after you sign in.") || strings.Contains(out, "lanroam up") {
+		t.Fatal(out)
+	}
 	if len(r.admin.Enrolments())+len(r.admin.CodeExchanges()) != 0 {
 		t.Fatal("enrolled again")
+	}
+}
+
+func TestLoginForADisconnectedNetworkSaysToConnectAgain(t *testing.T) {
+	r := joined(t)
+	r.setSignIn(time.Now().Add(-time.Minute), true, r.admin.SignInURL())
+	r.run("down")
+	code, out, errs := r.login(&browser{}, "Home")
+	if code != 0 || !strings.Contains(out, `Connect again after you sign in: run "lanroam up Home".`) || strings.Contains(out, "by itself") {
+		t.Fatalf("login %d\n%s\n%s", code, out, errs)
 	}
 }
 

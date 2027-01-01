@@ -14,6 +14,8 @@ pub enum What {
         due_at: String,
         /// A Network whose sign-in page can be opened; empty when none is safe to open.
         network_id: String,
+        /// Signing in is all it takes: lanroamd connects the Network itself.
+        connects_again: bool,
     },
 }
 
@@ -134,6 +136,7 @@ pub fn asks(networks: &[NetworkView], now: DateTime<Local>) -> Vec<Ask> {
                 local(&s.due_at).map_or_else(|| "the deadline".into(), |t| time_text(&t, &now)),
                 What::SignIn {
                     due_at: s.due_at.clone(),
+                    connects_again: nets.iter().any(|n| n.connects_again && !n.traffic_blocked),
                     network_id: sign_ins()
                         .find(|(_, s)| !s.url.is_empty())
                         .map_or_else(String::new, |(n, _)| n.id.clone()),

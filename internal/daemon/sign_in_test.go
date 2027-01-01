@@ -102,6 +102,9 @@ func TestADroppedDeviceWaitsAndReturnsAfterTheSignIn(t *testing.T) {
 	e.eventually("the stream is open", func() bool { return e.admin.Streams() > 0 })
 	e.setSignIn(e.signIn(-time.Minute, true))
 	e.waitSignedOut()
+	if !e.home().ConnectsAgain {
+		t.Fatal("a Network left connected must say it connects again")
+	}
 	if n := e.home(); n.TrafficBlocked || strings.Contains(n.LastError, "lanroam down") || !strings.Contains(n.LastError, "lanroam login Home") {
 		t.Fatalf("%+v", n)
 	}
@@ -136,7 +139,7 @@ func TestBeingDroppedWithBlockingOnSaysToDisconnectFirst(t *testing.T) {
 	if err := e.client.Down(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if n := e.home(); n.TrafficBlocked || !n.SignIn.Blocked || n.SignIn.URL == "" || strings.Contains(n.LastError, "lanroam down") {
+	if n := e.home(); n.TrafficBlocked || n.ConnectsAgain || !n.SignIn.Blocked || n.SignIn.URL == "" || strings.Contains(n.LastError, "lanroam down") {
 		t.Fatalf("%+v", n)
 	}
 }
@@ -217,6 +220,7 @@ func TestARestartWhileSignedOutReturnsAfterTheSignIn(t *testing.T) {
 	e.stop()
 	e.start(quickProfile)
 	e.waitSignedOut()
+	e.eventually("still connects again", func() bool { return e.home().ConnectsAgain })
 	e.setSignIn(e.signIn(7*24*time.Hour, false))
 	e.waitSignedBackIn()
 }
@@ -240,6 +244,26 @@ func TestAnAdminThatSendsNoSignInChangesNothing(t *testing.T) {
 	e.login()
 	e.up()
 	if n := e.home(); !n.Connected || n.SignIn != nil || n.LastError != "" {
+		t.Fatalf("%+v", n)
+	}
+}
+
+func TestADisconnectedNetworkStaysDisconnectedAfterTheSignIn(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, streamOnly)
+	e.login()
+	e.up()
+	e.eventually("the stream is open", func() bool { return e.admin.Streams() > 0 })
+	e.setSignIn(e.signIn(-time.Minute, true))
+	e.waitSignedOut()
+	if err := e.client.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	was := e.os.connectCount()
+	e.setSignIn(e.signIn(7*24*time.Hour, false))
+	e.eventually("signed in", func() bool { n := e.home(); return n.SignIn != nil && !n.SignIn.Blocked })
+	time.Sleep(50 * time.Millisecond)
+	if n := e.home(); n.Connected || n.ConnectsAgain || e.os.connectCount() != was {
 		t.Fatalf("%+v", n)
 	}
 }

@@ -186,6 +186,9 @@ pub struct NetworkInfo {
     pub sign_in: Option<SignIn>,
     #[serde(default)]
     pub update_required: Option<Requirement>,
+    /// A dropped Network that lanroamd connects again by itself.
+    #[serde(default)]
+    pub connects_again: bool,
     #[serde(default)]
     pub managed_settings: Vec<Managed>,
     #[serde(default)]
