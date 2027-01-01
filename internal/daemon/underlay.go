@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
 	"time"
@@ -11,6 +12,15 @@ import (
 type Underlay struct {
 	Interface       string
 	Gateway, Source netip.Addr
+}
+
+func (u Underlay) defaultInterface() string { return cmp.Or(u.Interface, "none") }
+
+func (d *Daemon) currentUnderlay(ctx context.Context) Underlay {
+	if d.cfg.Underlay == nil {
+		return Underlay{Interface: "unknown"}
+	}
+	return d.cfg.Underlay(ctx)
 }
 
 const (

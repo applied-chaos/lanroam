@@ -20,6 +20,8 @@ import (
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/private"
+	"github.com/applied-chaos/lanroam/internal/signin"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // Profile is the cached connection profile for a Device.
@@ -39,22 +41,34 @@ type Profile struct {
 	RouteMode plan.Mode      `json:"route_mode,omitempty"`
 	Routes    []netip.Prefix `json:"routes,omitempty"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting blocks traffic while a Full mode session reconnects.
+	BlockReconnecting bool `json:"block_reconnecting,omitempty"`
+	BlockLocalLAN     bool `json:"block_local_lan,omitempty"`
+
+	ManagedSettings []plan.ManagedSetting `json:"managed_settings,omitempty"`
 
 	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes,omitempty"`
 
 	MinClientVersion         string `json:"min_client_version,omitempty"`
 	RecommendedClientVersion string `json:"recommended_client_version,omitempty"`
 
+	UpdateRequired *version.Requirement `json:"update_required,omitempty"`
+	SignIn         *signin.Deadline     `json:"sign_in,omitempty"`
+
 	// UserName and UserEmail identify the signed-in User who enrolled this Device.
 	UserName  string `json:"user_name,omitempty"`
 	UserEmail string `json:"user_email,omitempty"`
 }
 
-// Routing is a Route mode with its extra routes and local IPv6 policy.
+// Routing is a Route mode with its extra routes, local IPv6 policy and blocking while reconnecting.
 type Routing struct {
 	Mode      plan.Mode      `json:"mode"`
 	Routes    []netip.Prefix `json:"routes,omitempty"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting is never pending: older Clients did not store it.
+	BlockReconnecting bool `json:"-"`
+	// BlockLocalLAN is never pending: only the organisation sets it.
+	BlockLocalLAN bool `json:"-"`
 }
 
 // UnmarshalJSON lifts the mode and routes older Clients stored on the Device into PendingRouting, and defaults

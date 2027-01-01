@@ -11,8 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/psk"
+	"github.com/applied-chaos/lanroam/internal/signin"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -74,13 +76,30 @@ type Admin struct {
 	FailPSK                  int      // the next n PUT /client/psk get 409 bridge_not_ready
 
 	// RouteMode, Routes and LocalIPv6 are the Device's routing the Profile carries; PUT /client/route-mode replaces them.
-	RouteMode   string
-	Routes      []string
-	LocalIPv6   string
-	RoutingPuts []string // JSON body of each accepted PUT /client/route-mode
-	NoRouteMode bool     // answer PUT /client/route-mode 404, as an Admin that predates it
+	RouteMode string
+	Routes    []string
+	LocalIPv6 string
+	// BlockReconnecting is left out of the Profile while false, which a Client must read as off.
+	BlockReconnecting bool
+	// NoBlockReconnecting answers as an Admin that predates the setting.
+	NoBlockReconnecting bool
+	LocalLANAccess      *bool
+	// ManagedSettings are the settings a Policy fixes; nil leaves the field out. Changing one gets 409 setting_managed.
+	ManagedSettings []string
+	RoutingPuts     []string // JSON body of each accepted PUT /client/route-mode
+	NoRouteMode     bool     // answer PUT /client/route-mode 404, as an Admin that predates it
 	// LANPrefixes are the home LAN subnets the Profile carries; nil leaves the field out.
 	LANPrefixes []string
+
+	// UpdateRequired is the Account's minimum version as the Profile carries it; nil leaves the field out.
+	UpdateRequired *version.Requirement
+
+	// SignIn is the repeat sign-in the Profile carries; nil leaves the field out, as an Admin that predates it does.
+	SignIn *signin.Deadline
+	// BlockWhenDue answers blocked from the moment a sign-in or update deadline passes, with no event.
+	BlockWhenDue bool
+	// SilentEvents leaves new event streams open but says nothing, as when the stream is down.
+	SilentEvents bool
 
 	MinClient, RecClient string
 	Versions             []string // X-Client-Version of each Client call, in order
@@ -312,6 +331,8 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			RouteMode string   `json:"route_mode"`
 			Routes    []string `json:"routes"`
 			LocalIPv6 string   `json:"local_ipv6,omitempty"`
+
+			BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
 		}
 		if json.NewDecoder(r.Body).Decode(&in) != nil || (in.RouteMode != "full" && in.RouteMode != "subnet") || in.Routes == nil {
 			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "bad routing"})
@@ -331,15 +352,32 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "Routes only apply in subnet mode."})
 			return
 		}
+		for _, m := range a.ManagedSettings {
+			if (m == "route_mode" && (in.RouteMode != a.RouteMode || !slices.Equal(in.Routes, a.Routes))) ||
+				(m == "local_ipv6" && in.LocalIPv6 != "" && in.LocalIPv6 != a.LocalIPv6) ||
+				(m == "block_reconnecting" && in.BlockReconnecting != nil && *in.BlockReconnecting != a.BlockReconnecting) {
+				a.json(w, 409, map[string]string{"code": "setting_managed", "message": "Your organisation manages this setting."})
+				return
+			}
+		}
 		a.RouteMode, a.Routes = in.RouteMode, in.Routes
 		if in.LocalIPv6 != "" {
 			a.LocalIPv6 = in.LocalIPv6
+		}
+		var block *bool
+		if !a.NoBlockReconnecting {
+			if in.BlockReconnecting != nil {
+				a.BlockReconnecting = *in.BlockReconnecting
+			}
+			block = &a.BlockReconnecting
 		}
 		out := struct {
 			RouteMode string   `json:"route_mode"`
 			Routes    []string `json:"routes"`
 			LocalIPv6 string   `json:"local_ipv6,omitempty"`
-		}{RouteMode: a.RouteMode, Routes: a.Routes, LocalIPv6: a.LocalIPv6}
+
+			BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
+		}{RouteMode: a.RouteMode, Routes: a.Routes, LocalIPv6: a.LocalIPv6, BlockReconnecting: block}
 		b, _ := json.Marshal(in)
 		a.RoutingPuts = append(a.RoutingPuts, string(b))
 		a.json(w, 200, out)
@@ -351,12 +389,17 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 	})
 	mux.HandleFunc("GET /api/v1/client/events", func(w http.ResponseWriter, r *http.Request) {
 		ch := make(chan struct{}, 1)
-		ch <- struct{}{}
 		a.mu.Lock()
+		silent := a.SilentEvents
+		if !silent {
+			ch <- struct{}{}
+		}
 		if a.streams == nil {
 			a.streams = map[chan struct{}]bool{}
 		}
-		a.streams[ch] = true
+		if !silent {
+			a.streams[ch] = true
+		}
 		a.mu.Unlock()
 		defer func() { a.mu.Lock(); delete(a.streams, ch); a.mu.Unlock() }()
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -389,11 +432,30 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25, "route_mode": a.RouteMode, "routes": a.Routes,
 			"device": map[string]string{"id": a.DeviceID},
 		}
+		if u := a.UpdateRequired; u != nil {
+			out := *u
+			out.Blocked = out.Blocked || a.BlockWhenDue && !time.Now().Before(out.Deadline)
+			p["update_required"] = out
+		}
+		if s := a.SignIn; s != nil {
+			out := *s
+			out.Blocked = out.Blocked || a.BlockWhenDue && !time.Now().Before(out.DueAt)
+			p["sign_in"] = out
+		}
 		if a.LANPrefixes != nil {
 			p["lan_ipv4_prefixes"] = a.LANPrefixes
 		}
 		if a.LocalIPv6 != "" {
 			p["local_ipv6"] = a.LocalIPv6
+		}
+		if a.BlockReconnecting && !a.NoBlockReconnecting {
+			p["block_reconnecting"] = true
+		}
+		if a.LocalLANAccess != nil {
+			p["local_lan_access"] = *a.LocalLANAccess
+		}
+		if a.ManagedSettings != nil {
+			p["managed_settings"] = a.ManagedSettings
 		}
 		if a.BridgeKEM != "" {
 			p["bridge_kem_public_key"] = a.BridgeKEM
@@ -555,5 +617,37 @@ func (a *Admin) SetLANPrefixes(prefixes ...string) {
 func (a *Admin) SetLocalIPv6(policy string) {
 	a.mu.Lock()
 	a.LocalIPv6 = policy
+	a.mu.Unlock()
+}
+
+func (a *Admin) SetUpdateRequired(r *version.Requirement) {
+	a.mu.Lock()
+	a.UpdateRequired = r
+	a.mu.Unlock()
+}
+
+// Quietly edits the double without telling the event streams.
+func (a *Admin) Quietly(edit func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	edit()
+}
+
+// SetSignIn changes the repeat sign-in the Profile carries, without telling the event streams.
+func (a *Admin) SetSignIn(d *signin.Deadline) {
+	a.mu.Lock()
+	a.SignIn = d
+	a.mu.Unlock()
+}
+
+// SignInURL is a sign-in link on this Admin's host. It is https although the double serves http.
+func (a *Admin) SignInURL() string {
+	return "https" + strings.TrimPrefix(a.URL, "http") + "/auth/sso/start/" + a.AccountID + "?device=" + a.DeviceID
+}
+
+// SetBlockReconnecting changes the blocking while reconnecting the Profile carries.
+func (a *Admin) SetBlockReconnecting(on bool) {
+	a.mu.Lock()
+	a.BlockReconnecting = on
 	a.mu.Unlock()
 }

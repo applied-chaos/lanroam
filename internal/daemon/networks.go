@@ -11,6 +11,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/signin"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/version"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
@@ -18,7 +19,7 @@ import (
 
 func toProfile(p admin.Profile) state.Profile {
 	out := state.Profile{AccountID: p.AccountID, AccountName: p.AccountName, Endpoint: p.Endpoint, BridgePublicKey: p.BridgePublicKey, BridgeKEMPublicKey: p.BridgeKEMPublicKey, DeviceAddress: p.DeviceAddress, BridgeAddress: p.BridgeAddress, MTU: p.MTU, Keepalive: p.Keepalive,
-		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), LANIPv4Prefixes: p.LANIPv4Prefixes, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion}
+		RouteMode: cmp.Or(p.RouteMode, plan.Full), Routes: p.Routes, LocalIPv6: cmp.Or(p.LocalIPv6, plan.BlockIPv6), BlockReconnecting: p.BlockReconnecting, BlockLocalLAN: p.LocalLANAccess != nil && !*p.LocalLANAccess, LANIPv4Prefixes: p.LANIPv4Prefixes, ManagedSettings: p.ManagedSettings, MinClientVersion: p.MinClientVersion, RecommendedClientVersion: p.RecommendedClientVersion, UpdateRequired: p.UpdateRequired, SignIn: p.SignIn}
 	if p.User != nil {
 		out.UserName, out.UserEmail = p.User.Name, p.User.Email
 	}
@@ -42,7 +43,8 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
 		Connected: live && !reconnecting && !d.connecting(r.NetworkID), Reconnecting: reconnecting, TrafficBlocked: live && d.hold.blocking.Load(), Degraded: !live && len(d.journal.PendingFor(r.NetworkID)) > 0,
-		Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, Revoked: r.Revoked, Suspended: r.Suspended, Disabled: r.Disabled,
+		Mode: rt.Mode, Routes: rt.Routes, LocalIPv6: rt.LocalIPv6, BlockReconnecting: rt.BlockReconnecting, Revoked: r.Revoked, Suspended: r.Suspended, Disabled: r.Disabled,
+		ManagedSettings: r.Profile.ManagedSettings, LocalLANBlocked: rt.BlockLocalLAN && rt.Mode == plan.Full,
 	}
 	if p := d.phase.Load(); p != nil && p.network == r.NetworkID {
 		n.ConnectPhase = p.step
@@ -54,7 +56,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 		}
 	}
 	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
-		n.RefusedDomain = v.h.RefusedDomain
+		n.RefusedDomain, n.LocalLANBlocked = v.h.RefusedDomain, v.lanBlocked
 		n.LANIPv4, n.LANIPv6, n.MACAddress = v.h.Lease, v.h.IPv6, vxlan.MAC(r.MACSeed).String()
 		n.LocalDNS, n.DNSContested = v.h.LocalDNS, v.h.DNSContested
 		if v.h.Latency != nil {
@@ -72,7 +74,37 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 			n.ActiveRoutes = append(n.ActiveRoutes, ipc.ActiveRoute{Dest: p.String(), Pending: true})
 		}
 	}
+	n.UpdateRequired = r.Profile.UpdateRequired.For(d.cfg.Version)
+	if s := r.Profile.SignIn; s != nil {
+		out := *s
+		out.URL, out.DueSoon = signin.SafeURL(*d.server.Load(), s.URL), s.Soon(time.Now())
+		n.SignIn = &out
+	}
+	if err := d.droppedErr(r); err != nil && !r.Revoked {
+		n.Connected, n.Reconnecting, n.LastError, n.NextAttempt = false, false, err.Error(), ""
+		n.ConnectsAgain = live
+	}
 	return n
+}
+
+// droppedErr is why the Bridge no longer serves a Device that stays enrolled, nil when it does.
+func (d *Daemon) droppedErr(r state.Device) error {
+	if err := d.updateRequiredErr(r); err != nil {
+		return err
+	}
+	return d.signInErr(r)
+}
+
+func (d *Daemon) updateRequiredErr(r state.Device) error {
+	u := r.Profile.UpdateRequired.For(d.cfg.Version)
+	if u == nil || !u.Blocked {
+		return nil
+	}
+	how := ipc.HowToUpdate
+	if d.isLive(r.NetworkID) && d.hold.blocking.Load() {
+		how = `Traffic is blocked: run "lanroam down" before downloading the update. ` + how
+	}
+	return fail(http.StatusUpgradeRequired, "update required: this is lanroam %s and %s needs %s or newer. %s", version.Bare(d.cfg.Version), r.NetworkName, version.Bare(u.MinimumVersion), how)
 }
 
 func (d *Daemon) connecting(network string) bool {
@@ -377,6 +409,10 @@ func (d *Daemon) fillVersions(st *ipc.Status, recs []state.Device) {
 		}
 		if version.Compare(r.Profile.RecommendedClientVersion, rec) > 0 || rec == "" {
 			rec = r.Profile.RecommendedClientVersion
+		}
+		// An Account's minimum is in neither of Admin's versions, so offer it as an update too.
+		if u := r.Profile.UpdateRequired.For(d.cfg.Version); u != nil && (version.Compare(u.MinimumVersion, rec) > 0 || rec == "") {
+			rec = u.MinimumVersion
 		}
 	}
 	st.MinVersion, st.RecommendedVersion = min, rec

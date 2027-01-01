@@ -1,4 +1,5 @@
 //! App preferences kept in a small JSON file. Launch at login lives in the OS, not here.
+use crate::notify::Memory;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
@@ -20,6 +21,9 @@ pub struct Settings {
     /// App version whose service upgrade already ran by itself, so a cancelled prompt is not repeated at every start.
     #[serde(default)]
     pub service_upgrade_tried: Option<String>,
+    /// What was already notified, so a restart does not repeat it.
+    #[serde(default)]
+    pub notices: Memory,
 }
 
 fn yes() -> bool {
@@ -34,6 +38,7 @@ impl Default for Settings {
             last_checked: None,
             admin_url: None,
             service_upgrade_tried: None,
+            notices: Memory::default(),
         }
     }
 }
@@ -92,6 +97,7 @@ mod tests {
             last_checked: Some(7),
             admin_url: Some("https://admin.example.net".into()),
             service_upgrade_tried: Some("1.2.3".into()),
+            notices: Memory::default(),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

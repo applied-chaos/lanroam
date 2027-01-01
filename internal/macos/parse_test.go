@@ -133,14 +133,14 @@ flags=ALO vltime=1800, pltime=1800, expire=29m56s, ref=1
   advertised by
     fe80::5d7f:3bb8:2b40:739e%feth100 (reachable)
     fe80::1053:9559:1ed8:e5c1%feth100 (reachable)
-2a0f:85c1:d91:1000::/64 if=feth100
+2001:db8:1:1000::/64 if=feth100
 flags=ALO vltime=86400, pltime=14400, expire=23h, ref=1
   advertised by
     fe80::5a9c:fcff:fe10:2717%feth100 (reachable)
 fe80::%feth100/64 if=feth100
 flags=AILSO vltime=infinity, pltime=infinity, expire=Never, ref=0
   No advertising router
-2a0f:85c1:d91:1000::/64 if=en0
+2001:db8:1:1000::/64 if=en0
 flags=ALO vltime=1800, pltime=1800, expire=29m, ref=1
   advertised by
     fe80::1%en0 (reachable)
@@ -156,7 +156,7 @@ func TestNDPRouters(t *testing.T) {
 }
 
 func TestNDPAdvertisers(t *testing.T) {
-	if got := macos.NDPAdvertisers(ndpPrefixesSample, "2a0f:85c1:d91:1000:71:e678:8997:7881", "feth100"); !reflect.DeepEqual(got, []string{"fe80::5a9c:fcff:fe10:2717%feth100"}) {
+	if got := macos.NDPAdvertisers(ndpPrefixesSample, "2001:db8:1:1000:71:e678:8997:7881", "feth100"); !reflect.DeepEqual(got, []string{"fe80::5a9c:fcff:fe10:2717%feth100"}) {
 		t.Errorf("global: %v", got)
 	}
 	if got := macos.NDPAdvertisers(ndpPrefixesSample, "fd1c:8f74:f851:b28a::5", "feth100"); len(got) != 2 {
@@ -170,9 +170,9 @@ func TestNDPAdvertisers(t *testing.T) {
 func TestIfconfigAddresses(t *testing.T) {
 	out := "feth100: flags=8863<UP> mtu 1370\n" +
 		"\tinet6 fe80::14fe:672d:164b:1fbe%feth100 prefixlen 64 secured scopeid 0x32\n" +
-		"\tinet6 2a0f:85c1:d91:1f00:fc08:b59e:3715:9d03 prefixlen 64 autoconf temporary\n" +
-		"\tinet6 2a0f:85c1:d91:1f00:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
-	if got := macos.GlobalIPv6(out); got != "2a0f:85c1:d91:1f00:71:e678:8997:7881" {
+		"\tinet6 2001:db8:1:1f00:fc08:b59e:3715:9d03 prefixlen 64 autoconf temporary\n" +
+		"\tinet6 2001:db8:1:1f00:71:e678:8997:7881 prefixlen 64 autoconf secured\n"
+	if got := macos.GlobalIPv6(out); got != "2001:db8:1:1f00:71:e678:8997:7881" {
 		t.Errorf("global %q", got)
 	}
 	if got := macos.GlobalIPv6("\tinet6 fe80::1%lo0 prefixlen 64"); got != "" {

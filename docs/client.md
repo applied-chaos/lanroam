@@ -21,10 +21,26 @@ An enrolment token does not ask. Pass it in `LANROAM_TOKEN` or through stdin wit
 
 The service reconnects the last connected network when it starts, unless you ran `lanroam down` or logged out. Package upgrades restart `lanroamd` only if it is running.
 
+An account can require a minimum version. `lanroam status` shows the version needed and the date. After that date the network is disconnected. If blocking while reconnecting is on and you were connected in full mode, traffic stays blocked: run `lanroam down` before you download the update (the desktop app offers **Disconnect and update…**). Otherwise traffic is not blocked, and a network that was connected connects again by itself once you update. After `lanroam down`, connect it again yourself. Nothing installs by itself.
+
 `lanroam update` installs the latest stable release. It uses `dpkg` or `rpm` when the command came from a package. Otherwise it replaces the binaries and restarts the service. Run it with `sudo`.
 
 - `--rc` installs the newest release candidate.
 - `--version X.Y.Z` installs exactly that release, even an older one. Without it, `lanroam update` never installs an older release.
+
+## Signing in again
+
+An organisation that requires single sign-on can ask each user to sign in again every few days. Devices owned by the account, the account owner and accounts without the requirement are not asked.
+
+From a day before the deadline, `lanroam up` and `lanroam status` say so, and lanroamd logs it once. Run `lanroam login NETWORK`: it prints the sign-in address and opens it in your browser. It does not add the network again. Signing in while you are connected needs nothing else.
+
+After the deadline the network is disconnected, and `lanroam status` shows `sign-in required`. The device stays enrolled. After you sign in, a network that was connected, and that you have not disconnected since, connects again by itself, usually within seconds; if the event stream is down, lanroamd asks every 30 seconds. If it was not connected, run `lanroam up NETWORK`. The desktop app warns from a day before, and its **Sign in** button opens the same page.
+
+If blocking while reconnecting is on and you were connected in full mode, traffic stays blocked after the deadline, so this computer cannot load the sign-in page. Run `lanroam down`, then `lanroam login NETWORK`, then `lanroam up NETWORK`. The address also works on another device.
+
+Only an https address on the server this computer signed in to is opened. No browser is opened when the CLI runs as root or as an elevated administrator, or on Linux without a desktop session: open the printed address yourself.
+
+`lanroam status --json` carries `sign_in` for each network that has a deadline: `due_at`, `due_soon`, `blocked`, `every_days` and `url`.
 
 ## Route modes
 
@@ -48,12 +64,31 @@ A public suffix such as `com` or `co.uk` is refused, because it would send every
 
 ### Full mode while reconnecting
 
-When a connection is lost, all other IPv4, IPv6 and DNS traffic stays blocked until it is back or you run `lanroam down`. `lanroam status` and the app say so.
+When a connection is lost, traffic uses the local network until it is back, name lookups included. To block it instead, turn on **Block traffic while reconnecting** in the app, or run `lanroam set block-reconnecting NETWORK on`. It is off unless you turn it on or the network's default in Admin has it on. It is sometimes called a kill switch, but it does not block anything before the first connection.
+
+An organisation can fix the route mode (with its extra routes), the local IPv6 setting and blocking while reconnecting. `lanroam set` then refuses a change with "Managed by your organisation" and the current value, `lanroam status` names the fixed settings (`managed_settings` in `--json`), and you can still disconnect at any time. The desktop app shows the fixed settings locked. A local administrator of the computer can bypass these settings.
+
+### Local LAN access
+
+An organisation can also turn off local LAN access. While connected in full mode, nothing on the network you are visiting can be reached by address, printers and its router included, and devices there cannot connect to your computer. `lanroam status` shows it as off and managed (`local_lan_blocked` in `--json`). It has no effect in subnet mode.
+
+- Your home LAN still works through the tunnel, even when the visited network uses the same addresses.
+- The bridge, DHCP and neighbour discovery stay open. So does port 53 when the home LAN offers no DNS server, as names would not resolve otherwise.
+- Other VPNs, and containers and virtual machines on this computer, are not the visited network and stay reachable.
+- If local IPv6 is allowed and the home LAN has none, the IPv6 internet still works. The visited network's own IPv6 addresses do not.
+- A change reaches a connected computer at once and reconnects it.
+- It applies only while connected. If the connection is lost, the local network is reachable until it is back, unless blocking while reconnecting is on. Disconnecting ends it, and after a crash it ends the same way as the block while reconnecting.
+
+Like the route mode, the setting is stored in Admin, so changing it needs Admin to be reachable. Turning it off while traffic is blocked removes the block at once.
+
+With it on, all other IPv4, IPv6 and DNS traffic stays blocked until the connection is back or you run `lanroam down`. `lanroam status` and the app say so.
 
 - A connection counts as lost after at most five minutes without an answer from the bridge. A shorter pause, such as a bridge restart, keeps it.
 - Only what reconnecting needs gets through: Admin, the bridge, their names, DHCP and neighbour discovery.
 - To sign in to a public Wi-Fi network, disconnect first.
 - The block ends when `lanroamd` stops. Each start removes one left by a crash.
+
+The log gives the reason for each lost connection as `session lost; rebuilding`, with the default route's interface when the connection last worked (`default_before`) and now (`default_after`).
 
 The block uses the nftables table `inet lanroam_hold` on Linux, the `pf` anchor `com.apple/lanroam.hold` on macOS and the Windows Filtering Platform on Windows.
 
@@ -88,7 +123,7 @@ Full mode needs `nf_tables` in the kernel. Subnet mode does not.
 The nftables table `inet lanroam_session` drops anything that would leave outside the tunnel, name lookups included, whatever routes and DNS settings the local network sends.
 
 - **DNS.** If the home LAN offers no DNS server, name lookups use the local network's instead. `lanroam status` and the app say so.
-- **Local subnet.** It stays reachable by address if it is private or link-local.
+- **Local subnet.** It stays reachable by address if it is private or link-local, unless your organisation turned off local LAN access.
 - **Changes by other software.** Extra routes from the local network are removed. `/etc/resolv.conf`, or the DNS servers systemd-resolved has for the local network, are replaced again when other software changes them. If it keeps doing so, `lanroam status` and the app warn you. `lanroam down` restores the latest ones.
 - **Containers and virtual machines.** Those on a bridge of their own work and use the tunnel. A container started before connecting may keep the local network's DNS server, which is blocked, until you restart it. Set-ups that route to each container without a bridge, or over an overlay between hosts, need subnet mode.
 - **Other VPNs.** They keep their routes but not their DNS servers. Their own connection must be able to go through the tunnel.
@@ -117,6 +152,8 @@ sudo rm /etc/profile.d/lanroam.sh /etc/atomic-update.conf.d/lanroam.conf
 
 In full mode, `pf` rules keep traffic in the tunnel. `.local` discovery on the local network, such as AirPlay, does not work while connected. AirDrop does. See [macOS data plane](macos-data-plane.md).
 
+macOS can drop the tunnel's DHCP lease when something else on the Mac's network changes. While the default route is unchanged and the bridge answers, the client gets the lease back without reconnecting. In full mode the `pf` rules stay in place meanwhile, so nothing starts using the local network. If the lease does not come back, or the home LAN gives a different address, the client reconnects.
+
 ## Windows
 
 The client runs on 64-bit Intel and AMD, and is tested on Windows 11.
@@ -134,6 +171,7 @@ The installer adds whoever is signed in to the `lanroam` group. `/S` installs si
 In full mode:
 
 - Devices on the network the PC is physically on cannot be discovered by name.
+- With local LAN access off, a VPN whose adapter looks like an Ethernet card, such as OpenVPN's TAP adapter, counts as the local network and is blocked too.
 - `.local` names do not resolve while another program, such as Docker Desktop or Internet Connection Sharing, holds the DNS port on every address.
 - Extra routes that the local network's DHCP server sends are still followed, so traffic to those addresses leaves outside the tunnel.
 

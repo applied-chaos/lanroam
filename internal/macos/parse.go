@@ -94,8 +94,17 @@ func parseRoutes(out string) (rs, scopedDefaults []plan.SystemRoute) {
 }
 
 type localInterface struct {
-	name    string
-	subnets []netip.Prefix // IPv4
+	name          string
+	subnets       []netip.Prefix // IPv4
+	ipv6          []netip.Prefix
+	bridgeMembers []string
+}
+
+// vmMember is what macOS names the end of a virtual machine's network that joins a bridge.
+const vmMember = "vmenet"
+
+func (i localInterface) isVMOnlyBridge() bool {
+	return len(i.bridgeMembers) > 0 && !slices.ContainsFunc(i.bridgeMembers, func(m string) bool { return !strings.HasPrefix(m, vmMember) })
 }
 
 // parseInterfaces reads `ifconfig -a`.
@@ -107,8 +116,20 @@ func parseInterfaces(out string) []localInterface {
 			continue
 		}
 		c := strings.Fields(line)
+		if len(ifs) == 0 || len(c) < 2 {
+			continue
+		}
+		last := &ifs[len(ifs)-1]
+		switch c[0] {
+		case "member:":
+			last.bridgeMembers = append(last.bridgeMembers, c[1])
+		case "inet6":
+			if p, ok := parseInet6(c); ok {
+				last.ipv6 = append(last.ipv6, p)
+			}
+		}
 		i := slices.Index(c, "netmask")
-		if len(ifs) == 0 || len(c) < 2 || c[0] != "inet" || i < 0 || i+1 == len(c) {
+		if c[0] != "inet" || i < 0 || i+1 == len(c) {
 			continue
 		}
 		addr, err := netip.ParseAddr(c[1])
@@ -117,11 +138,24 @@ func parseInterfaces(out string) []localInterface {
 			continue
 		}
 		if p, err := addr.Prefix(bits.OnesCount64(mask)); err == nil {
-			last := &ifs[len(ifs)-1]
 			last.subnets = append(last.subnets, p)
 		}
 	}
 	return ifs
+}
+
+func parseInet6(cols []string) (netip.Prefix, bool) {
+	i := slices.Index(cols, "prefixlen")
+	if i < 0 || i+1 == len(cols) {
+		return netip.Prefix{}, false
+	}
+	addr, err := netip.ParseAddr(cols[1])
+	n, nerr := strconv.Atoi(cols[i+1])
+	if err != nil || nerr != nil {
+		return netip.Prefix{}, false
+	}
+	p, err := addr.WithZone("").Prefix(n)
+	return p, err == nil
 }
 
 // ParseRoutes6 is ParseRoutes for `netstat -rn -f inet6`. It also skips link-local routes, which carry a zone.
@@ -179,12 +213,14 @@ func isPhysicalDefault(r plan.SystemRoute) bool {
 
 // PhysicalGateway is the default gateway that is not one of our feth interfaces.
 func PhysicalGateway(rs []plan.SystemRoute) netip.Addr {
-	for _, r := range rs {
-		if r.Dest.Bits() == 0 && !strings.HasPrefix(r.Interface, "feth") {
-			return r.Gateway
-		}
+	if i := slices.IndexFunc(rs, isDefault); i >= 0 {
+		return rs[i].Gateway
 	}
 	return netip.Addr{}
+}
+
+func isDefault(r plan.SystemRoute) bool {
+	return r.Dest.Bits() == 0 && !strings.HasPrefix(r.Interface, "feth")
 }
 
 // NDPRouters returns default routers from `ndp -rn` on iface, as scoped link-local addresses.

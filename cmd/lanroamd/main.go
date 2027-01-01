@@ -13,6 +13,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/machineid"
+	"github.com/applied-chaos/lanroam/internal/safetext"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -24,11 +25,11 @@ func getenv(k, def string) string {
 }
 
 func newLogger(logTo io.Writer, logs *daemon.LogRing) *slog.Logger {
-	return slog.New(slog.NewMultiHandler(slog.NewJSONHandler(logTo, nil), logs))
+	return slog.New(slog.NewMultiHandler(slog.NewJSONHandler(safetext.JSONWriter(logTo), nil), logs))
 }
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(safetext.JSONWriter(os.Stderr), nil)))
 	if handled, err := osMain(os.Args[1:]); handled {
 		if err != nil {
 			slog.Error("lanroamd failed", "err", err)
@@ -68,6 +69,7 @@ func serve(ctx context.Context, logTo io.Writer, ready func()) error {
 		AdminURL:  daemon.ServerURL(os.Getenv("LANROAM_SERVER")),
 		OS:        newOS(stateDir),
 		Watch:     watch,
+		Underlay:  underlay,
 		Version:   version.String(),
 		MachineID: sync.OnceValue(machineid.Get),
 		Logs:      logs,

@@ -278,20 +278,25 @@ func (s *session) establish(ctx context.Context) error {
 			return err
 		}
 	}
-	s.syncPrimary(ctx, s.routeTable(ctx))
+	table = s.routeTable(ctx)
+	s.syncPrimary(ctx, table)
+	s.lastHealthy = snapshotOf(table, s.interfaces(ctx))
 	return nil
 }
 
 func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
-	err := s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, command{name: cmdScutil, stdin: ScutilDNS(d, dnsKey)})
-	s.dnsSet = err == nil
+	script := ScutilDNS(d, dnsKey)
+	err := s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, command{name: cmdScutil, stdin: script})
+	if err == nil {
+		s.appliedDNSScript = script
+	}
 	return err
 }
 
 // followDNS takes up a DNS server or home domain the LAN first offers after connect.
 func (s *session) followDNS(ctx context.Context, l plan.Lease) {
 	d := plan.DNSFor(s.spec.Mode, l)
-	if s.dnsSet || d == nil {
+	if s.appliedDNSScript != "" || d == nil {
 		return
 	}
 	if err := s.applyDNS(ctx, *d); err != nil {
@@ -391,17 +396,23 @@ func (s *session) addRoute(ctx context.Context, r plan.Route) error {
 	return err
 }
 
-func (s *session) addRouteID(ctx context.Context, r plan.Route) (uint64, error) {
-	h := hop{gateway: r.Via.Gateway}
-	if s.routerMAC != "" && r.Via.Gateway == s.lease.Router {
-		h.gateway = routerStandIn
+func (s *session) hopOf(r plan.Route) hop {
+	switch {
+	case !r.Via.Gateway.IsValid():
+		return hop{iface: r.Via.Interface}
+	case s.routerMAC != "" && r.Via.Gateway == s.lease.Router:
+		return hop{gateway: routerStandIn}
 	}
+	return hop{gateway: r.Via.Gateway}
+}
+
+func (s *session) addRouteID(ctx context.Context, r plan.Route) (uint64, error) {
+	h := s.hopOf(r)
 	args := map[string]string{"dest": r.Dest.String()}
 	if h.gateway.IsValid() {
 		args["gateway"] = h.gateway.String()
 	} else {
-		args["interface"] = r.Via.Interface
-		h.iface = r.Via.Interface
+		args["interface"] = h.iface
 	}
 	id, out, err := s.applyID(ctx, journal.Op{Kind: string(opRoute), Args: args}, command{name: cmdRoute, args: append([]string{"-n", "add", "-net", args["dest"]}, h.args()...)})
 	if err != nil && strings.Contains(out, "File exists") {

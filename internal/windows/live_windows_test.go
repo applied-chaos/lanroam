@@ -736,6 +736,40 @@ func TestBlockIPv6Live(t *testing.T) {
 	}
 }
 
+func TestBlockLocalLANLive(t *testing.T) {
+	tapInf(t)
+	a, err := (winSystem{}).Adapter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := CurrentUnderlay(winSystem{})
+	if !u.Gateway.Is4() {
+		t.Skip("needs a physical network with an IPv4 router")
+	}
+	dial := func() error {
+		c, err := net.DialTimeout("tcp4", netip.AddrPortFrom(u.Gateway, 443).String(), time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	if err := dial(); errors.Is(err, sys.WSAEACCES) {
+		t.Fatalf("blocked before the filter: %v", err)
+	}
+	s := &session{b: &Backend{System: winSystem{}}, adapter: a, path: Route{Iface: u.Interface}, spec: daemon.Spec{Mode: plan.Full, BlockLocalLAN: true}}
+	if err := s.keepLocalLANBlocked(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.releaseLocalLAN()
+	if err := dial(); !errors.Is(err, sys.WSAEACCES) {
+		t.Errorf("the local router was not blocked: %v", err)
+	}
+	s.releaseLocalLAN()
+	if err := dial(); errors.Is(err, sys.WSAEACCES) {
+		t.Errorf("still blocked after release: %v", err)
+	}
+}
+
 // leftovers counts what an adapter can leave behind: devices, absent ones included, and connections.
 func leftovers(t *testing.T) (devices, connections []string) {
 	t.Helper()

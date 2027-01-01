@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -170,7 +171,11 @@ func pack(t testing.TB, id uint16, rs ...dnsmessage.Resource) []byte {
 
 // newDevices is the multicast group: every device answers there for the records it has.
 func newDevices(t testing.TB, rs ...dnsmessage.Resource) *upstream {
-	return newUpstream(t, func(q []byte, _ bool) [][]byte {
+	return newUpstream(t, deviceReplies(t, rs...))
+}
+
+func deviceReplies(t testing.TB, rs ...dnsmessage.Resource) func([]byte, bool) [][]byte {
+	return func(q []byte, _ bool) [][]byte {
 		qu, err := parseQuestion(q)
 		if err != nil {
 			t.Error(err)
@@ -183,7 +188,7 @@ func newDevices(t testing.TB, rs ...dnsmessage.Resource) *upstream {
 			}
 		}
 		return out
-	})
+	}
 }
 
 func loopback(t testing.TB) Link {
@@ -249,6 +254,11 @@ func lookup(t testing.TB, s *Server, network, name string, typ dnsmessage.Type) 
 	if err != nil {
 		t.Fatalf("%s %v: %v", name, typ, err)
 	}
+	return unpackAnswer(t, name, b)
+}
+
+func unpackAnswer(t testing.TB, name string, b []byte) dnsmessage.Message {
+	t.Helper()
 	var m dnsmessage.Message
 	if err := m.Unpack(b); err != nil {
 		t.Fatal(err)
@@ -488,48 +498,106 @@ func TestADeadServerIsAskedFromAFreshPortEachTime(t *testing.T) {
 	}
 }
 
+// pipeLink is an in-memory socket to the group, as real ones do not work in virtual time.
+type pipeLink struct {
+	net.Conn
+	from netip.AddrPort
+}
+
+func (p pipeLink) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
+	n, err := p.Read(b)
+	if errors.Is(err, io.ErrClosedPipe) {
+		err = net.ErrClosed
+	}
+	return n, p.from, err
+}
+
+func (p pipeLink) WriteToUDPAddrPort(b []byte, _ netip.AddrPort) (int, error) { return p.Write(b) }
+
+func inMemory(t *testing.T, devices func(q []byte, tcp bool) [][]byte) *Server {
+	group := netip.MustParseAddrPort("127.0.0.1:5353")
+	s := &Server{ctx: t.Context(), groups: []netip.AddrPort{group}}
+	s.open = func(Link, netip.AddrPort) (packetConn, netip.AddrPort, error) {
+		ours, theirs := net.Pipe()
+		go func() {
+			defer func() { _ = theirs.Close() }()
+			b := make([]byte, maxMessage)
+			for {
+				n, err := theirs.Read(b)
+				if err != nil {
+					return
+				}
+				q := bytes.Clone(b[:n])
+				// Apart from the reading, as a pipe holds nothing and the server sends all its queries before it reads.
+				go func() {
+					for _, a := range devices(q, false) {
+						_, _ = theirs.Write(a)
+					}
+				}()
+			}
+		}()
+		return pipeLink{ours, group}, group, nil
+	}
+	s.connect = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("a DNS server was asked")
+		return nil, errNoServer
+	}
+	s.SetNetwork(&Network{Servers: []netip.AddrPort{loopbackPort()}, Link: Link{Prefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/8")}}})
+	return s
+}
+
+func timedLookup(t *testing.T, s *Server, name string, typ dnsmessage.Type, tcp bool) (dnsmessage.Message, time.Duration) {
+	t.Helper()
+	raw := query(t, name, typ)
+	begin := time.Now()
+	b := s.answer(raw, tcp)
+	took := time.Since(begin)
+	return unpackAnswer(t, name, b), took
+}
+
 func TestLocalNamesAreAskedOfDevicesOnly(t *testing.T) {
 	t.Parallel()
-	up := newUpstream(t, echo(success))
 	v6 := &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("2001:db8::7").As16()}
-	devices := newDevices(t,
+	devices := deviceReplies(t,
 		record("printer.local.", a4(1)), record("printer.local.", a4(2)), record("printer.local.", a4(1)),
 		record("nas.local.", a4(3)), record("nas.local.", v6), record("nas.local.", &dnsmessage.TXTResource{TXT: []string{"a=b"}}))
-	s := run(t, &Network{Servers: servers(up)}, devices)
-	for _, tc := range []struct {
-		name    string
-		typ     dnsmessage.Type
-		code    dnsmessage.RCode
-		answers int
-	}{
-		{"printer.local.", typeA, success, 2},
-		{"PRINTER.Local.", typeA, success, 2},
-		{"printer.local.", typeAAAA, success, 0},
-		{"printer.local.", dnsmessage.Type(65), success, 0},
-		{"nas.local.", typeAAAA, success, 1},
-		{"nas.local.", typeTXT, success, 1},
-		{"nobody.local.", typeA, notFound, 0},
-		{"nobody.local.", typeTXT, notFound, 0},
-	} {
-		for _, network := range []string{"udp", "tcp"} {
-			begin := time.Now()
-			m := lookup(t, s, network, tc.name, tc.typ)
-			if d := time.Since(begin); tc.code == success && d >= time.Second || d >= mdnsWait+500*time.Millisecond {
-				t.Errorf("%s %v took %v", tc.name, tc.typ, d)
-			}
-			if m.RCode != tc.code || len(m.Answers) != tc.answers {
-				t.Errorf("%s %v over %s: %v with %d answers, want %v with %d", tc.name, tc.typ, network, m.RCode, len(m.Answers), tc.code, tc.answers)
-			}
-			for _, r := range m.Answers {
-				if r.Header.Type != tc.typ || r.Header.Class != dnsmessage.ClassINET || r.Header.TTL > mdnsTTL {
-					t.Errorf("%s: %+v", tc.name, r.Header)
+	synctest.Test(t, func(t *testing.T) {
+		s := inMemory(t, devices)
+		for _, tc := range []struct {
+			name    string
+			typ     dnsmessage.Type
+			code    dnsmessage.RCode
+			answers int
+		}{
+			{"printer.local.", typeA, success, 2},
+			{"PRINTER.Local.", typeA, success, 2},
+			{"printer.local.", typeAAAA, success, 0},
+			{"printer.local.", dnsmessage.Type(65), success, 0},
+			{"nas.local.", typeAAAA, success, 1},
+			{"nas.local.", typeTXT, success, 1},
+			{"nobody.local.", typeA, notFound, 0},
+			{"nobody.local.", typeTXT, notFound, 0},
+		} {
+			for _, tcp := range []bool{false, true} {
+				want := mdnsSettle
+				if tc.code == notFound {
+					want = mdnsWait
+				}
+				m, took := timedLookup(t, s, tc.name, tc.typ, tcp)
+				if took != want {
+					t.Errorf("%s %v took %v", tc.name, tc.typ, took)
+				}
+				if m.RCode != tc.code || len(m.Answers) != tc.answers {
+					t.Errorf("%s %v tcp %v: %v with %d answers, want %v with %d", tc.name, tc.typ, tcp, m.RCode, len(m.Answers), tc.code, tc.answers)
+				}
+				for _, r := range m.Answers {
+					if r.Header.Type != tc.typ || r.Header.Class != dnsmessage.ClassINET || r.Header.TTL > mdnsTTL {
+						t.Errorf("%s: %+v", tc.name, r.Header)
+					}
 				}
 			}
 		}
-	}
-	if up.count() != 0 {
-		t.Errorf("the DNS server saw %d .local queries", up.count())
-	}
+	})
 }
 
 // reply answers a device query for name with r, whatever the type asked.
@@ -540,63 +608,74 @@ func reply(t testing.TB, q []byte, r dnsmessage.Resource) [][]byte {
 func TestSlowAndMissedDevicesAreStillFound(t *testing.T) {
 	t.Parallel()
 	isA := func(q []byte) bool { qu, err := parseQuestion(q); return err == nil && qu.qtype == typeA }
-	for name, answer := range map[string]func(q []byte, nth int) [][]byte{
-		"answers late": func(q []byte, nth int) [][]byte {
+	for name, tc := range map[string]struct {
+		answer func(t *testing.T, q []byte, nth int) [][]byte
+		took   time.Duration
+	}{
+		"answers late": {func(t *testing.T, q []byte, nth int) [][]byte {
 			if nth > 1 {
 				return nil
 			}
 			time.Sleep(1200 * time.Millisecond)
 			return reply(t, q, record("tv.local.", a4(4)))
-		},
-		"misses two rounds": func(q []byte, nth int) [][]byte {
+		}, 1200*time.Millisecond + mdnsSettle},
+		"misses two rounds": {func(t *testing.T, q []byte, nth int) [][]byte {
 			if nth <= 2 {
 				return nil
 			}
 			return reply(t, q, record("tv.local.", a4(4)))
-		},
+		}, mdnsGaps[0] + mdnsGaps[1] + mdnsSettle},
 	} {
-		var n atomic.Int32
-		s := run(t, &Network{}, newUpstream(t, func(q []byte, _ bool) [][]byte {
-			if !isA(q) {
-				return nil
-			}
-			return answer(q, int(n.Add(1)))
-		}))
-		if m := lookup(t, s, "udp", "tv.local.", typeA); m.RCode != success || len(m.Answers) != 1 {
-			t.Errorf("%s: %v %v", name, m.RCode, m.Answers)
-		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var n atomic.Int32
+				s := inMemory(t, func(q []byte, _ bool) [][]byte {
+					if !isA(q) {
+						return nil
+					}
+					return tc.answer(t, q, int(n.Add(1)))
+				})
+				if m, took := timedLookup(t, s, "tv.local.", typeA, false); m.RCode != success || len(m.Answers) != 1 || took != tc.took {
+					t.Errorf("%v %v after %v", m.RCode, m.Answers, took)
+				}
+			})
+		})
 	}
 }
 
 func TestAMissedAddressIsAskedForAgainWhenTheOtherKindArrives(t *testing.T) {
 	t.Parallel()
-	var asked atomic.Int32
-	s := run(t, &Network{}, newUpstream(t, func(q []byte, _ bool) [][]byte {
-		qu, err := parseQuestion(q)
-		switch {
-		case err != nil:
+	synctest.Test(t, func(t *testing.T) {
+		var asked atomic.Int32
+		s := inMemory(t, func(q []byte, _ bool) [][]byte {
+			qu, err := parseQuestion(q)
+			switch {
+			case err != nil:
+				return nil
+			case qu.qtype == typeAAAA:
+				return reply(t, q, record("nas.local.", &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 1, 0xd, 0xb8, 15: 7}}))
+			case qu.qtype == typeA && asked.Add(1) > 1:
+				return reply(t, q, record("nas.local.", a4(3)))
+			}
 			return nil
-		case qu.qtype == typeAAAA:
-			return reply(t, q, record("nas.local.", &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 1, 0xd, 0xb8, 15: 7}}))
-		case qu.qtype == typeA && asked.Add(1) > 1:
-			return reply(t, q, record("nas.local.", a4(3)))
+		})
+		if m, took := timedLookup(t, s, "nas.local.", typeA, false); len(m.Answers) != 1 || took != mdnsGaps[0]+mdnsSettle {
+			t.Errorf("%v %v after %v", m.RCode, m.Answers, took)
 		}
-		return nil
-	}))
-	if m := lookup(t, s, "udp", "nas.local.", typeA); len(m.Answers) != 1 {
-		t.Fatalf("%v %v", m.RCode, m.Answers)
-	}
+	})
 }
 
 func TestDevicesThatAnswerAtOnceAreNotWaitedFor(t *testing.T) {
 	t.Parallel()
-	s := run(t, &Network{}, newDevices(t, record("tv.local.", a4(4))))
-	for _, typ := range []dnsmessage.Type{typeA, typeAAAA} {
-		begin := time.Now()
-		m := lookup(t, s, "udp", "tv.local.", typ)
-		if d := time.Since(begin); m.RCode != success || d > 350*time.Millisecond {
-			t.Errorf("%v: %v after %v", typ, m.RCode, d)
-		}
+	for typ, answers := range map[dnsmessage.Type]int{typeA: 1, typeAAAA: 0} {
+		t.Run(typ.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := inMemory(t, deviceReplies(t, record("tv.local.", a4(4))))
+				if m, took := timedLookup(t, s, "tv.local.", typ, false); m.RCode != success || len(m.Answers) != answers || took != mdnsSettle {
+					t.Errorf("%v with %d answers after %v", m.RCode, len(m.Answers), took)
+				}
+			})
+		})
 	}
 }
 
@@ -606,13 +685,15 @@ func TestLargeLocalAnswerIsTruncatedOverUDP(t *testing.T) {
 	for i := range 50 {
 		rs = append(rs, record("many.local.", a4(byte(i))))
 	}
-	s := run(t, &Network{}, newDevices(t, rs...))
-	if m := lookup(t, s, "udp", "many.local.", typeA); !m.Truncated || len(m.Answers) != 0 {
-		t.Fatalf("truncated=%v with %d answers", m.Truncated, len(m.Answers))
-	}
-	if m := lookup(t, s, "tcp", "many.local.", typeA); m.Truncated || len(m.Answers) != 50 {
-		t.Fatalf("truncated=%v with %d answers", m.Truncated, len(m.Answers))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := inMemory(t, deviceReplies(t, rs...))
+		if m, _ := timedLookup(t, s, "many.local.", typeA, false); !m.Truncated || len(m.Answers) != 0 {
+			t.Errorf("truncated=%v with %d answers", m.Truncated, len(m.Answers))
+		}
+		if m, _ := timedLookup(t, s, "many.local.", typeA, true); m.Truncated || len(m.Answers) != 50 {
+			t.Errorf("truncated=%v with %d answers", m.Truncated, len(m.Answers))
+		}
+	})
 }
 
 func TestRepliesFromElsewhereAreDroppedAndCounted(t *testing.T) {

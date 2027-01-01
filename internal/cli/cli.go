@@ -19,6 +19,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/private"
+	"github.com/applied-chaos/lanroam/internal/safetext"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -30,6 +31,7 @@ type Env struct {
 	Stdin    io.Reader                                                                     // read by `login --token -`
 	Token    string                                                                        // LANROAM_TOKEN
 	Update   func(ctx context.Context, w io.Writer, prerelease bool, version string) error // nil where self-update is unavailable
+	OpenURL  func(url string) error                                                        // nil where there is no browser to open as the user
 }
 
 const usage = `usage: lanroam <command>
@@ -40,14 +42,19 @@ const usage = `usage: lanroam <command>
                          adding the network (default no; script: echo y | lanroam login).
                          Prefer LANROAM_TOKEN or "--token -" (stdin): a TOKEN
                          on the command line shows in ps and shell history.
+  login NETWORK          sign in again to a network your organisation asks you to,
+                         without adding it again
   networks [--json]      list this machine's devices
   status [--json]        daemon and network state
   up [NETWORK]           connect a network (one at a time)
   down                   disconnect
   set mode NETWORK full|subnet [--routes CIDR,...] [--local-ipv6 block|allow]
+           [--block-reconnecting on|off]
                          send all traffic (full) or only the LAN (subnet)
   set local-ipv6 NETWORK block|allow
                          block or allow local IPv6 in full mode when the home LAN has none
+  set block-reconnecting NETWORK on|off
+                         in full mode, block traffic while a lost connection reconnects
   logout NETWORK         forget and revoke the device for a network
   diag [-o FILE]         write a redacted support bundle
   update [--rc | --version VERSION]
@@ -99,6 +106,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			if n.DNSContested {
 				fmt.Fprintf(stdout, "Warning: %s\n", contestedDNSWarning)
 			}
+			if u := n.UpdateRequired; u != nil {
+				fmt.Fprintf(stdout, "Warning: %s %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
+			}
+			if signInDueSoon(n) {
+				fmt.Fprintf(stdout, "Warning: %s\n", signInWarning(n))
+			}
 		}
 	case "down":
 		if err = c.Down(ctx); err == nil {
@@ -120,6 +133,23 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			var n ipc.NetworkInfo
 			if n, err = c.SetLocalIPv6(ctx, args[2], plan.LocalIPv6(args[3])); err == nil {
 				fmt.Fprintf(stdout, "%s local IPv6 is set to %s\n", clean(n.Network), clean(n.LocalIPv6))
+			}
+		case "block-reconnecting":
+			if len(args) != 4 {
+				fmt.Fprint(stderr, usage)
+				return 2
+			}
+			var on bool
+			if on, err = onOff(args[3]); err != nil {
+				break
+			}
+			var n ipc.NetworkInfo
+			if n, err = c.SetBlockReconnecting(ctx, args[2], on); err == nil {
+				note := ""
+				if n.Mode == plan.Subnet {
+					note = ", but only applies in full mode"
+				}
+				fmt.Fprintf(stdout, "%s blocking while reconnecting is %s%s\n", clean(n.Network), onOffText(n.BlockReconnecting), note)
 			}
 		default:
 			fmt.Fprint(stderr, usage)
@@ -167,12 +197,38 @@ func flags(name string, args []string) (*flag.FlagSet, func() error) {
 	return fs, func() error { return fs.Parse(args) }
 }
 
+func onOff(v string) (bool, error) {
+	switch v {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf(`blocking while reconnecting must be "on" or "off", not %q`, v)
+}
+
+func onOffText(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
 func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
 	fs, parse := flags("set mode", args[2:])
 	routes := fs.String("routes", "", "extra IPv4 or IPv6 CIDRs through the network, comma separated (subnet mode)")
 	localIPv6 := fs.String("local-ipv6", "", "local IPv6 in full mode when the home LAN has none: block or allow")
+	blockFlag := fs.String("block-reconnecting", "", "in full mode, block traffic while reconnecting: on or off")
 	if err := parse(); err != nil {
 		return err
+	}
+	var block *bool
+	if *blockFlag != "" {
+		on, err := onOff(*blockFlag)
+		if err != nil {
+			return err
+		}
+		block = &on
 	}
 	var rs []string
 	if *routes != "" {
@@ -184,7 +240,7 @@ func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) e
 			rs = append(rs, p.String())
 		}
 	}
-	n, err := c.SetRouting(ctx, args[0], ipc.ModeRequest{Mode: plan.Mode(args[1]), Routes: rs, LocalIPv6: plan.LocalIPv6(*localIPv6)})
+	n, err := c.SetRouting(ctx, args[0], ipc.ModeRequest{Mode: plan.Mode(args[1]), Routes: rs, LocalIPv6: plan.LocalIPv6(*localIPv6), BlockReconnecting: block})
 	if err != nil {
 		return err
 	}
@@ -199,6 +255,9 @@ func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) e
 	if *localIPv6 != "" && n.LocalIPv6 != "" {
 		fmt.Fprintf(out, " (local IPv6: %s)", clean(n.LocalIPv6))
 	}
+	if block != nil {
+		fmt.Fprintf(out, " (blocking while reconnecting: %s)", onOffText(n.BlockReconnecting))
+	}
 	fmt.Fprintln(out)
 	return nil
 }
@@ -209,6 +268,12 @@ func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env
 	token := fs.String("token", "", "enrolment token (headless; no browser)")
 	if err := parse(); err != nil {
 		return err
+	}
+	switch {
+	case fs.NArg() == 1 && fs.NFlag() == 0:
+		return signInAgain(ctx, c, fs.Arg(0), out, env)
+	case fs.NArg() > 0:
+		return errors.New("usage: lanroam login NETWORK, or lanroam login [--name NAME] [--token TOKEN|-]")
 	}
 	if *token == "-" {
 		if env.Stdin == nil {
@@ -289,16 +354,7 @@ func printJSON(out io.Writer, v any) error {
 	if err != nil {
 		return err
 	}
-	// The encoder leaves some unsafe runes raw; escaping them keeps the values intact.
-	var s strings.Builder
-	for _, r := range string(b) {
-		if r != '\n' && unsafe(r) {
-			fmt.Fprintf(&s, "\\u%04x", r)
-		} else {
-			s.WriteRune(r)
-		}
-	}
-	_, err = fmt.Fprintln(out, s.String())
+	_, err = fmt.Fprintln(out, string(safetext.EscapeJSON(b)))
 	return err
 }
 
@@ -339,7 +395,7 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 	if byAccount {
 		fmt.Fprint(tw, "ACCOUNT\t")
 	}
-	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE\tLOCAL IPV6")
+	fmt.Fprintln(tw, "NETWORK\tLAN ADDRESS\tSTATE\tMODE\tLOCAL IPV6\tBLOCKING")
 	for i, n := range ns {
 		if byAccount {
 			acct := clean(n.Account)
@@ -359,6 +415,10 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 			s = "disabled"
 		case n.Suspended:
 			s = "suspended"
+		case n.UpdateRequired != nil && n.UpdateRequired.Blocked:
+			s = "update required"
+		case n.SignIn != nil && n.SignIn.Blocked:
+			s = "sign-in required"
 		case n.ConnectPhase != "":
 			s = "connecting: " + clean(n.ConnectPhase)
 		case n.Reconnecting:
@@ -376,7 +436,11 @@ func table(out io.Writer, ns []ipc.NetworkInfo) error {
 		if n.Mode == plan.Full && n.LocalIPv6 != "" {
 			v6 = clean(n.LocalIPv6)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", clean(n.Network), addr, s, clean(n.Mode), v6)
+		blocking := "-"
+		if n.Mode == plan.Full {
+			blocking = onOffText(n.BlockReconnecting)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", clean(n.Network), addr, s, clean(n.Mode), v6, blocking)
 	}
 	return tw.Flush()
 }
@@ -414,28 +478,73 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 }
 
 const (
-	localDNSWarning     = "No home DNS server: lookups use the local network's DNS."
-	contestedDNSWarning = "Another program keeps changing the DNS settings: names may not resolve."
-	blockedWarning      = "Traffic is blocked: run lanroam down to go online without LANRoam."
+	localDNSWarning         = "No home DNS server: lookups use the local network's DNS."
+	contestedDNSWarning     = "Another program keeps changing the DNS settings: names may not resolve."
+	localLANBlocked         = "Off while connected: printers and other devices on the network you are visiting cannot be reached."
+	blockedWarning          = "Traffic is blocked: run lanroam down to go online without LANRoam."
+	blockedForUpdateWarning = "Traffic is blocked: run lanroam down before downloading the update."
 )
+
+func managedNames(ms []plan.ManagedSetting) string {
+	var names []string
+	for _, m := range ms {
+		switch m {
+		case plan.ManagedRouteMode:
+			names = append(names, "route mode")
+		case plan.ManagedLocalIPv6:
+			names = append(names, "local IPv6")
+		case plan.ManagedBlockReconnecting:
+			names = append(names, "blocking while reconnecting")
+		case plan.ManagedLocalLANAccess:
+			names = append(names, "local LAN access")
+		}
+	}
+	return strings.Join(names, ", ")
+}
 
 func refusedDomainWarning(n ipc.NetworkInfo) string {
 	return fmt.Sprintf("Home names may not resolve: the home network uses the public domain %q. Change it on the home router.", clean(n.RefusedDomain))
 }
 
+func requiredUpdateWarning(u *version.Requirement) string {
+	need := clean(version.Bare(u.MinimumVersion))
+	if u.Blocked {
+		return fmt.Sprintf("Not connected until you update to LANRoam %s or newer.", need)
+	}
+	return fmt.Sprintf("Update required: LANRoam %s or newer by %s.", need, u.Deadline.Local().Format("2 Jan 2006 15:04"))
+}
+
 func details(out io.Writer, n ipc.NetworkInfo) {
-	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked {
+	managed := managedNames(n.ManagedSettings)
+	if n.LANIPv4 == "" && n.LANIPv6 == "" && len(n.ActiveRoutes) == 0 && n.LastError == "" && !n.TrafficBlocked && n.UpdateRequired == nil && managed == "" && !n.LocalLANBlocked && !signInDueSoon(n) {
 		return
 	}
 	fmt.Fprintf(out, "\n%s\n", clean(n.Network))
-	if n.LastError != "" {
+	blocked := n.UpdateRequired != nil && n.UpdateRequired.Blocked
+	if managed != "" {
+		fmt.Fprintf(out, "  Managed by your organisation: %s\n", managed)
+	}
+	if n.LocalLANBlocked {
+		fmt.Fprintf(out, "  Local LAN    %s\n", localLANBlocked)
+	}
+	if u := n.UpdateRequired; u != nil {
+		fmt.Fprintf(out, "  Warning      %s\n               %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
+	}
+	if signInDueSoon(n) {
+		fmt.Fprintf(out, "  Warning      %s\n", signInWarning(n))
+	}
+	if n.LastError != "" && !blocked {
 		fmt.Fprintf(out, "  Error        %s\n", clean(n.LastError))
 		if t, err := time.Parse(time.RFC3339, n.NextAttempt); err == nil {
 			fmt.Fprintf(out, "  Retry at     %s\n", t.Local().Format(time.TimeOnly))
 		}
 	}
 	if n.TrafficBlocked {
-		fmt.Fprintf(out, "  Warning      %s\n", blockedWarning)
+		warning := blockedWarning
+		if blocked {
+			warning = blockedForUpdateWarning
+		}
+		fmt.Fprintf(out, "  Warning      %s\n", warning)
 	}
 	if n.LocalDNS {
 		fmt.Fprintf(out, "  Warning      %s\n", localDNSWarning)
