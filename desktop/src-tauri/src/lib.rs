@@ -171,7 +171,16 @@ impl AppState {
             }
             flag
         };
-        notify::changes(prev, next, user)
+        let mut notes = notify::changes(prev, next, user);
+        let before = self.settings.lock().unwrap().notices.clone();
+        let mut memory = before.clone();
+        notes.extend(notify::organisation(prev, next, &mut memory));
+        if memory != before {
+            if let Err(e) = self.save_settings(|s| s.notices = memory) {
+                eprintln!("settings: {e}");
+            }
+        }
+        notes
     }
 
     pub(crate) fn down(&self) -> Result<(), DaemonError> {
@@ -342,6 +351,7 @@ pub fn run() {
             commands::confirm_sign_in,
             commands::decline_sign_in,
             commands::reopen_browser,
+            commands::sign_in_again,
             commands::connect,
             commands::disconnect,
             commands::sign_out,
