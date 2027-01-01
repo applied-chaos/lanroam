@@ -1,4 +1,4 @@
-use crate::{open, show_about, show_main, show_settings, start_sign_in, updater, AppState, Phase};
+use crate::{commands, open, show_about, show_main, show_settings, start_sign_in, updater, AppState, Phase};
 use lanroam_core::model::{self, Frame, MenuItem, TrayIcon};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -7,16 +7,30 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
+/// A lone `&` in a menu marks a keyboard shortcut, and Account and Network names may hold one.
+fn menu_text(t: &str) -> String {
+    t.replace('&', "&&")
+}
+
+/// Linux notification servers may read the body as markup.
+fn note_body(body: String) -> String {
+    if cfg!(target_os = "linux") {
+        body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    } else {
+        body
+    }
+}
+
 fn native_item(app: &AppHandle, item: &MenuItem) -> tauri::Result<Box<dyn IsMenuItem<tauri::Wry>>> {
     Ok(match item {
         MenuItem::Separator => Box::new(PredefinedMenuItem::separator(app)?),
-        MenuItem::Head(t) | MenuItem::Text(t) => Box::new(NativeItem::new(app, t, false, None::<&str>)?),
+        MenuItem::Head(t) | MenuItem::Text(t) => Box::new(NativeItem::new(app, menu_text(t), false, None::<&str>)?),
         MenuItem::Action {
             id,
             text,
             enabled,
             checked: Some(c),
-        } => Box::new(CheckMenuItem::with_id(app, id, text, *enabled, *c, None::<&str>)?),
+        } => Box::new(CheckMenuItem::with_id(app, id, menu_text(text), *enabled, *c, None::<&str>)?),
         MenuItem::Action {
             id,
             text,
@@ -28,7 +42,7 @@ fn native_item(app: &AppHandle, item: &MenuItem) -> tauri::Result<Box<dyn IsMenu
                 model::MENU_QUIT => Some("CmdOrCtrl+Q"),
                 _ => None,
             };
-            Box::new(NativeItem::with_id(app, id, text, *enabled, key)?)
+            Box::new(NativeItem::with_id(app, id, menu_text(text), *enabled, key)?)
         }
     })
 }
@@ -58,9 +72,9 @@ fn update_menu(app: &AppHandle, menu: &Menu<tauri::Wry>, shown: &[MenuItem], nex
     for (i, (native, item)) in menu.items()?.iter().zip(next).enumerate() {
         let changed = was(i).is_some_and(|w| w != item);
         match (native, item) {
-            (MenuItemKind::MenuItem(n), MenuItem::Head(t) | MenuItem::Text(t)) if changed => n.set_text(t)?,
+            (MenuItemKind::MenuItem(n), MenuItem::Head(t) | MenuItem::Text(t)) if changed => n.set_text(menu_text(t))?,
             (MenuItemKind::MenuItem(n), MenuItem::Action { text, enabled, .. }) if changed => {
-                n.set_text(text)?;
+                n.set_text(menu_text(text))?;
                 n.set_enabled(*enabled)?;
             }
             (
@@ -70,7 +84,7 @@ fn update_menu(app: &AppHandle, menu: &Menu<tauri::Wry>, shown: &[MenuItem], nex
                 },
             ) => {
                 if changed {
-                    n.set_text(text)?;
+                    n.set_text(menu_text(text))?;
                     n.set_enabled(*enabled)?;
                 }
                 // A click ticks the item by itself, whether or not the network then connects.
@@ -140,6 +154,23 @@ pub(crate) fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(app, &[&lanroam, &edit])
 }
 
+fn update_app(app: &AppHandle, st: &Arc<AppState>) {
+    if let Err(e) = tauri::async_runtime::block_on(updater::install_app_update(app, st)) {
+        eprintln!("update: {e}");
+        open(app, updater::RELEASES_URL);
+    }
+}
+
+fn sign_in_again(app: &AppHandle, st: &AppState, network: &str) {
+    match commands::sign_in_url(st, network) {
+        Ok(url) => open(app, &url),
+        Err(e) => {
+            show_main(app);
+            eprintln!("sign in: {e}");
+        }
+    }
+}
+
 pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     let st = app.state::<Arc<AppState>>().inner().clone();
     let app = app.clone();
@@ -158,13 +189,27 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         model::MENU_DISCONNECT => {
             let _ = st.down();
         }
-        model::MENU_UPDATE => {
-            if let Err(e) = tauri::async_runtime::block_on(updater::install_app_update(&app, &st)) {
-                eprintln!("update: {e}");
-                open(&app, updater::RELEASES_URL);
+        model::MENU_UPDATE => update_app(&app, &st),
+        model::MENU_DISCONNECT_UPDATE => match st.down() {
+            Ok(()) => update_app(&app, &st),
+            Err(e) => {
+                show_main(&app);
+                eprintln!("disconnect: {e}");
             }
-        }
+        },
         other => {
+            if let Some(n) = other.strip_prefix(model::MENU_SIGN_IN_AGAIN) {
+                sign_in_again(&app, &st, n);
+            }
+            if let Some(n) = other.strip_prefix(model::MENU_DISCONNECT_SIGN_IN) {
+                match st.down() {
+                    Ok(()) => sign_in_again(&app, &st, n),
+                    Err(e) => {
+                        show_main(&app);
+                        eprintln!("disconnect: {e}");
+                    }
+                }
+            }
             if let Some(n) = other.strip_prefix(model::MENU_NETWORK_PREFIX) {
                 if let Err(e) = st.up(n) {
                     show_main(&app);
@@ -216,7 +261,7 @@ pub(crate) fn setup_tray(app: &mut App, state: Arc<AppState>, woken: Receiver<()
             for n in st.notifications(&prev, &view) {
                 let mut b = h2.notification().builder().title(n.title);
                 if let Some(body) = n.body {
-                    b = b.body(body);
+                    b = b.body(note_body(body));
                 }
                 let _ = b.show();
             }

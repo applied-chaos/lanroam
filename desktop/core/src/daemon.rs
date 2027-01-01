@@ -103,6 +103,29 @@ pub struct SignIn {
     pub url: String,
 }
 
+/// A newer build the Network's Account asks for. Once `blocked` the Network is dropped until the app is updated.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct Requirement {
+    #[serde(default)]
+    pub minimum_version: String,
+    #[serde(default)]
+    pub deadline: String,
+    #[serde(default)]
+    pub blocked: bool,
+}
+
+/// A setting the organisation fixes.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Managed {
+    RouteMode,
+    LocalIpv6,
+    BlockReconnecting,
+    LocalLanAccess,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct NetworkInfo {
     pub network_id: String,
@@ -161,6 +184,12 @@ pub struct NetworkInfo {
     pub latency_ms: Option<u32>,
     #[serde(default)]
     pub sign_in: Option<SignIn>,
+    #[serde(default)]
+    pub update_required: Option<Requirement>,
+    #[serde(default)]
+    pub managed_settings: Vec<Managed>,
+    #[serde(default)]
+    pub local_lan_blocked: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]

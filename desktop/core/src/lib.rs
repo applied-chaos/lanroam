@@ -4,6 +4,7 @@ pub mod install;
 pub mod loopback;
 pub mod model;
 pub mod notify;
+pub mod org;
 pub mod pkce;
 pub mod settings;
 pub mod signin;

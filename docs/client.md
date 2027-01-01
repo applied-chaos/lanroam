@@ -21,7 +21,7 @@ An enrolment token does not ask. Pass it in `LANROAM_TOKEN` or through stdin wit
 
 The service reconnects the last connected network when it starts, unless you ran `lanroam down` or logged out. Package upgrades restart `lanroamd` only if it is running.
 
-An account can require a minimum version. `lanroam status` shows the version needed and the date. After that date the network is disconnected. If blocking while reconnecting is on and you were connected in full mode, traffic stays blocked: run `lanroam down` before you download the update. Otherwise traffic is not blocked, and the network connects again by itself once you update. Nothing installs by itself.
+An account can require a minimum version. `lanroam status` shows the version needed and the date. After that date the network is disconnected. If blocking while reconnecting is on and you were connected in full mode, traffic stays blocked: run `lanroam down` before you download the update (the desktop app offers **Disconnect and update…**). Otherwise traffic is not blocked, and the network connects again by itself once you update. Nothing installs by itself.
 
 `lanroam update` installs the latest stable release. It uses `dpkg` or `rpm` when the command came from a package. Otherwise it replaces the binaries and restarts the service. Run it with `sudo`.
 
@@ -34,7 +34,7 @@ An organisation that requires single sign-on can ask each user to sign in again 
 
 From a day before the deadline, `lanroam up` and `lanroam status` say so, and lanroamd logs it once. Run `lanroam login NETWORK`: it prints the sign-in address and opens it in your browser. It does not add the network again. Signing in while you are connected needs nothing else.
 
-After the deadline the network is disconnected, and `lanroam status` shows `sign-in required`. The device stays enrolled. After you sign in, a network that was connected connects again by itself, usually within seconds; if the event stream is down, lanroamd asks every 30 seconds. If it was not connected, run `lanroam up NETWORK`.
+After the deadline the network is disconnected, and `lanroam status` shows `sign-in required`. The device stays enrolled. After you sign in, a network that was connected connects again by itself, usually within seconds; if the event stream is down, lanroamd asks every 30 seconds. If it was not connected, run `lanroam up NETWORK`. The desktop app warns from a day before, and its **Sign in** button opens the same page.
 
 If blocking while reconnecting is on and you were connected in full mode, traffic stays blocked after the deadline, so this computer cannot load the sign-in page. Run `lanroam down`, then `lanroam login NETWORK`, then `lanroam up NETWORK`. The address also works on another device.
 
@@ -66,7 +66,7 @@ A public suffix such as `com` or `co.uk` is refused, because it would send every
 
 When a connection is lost, traffic uses the local network until it is back, name lookups included. To block it instead, turn on **Block traffic while reconnecting** in the app, or run `lanroam set block-reconnecting NETWORK on`. It is off unless you turn it on or the network's default in Admin has it on. It is sometimes called a kill switch, but it does not block anything before the first connection.
 
-An organisation can fix the route mode (with its extra routes), the local IPv6 setting and blocking while reconnecting. `lanroam set` then refuses a change with "Managed by your organisation" and the current value, `lanroam status` names the fixed settings (`managed_settings` in `--json`), and you can still disconnect at any time. A local administrator of the computer can bypass these settings.
+An organisation can fix the route mode (with its extra routes), the local IPv6 setting and blocking while reconnecting. `lanroam set` then refuses a change with "Managed by your organisation" and the current value, `lanroam status` names the fixed settings (`managed_settings` in `--json`), and you can still disconnect at any time. The desktop app shows the fixed settings locked. A local administrator of the computer can bypass these settings.
 
 ### Local LAN access
 

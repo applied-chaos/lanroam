@@ -80,6 +80,28 @@ pub(crate) fn reopen_browser(app: AppHandle, st: State<'_, Arc<AppState>>) {
     }
 }
 
+/// Only the address the daemon gives is opened, so the window cannot choose it.
+pub(crate) fn sign_in_url(st: &AppState, network: &str) -> Result<String, String> {
+    st.daemon
+        .status()
+        .map_err(daemon_err)?
+        .networks
+        .into_iter()
+        .find(|n| n.network_id == network)
+        .and_then(|n| n.sign_in)
+        .map(|s| s.url)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| "The sign-in page is not available.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn sign_in_again(network: String, app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let st = st.inner().clone();
+    let url = blocking(move || sign_in_url(&st, &network)).await?;
+    open(&app, &url);
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn connect(network: String, st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
@@ -271,6 +293,19 @@ pub(crate) async fn sign_out(st: State<'_, Arc<AppState>>) -> Result<(), String>
 mod tests {
     use super::*;
     use crate::tests::{net_info, test_state, FakeDaemon};
+
+    #[test]
+    fn only_the_daemons_sign_in_address_is_opened() {
+        let mut home = net_info("a", "Home LAN", false, "");
+        home.sign_in = Some(lanroam_core::daemon::SignIn {
+            url: "https://admin.example.net/sso".into(),
+            ..Default::default()
+        });
+        let st = test_state(FakeDaemon::with_networks(vec![home, net_info("b", "Office", false, "")]));
+        assert_eq!(sign_in_url(&st, "a").unwrap(), "https://admin.example.net/sso");
+        assert!(sign_in_url(&st, "b").is_err());
+        assert!(sign_in_url(&st, "missing").is_err());
+    }
 
     #[test]
     fn set_network_mode_rejects_a_blank_network_id() {
