@@ -727,6 +727,25 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/enterprise-status:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getEnterpriseStatus
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: Whether Enterprise features are ending, have ended or have just returned, and what that changes (owners and admins). Works with and without Enterprise features.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseStatus"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/usage:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1590,12 +1609,12 @@ paths:
       operationId: createGroup
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Create a Group by hand (owners and admins). 409 name_taken or group_limit. Groups need Enterprise features: 403 enterprise_required without them."
+      summary: "Create a Group by hand, optionally with users already in it (owners and admins). 404 when a user is not in the Account, and nothing is made; 409 name_taken or group_limit. Groups need Enterprise features: 403 enterprise_required without them."
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/GroupName" }
+            schema: { $ref: "#/components/schemas/NewGroup" }
       responses:
         "201":
           description: Created
@@ -1678,6 +1697,33 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/groups/{groupId}/impact:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getGroupImpact
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "What deleting a Group, or taking one user out of it, would take away (owners and admins). Changes nothing. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+        - name: user_id
+          in: query
+          description: A user's public ID, for only what taking them out would do; absent for the whole Group
+          schema: { type: string, maxLength: 12, pattern: "^usr_[0-9a-hjkmnp-tv-z]{8}$" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupImpact" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/groups/{groupId}/members/{userId}:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1834,7 +1880,7 @@ paths:
       operationId: deleteSso
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Disconnect the provider (owners and admins). Browser sessions opened through it end at once; Memberships and Devices stay. While single sign-on is required it is refused: 409 sso_is_required. It works without Enterprise features too, so that what was set up can be turned off."
+      summary: "Disconnect the provider (owners and admins). Browser sessions opened through it end at once; Memberships and Devices stay. User sync stops, however its token was made; synced Groups stay read-only until sync is turned off. While single sign-on is required it is refused: 409 sso_is_required. It works without Enterprise features too, so that what was set up can be turned off."
       responses:
         "204":
           description: Disconnected, or nothing was connected
@@ -1876,7 +1922,7 @@ paths:
       operationId: putSsoSaml
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Connect a SAML provider or change the connection (owners and admins). Give either metadata or all of issuer, sign_in_url and certificate, or only a name to rename the connection; metadata is never fetched from a URL. A new issuer or sign-in URL needs a new test and ends the sessions, keys and tokens made through the old one; changing only certificates keeps the test. While single sign-on is required, a change that needs a new test, or replaces an OpenID Connect connection, is refused: 409 sso_is_required. 409 saml_disabled. 422 invalid_name, invalid_saml_input, invalid_metadata, invalid_issuer, invalid_sign_in_url or invalid_certificate. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "Connect a SAML provider or change the connection (owners and admins). Give either metadata or all of issuer, sign_in_url and certificate, or only a name to rename the connection; metadata is never fetched from a URL. A new issuer or sign-in URL needs a new test and ends the sessions, keys and tokens made through the old one; changing only certificates keeps the test. While single sign-on is required, a change that needs a new test, or replaces an OpenID Connect connection, is refused: 409 sso_is_required. 409 saml_disabled. 422 invalid_name, invalid_saml_input, invalid_metadata, invalid_issuer, invalid_sign_in_url, invalid_certificate, certificate_expired or certificate_ecdsa; metadata that cannot be used may also give metadata_no_sign_in_url, metadata_no_certificate or metadata_too_many_certificates. Single sign-on needs Enterprise features: 403 enterprise_required without them."
       requestBody:
         required: true
         content:
@@ -1923,7 +1969,7 @@ paths:
       operationId: addSsoCertificate
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Add the SAML provider's next signing certificate, for a rollover (owners and admins). It keeps the recorded test, and works while single sign-on is required. Adding one already there changes nothing. 409 sso_not_connected, sso_not_saml, too_many_certificates (two at most) or saml_disabled; 422 invalid_certificate. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "Add the SAML provider's next signing certificate, for a rollover (owners and admins). It keeps the recorded test, and works while single sign-on is required. Adding one already there changes nothing. 409 sso_not_connected, sso_not_saml, too_many_certificates (two at most) or saml_disabled; 422 invalid_certificate, certificate_expired or certificate_ecdsa. Single sign-on needs Enterprise features: 403 enterprise_required without them."
       requestBody:
         required: true
         content:
@@ -1972,7 +2018,7 @@ paths:
       operationId: testSso
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Start a test sign-in (owners and admins). Send the browser to the returned url; it comes back to /app/accounts/<id>/account/sso?test=ok or ?test=<reason>. A test signs nobody in and adds nobody. People can sign in once a test has succeeded. 409 sso_not_connected; 429 rate_limited; 502 provider_unavailable. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "Start a test sign-in (owners and admins). Send the browser to the returned url; it comes back to /app/accounts/<id>/account/sso?test=ok or ?test=<reason>. A test signs nobody in and adds nobody. People can sign in once a test has succeeded. 409 sso_not_connected; 429 rate_limited; 502 provider_unavailable, or issuer_not_public, issuer_no_settings or issuer_mismatch when the issuer itself is wrong. Single sign-on needs Enterprise features: 403 enterprise_required without them."
       responses:
         "200":
           description: Send the browser here
@@ -2048,7 +2094,7 @@ paths:
       operationId: createScimToken
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Turn user sync on, or replace its token (owners and admins). The token is returned this once, and any earlier one stops at once. One made in a company sign-in session stops when that sign-in is disconnected. User sync needs Enterprise features: 403 enterprise_required without them."
+      summary: "Turn user sync on, or replace its token (owners and admins). The token is returned this once, and any earlier one stops at once. It stops when the provider is disconnected; one made in a company sign-in session also stops when that sign-in's issuer or client changes, or its domain is removed. User sync needs Enterprise features: 403 enterprise_required without them."
       responses:
         "201":
           description: Created
@@ -2146,7 +2192,7 @@ paths:
       operationId: acceptOwnership
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Accept the ownership offer; the caller becomes owner and the old owner an admin (the offered admin only; 409 account_limit when that would put them over the Accounts they may own)
+      summary: Accept the ownership offer; the caller becomes owner and the old owner an admin (the offered admin only; if single sign-on or user sync added them, the API keys they made for the Account are revoked; 409 account_limit when that would put them over the Accounts they may own)
       responses:
         "200":
           description: OK
@@ -3664,6 +3710,7 @@ components:
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
         suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
+        suspended_by_sync: { type: boolean, description: "Only with suspended: the company's identity provider turned the Membership off through user sync, and only it can turn it back on. Absent otherwise" }
         sso_required: { type: boolean, description: "This session cannot open the Account: it requires single sign-on. Sign in through it first. Absent otherwise, and enterprise and abuse_suspended are then left out" }
         sso_provider_name: { type: string, maxLength: 100, description: "What an admin calls the provider to sign in through; only with sso_required, and absent when not named. Customer text: escape it" }
         address_required: { type: boolean, description: "This session cannot open the Account, whose routes answer 403 address_required: the company added this User by an email address, and this sign-in's provider did not vouch for it. The provider must have vouched for it since the company gave the address. Once someone the company added has been owner, only sign-ins known to be theirs open the Account: the one that accepted ownership, and any linked since from a session of one of these. The profile's blocked_accounts says which are not. Sign in through the company, or with a provider that has that address verified. Absent otherwise, and enterprise and abuse_suspended are then left out" }
@@ -3744,6 +3791,45 @@ components:
       required: [name]
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+    NewGroup:
+      type: object
+      required: [name]
+      properties:
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+        user_ids:
+          type: array
+          maxItems: 1000
+          description: Users to put in the Group as it is made; repeats count once
+          items: { $ref: "#/components/schemas/UserID" }
+    GroupImpact:
+      type: object
+      required: [policies, networks]
+      properties:
+        policies:
+          type: array
+          maxItems: 1000
+          description: "Policies that would stop applying to somebody, first match first"
+          items: { $ref: "#/components/schemas/GroupImpactPolicy" }
+        networks:
+          type: array
+          maxItems: 10000
+          description: "Limited Networks somebody would lose access to, by name"
+          items: { $ref: "#/components/schemas/GroupImpactNetwork" }
+    GroupImpactPolicy:
+      type: object
+      required: [id, name, users]
+      properties:
+        id: { $ref: "#/components/schemas/PolicyID" }
+        name: { type: string, maxLength: 255 }
+        users: { type: integer, minimum: 1, description: Users the Policy would stop applying to }
+    GroupImpactNetwork:
+      type: object
+      required: [id, name, users, devices]
+      properties:
+        id: { $ref: "#/components/schemas/NetworkID" }
+        name: { type: string, maxLength: 255 }
+        users: { type: integer, minimum: 1, description: Users who would lose access }
+        devices: { type: integer, minimum: 0, description: "Their Devices there, which would be Suspended" }
     DomainID:
       description: "A domain's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -3752,7 +3838,7 @@ components:
       x-go-type: publicid.EmailDomain
     Domain:
       type: object
-      required: [id, domain, status, record_name, record_value, created_at]
+      required: [id, domain, status, record_name, record_value, created_at, covered_users, covers]
       properties:
         id: { $ref: "#/components/schemas/DomainID" }
         domain: { type: string, maxLength: 253, description: "Lower case ASCII (punycode). Only exact addresses at this domain are covered, not its subdomains" }
@@ -3761,8 +3847,11 @@ components:
         record_value: { type: string, maxLength: 255, description: The value the TXT record must hold }
         created_at: { type: string, maxLength: 64, format: date-time }
         proven_at: { type: string, maxLength: 64, format: date-time }
-        checked_at: { type: string, maxLength: 64, format: date-time, description: When the daily check last recorded something; absent until first proven }
+        checked_at: { type: string, maxLength: 64, format: date-time, description: "When the record was last looked up, by the daily check or by POST verify; absent until then" }
         stops_counting_at: { type: string, maxLength: 64, format: date-time, description: Set while failing }
+        missing_since: { type: string, maxLength: 64, format: date-time, description: "Since when the record has been missing. Set while failing, and while pending for a domain that was proven and has lapsed" }
+        covered_users: { type: integer, minimum: 0, maximum: 9007199254740991, description: How many users other than the owner have an address at this domain }
+        covers: { type: boolean, description: "Whether required single sign-on applies to those users. True once proven, and still true for a domain that lapses while it is required; a domain that had lapsed before then does not count" }
     DomainList:
       type: object
       required: [items]
@@ -3871,6 +3960,7 @@ components:
           items: { $ref: "#/components/schemas/SsoCertificate" }
         allow_missing_email_verified: { type: boolean, description: "Accept a provider that never says whether an address is verified, as Microsoft Entra does not. One that says it is unverified is always refused" }
         tested_at: { type: string, maxLength: 64, format: date-time, description: "When a test sign-in last succeeded with these settings; absent until then, and nobody can sign in meanwhile" }
+        tested_as: { type: string, maxLength: 320, description: "The address the provider gave in the last test sign-in, when it succeeded. Only for the admin who ran it. Text from the provider: escape it" }
         failed_test: { $ref: "#/components/schemas/SsoFailedTest" }
         name: { type: string, maxLength: 100, description: "What the admin calls the provider, such as Northwind Entra ID. Absent when not named. Customer text: escape it" }
         failing_since: { type: string, maxLength: 64, format: date-time, description: "OpenID Connect only: sign-ins have failed since then because the provider did not answer or its settings could not be read (being rate limited by it does not count). Given once failures are at least five minutes apart with no answer between them and no more than an hour without one; absent again an hour after the last failure, and as soon as the provider answers or the connection changes. Never for SAML, where only the browser reaches the provider" }
@@ -3883,6 +3973,7 @@ components:
         at: { type: string, maxLength: 64, format: date-time }
         code: { type: string, maxLength: 64, description: "A stable reason, such as saml_not_signed or sso_domain. More may be added, so fall back to message" }
         message: { type: string, maxLength: 500, description: What went wrong and what to check }
+        address: { type: string, maxLength: 320, description: "For sso_domain, the address the provider gave. Only for the admin who ran the test. Text from the provider: escape it" }
     SsoSaml:
       type: object
       description: What the SAML provider needs from LANRoam, the same before and after connecting
@@ -3991,6 +4082,7 @@ components:
         from: { $ref: "#/components/schemas/OwnershipPerson" }
         to: { $ref: "#/components/schemas/OwnershipPerson" }
         offered_at: { type: string, maxLength: 64, format: date-time }
+        api_keys_ending: { type: integer, minimum: 1, maximum: 9007199254740991, description: "How many working API keys made by the offered admin stop when they accept. Only the offered admin sees it; absent when none" }
     Ownership:
       type: object
       required: [owner]
@@ -4024,6 +4116,30 @@ components:
           maxLength: 64
           format: date-time
           description: Must be in the future; absent clears the expiry
+    EnterpriseStatus:
+      type: object
+      required: [state, sso, user_sync, repeat_sign_in, minimum_client_version, managed_settings, users_without_sign_in, users, limited_networks, verified_domains]
+      properties:
+        state: { type: string, enum: [none, leaving, left, restored], description: "leaving: an end date is known. left: the features have ended. restored: they returned in the last 14 days" }
+        at: { type: string, maxLength: 64, format: date-time, description: "When they end, ended or returned; absent when state is none" }
+        sso: { type: boolean, description: A provider is connected }
+        user_sync: { type: boolean }
+        repeat_sign_in: { type: boolean, description: Single sign-on is required }
+        minimum_client_version: { type: boolean }
+        managed_settings: { type: boolean, description: There are Policies }
+        users_without_sign_in: { type: integer, minimum: 0, maximum: 9007199254740991, description: "Users, owner aside, with no Google, GitHub or Discord sign-in" }
+        users: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        limited_networks: { type: array, items: { $ref: "#/components/schemas/EnterpriseLimitedNetwork" } }
+        verified_domains: { type: array, items: { type: string, maxLength: 255 } }
+        sign_in_by: { type: string, maxLength: 64, format: date-time, description: "The first repeat sign-in deadline still to come; absent when none" }
+    EnterpriseLimitedNetwork:
+      type: object
+      required: [id, name, groups, users_with_access]
+      properties:
+        id: { $ref: "#/components/schemas/NetworkID" }
+        name: { type: string, maxLength: 255 }
+        groups: { type: array, items: { type: string, maxLength: 255 } }
+        users_with_access: { type: integer, minimum: 0, maximum: 9007199254740991 }
     AccountUsage:
       type: object
       required: [plan, quota, usage, exports_enabled]
@@ -4035,6 +4151,7 @@ components:
           properties:
             key: { type: string, maxLength: 255, examples: [free] }
             name: { type: string, maxLength: 255, examples: [Free] }
+            by_agreement: { type: boolean, description: "A private Enterprise Plan staff assigned and invoice by hand: it is not changed from Admin, and Checkout answers 409 plan_by_agreement" }
         quota:
           type: object
           description: Effective limits, including any staff override
@@ -4310,6 +4427,13 @@ components:
           type: array
           maxItems: 100
           items: { $ref: "#/components/schemas/Policy" }
+        changed_by:
+          type: object
+          description: "Who made the latest change to the list. Absent when it never changed, or the change was made by the Account's owner, or by someone no longer in the Account or without a name"
+          required: [id, name]
+          properties:
+            id: { $ref: "#/components/schemas/UserID" }
+            name: { type: string, maxLength: 255 }
     PolicyOrder:
       type: object
       required: [version, policy_ids]
@@ -4827,8 +4951,10 @@ components:
       properties:
         id: { $ref: "#/components/schemas/DeviceID" }
         name: { type: string, maxLength: 255 }
-        owner: { type: string, maxLength: 320, format: email, description: "Email of the User who added it. See account_owned for who it belongs to" }
+        owner: { type: string, maxLength: 320, format: email, description: "Email of the User it belongs to; for an Account-owned Device, of the User who last held or added it. See account_owned and added_by" }
         account_owned: { type: boolean, description: "The Device belongs to the Account rather than a member; only owners and admins can see and manage it" }
+        owner_name: { type: string, maxLength: 255, description: "Name of the User in owner; absent until they set one, and once erased. Only in the Device list and detail" }
+        added_by: { type: string, maxLength: 320, description: "Name, or email without one, of the User who added the Device; handing it over does not change it. Absent once that User is erased. Only in the Device list and detail" }
         address: { type: string, maxLength: 255, examples: [172.16.208.2], description: WireGuard and VTEP address }
         public_key: { type: string, maxLength: 64, description: Empty while the Device is pending }
         os: { type: string, maxLength: 100, description: Reported by the Client at sign-in; absent for manually added Devices }
@@ -4978,6 +5104,7 @@ components:
         created_by: { type: string, maxLength: 320, format: email }
         created_at: { type: string, maxLength: 64, format: date-time }
         account_owned: { type: boolean, description: Devices it creates belong to the Account }
+        created_by_name: { type: string, maxLength: 255, description: Name of the User in created_by; absent until they set one }
     CreatedEnrolmentToken:
       type: object
       required: [token, enrolment_token, install_command]
@@ -5066,20 +5193,36 @@ components:
       required: [minimum_version, grace_days]
       properties:
         minimum_version: { type: string, maxLength: 64, description: "Bare MAJOR.MINOR.PATCH, optionally with a pre-release", examples: [1.4.0] }
-        grace_days: { type: integer, minimum: 0, maximum: 365, description: "Days a Device reporting an older version stays connected; 0 drops it at once" }
+        grace_days: { type: integer, enum: [0, 3, 7, 14, 30], description: "Days a Device reporting an older version stays connected; 0 drops it at once" }
     ClientVersionPolicy:
       type: object
       description: Versions are what each Client reports; Admin cannot verify them.
-      required: [grace_days, devices, unknown_version_devices]
+      required: [grace_days, devices, unknown_version_devices, versions]
       properties:
         minimum_version: { type: string, maxLength: 64, description: Absent when no version is required, examples: [1.4.0] }
-        grace_days: { type: integer, minimum: 0, maximum: 365 }
+        grace_days: { type: integer, enum: [0, 3, 7, 14, 30] }
+        set_by: { type: string, maxLength: 320, description: "Who last changed the minimum or the time to update: their name, or their email when they have none. Absent when no version is required, or their account is gone" }
+        set_at: { type: string, format: date-time, description: When the minimum or the time to update was last changed }
+        latest_version: { type: string, maxLength: 64, description: "The latest Client release; absent when it cannot be read", examples: [1.4.0] }
+        versions:
+          type: array
+          maxItems: 50
+          description: "Versions that can be chosen as the minimum, newest first: the latest release, those the Account's Devices report and the current minimum"
+          items: { $ref: "#/components/schemas/ClientVersionOption" }
         devices:
           type: array
           maxItems: 100000
           description: Devices whose Client reports an older version, soonest deadline first
           items: { $ref: "#/components/schemas/OutdatedDevice" }
         unknown_version_devices: { type: integer, minimum: 0, maximum: 100000, description: "Devices whose Client reports a version that cannot be compared, such as a development build. They are never dropped for it" }
+    ClientVersionOption:
+      type: object
+      required: [version, older_devices, users]
+      properties:
+        version: { type: string, maxLength: 64, examples: [1.4.0] }
+        older_devices: { type: integer, minimum: 0, maximum: 100000, description: Devices reporting an older version than this one }
+        users: { type: integer, minimum: 0, maximum: 100000, description: People who would be emailed about those Devices }
+        waiting_since: { type: string, format: date-time, description: "When the time to update started for the earliest of those Devices already counting down; absent when none is" }
     OutdatedDevice:
       type: object
       required: [device_id, name, network_id, network_name, app_version, deadline, dropped]
@@ -5089,6 +5232,7 @@ components:
         network_id: { $ref: "#/components/schemas/NetworkID" }
         network_name: { type: string, maxLength: 255 }
         owner: { type: string, maxLength: 320, description: Email address of the Device's User; absent when it has none }
+        owner_name: { type: string, maxLength: 255, description: Name of the Device's User; absent when it has none or they gave no name }
         app_version: { type: string, maxLength: 64, description: The version the Client reports, examples: [1.2.0] }
         deadline: { type: string, format: date-time, maxLength: 40 }
         dropped: { type: boolean, description: The deadline has passed and the Bridge no longer accepts the Device }
