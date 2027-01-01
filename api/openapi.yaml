@@ -811,7 +811,7 @@ paths:
           schema:
             type: array
             maxItems: 10
-            items: { $ref: "#/components/schemas/ProviderKind" }
+            items: { $ref: "#/components/schemas/SignInMethodKind" }
         - name: result
           in: query
           description: Repeat for several
@@ -3686,6 +3686,11 @@ components:
     ProviderKind:
       type: string
       enum: [github, google, discord]
+    SignInMethodKind:
+      description: "How someone signed in: a provider of their own, or their company's single sign-on by either protocol"
+      type: string
+      enum: [github, google, discord, oidc, saml]
+      x-enum-varnames: [SignInMethodGithub, SignInMethodGoogle, SignInMethodDiscord, SignInMethodOidc, SignInMethodSaml]
     AuthProvider:
       type: object
       required: [name, kind]
@@ -3821,15 +3826,15 @@ components:
       properties:
         id: { $ref: "#/components/schemas/PolicyID" }
         name: { type: string, maxLength: 255 }
-        users: { type: integer, minimum: 1, description: Users the Policy would stop applying to }
+        users: { type: integer, maximum: 9007199254740991, minimum: 1, description: Users the Policy would stop applying to }
     GroupImpactNetwork:
       type: object
       required: [id, name, users, devices]
       properties:
         id: { $ref: "#/components/schemas/NetworkID" }
         name: { type: string, maxLength: 255 }
-        users: { type: integer, minimum: 1, description: Users who would lose access }
-        devices: { type: integer, minimum: 0, description: "Their Devices there, which would be Suspended" }
+        users: { type: integer, maximum: 9007199254740991, minimum: 1, description: Users who would lose access }
+        devices: { type: integer, maximum: 9007199254740991, minimum: 0, description: "Their Devices there, which would be Suspended" }
     DomainID:
       description: "A domain's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -4253,6 +4258,7 @@ components:
         sso_account_id:
           $ref: "#/components/schemas/AccountID"
           description: "Set when the session was opened through this Account's single sign-on. Such a session opens no other Account and cannot change the User: those requests answer 403 sso_session"
+        sso_provider_name: { type: string, maxLength: 100, description: "What an admin calls the provider this session was opened through; only with sso_account_id, and absent when not named. Customer text: escape it" }
     UserProfile:
       type: object
       required: [name, email, mail_enabled, methods, email_options]
@@ -4953,8 +4959,8 @@ components:
         name: { type: string, maxLength: 255 }
         owner: { type: string, maxLength: 320, format: email, description: "Email of the User it belongs to; for an Account-owned Device, of the User who last held or added it. See account_owned and added_by" }
         account_owned: { type: boolean, description: "The Device belongs to the Account rather than a member; only owners and admins can see and manage it" }
-        owner_name: { type: string, maxLength: 255, description: "Name of the User in owner; absent until they set one, and once erased. Only in the Device list and detail" }
-        added_by: { type: string, maxLength: 320, description: "Name, or email without one, of the User who added the Device; handing it over does not change it. Absent once that User is erased. Only in the Device list and detail" }
+        owner_name: { type: string, maxLength: 255, description: "Name of the User in owner; absent until they set one, and once erased" }
+        added_by: { type: string, maxLength: 320, description: "Name, or email without one, of the User who added the Device; handing it over does not change it. Absent once that User is erased" }
         address: { type: string, maxLength: 255, examples: [172.16.208.2], description: WireGuard and VTEP address }
         public_key: { type: string, maxLength: 64, description: Empty while the Device is pending }
         os: { type: string, maxLength: 100, description: Reported by the Client at sign-in; absent for manually added Devices }
@@ -4964,7 +4970,8 @@ components:
         mac: { type: string, maxLength: 17, pattern: "^([0-9a-f]{2}:){5}[0-9a-f]{2}$", examples: ["02:4c:52:a1:b2:c3"], description: "The MAC address of the Device's bridged interface on the Network's LAN, reported by the Client (PUT /client/lan-ip); only in the Device list; absent until reported" }
         app_version: { type: string, maxLength: 50, description: Reported by the Client at sign-in; absent for manually added Devices }
         status: { type: string, enum: [enabled, disabled, pending, suspended], description: "pending: created with an Enrolment token, no key yet; it holds an address and counts towards Quota" }
-        access_lost: { type: boolean, description: "Suspended because its User may not use the Network; it resumes when they may, if the Quota has room. Only in the Device list and detail; absent otherwise" }
+        access_lost: { type: boolean, description: "Suspended because its User may not use the Network; it resumes when they may, if the Quota has room. Absent otherwise" }
+        suspended_by_sync: { type: boolean, description: "Suspended because user sync suspended its User; it resumes when they return, if the Quota has room. Absent otherwise" }
         created_at: { type: string, maxLength: 64, format: date-time }
         last_handshake: { type: string, maxLength: 64, format: date-time, description: From the Bridge status; absent when unknown or never }
         rx_bytes: { type: integer, maximum: 9007199254740991, format: int64, description: Bytes the Bridge received from this Device; absent when no status }
@@ -5193,16 +5200,16 @@ components:
       required: [minimum_version, grace_days]
       properties:
         minimum_version: { type: string, maxLength: 64, description: "Bare MAJOR.MINOR.PATCH, optionally with a pre-release", examples: [1.4.0] }
-        grace_days: { type: integer, enum: [0, 3, 7, 14, 30], description: "Days a Device reporting an older version stays connected; 0 drops it at once" }
+        grace_days: { type: integer, maximum: 30, enum: [0, 3, 7, 14, 30], description: "Days a Device reporting an older version stays connected; 0 drops it at once" }
     ClientVersionPolicy:
       type: object
       description: Versions are what each Client reports; Admin cannot verify them.
       required: [grace_days, devices, unknown_version_devices, versions]
       properties:
         minimum_version: { type: string, maxLength: 64, description: Absent when no version is required, examples: [1.4.0] }
-        grace_days: { type: integer, enum: [0, 3, 7, 14, 30] }
+        grace_days: { type: integer, maximum: 30, enum: [0, 3, 7, 14, 30] }
         set_by: { type: string, maxLength: 320, description: "Who last changed the minimum or the time to update: their name, or their email when they have none. Absent when no version is required, or their account is gone" }
-        set_at: { type: string, format: date-time, description: When the minimum or the time to update was last changed }
+        set_at: { type: string, maxLength: 64, format: date-time, description: When the minimum or the time to update was last changed }
         latest_version: { type: string, maxLength: 64, description: "The latest Client release; absent when it cannot be read", examples: [1.4.0] }
         versions:
           type: array
@@ -5222,7 +5229,7 @@ components:
         version: { type: string, maxLength: 64, examples: [1.4.0] }
         older_devices: { type: integer, minimum: 0, maximum: 100000, description: Devices reporting an older version than this one }
         users: { type: integer, minimum: 0, maximum: 100000, description: People who would be emailed about those Devices }
-        waiting_since: { type: string, format: date-time, description: "When the time to update started for the earliest of those Devices already counting down; absent when none is" }
+        waiting_since: { type: string, maxLength: 64, format: date-time, description: "When the time to update started for the earliest of those Devices already counting down; absent when none is" }
     OutdatedDevice:
       type: object
       required: [device_id, name, network_id, network_name, app_version, deadline, dropped]
