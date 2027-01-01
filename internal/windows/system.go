@@ -78,6 +78,9 @@ type System interface {
 	BlockIPv6(guid string, endpoint netip.Addr) (release func(), err error)
 	// BlockAll blocks all traffic but except until release runs or the process ends.
 	BlockAll(except []Pass) (release func(), err error)
+	// BlockLocalLAN puts b in place until release runs or the process ends.
+	BlockLocalLAN(b LANBlock) (release func(), err error)
+	Interfaces() ([]Interface, error)
 	// Nameservers are the DNS servers set on an interface.
 	Nameservers(guid string) []netip.Addr
 }

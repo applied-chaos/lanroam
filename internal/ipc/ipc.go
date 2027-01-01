@@ -11,8 +11,12 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
+	"strings"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/signin"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 type LoginRequest struct {
@@ -103,9 +107,15 @@ type NetworkInfo struct {
 	Mode         plan.Mode      `json:"mode"`
 	Routes       []netip.Prefix `json:"routes,omitempty"`
 	LocalIPv6    plan.LocalIPv6 `json:"local_ipv6,omitempty"`
-	Revoked      bool           `json:"revoked,omitempty"`
-	Suspended    bool           `json:"suspended,omitempty"`
-	Disabled     bool           `json:"disabled,omitempty"`
+	// BlockReconnecting means a lost Full mode connection blocks traffic until it is back.
+	BlockReconnecting bool `json:"block_reconnecting"`
+	// LocalLANBlocked means Full mode cannot reach the visited network's own addresses while connected.
+	LocalLANBlocked bool `json:"local_lan_blocked,omitempty"`
+	// ManagedSettings are fixed by the organisation and cannot be changed; ignore names you do not know.
+	ManagedSettings []plan.ManagedSetting `json:"managed_settings,omitempty"`
+	Revoked         bool                  `json:"revoked,omitempty"`
+	Suspended       bool                  `json:"suspended,omitempty"`
+	Disabled        bool                  `json:"disabled,omitempty"`
 	// LANIPv4 and LANIPv6 are the Device's addresses on the Network's LAN, and ActiveRoutes what the session installed. Connected only.
 	LANIPv4 string `json:"lan_ipv4,omitempty"`
 	LANIPv6 string `json:"lan_ipv6,omitempty"`
@@ -125,17 +135,42 @@ type NetworkInfo struct {
 	LatencyMS *int `json:"latency_ms,omitempty"`
 	// ConnectPhase is the step a connect or reconnect is on; Connected is false while it is set.
 	ConnectPhase string `json:"connect_phase,omitempty"`
-	// LastError is why the last connect attempt failed; NextAttempt (RFC 3339) is when the daemon tries again.
+	// LastError is why the last connect attempt failed, or that an update is required; NextAttempt (RFC 3339) is when the daemon tries again.
 	LastError   string `json:"last_error,omitempty"`
 	NextAttempt string `json:"next_attempt,omitempty"`
+	// UpdateRequired is set while the Network's Account needs a newer build than this one. Once Blocked the Network
+	// is not connected.
+	UpdateRequired *version.Requirement `json:"update_required,omitempty"`
+	// SignIn is set while the Account asks the user to sign in again from time to time. Once Blocked the Network is
+	// not connected. URL is empty if it is not safe to open.
+	SignIn *signin.Deadline `json:"sign_in,omitempty"`
+	// ConnectsAgain means lanroamd still holds a Network it dropped for an update or a sign-in, and connects it by itself
+	// afterwards. It is false once the user disconnects.
+	ConnectsAgain bool `json:"connects_again,omitempty"`
 }
 
-// ModeRequest sets a Network's routing mode, extra routes (Subnet mode only) and local IPv6 policy.
+var plainName = regexp.MustCompile(`^[\p{L}\p{N}_][\p{L}\p{M}\p{N} _.'-]*$`)
+
+// Command is the CLI command that does verb to a Network, for a user to paste into a shell. The name comes from the
+// server, so one that a shell could act on is replaced by the ID.
+func Command(verb, network, id string) string {
+	switch {
+	case !plainName.MatchString(network):
+		network = id
+	case strings.ContainsAny(network, " '"):
+		network = `"` + network + `"`
+	}
+	return "lanroam " + verb + " " + network
+}
+
+// ModeRequest sets a Network's routing mode, extra routes (Subnet mode only), local IPv6 policy and blocking while reconnecting.
 // Routes stay strings on the wire so the daemon can name the field when one does not parse.
 type ModeRequest struct {
 	Mode      plan.Mode      `json:"mode,omitempty"`
 	Routes    []string       `json:"routes,omitempty"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting is nil to leave it as it is.
+	BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
 }
 
 type Status struct {
@@ -316,7 +351,12 @@ func (c *Client) SetLocalIPv6(ctx context.Context, network string, localIPv6 pla
 	return c.SetRouting(ctx, network, ModeRequest{LocalIPv6: localIPv6})
 }
 
-// SetRouting updates a Network's routing mode, routes and/or local IPv6 policy and applies it if connected.
+// SetBlockReconnecting stores whether a Network blocks traffic while reconnecting, and applies it at once.
+func (c *Client) SetBlockReconnecting(ctx context.Context, network string, on bool) (NetworkInfo, error) {
+	return c.SetRouting(ctx, network, ModeRequest{BlockReconnecting: &on})
+}
+
+// SetRouting updates a Network's routing mode, routes, local IPv6 policy and/or blocking while reconnecting, and applies it if connected.
 func (c *Client) SetRouting(ctx context.Context, network string, req ModeRequest) (NetworkInfo, error) {
 	var out NetworkInfo
 	return out, c.call(ctx, "PUT", "/v1/networks/"+url.PathEscape(network)+"/mode", req, &out)
@@ -343,3 +383,5 @@ func prefixStrings(ps []netip.Prefix) []string {
 	}
 	return out
 }
+
+const HowToUpdate = `Run "sudo lanroam update", or on Windows open the app's settings and choose Install update (choose Check now first if it is not shown).`

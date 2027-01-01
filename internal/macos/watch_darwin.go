@@ -23,7 +23,7 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 		slog.Warn("cannot watch for network changes", "err", err)
 		return nil
 	}
-	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return currentUnderlay(ctx, execRunner{}, interfaceAddrs) })
+	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return CurrentUnderlay(ctx) })
 }
 
 func routeChanges(ctx context.Context) (<-chan struct{}, error) {
@@ -67,6 +67,11 @@ func routeChanges(ctx context.Context) (<-chan struct{}, error) {
 func isChange(msg []byte) bool {
 	const typeOffset = 3
 	return len(msg) > typeOffset && msg[typeOffset] != unix.RTM_GET && msg[typeOffset] != unix.RTM_MISS
+}
+
+// CurrentUnderlay is the physical network with the preferred default route, or zero while offline.
+func CurrentUnderlay(ctx context.Context) daemon.Underlay {
+	return currentUnderlay(ctx, execRunner{}, interfaceAddrs)
 }
 
 func currentUnderlay(ctx context.Context, r Runner, addrs func(iface string) []netip.Addr) daemon.Underlay {

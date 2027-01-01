@@ -103,3 +103,19 @@ func TestReleaseCandidateBelowTheReleaseIsOfferedIt(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 }
+
+func TestAnAccountMinimumAboveTheRecommendedVersionIsOfferedAsAnUpdate(t *testing.T) {
+	t.Parallel()
+	for rec, want := range map[string]string{"": "1.4.0", "1.3.0": "1.4.0", "1.5.0": "1.5.0"} {
+		e := newEnv(t, nil)
+		e.admin.Lock()
+		e.admin.RecClient = rec
+		e.admin.Unlock()
+		e.admin.SetUpdateRequired(required(true))
+		e.login()
+		st, err := e.client.Status(context.Background())
+		if err != nil || !st.UpdateAvailable || st.UpdateRequired || st.RecommendedVersion != want {
+			t.Errorf("recommended %q: %+v %v", rec, st, err)
+		}
+	}
+}

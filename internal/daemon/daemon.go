@@ -52,11 +52,16 @@ type Config struct {
 	HealthInterval time.Duration
 	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
 	ProfileInterval time.Duration
+	// SignInPoll is how often to ask Admin whether a Device dropped for its sign-in is allowed again, for when the
+	// event stream is down, and the soonest it asks again after a deadline Admin has not yet enforced.
+	SignInPoll time.Duration
 	// BridgeSilence is how long a Full mode session may be SessionUnderlayDown before it counts as lost. The default, 90s,
 	// is how long WireGuard itself keeps trying one handshake.
 	BridgeSilence time.Duration
 	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
 	Watch func(ctx context.Context) <-chan Underlay
+	// Underlay reads the physical network now, to log what changed when a session is lost. Nil logs it as unknown.
+	Underlay func(ctx context.Context) Underlay
 	// Follow keeps an event stream to Admin open, so that changes made there apply at once. FollowRetry is the first wait
 	// before reopening it (default 1s).
 	Follow      bool
@@ -104,7 +109,9 @@ type Daemon struct {
 	reconnecting atomic.Pointer[string]
 	hold         hold
 	// stopActive ends the supervision of active, and with it a reconnect in progress, without d.mu.
-	stopActive atomic.Pointer[context.CancelFunc]
+	stopActive          atomic.Pointer[context.CancelFunc]
+	abortRebuild        atomic.Pointer[context.CancelCauseFunc]
+	rebuildInterrupters atomic.Int32
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
@@ -144,6 +151,9 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	}
 	if cfg.ProfileInterval == 0 {
 		cfg.ProfileInterval = 10 * time.Minute
+	}
+	if cfg.SignInPoll == 0 {
+		cfg.SignInPoll = 30 * time.Second
 	}
 	if cfg.BridgeSilence == 0 {
 		cfg.BridgeSilence = 90 * time.Second
@@ -258,6 +268,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	ln = newGate(ln, d)
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	go d.restore()
+	go d.warnOncePerDeadline(ctx)
 	if d.cfg.Follow {
 		go d.followAdmin(ctx)
 	}

@@ -69,6 +69,8 @@ func (d *Daemon) followNetwork(ctx context.Context, network string) {
 	for ctx.Err() == nil {
 		opened := time.Now()
 		err := d.followOnce(ctx, network, func() {
+			// An earlier change may still be waiting for the attempt to end.
+			d.abortReconnect(network)
 			select {
 			case changed <- struct{}{}:
 			default:
@@ -109,17 +111,19 @@ func (d *Daemon) followOnce(ctx context.Context, network string, changed func())
 
 // adminChanged applies what changed in Admin to a Network.
 func (d *Daemon) adminChanged(ctx context.Context, network string) {
-	d.mu.Lock()
+	// The change may turn blocking off, which cannot wait for a reconnect attempt to end.
+	if d.isLive(network) {
+		d.lockInterruptingRebuild()
+	} else {
+		d.mu.Lock()
+	}
 	defer d.mu.Unlock()
 	if ctx.Err() != nil {
 		return
 	}
 	if a := d.active; a != nil && a.network == network {
 		a.lastProfile, a.failures, a.retryAt = time.Time{}, 0, time.Time{}
-		select {
-		case a.wake <- struct{}{}:
-		default:
-		}
+		a.checkNow()
 		return
 	}
 	r, ok, err := d.store.Get(network)

@@ -37,22 +37,25 @@ var (
 
 // system fakes Windows: a routing table, addresses and a log of the changes made.
 type system struct {
-	mu      sync.Mutex
-	adapter windows.Adapter
-	missing bool
-	config  windows.AdapterConfig
-	table   []windows.Route
-	addrs   map[string][]windows.Address
-	lease   *plan.Lease
-	onlyDNS bool             // DNS is held to the adapter
-	routed  []string         // "domain -> servers"
-	held6   netip.Addr       // the one IPv6 address still allowed while the rest is blocked
-	blocks  [][]windows.Pass // blocks of all traffic now in place
-	servers map[string][]netip.Addr
-	log     []string
-	t       *testing.T
-	crashIn int // the change to crash after, 0 for never
-	onAdd   func(windows.Route) error
+	mu        sync.Mutex
+	adapter   windows.Adapter
+	missing   bool
+	config    windows.AdapterConfig
+	table     []windows.Route
+	addrs     map[string][]windows.Address
+	lease     *plan.Lease
+	onlyDNS   bool             // DNS is held to the adapter
+	routed    []string         // "domain -> servers"
+	held6     netip.Addr       // the one IPv6 address still allowed while the rest is blocked
+	blocks    [][]windows.Pass // blocks of all traffic now in place
+	lanBlocks []windows.LANBlock
+	lanErr    error
+	ifaces    []windows.Interface
+	servers   map[string][]netip.Addr
+	log       []string
+	t         *testing.T
+	crashIn   int // the change to crash after, 0 for never
+	onAdd     func(windows.Route) error
 
 	onDelete  func(windows.Route) error
 	routesErr error
@@ -184,6 +187,28 @@ func (s *system) BlockAll(except []windows.Pass) (func(), error) {
 		s.edit(func() {
 			if s.blocks = s.blocks[1:]; len(s.blocks) == 0 {
 				s.log = append(s.log, "unblock all")
+			}
+		})
+	}, nil
+}
+
+func (s *system) Interfaces() ([]windows.Interface, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.ifaces), nil
+}
+
+func (s *system) BlockLocalLAN(b windows.LANBlock) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lanErr != nil {
+		return nil, s.lanErr
+	}
+	s.lanBlocks = append(s.lanBlocks, b)
+	return func() {
+		s.edit(func() {
+			if s.lanBlocks = s.lanBlocks[1:]; len(s.lanBlocks) == 0 {
+				s.log = append(s.log, "unblock lan")
 			}
 		})
 	}, nil

@@ -3,7 +3,7 @@ package macos
 import (
 	"context"
 	"fmt"
-	"slices"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -32,29 +32,46 @@ func (s *session) sessionRules(ifs []localInterface) string {
 	if s.localDNS {
 		fmt.Fprintf(&b, "pass out quick proto { udp tcp } from any to any port %d no state\n", plan.DNSPort)
 	}
-	var vpns []string
-	local := []string{"169.254.0.0/16", "fe80::/10"}
+	blocked := s.spec.BlockLocalLAN
+	var vpns, guests []string
+	var visited, virtual []netip.Prefix
 	for _, i := range ifs {
-		if isVPN(i.name) {
+		switch {
+		case isVPN(i.name):
 			vpns = append(vpns, i.name)
-			continue
-		}
-		for _, p := range i.subnets {
-			if plan.IsPrivate(p) && i.name != hostIface && !slices.Contains(local, p.String()) {
-				local = append(local, p.String())
-			}
+		case i.name == hostIface, i.name == "lo0":
+		case blocked && i.isVMOnlyBridge():
+			guests, virtual = append(guests, i.name), append(virtual, i.subnets...)
+		default:
+			visited = append(append(visited, i.subnets...), i.ipv6...)
 		}
 	}
 	if len(vpns) > 0 {
 		fmt.Fprintf(&b, "pass out quick on { %s } no state\n", strings.Join(vpns, " "))
 	}
 	fmt.Fprintf(&b, "block drop out quick from any to %s\n", s.lease.Subnet)
-	fmt.Fprintf(&b, "pass out quick from any to { %s } no state\n", strings.Join(local, " "))
+	if len(guests) > 0 {
+		fmt.Fprintf(&b, "pass out quick on { %s } from any to { %s } no state\n", strings.Join(guests, " "), list(plan.OpenLocal(false, virtual)))
+	}
+	if open := plan.OpenLocal(blocked, visited); len(open) > 0 {
+		fmt.Fprintf(&b, "pass out quick from any to { %s } no state\n", list(open))
+	}
 	if s.openLocalIPv6() {
+		if blocked {
+			fmt.Fprintf(&b, "block drop out quick from any to { %s }\n", list(plan.VisitedIPv6(visited)))
+		}
 		b.WriteString("pass out quick inet6 all no state\n")
 	}
 	b.WriteString("block drop out quick all\n")
 	return b.String()
+}
+
+func list(ps []netip.Prefix) string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = p.String()
+	}
+	return strings.Join(out, " ")
 }
 
 // isVPN: what another VPN sends over the physical network is still filtered there.

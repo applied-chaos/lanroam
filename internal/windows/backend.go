@@ -78,7 +78,11 @@ type session struct {
 	shadowed map[Route]uint64 // journal entry of each route shadow removed
 	unblock  func()
 	dns      dnsState
-	v6       struct {
+	lan      struct {
+		block   LANBlock
+		release func()
+	}
+	v6 struct {
 		addr   string
 		wanted []netip.Prefix
 		router netip.Addr // LAN router wanted goes through; invalid while they wait
@@ -160,7 +164,10 @@ func (s *session) establish(ctx context.Context) error {
 	if err := s.applyLease(); err != nil {
 		return err
 	}
-	return s.followIPv6()
+	if err := s.followIPv6(); err != nil {
+		return err
+	}
+	return s.keepLocalLANBlocked()
 }
 
 func (s *session) blockLocalIPv6() bool {
@@ -520,6 +527,10 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	s.followDNS()
 	s.updateDNS()
+	if err := s.keepLocalLANBlocked(); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
+		return h
+	}
 	h.LocalDNS, h.RefusedDomain = s.localDNS, plan.RefusedDomain(s.spec.Mode, s.lease)
 	h.IPv6, h.Routes = s.v6.addr, s.installedRoutes()
 	if !s.v6.router.IsValid() && s.spec.Mode != plan.Full {
@@ -618,6 +629,7 @@ func (s *session) Close() {
 	}
 	s.releaseDNS()
 	s.releaseIPv6()
+	s.releaseLocalLAN()
 }
 
 func (s *session) releaseDNS() {

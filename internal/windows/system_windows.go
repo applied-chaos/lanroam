@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -345,6 +346,26 @@ func (winSystem) Addresses(guid string) ([]Address, error) {
 			})
 		}
 	}
+	return out, nil
+}
+
+func (winSystem) Interfaces() ([]Interface, error) {
+	rows, err := winipcfg.GetIfTable2Ex(winipcfg.MibIfEntryNormalWithoutStatistics)
+	if err != nil {
+		return nil, err
+	}
+	var out []Interface
+	for i := range rows {
+		r := &rows[i]
+		if r.InterfaceAndOperStatusFlags&winipcfg.IAOSFFilterInterface != 0 {
+			continue // a driver layered on an interface that is listed itself
+		}
+		out = append(out, Interface{
+			GUID: r.InterfaceGUID.String(), Type: uint32(r.Type), MAC: string(r.PhysicalAddress()),
+			Hardware: r.InterfaceAndOperStatusFlags&winipcfg.IAOSFHardwareInterface != 0,
+		})
+	}
+	slices.SortFunc(out, func(a, b Interface) int { return strings.Compare(a.GUID, b.GUID) })
 	return out, nil
 }
 

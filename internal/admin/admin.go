@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
+	"github.com/applied-chaos/lanroam/internal/signin"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 // Client talks to one Admin instance.
@@ -154,12 +156,22 @@ type Profile struct {
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting absent means off.
+	BlockReconnecting bool `json:"block_reconnecting,omitempty"`
+	// LocalLANAccess absent means allowed.
+	LocalLANAccess *bool `json:"local_lan_access,omitempty"`
+	// ManagedSettings is absent from Admins that predate it: nothing is managed.
+	ManagedSettings []plan.ManagedSetting `json:"managed_settings"`
 
 	// LANIPv4Prefixes are the home LAN's subnets: absent or empty when they are not known.
 	LANIPv4Prefixes []netip.Prefix `json:"lan_ipv4_prefixes"`
 
 	MinClientVersion         string `json:"min_client_version"`
 	RecommendedClientVersion string `json:"recommended_client_version"`
+	// UpdateRequired is the Account's minimum, apart from Admin's global one above.
+	UpdateRequired *version.Requirement `json:"update_required"`
+	// SignIn is absent when no repeat single sign-on applies, and from Admins that predate it.
+	SignIn *signin.Deadline `json:"sign_in"`
 
 	// Device is absent from Admins that predate it.
 	Device *DeviceRef `json:"device,omitempty"`
@@ -330,11 +342,13 @@ func (c *Client) RecommendedVersion(ctx context.Context) (string, error) {
 	return out.Recommended, err
 }
 
-// Routing is a Device's Route mode, extra routes and local IPv6 policy.
+// Routing is a Device's Route mode, extra routes, local IPv6 policy and blocking while reconnecting.
 type Routing struct {
 	RouteMode plan.Mode      `json:"route_mode"`
 	Routes    []netip.Prefix `json:"routes"`
 	LocalIPv6 plan.LocalIPv6 `json:"local_ipv6,omitempty"`
+	// BlockReconnecting is nil to leave it as it is, and in a reply from an Admin that predates it.
+	BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
 }
 
 // SetRouteMode replaces this Device's Route mode and routes (idempotent) and returns what Admin stored.

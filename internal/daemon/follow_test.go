@@ -12,12 +12,15 @@ import (
 )
 
 // followingEnv has polling out of reach, so only the stream can bring a change.
-func followingEnv(t *testing.T) *env {
+func followingEnv(t *testing.T) *env { return followingEnvWith(t, func(*daemon.Config) {}) }
+
+func followingEnvWith(t *testing.T, mod func(*daemon.Config)) *env {
 	e := newEnv(t, func(c *daemon.Config) {
 		c.Follow, c.FollowRetry = true, 5*time.Millisecond
 		c.Sleep = func(ctx context.Context, _ time.Duration) error { time.Sleep(5 * time.Millisecond); return ctx.Err() }
 		c.ProfileInterval = time.Hour
 		c.HealthInterval = 20 * time.Millisecond
+		mod(c)
 	})
 	e.login()
 	e.eventually("the stream to open", func() bool { return e.admin.Streams() == 1 })

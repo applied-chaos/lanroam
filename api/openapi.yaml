@@ -78,6 +78,29 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/AuthProvider"
+  /auth/sso:
+    post:
+      operationId: startSso
+      tags: [auth]
+      security: []
+      summary: "Start signing in through a company's own provider, found by the domain of the email address. Sets a cookie that the provider's reply needs, so send the browser to the returned url from the same browser. 404 sso_not_found when no Account signs people in for that domain; 429 rate_limited; 502 provider_unavailable. The session it leads to opens only that company's Account."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoStart" }
+      responses:
+        "200":
+          description: Send the browser here
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SsoRedirect" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /auth/logout:
     post:
       operationId: logout
@@ -156,7 +179,7 @@ paths:
       operationId: updateProfile
       tags: [auth]
       security: [{ cookieAuth: [] }]
-      summary: Change the display name and pick the contact address from a linked sign-in method
+      summary: "Change the display name and pick the contact address from a linked sign-in method (403 address_required from a session that cannot open an Account the caller owns or has owned)"
       requestBody:
         required: true
         content:
@@ -217,7 +240,7 @@ paths:
       operationId: unlinkSignIn
       tags: [auth]
       security: [{ cookieAuth: [] }]
-      summary: Unlink a sign-in method (400 when it is the only one, 404 when it is not linked)
+      summary: "Unlink a sign-in method (400 when it is the only one, or the only one that opens one of the caller's Accounts; 404 when it is not linked; 403 address_required from a session that cannot open an Account the caller owns or has owned)"
       parameters:
         - name: kind
           in: path
@@ -488,7 +511,7 @@ paths:
       operationId: deleteClientDevice
       tags: [client]
       security: [{ clientAuth: [] }]
-      summary: Forget this Client's Device and revoke its sign-in
+      summary: Forget this Client's Device and revoke its sign-in. An Account-owned Device stays; only the sign-in is revoked
       responses:
         "204": { description: Deleted }
         "401": { $ref: "#/components/responses/Error" }
@@ -544,7 +567,7 @@ paths:
       operationId: setClientRouteMode
       tags: [client]
       security: [{ clientAuth: [] }]
-      summary: Set this Device's Route mode, routes and local IPv6 policy (idempotent); 400 for routes in full mode, a catch-all IPv6 route or an unknown local_ipv6 value
+      summary: Set this Device's Route mode, routes, local IPv6 policy and blocking while reconnecting (idempotent); 400 for routes in full mode, a catch-all IPv6 route or an unknown local_ipv6 value; 409 setting_managed to change a setting the organisation manages
       parameters:
         - $ref: "#/components/parameters/clientVersion"
       requestBody:
@@ -704,6 +727,25 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/enterprise-status:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getEnterpriseStatus
+      tags: [auth]
+      security: [{ cookieAuth: [] }]
+      summary: Whether Enterprise features are ending, have ended or have just returned, and what that changes (owners and admins). Works with and without Enterprise features.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseStatus"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/usage:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -769,7 +811,7 @@ paths:
           schema:
             type: array
             maxItems: 10
-            items: { $ref: "#/components/schemas/ProviderKind" }
+            items: { $ref: "#/components/schemas/SignInMethodKind" }
         - name: result
           in: query
           description: Repeat for several
@@ -875,6 +917,152 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/add-ons/{addOn}/preview:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/addOn"
+    post:
+      operationId: previewAddOn
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "What setting the number of an add-on costs now and at each renewal. Charges nothing (409 no_subscription, not_offered, past_due, cancelling, free_period, change_scheduled or quota_override, or payment_pending while another change waits for its payment, or reduction_scheduled when this add-on is waiting to go down to another number, or staff_change_scheduled when we have set what happens at the period end; 502 stripe_unavailable; 503 billing_disabled)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AddOnPreviewRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BillingPreview" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/add-ons/{addOn}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/addOn"
+    put:
+      operationId: setAddOn
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Buy more of an add-on at the previewed price, or reduce it. The number is the total wanted, so repeating a request buys nothing more. The Quota rises once Stripe confirms the payment. Fewer, or 0, charges nothing and waits for the period end (409 price_changed, payment_failed, no_subscription, not_offered, past_due, cancelling, free_period, change_scheduled or quota_override, or payment_pending while another change waits for its payment, or reduction_scheduled when this add-on is waiting to go down to another number, or staff_change_scheduled when we have set what happens at the period end; 502 stripe_unavailable; 503 billing_disabled)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AddOnRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BillingChangeResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/add-ons/{addOn}/reduction:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - $ref: "#/components/parameters/addOn"
+    delete:
+      operationId: undoAddOnReduction
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Undo a reduction of this add-on waiting for the period end; any other waiting change stays. Succeeds when there is none (409 no_subscription, past_due or not_offered, 502 stripe_unavailable, 503 billing_disabled)"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/plan/preview:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: previewPlanChange
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "What changing the Plan or billing period of an Account with add-ons costs, and when it happens. Charges nothing. Without add-ons, use the Customer Portal (409 use_portal, reduction_scheduled, or as for add-ons)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CheckoutRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BillingPreview" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/plan:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: changePlan
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Change the Plan or billing period of an Account with add-ons, at the previewed price. Monthly to annual happens now, and is refused while a reduction waits; anything else at the period end, and leaving the Plan drops its add-ons and replaces a waiting reduction (409 use_portal, payment_pending, reduction_scheduled, or as for add-ons)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanChangeRequest" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BillingChangeResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/scheduled-change:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    delete:
+      operationId: undoScheduledChange
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Undo a change of Plan or billing period waiting for the period end; a waiting add-on reduction stays. Succeeds when there is none (409 no_subscription, 502 stripe_unavailable, 503 billing_disabled)"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/billing/pending-payment:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    delete:
+      operationId: cancelPendingPayment
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Give up a change waiting for its payment; nothing is charged. Succeeds when there is none (409 no_subscription, 502 stripe_unavailable, 503 billing_disabled)"
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/exports:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1215,6 +1403,733 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/client-version-policy:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getClientVersionPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The oldest Client version the Account allows, and the Devices reporting an older one (owners and admins). Without Enterprise features it can still be read, and nothing is required meanwhile."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientVersionPolicy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setClientVersionPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Set the oldest Client version and the grace period (owners and admins; idempotent). Devices reporting an older version are emailed their deadline and leave the Bridge's peer list after it. Needs Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientVersionSettings" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClientVersionPolicy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteClientVersionPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Stop requiring a Client version; Devices dropped for it return (owners and admins; idempotent). It works without Enterprise features too, so that what was set up can be turned off."
+      responses:
+        "204": { description: Removed }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/policies:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listPolicies
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The Account's Policies in order, first match first, with the version of the list (owners and admins). Policies need Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PolicyList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Add a Policy last (owners and admins). 409 name_taken or policy_limit; 422 invalid_name, invalid_groups, invalid_networks or invalid_routes. Policies need Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PolicyInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/policy-order:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: reorderPolicies
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Put the Policies in a new order, all at once (owners and admins). 409 order_changed when the list is no longer the version sent: read it again. Policies need Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PolicyOrder" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PolicyList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/policies/{policyId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getPolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "One Policy (owners and admins). Policies need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/PolicyID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: replacePolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Replace a Policy, keeping its place (owners and admins). 409 name_taken; 422 invalid_name, invalid_groups, invalid_networks or invalid_routes. Policies need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/PolicyID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PolicyInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Policy" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deletePolicy
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Delete a Policy (owners and admins). Devices it applied to take what a later Policy fixes; every other setting it managed goes back to the Network default (local LAN access to allowed) and is theirs to change. Policies need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/PolicyID" }
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/groups:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listGroups
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The Account's Groups, by name (owners and admins). Groups need Enterprise features, but can still be read without them, to see who a limited Network is limited to."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createGroup
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Create a Group by hand, optionally with users already in it (owners and admins). 404 when a user is not in the Account, and nothing is made; 409 name_taken or group_limit. Groups need Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewGroup" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/groups/{groupId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getGroup
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "One Group and who is in it (owners and admins). Groups need Enterprise features, but can still be read without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateGroup
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Rename a Group (owners and admins). 409 name_taken, or group_synced for a Group synced from the provider. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GroupName" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteGroup
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Delete a Group; its members stay in the Account (owners and admins). 409 group_synced. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+      responses:
+        "204":
+          description: Deleted
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/groups/{groupId}/impact:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getGroupImpact
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "What deleting a Group, or taking one user out of it, would take away (owners and admins). Changes nothing. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+        - name: user_id
+          in: query
+          description: A user's public ID, for only what taking them out would do; absent for the whole Group
+          schema: { type: string, maxLength: 12, pattern: "^usr_[0-9a-hjkmnp-tv-z]{8}$" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GroupImpact" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/groups/{groupId}/members/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: addGroupMember
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Put a member of the Account in a Group; repeating it changes nothing (owners and admins). 404 when there is no such Group or member; 409 group_synced. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+        - name: userId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/UserID" }
+      responses:
+        "204":
+          description: In the Group
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeGroupMember
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Take a member out of a Group; repeating it changes nothing (owners and admins). 409 group_synced. Groups need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/GroupID" }
+        - name: userId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/UserID" }
+      responses:
+        "204":
+          description: Not in the Group
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/domains:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listDomains
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The Account's email domains and whether each is proven (owners and admins). Domains need Enterprise features: but they can still be read without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DomainList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDomain
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Add an email domain to prove (owners and admins). It counts for nothing until proven, and other Accounts can still add and prove it. 409 domain_exists or domain_limit; 422 invalid_domain or public_domain. Domains need Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DomainName" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Domain" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/domains/{domainId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    delete:
+      operationId: deleteDomain
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Remove a domain; it stops counting at once (owners and admins). It works without Enterprise features too, so that what was set up can be turned off."
+      parameters:
+        - name: domainId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/DomainID" }
+      responses:
+        "204":
+          description: Removed
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/domains/{domainId}/verify:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: verifyDomain
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Look up the DNS record now and, if it is there, mark the domain proven (owners and admins). 409 record_missing, or domain_taken when another Account has it proven; 429 rate_limited; 503 dns_unavailable when DNS gave no answer. Domains need Enterprise features: 403 enterprise_required without them."
+      parameters:
+        - name: domainId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/DomainID" }
+      responses:
+        "200":
+          description: Proven
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Domain" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getSso
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "The Account's single sign-on: the redirect URI to register with the provider and, once set, the connection (owners and admins). This can still be read without Enterprise features."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteSso
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Disconnect the provider (owners and admins). Browser sessions opened through it end at once; Memberships and Devices stay. User sync stops, however its token was made; synced Groups stay read-only until sync is turned off. While single sign-on is required it is refused: 409 sso_is_required. It works without Enterprise features too, so that what was set up can be turned off."
+      responses:
+        "204":
+          description: Disconnected, or nothing was connected
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/oidc:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: putSsoOidc
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Connect an OpenID Connect provider or change the connection (owners and admins). A change other than to the name needs a new test before anyone can sign in, and a new issuer or client ID also ends the sessions opened through the old one. While single sign-on is required, a change other than to the name is refused: 409 sso_is_required. 422 invalid_name, invalid_issuer, invalid_client_id or client_secret_required. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoOidcInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/saml:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: putSsoSaml
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Connect a SAML provider or change the connection (owners and admins). Give either metadata or all of issuer, sign_in_url and certificate, or only a name to rename the connection; metadata is never fetched from a URL. A new issuer or sign-in URL needs a new test and ends the sessions, keys and tokens made through the old one; changing only certificates keeps the test. While single sign-on is required, a change that needs a new test, or replaces an OpenID Connect connection, is refused: 409 sso_is_required. 409 saml_disabled. 422 invalid_name, invalid_saml_input, invalid_metadata, invalid_issuer, invalid_sign_in_url, invalid_certificate, certificate_expired or certificate_ecdsa; metadata that cannot be used may also give metadata_no_sign_in_url, metadata_no_certificate or metadata_too_many_certificates. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoSamlInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/saml/metadata:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getSsoSamlMetadata
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "LANRoam's SAML metadata for this Account, as a file to upload to the provider; it is the same before and after connecting (owners and admins). This can still be read without Enterprise features."
+      responses:
+        "200":
+          description: The metadata file
+          headers:
+            Content-Disposition:
+              schema: { type: string, maxLength: 256 }
+          content:
+            application/samlmetadata+xml:
+              schema: { type: string, maxLength: 4096 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/certificates:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: addSsoCertificate
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Add the SAML provider's next signing certificate, for a rollover (owners and admins). It keeps the recorded test, and works while single sign-on is required. Adding one already there changes nothing. 409 sso_not_connected, sso_not_saml, too_many_certificates (two at most) or saml_disabled; 422 invalid_certificate, certificate_expired or certificate_ecdsa. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoCertificateInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/certificates/{fingerprint}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: fingerprint
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[0-9a-f]{64}$", maxLength: 64 }
+    delete:
+      operationId: deleteSsoCertificate
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Remove one of the SAML provider's certificates (owners and admins). It keeps the recorded test, and ends nothing: sessions, API keys and tokens made through a sign-in it verified keep working, so that a rollover signs nobody out. If its private key was stolen, disconnect (DELETE sso), which ends them; Client sign-ins and enrolled Devices stay; delete those Devices to end them. Removing one that is not there changes nothing. 409 sso_not_connected, sso_not_saml, last_certificate or saml_disabled. It works without Enterprise features too."
+      responses:
+        "200":
+          description: The connection as it now is
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/test:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: testSso
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Start a test sign-in (owners and admins). Send the browser to the returned url; it comes back to /app/accounts/<id>/account/sso?test=ok or ?test=<reason>. A test signs nobody in and adds nobody. People can sign in once a test has succeeded. 409 sso_not_connected; 429 rate_limited; 502 provider_unavailable, or issuer_not_public, issuer_no_settings or issuer_mismatch when the issuer itself is wrong. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "200":
+          description: Send the browser here
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SsoRedirect" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/requirement:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: setSsoRequirement
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Require single sign-on for this Account, or stop requiring it (owners and admins). While required, users whose email address is at one of the Account's domains can open it only in a session opened through its single sign-on: every other session of theirs is answered 403 sso_required, at once. The owner is exempt, and so are users at other domains, API keys and account-owned Devices. Devices already signed in stay connected until their user's sign-in deadline, one repeat period after the requirement is turned on (see PUT sso/repeat-sign-in). Turning it on needs a connection with a successful test: 409 sso_not_connected or sso_not_tested. Single sign-on needs Enterprise features: without them turning it on is 403 enterprise_required, turning it off still works, and a requirement left on has no effect meanwhile."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoRequirementInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/scim:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getScim
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "User sync (SCIM): the URL to give the provider, the token's age and use, and requests refused (owners and admins). The provider itself uses SCIM 2.0 at that URL, which is outside this document. User sync needs Enterprise features: but this can still be read without them."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Scim" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteScim
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Turn user sync off (owners and admins). The token stops at once. Synced Groups stay, with their members, and become Groups made by hand; one whose name a hand-made Group has gets ' (synced)' added. Memberships stay, and those the provider had made inactive stay Suspended until removed. It works without Enterprise features too, so that what was set up can be turned off."
+      responses:
+        "204":
+          description: Off, or it was not on
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/scim/token:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    post:
+      operationId: createScimToken
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Turn user sync on, or replace its token (owners and admins). The token is returned this once, and any earlier one stops at once. It stops when the provider is disconnected; one made in a company sign-in session also stops when that sign-in's issuer or client changes, or its domain is removed. User sync needs Enterprise features: 403 enterprise_required without them."
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScimTokenCreated" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/sso/repeat-sign-in:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    put:
+      operationId: setSsoRepeatSignIn
+      tags: [account]
+      security: [{ cookieAuth: [] }]
+      summary: "Set how often the users covered by required single sign-on must sign in through it again, 1 to 30 days (owners and admins, Enterprise features). One sign-in covers all of a user's Devices in this Account; past the deadline the Bridge drops them until the user signs in. Shortening the period drops nobody at once: a deadline further away than the new period is brought in to one period from now. Lengthening it applies from each user's next sign-in. The owner and account-owned Devices are exempt."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SsoRepeatSignInInput" }
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sso" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/ownership:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1277,7 +2192,7 @@ paths:
       operationId: acceptOwnership
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: Accept the ownership offer; the caller becomes owner and the old owner an admin (the offered admin only; 409 account_limit when that would put them over the Accounts they may own)
+      summary: Accept the ownership offer; the caller becomes owner and the old owner an admin (the offered admin only; if single sign-on or user sync added them, the API keys they made for the Account are revoked; 409 account_limit when that would put them over the Accounts they may own)
       responses:
         "200":
           description: OK
@@ -1545,6 +2460,56 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+  /accounts/{accountId}/networks/{networkId}/access:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: getNetworkAccess
+      tags: [networks]
+      security: [{ cookieAuth: [] }]
+      summary: "Who may use the Network (owners and admins). Answers without Enterprise features too, as a limit outlasts them."
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setNetworkAccess
+      tags: [networks]
+      security: [{ cookieAuth: [] }]
+      summary: "Open the Network to everyone in the Account or limit it to Groups (owners and admins; idempotent). Access is to the whole Network, including its Remote bridges. Owners, admins and the Account's own Devices always have it. For a member without it the Network does not exist, and their Devices there are Suspended until it returns. Limiting a Network or taking a Group away needs Enterprise features: 403 enterprise_required without them; opening it up does not."
+      parameters:
+        - name: networkId
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/NetworkID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SetNetworkAccess" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NetworkAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /accounts/{accountId}/networks/{networkId}/audit-events:
     parameters:
       - $ref: "#/components/parameters/accountId"
@@ -1865,7 +2830,7 @@ paths:
       operationId: createRemoteBridge
       tags: [remote-bridges]
       security: [{ cookieAuth: [] }, { bearerAuth: [] }]
-      summary: "Add a Remote bridge and issue its join token (owners and admins only). 403 forbidden for a member or quota_exceeded naming the limit; 409 name_taken; 422 for a bad name"
+      summary: "Add a Remote bridge and issue its join token (owners and admins only). 403 forbidden for a member or quota_exceeded with the limit in refused; 409 name_taken; 422 for a bad name"
       requestBody:
         required: true
         content:
@@ -2055,6 +3020,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteDevice
@@ -2232,6 +3198,12 @@ components:
       required: true
       description: 404 unless the caller is a member; an API key works only on its own Account (403 otherwise); 403 membership_suspended when the caller's Membership is Suspended
       schema: { $ref: "#/components/schemas/AccountID" }
+    addOn:
+      name: addOn
+      in: path
+      required: true
+      description: An add-on's key, as Billing lists it
+      schema: { type: string, maxLength: 64, examples: [members] }
   securitySchemes:
     cookieAuth:
       type: apiKey
@@ -2329,6 +3301,84 @@ components:
       properties:
         plan: { type: string, maxLength: 255, examples: [pro] }
         interval: { type: string, maxLength: 16, description: "monthly or annual" }
+    AddOnPreviewRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity: { type: integer, minimum: 0, maximum: 1000, description: "The total wanted, not how many more. Fewer than now, or 0, takes effect at the period end" }
+    AddOnRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity: { type: integer, minimum: 0, maximum: 1000, description: "The total wanted, not how many more. Fewer than now, or 0, takes effect at the period end" }
+        proration_date: { type: string, maxLength: 64, format: date-time, description: "From the preview, good for an hour; required when buying" }
+        due_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "From the preview; required when buying. If the price is no longer this, nothing is charged (409 price_changed)" }
+    PlanChangeRequest:
+      type: object
+      required: [plan, interval]
+      properties:
+        plan: { type: string, maxLength: 255, examples: [business] }
+        interval: { type: string, maxLength: 16, description: "monthly or annual" }
+        proration_date: { type: string, maxLength: 64, format: date-time, description: From the preview; required when the change happens now }
+        due_pence: { type: integer, maximum: 9007199254740991, format: int64, description: From the preview; required when the change happens now }
+    BillingPreview:
+      type: object
+      required: [effective, effective_at, due_pence, total_pence, previous_total_pence, interval, renews_at]
+      properties:
+        effective: { type: string, maxLength: 16, description: "now or period_end" }
+        effective_at: { type: string, maxLength: 64, format: date-time }
+        due_pence: { type: integer, maximum: 9007199254740991, format: int64, description: Charged now; 0 for a change at the period end }
+        proration_date: { type: string, maxLength: 64, format: date-time, description: Send back with the change so it costs what was shown; absent for a change at the period end }
+        total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The whole subscription each period from renews_at, add-ons included and waiting_reductions taken off" }
+        previous_total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The whole subscription each period today" }
+        interval: { type: string, maxLength: 16, description: "monthly or annual, after the change" }
+        renews_at: { type: string, maxLength: 64, format: date-time, description: The first renewal at total_pence }
+        waiting_reductions: { type: array, items: { $ref: "#/components/schemas/BillingWaitingReduction" }, description: "Other reductions already waiting, which total_pence includes; absent when there are none" }
+    BillingWaitingReduction:
+      type: object
+      required: [key, name, quantity, at]
+      properties:
+        key: { type: string, maxLength: 64, description: The add-on's key }
+        name: { type: string, maxLength: 255, description: The name of one }
+        quantity: { type: integer, maximum: 9007199254740991, description: The number it goes down to }
+        at: { type: string, maxLength: 64, format: date-time, description: "When it happens" }
+    BillingChangeResult:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, maxLength: 32, description: "applied, confirming (paid, and applied shortly), scheduled (at the period end) or payment_needed (nothing changes until the owner pays at pay_url)" }
+        pay_url: { type: string, maxLength: 2048 }
+    BillingAddOn:
+      type: object
+      required: [key, name, members, devices, remote_bridges, quantity]
+      properties:
+        key: { type: string, maxLength: 64, examples: [members] }
+        name: { type: string, maxLength: 255, description: The name of one }
+        members: { type: integer, maximum: 9007199254740991, description: What one adds to the Members limit }
+        devices: { type: integer, maximum: 9007199254740991, description: What one adds to the Devices limit }
+        remote_bridges: { type: integer, maximum: 9007199254740991, description: What one adds to the Remote bridges limit }
+        monthly_pence: { type: integer, maximum: 9007199254740991, description: The price of one on sale }
+        annual_pence: { type: integer, maximum: 9007199254740991, description: The price of one on sale }
+        quantity: { type: integer, maximum: 9007199254740991, description: How many Stripe has confirmed }
+        amount_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "What they cost each period, when the Account has any" }
+        pending_quantity: { type: integer, maximum: 9007199254740991, description: The number once a waiting payment is made }
+        scheduled_quantity: { type: integer, maximum: 9007199254740991, description: "The number from scheduled_at, when a reduction is waiting. Absent when scheduled_change leaves the Plan, which ends them all" }
+        scheduled_at: { type: string, maxLength: 64, format: date-time }
+        blocked: { type: string, maxLength: 64, description: "Why more can't be bought now: no_subscription, past_due, cancelling, free_period, change_scheduled, reduction_scheduled (this add-on is waiting to go down) or quota_override; absent when they can. quota_override doesn't stop a reduction" }
+    BillingScheduledChange:
+      type: object
+      required: [plan, interval, at]
+      properties:
+        plan: { type: string, maxLength: 255 }
+        interval: { type: string, maxLength: 16, description: "monthly or annual" }
+        at: { type: string, maxLength: 64, format: date-time }
+    BillingPendingPayment:
+      type: object
+      required: [expires_at]
+      properties:
+        expires_at: { type: string, maxLength: 64, format: date-time, description: When Stripe gives up and the change is dropped }
+        pay_url: { type: string, maxLength: 2048, description: Stripe's page to approve or pay }
+        interval: { type: string, maxLength: 16, description: "The billing period being moved to, when that is the change" }
     CancellationRequest:
       type: object
       required: [cancel]
@@ -2370,6 +3420,15 @@ components:
         monthly_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         annual_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         current: { type: boolean }
+        add_ons: { type: array, items: { $ref: "#/components/schemas/BillingPlanAddOn" }, description: "What the Plan sells on top of its limits, from the catalogue; absent when it sells none" }
+    BillingPlanAddOn:
+      type: object
+      required: [key, name]
+      properties:
+        key: { type: string, maxLength: 64, examples: [members] }
+        name: { type: string, maxLength: 255, description: The name of one }
+        monthly_pence: { type: integer, maximum: 9007199254740991, description: The price of one on sale }
+        annual_pence: { type: integer, maximum: 9007199254740991, description: The price of one on sale }
     BillingSubscription:
       type: object
       required: [amount_pence, interval, status]
@@ -2379,6 +3438,10 @@ components:
         status: { type: string, maxLength: 64, description: "active, past_due, unpaid or cancelling" }
         period_end: { type: [string, "null"], maxLength: 64, format: date-time, description: "Next payment, or when a cancelling subscription ends" }
         next_retry: { type: [string, "null"], maxLength: 64, format: date-time }
+        total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "Each period's payment, add-ons included; amount_pence is the Plan alone" }
+        next_total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "Each period's payment once the waiting changes happen; absent when none wait" }
+        scheduled_change: { $ref: "#/components/schemas/BillingScheduledChange" }
+        pending_payment: { $ref: "#/components/schemas/BillingPendingPayment" }
     BillingCard:
       type: object
       required: [brand, last4, exp_month, exp_year]
@@ -2410,6 +3473,17 @@ components:
       properties:
         by: { type: string, maxLength: 64, format: date-time, description: When the Account moves to Free without billing }
         interval: { type: string, enum: [monthly, annual] }
+        amount_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The Plan's payment each period that Checkout will charge. In Billing only" }
+        total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "Each period's payment that Checkout will charge, carried-over add-ons included. In Billing only" }
+        add_ons: { type: array, items: { $ref: "#/components/schemas/BillingNeededAddOn" }, description: "Add-ons carried over from the former owner, which Checkout will charge; absent when there are none" }
+    BillingNeededAddOn:
+      type: object
+      required: [key, name, quantity, amount_pence]
+      properties:
+        key: { type: string, maxLength: 255 }
+        name: { type: string, maxLength: 255 }
+        quantity: { type: integer, maximum: 9007199254740991 }
+        amount_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "For the whole quantity, each period" }
     Billing:
       type: object
       required: [billing_enabled, exports_enabled, plans, invoices, portal]
@@ -2425,6 +3499,7 @@ components:
         over_quota: { $ref: "#/components/schemas/OverQuota" }
         synced_at: { type: [string, "null"], maxLength: 64, format: date-time }
         billing_needed: { $ref: "#/components/schemas/BillingNeeded" }
+        add_ons: { type: array, items: { $ref: "#/components/schemas/BillingAddOn" }, description: What the Account's Plan sells on top of its limits; absent when it sells none }
     EmailStatus:
       type: object
       required: [key, label, class, marker, icon]
@@ -2539,6 +3614,7 @@ components:
         code: { type: string, maxLength: 255, examples: [forbidden] }
         message: { type: string, maxLength: 2000 }
         until: { type: string, maxLength: 64, format: date-time, deprecated: true, description: "Unused; kept so released clients keep a compatible contract." }
+        refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "Set with quota_exceeded by createRemoteBridge: the limit reached. Buying Remote bridges raises only kind remote_bridges" }
     ChangeEvent:
       description: The `data` of an event-stream message. Names what changed, never its data.
       type: object
@@ -2610,6 +3686,11 @@ components:
     ProviderKind:
       type: string
       enum: [github, google, discord]
+    SignInMethodKind:
+      description: "How someone signed in: a provider of their own, or their company's single sign-on by either protocol"
+      type: string
+      enum: [github, google, discord, oidc, saml]
+      x-enum-varnames: [SignInMethodGithub, SignInMethodGoogle, SignInMethodDiscord, SignInMethodOidc, SignInMethodSaml]
     AuthProvider:
       type: object
       required: [name, kind]
@@ -2634,6 +3715,11 @@ components:
         name: { type: string, maxLength: 255 }
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
         suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
+        suspended_by_sync: { type: boolean, description: "Only with suspended: the company's identity provider turned the Membership off through user sync, and only it can turn it back on. Absent otherwise" }
+        sso_required: { type: boolean, description: "This session cannot open the Account: it requires single sign-on. Sign in through it first. Absent otherwise, and enterprise and abuse_suspended are then left out" }
+        sso_provider_name: { type: string, maxLength: 100, description: "What an admin calls the provider to sign in through; only with sso_required, and absent when not named. Customer text: escape it" }
+        address_required: { type: boolean, description: "This session cannot open the Account, whose routes answer 403 address_required: the company added this User by an email address, and this sign-in's provider did not vouch for it. The provider must have vouched for it since the company gave the address. Once someone the company added has been owner, only sign-ins known to be theirs open the Account: the one that accepted ownership, and any linked since from a session of one of these. The profile's blocked_accounts says which are not. Sign in through the company, or with a provider that has that address verified. Absent otherwise, and enterprise and abuse_suspended are then left out" }
+        enterprise: { type: boolean, description: "The Account's Plan includes Enterprise features; absent when it does not" }
         abuse_suspended: { type: boolean, description: "The Account is Suspended for abuse: its Networks are Suspended and Admin is read-only" }
         suspended_members: { type: integer, minimum: 1, maximum: 9007199254740991, description: "How many Memberships are Suspended for the Members quota; getAccount only, absent when none" }
         members_grace:
@@ -2643,6 +3729,294 @@ components:
           properties:
             suspending: { type: integer, minimum: 1, maximum: 9007199254740991, description: How many of the newest Memberships Admin Suspends when the grace ends }
             suspends_at: { type: string, maxLength: 64, format: date-time }
+    GroupID:
+      description: "A Group's public ID. Read case-insensitively, with i and l as 1 and o as 0."
+      type: string
+      maxLength: 12
+      pattern: "^grp_[0-9a-hjkmnp-tv-z]{8}$"
+      x-go-type: publicid.Group
+    Group:
+      type: object
+      required: [id, name, source, member_ids, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/GroupID" }
+        name: { type: string, maxLength: 255 }
+        source: { type: string, enum: [manual, scim], description: "manual is made by hand; scim is synced from the Account's provider and read-only here" }
+        member_ids:
+          type: array
+          maxItems: 100000
+          items: { $ref: "#/components/schemas/UserID" }
+        network_ids:
+          type: array
+          maxItems: 10000
+          description: The limited Networks this Group gives access to. Deleting the Group takes that access away
+          items: { $ref: "#/components/schemas/NetworkID" }
+        created_at: { type: string, maxLength: 64, format: date-time }
+    NetworkAccessMode:
+      type: string
+      enum: [everyone, groups]
+      x-enum-varnames: [NetworkAccessEveryone, NetworkAccessGroups]
+      description: "everyone in the Account, or only members of the chosen Groups as well as owners and admins"
+    NetworkAccess:
+      type: object
+      required: [mode, groups]
+      properties:
+        mode: { $ref: "#/components/schemas/NetworkAccessMode" }
+        groups:
+          type: array
+          maxItems: 1000
+          description: "By name. Empty when mode is everyone. With mode groups, empty means only owners and admins, as after the last Group with access is deleted"
+          items: { $ref: "#/components/schemas/NetworkAccessGroup" }
+    NetworkAccessGroup:
+      type: object
+      required: [id, name]
+      properties:
+        id: { $ref: "#/components/schemas/GroupID" }
+        name: { type: string, maxLength: 255 }
+    SetNetworkAccess:
+      type: object
+      required: [mode]
+      properties:
+        mode: { $ref: "#/components/schemas/NetworkAccessMode" }
+        group_ids:
+          type: array
+          maxItems: 1000
+          description: "Replaces the Groups with access. Required when mode is groups; an empty list leaves only owners and admins. Leave out when mode is everyone"
+          items: { $ref: "#/components/schemas/GroupID" }
+    GroupList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/Group" }
+    GroupName:
+      type: object
+      required: [name]
+      properties:
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+    NewGroup:
+      type: object
+      required: [name]
+      properties:
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+        user_ids:
+          type: array
+          maxItems: 1000
+          description: Users to put in the Group as it is made; repeats count once
+          items: { $ref: "#/components/schemas/UserID" }
+    GroupImpact:
+      type: object
+      required: [policies, networks]
+      properties:
+        policies:
+          type: array
+          maxItems: 1000
+          description: "Policies that would stop applying to somebody, first match first"
+          items: { $ref: "#/components/schemas/GroupImpactPolicy" }
+        networks:
+          type: array
+          maxItems: 10000
+          description: "Limited Networks somebody would lose access to, by name"
+          items: { $ref: "#/components/schemas/GroupImpactNetwork" }
+    GroupImpactPolicy:
+      type: object
+      required: [id, name, users]
+      properties:
+        id: { $ref: "#/components/schemas/PolicyID" }
+        name: { type: string, maxLength: 255 }
+        users: { type: integer, maximum: 9007199254740991, minimum: 1, description: Users the Policy would stop applying to }
+    GroupImpactNetwork:
+      type: object
+      required: [id, name, users, devices]
+      properties:
+        id: { $ref: "#/components/schemas/NetworkID" }
+        name: { type: string, maxLength: 255 }
+        users: { type: integer, maximum: 9007199254740991, minimum: 1, description: Users who would lose access }
+        devices: { type: integer, maximum: 9007199254740991, minimum: 0, description: "Their Devices there, which would be Suspended" }
+    DomainID:
+      description: "A domain's public ID. Read case-insensitively, with i and l as 1 and o as 0."
+      type: string
+      maxLength: 12
+      pattern: "^dom_[0-9a-hjkmnp-tv-z]{8}$"
+      x-go-type: publicid.EmailDomain
+    Domain:
+      type: object
+      required: [id, domain, status, record_name, record_value, created_at, covered_users, covers]
+      properties:
+        id: { $ref: "#/components/schemas/DomainID" }
+        domain: { type: string, maxLength: 253, description: "Lower case ASCII (punycode). Only exact addresses at this domain are covered, not its subdomains" }
+        status: { type: string, enum: [pending, proven, failing], x-enum-varnames: [DomainPending, DomainProven, DomainFailing], description: "pending is not proven and counts for nothing; proven counts; failing still counts but its record has gone, until stops_counting_at" }
+        record_name: { type: string, maxLength: 253, description: The name of the TXT record to publish }
+        record_value: { type: string, maxLength: 255, description: The value the TXT record must hold }
+        created_at: { type: string, maxLength: 64, format: date-time }
+        proven_at: { type: string, maxLength: 64, format: date-time }
+        checked_at: { type: string, maxLength: 64, format: date-time, description: "When the record was last looked up, by the daily check or by POST verify; absent until then" }
+        stops_counting_at: { type: string, maxLength: 64, format: date-time, description: Set while failing }
+        missing_since: { type: string, maxLength: 64, format: date-time, description: "Since when the record has been missing. Set while failing, and while pending for a domain that was proven and has lapsed" }
+        covered_users: { type: integer, minimum: 0, maximum: 9007199254740991, description: How many users other than the owner have an address at this domain }
+        covers: { type: boolean, description: "Whether required single sign-on applies to those users. True once proven, and still true for a domain that lapses while it is required; a domain that had lapsed before then does not count" }
+    DomainList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 20
+          items: { $ref: "#/components/schemas/Domain" }
+    DomainName:
+      type: object
+      required: [domain]
+      properties:
+        domain: { type: string, minLength: 1, maxLength: 253 }
+    SsoStart:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, minLength: 3, maxLength: 320 }
+    SsoRedirect:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, maxLength: 8192 }
+    Sso:
+      type: object
+      required: [redirect_uri, requirement, repeat_sign_in_days, saml]
+      properties:
+        saml: { $ref: "#/components/schemas/SsoSaml" }
+        repeat_sign_in_days: { type: integer, minimum: 1, maximum: 30, description: "While single sign-on is required, how often covered users sign in through it again to keep their Devices connected" }
+        redirect_uri: { type: string, maxLength: 2048, description: Register this with the provider; it is the same before and after connecting }
+        connection: { $ref: "#/components/schemas/SsoConnection" }
+        requirement: { $ref: "#/components/schemas/SsoRequirement" }
+    SsoRequirement:
+      type: object
+      required: [required, covered_users, api_keys, account_devices]
+      properties:
+        required: { type: boolean, description: "Whether users at the Account's domains must use single sign-on to open it" }
+        covered_users: { type: integer, minimum: 0, maximum: 9007199254740991, description: "How many users the requirement applies to, or would if turned on: every user but the owner with an address at one of the Account's domains" }
+        api_keys: { type: integer, minimum: 0, maximum: 9007199254740991, description: "How many API keys are not revoked or expired; the requirement does not affect them" }
+        account_devices: { type: integer, minimum: 0, maximum: 9007199254740991, description: "How many Devices the Account owns; the requirement does not affect them" }
+    SsoRepeatSignInInput:
+      type: object
+      required: [days]
+      properties:
+        days: { type: integer, minimum: 1, maximum: 30 }
+    SignInDeadline:
+      type: object
+      description: "The Device's User must sign in again through the Account's single sign-on to keep the Device connected. One sign-in covers all of that User's Devices in the Account"
+      required: [due_at, blocked, every_days, url]
+      properties:
+        due_at: { type: string, format: date-time, maxLength: 40, description: Warn from a day before this }
+        blocked: { type: boolean, description: "The deadline has passed and the Bridge no longer accepts this Device. The Client stays signed in and reads this Profile as before; the Device returns when its User signs in, without being added again" }
+        every_days: { type: integer, minimum: 1, maximum: 30 }
+        url: { type: string, maxLength: 2048, format: uri, description: "Open in the browser to sign in. A sign-in as anyone but the Device's User is refused" }
+    SsoRequirementInput:
+      type: object
+      required: [required]
+      properties:
+        required: { type: boolean }
+    Scim:
+      type: object
+      required: [url, users, groups, refusals]
+      properties:
+        url: { type: string, maxLength: 2048, description: The SCIM base URL to give the provider }
+        token: { $ref: "#/components/schemas/ScimTokenInfo" }
+        users: { type: integer, format: int32, minimum: 0, maximum: 1000000, description: Users the provider has added or claimed }
+        groups: { type: integer, format: int32, minimum: 0, maximum: 1000000, description: Groups the provider has added }
+        refusals:
+          type: array
+          maxItems: 100
+          description: "Requests refused and not since retried successfully, newest first"
+          items: { $ref: "#/components/schemas/ScimRefusal" }
+    ScimTokenInfo:
+      type: object
+      required: [created_at, created_by]
+      properties:
+        created_at: { type: string, maxLength: 64, format: date-time }
+        created_by: { type: string, maxLength: 320, description: "Who made it; empty once that User is erased" }
+        last_used_at: { type: string, maxLength: 64, format: date-time, description: "The provider's last request, to within a minute; absent until the first" }
+    ScimRefusal:
+      type: object
+      required: [user_name, operation, reason, at]
+      properties:
+        user_name: { type: string, maxLength: 320, description: The address the provider sent }
+        operation: { type: string, enum: [add, update, delete], x-enum-varnames: [ScimAdd, ScimUpdate, ScimDelete] }
+        reason: { type: string, maxLength: 500 }
+        at: { type: string, maxLength: 64, format: date-time }
+    ScimTokenCreated:
+      type: object
+      required: [token, scim]
+      properties:
+        token: { type: string, maxLength: 128, description: Shown this once }
+        scim: { $ref: "#/components/schemas/Scim" }
+    SsoConnection:
+      type: object
+      required: [protocol, issuer, client_id, allow_missing_email_verified, updated_at]
+      properties:
+        protocol: { type: string, enum: [oidc, saml], x-enum-varnames: [SsoProtocolOidc, SsoProtocolSaml] }
+        issuer: { type: string, maxLength: 500, description: "The OpenID Connect issuer, or the SAML provider's entity ID" }
+        client_id: { type: string, maxLength: 255, description: Empty for SAML }
+        sign_in_url: { type: string, maxLength: 2000, description: SAML only }
+        certificates:
+          type: array
+          maxItems: 2
+          description: "SAML only: the signing certificates trusted. An expired one no longer works"
+          items: { $ref: "#/components/schemas/SsoCertificate" }
+        allow_missing_email_verified: { type: boolean, description: "Accept a provider that never says whether an address is verified, as Microsoft Entra does not. One that says it is unverified is always refused" }
+        tested_at: { type: string, maxLength: 64, format: date-time, description: "When a test sign-in last succeeded with these settings; absent until then, and nobody can sign in meanwhile" }
+        tested_as: { type: string, maxLength: 320, description: "The address the provider gave in the last test sign-in, when it succeeded. Only for the admin who ran it. Text from the provider: escape it" }
+        failed_test: { $ref: "#/components/schemas/SsoFailedTest" }
+        name: { type: string, maxLength: 100, description: "What the admin calls the provider, such as Northwind Entra ID. Absent when not named. Customer text: escape it" }
+        failing_since: { type: string, maxLength: 64, format: date-time, description: "OpenID Connect only: sign-ins have failed since then because the provider did not answer or its settings could not be read (being rate limited by it does not count). Given once failures are at least five minutes apart with no answer between them and no more than an hour without one; absent again an hour after the last failure, and as soon as the provider answers or the connection changes. Never for SAML, where only the browser reaches the provider" }
+        updated_at: { type: string, maxLength: 64, format: date-time }
+    SsoFailedTest:
+      type: object
+      description: "The last test sign-in, when it failed. Absent once one succeeds or the settings or certificates change. An earlier success still counts"
+      required: [at, code, message]
+      properties:
+        at: { type: string, maxLength: 64, format: date-time }
+        code: { type: string, maxLength: 64, description: "A stable reason, such as saml_not_signed or sso_domain. More may be added, so fall back to message" }
+        message: { type: string, maxLength: 500, description: What went wrong and what to check }
+        address: { type: string, maxLength: 320, description: "For sso_domain, the address the provider gave. Only for the admin who ran the test. Text from the provider: escape it" }
+    SsoSaml:
+      type: object
+      description: What the SAML provider needs from LANRoam, the same before and after connecting
+      required: [entity_id, acs_url, available]
+      properties:
+        entity_id: { type: string, maxLength: 2048 }
+        acs_url: { type: string, maxLength: 2048, description: The reply URL (Assertion Consumer Service) }
+        available: { type: boolean, description: "False while LANRoam has SAML turned off: nobody can sign in, test or change it, and it can only be disconnected" }
+    SsoCertificate:
+      type: object
+      required: [fingerprint, subject, not_before, not_after]
+      properties:
+        fingerprint: { type: string, maxLength: 64, description: "SHA-256 of the certificate, in hex" }
+        subject: { type: string, maxLength: 512 }
+        not_before: { type: string, maxLength: 64, format: date-time }
+        not_after: { type: string, maxLength: 64, format: date-time, description: When it stops working }
+    SsoSamlInput:
+      type: object
+      properties:
+        metadata: { type: string, minLength: 1, maxLength: 262144, description: The provider's metadata XML. Leave out the other three when given }
+        issuer: { type: string, minLength: 1, maxLength: 500, description: "The provider's entity ID, exactly as it gives it" }
+        sign_in_url: { type: string, minLength: 1, maxLength: 2000, description: An https URL taking HTTP-Redirect }
+        certificate: { type: string, minLength: 1, maxLength: 16384, description: "PEM, or the base64 between its lines" }
+        name: { type: string, maxLength: 100, description: "What to call the provider, trimmed, with something visible and no control or hidden formatting characters. Empty clears it; left out, it stays. Given without the other four, it renames an existing SAML connection: the test and the sessions stay, and it is allowed while single sign-on is required" }
+    SsoCertificateInput:
+      type: object
+      required: [certificate]
+      properties:
+        certificate: { type: string, minLength: 1, maxLength: 16384, description: "PEM, or the base64 between its lines" }
+    SsoOidcInput:
+      type: object
+      required: [issuer, client_id]
+      properties:
+        issuer: { type: string, minLength: 1, maxLength: 500, description: "An https URL, exactly as the provider gives it" }
+        client_id: { type: string, minLength: 1, maxLength: 255 }
+        client_secret: { type: string, minLength: 1, maxLength: 1024, writeOnly: true, description: "Never returned. Leave it out to keep the current one, which needs the same issuer" }
+        allow_missing_email_verified: { type: boolean, default: false }
+        name: { type: string, maxLength: 100, description: "What to call the provider, trimmed, with something visible and no control or hidden formatting characters. Empty clears it; left out, it stays. Changing only this keeps the test and the sessions, and is allowed while single sign-on is required" }
     InviteID:
       description: "An Invite's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
@@ -2656,6 +4030,7 @@ components:
         user_id: { $ref: "#/components/schemas/UserID" }
         suspended: { type: boolean, description: "Admin turned this Membership off because the Account is over its Members quota; the member cannot open the Account" }
         suspended_at: { type: [string, "null"], maxLength: 64, format: date-time, description: When Admin Suspended this Membership; null while it is not }
+        suspended_by_sync: { type: boolean, description: "Set when the provider's user sync made them inactive; only the provider resumes them" }
         suspends_at: { type: [string, "null"], maxLength: 64, format: date-time, description: "When the grace ends and Admin would Suspend this Membership; set while the Account is over its Members quota" }
         name: { type: string, maxLength: 255, description: Empty until the User sets one }
         email: { type: string, maxLength: 320 }
@@ -2678,6 +4053,9 @@ components:
         device_enrolment_tokens:
           $ref: "#/components/schemas/RemovalNames"
           description: Devices of other members whose enrolment token the member issued
+        account_devices:
+          allOf: [{ $ref: "#/components/schemas/RemovalNames" }]
+          description: Account-owned Devices the member added. They are not deleted
     RemovalNames:
       type: array
       maxItems: 100000
@@ -2709,6 +4087,7 @@ components:
         from: { $ref: "#/components/schemas/OwnershipPerson" }
         to: { $ref: "#/components/schemas/OwnershipPerson" }
         offered_at: { type: string, maxLength: 64, format: date-time }
+        api_keys_ending: { type: integer, minimum: 1, maximum: 9007199254740991, description: "How many working API keys made by the offered admin stop when they accept. Only the offered admin sees it; absent when none" }
     Ownership:
       type: object
       required: [owner]
@@ -2742,6 +4121,30 @@ components:
           maxLength: 64
           format: date-time
           description: Must be in the future; absent clears the expiry
+    EnterpriseStatus:
+      type: object
+      required: [state, sso, user_sync, repeat_sign_in, minimum_client_version, managed_settings, users_without_sign_in, users, limited_networks, verified_domains]
+      properties:
+        state: { type: string, enum: [none, leaving, left, restored], description: "leaving: an end date is known. left: the features have ended. restored: they returned in the last 14 days" }
+        at: { type: string, maxLength: 64, format: date-time, description: "When they end, ended or returned; absent when state is none" }
+        sso: { type: boolean, description: A provider is connected }
+        user_sync: { type: boolean }
+        repeat_sign_in: { type: boolean, description: Single sign-on is required }
+        minimum_client_version: { type: boolean }
+        managed_settings: { type: boolean, description: There are Policies }
+        users_without_sign_in: { type: integer, minimum: 0, maximum: 9007199254740991, description: "Users, owner aside, with no Google, GitHub or Discord sign-in" }
+        users: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        limited_networks: { type: array, items: { $ref: "#/components/schemas/EnterpriseLimitedNetwork" } }
+        verified_domains: { type: array, items: { type: string, maxLength: 255 } }
+        sign_in_by: { type: string, maxLength: 64, format: date-time, description: "The first repeat sign-in deadline still to come; absent when none" }
+    EnterpriseLimitedNetwork:
+      type: object
+      required: [id, name, groups, users_with_access]
+      properties:
+        id: { $ref: "#/components/schemas/NetworkID" }
+        name: { type: string, maxLength: 255 }
+        groups: { type: array, items: { type: string, maxLength: 255 } }
+        users_with_access: { type: integer, minimum: 0, maximum: 9007199254740991 }
     AccountUsage:
       type: object
       required: [plan, quota, usage, exports_enabled]
@@ -2753,6 +4156,7 @@ components:
           properties:
             key: { type: string, maxLength: 255, examples: [free] }
             name: { type: string, maxLength: 255, examples: [Free] }
+            by_agreement: { type: boolean, description: "A private Enterprise Plan staff assigned and invoice by hand: it is not changed from Admin, and Checkout answers 409 plan_by_agreement" }
         quota:
           type: object
           description: Effective limits, including any staff override
@@ -2772,6 +4176,13 @@ components:
             busiest_network_devices: { type: integer, maximum: 9007199254740991, format: int64 }
             remote_bridges: { type: integer, maximum: 9007199254740991, format: int64 }
             members: { type: integer, maximum: 9007199254740991, format: int64, description: Memberships not Suspended plus pending Invites }
+        can_buy_more:
+          type: object
+          description: "Whether the owner can buy more of each add-on now, with no reason or price; for owners and admins"
+          required: [members, remote_bridges]
+          properties:
+            members: { type: boolean }
+            remote_bridges: { type: boolean }
         over_quota_since: { type: [string, "null"], maxLength: 64, format: date-time }
         grace:
           description: Set while the Account is over its Quota in the grace period
@@ -2844,6 +4255,10 @@ components:
         address_suppressed: { type: boolean, description: "Email to the User bounced or was reported, so only security email is sent" }
         site_url: { type: string, maxLength: 2048, description: "The public site, for links such as Contact" }
         owned_accounts: { $ref: "#/components/schemas/OwnedAccounts" }
+        sso_account_id:
+          $ref: "#/components/schemas/AccountID"
+          description: "Set when the session was opened through this Account's single sign-on. Such a session opens no other Account and cannot change the User: those requests answer 403 sso_session"
+        sso_provider_name: { type: string, maxLength: 100, description: "What an admin calls the provider this session was opened through; only with sso_account_id, and absent when not named. Customer text: escape it" }
     UserProfile:
       type: object
       required: [name, email, mail_enabled, methods, email_options]
@@ -2867,6 +4282,12 @@ components:
         linked: { type: boolean }
         detail: { type: string, maxLength: 2000, description: The account name and email the provider asserted }
         others: { type: string, maxLength: 255, description: "The other linked providers, e.g. \"Google and Discord\"; empty when this is the only one, which therefore cannot be unlinked" }
+        blocked_accounts:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: "Accounts that a linked sign-in from this provider does not open (403 address_required), as the caller has been their owner and it is not known to be the caller's own. Unlinking it and linking it again from a session that opens the Account lifts this. Absent when there are none"
+          items: { $ref: "#/components/schemas/AccountID" }
     ProfileEmail:
       type: object
       required: [key, email, selected]
@@ -2932,6 +4353,103 @@ components:
         max: { type: integer, maximum: 9007199254740991 }
         plan: { type: string, maxLength: 255, examples: [Pro] }
         over: { type: boolean, description: "The Account is already over this limit, not just at it" }
+    PolicyID:
+      description: "A Policy's public ID. Read case-insensitively, with i and l as 1 and o as 0."
+      type: string
+      maxLength: 12
+      pattern: "^pol_[0-9a-hjkmnp-tv-z]{8}$"
+      x-go-type: publicid.Policy
+    ManagedSetting:
+      type: string
+      enum: [route_mode, local_ipv6, block_reconnecting, local_lan_access]
+      description: "A setting a Policy fixes, so it cannot be changed. route_mode covers the routes too. Ignore unknown values"
+    ManagedSettings:
+      type: array
+      maxItems: 16
+      description: "The settings the organisation manages for this Device; a local administrator can bypass them. Empty when none are"
+      items: { $ref: "#/components/schemas/ManagedSetting" }
+    LocalLanAccess:
+      type: boolean
+      description: "Whether the visited network stays reachable while connected. Absent or true means allowed. false, set only by a Policy, applies in route_mode full and also stops printing on the visited network while connected; a local administrator can bypass it"
+    DevicePolicy:
+      type: object
+      description: "The Policy that applies to a Device; only shown to owners and admins"
+      required: [id, name]
+      properties:
+        id: { $ref: "#/components/schemas/PolicyID" }
+        name: { type: string, maxLength: 255 }
+    PolicySettings:
+      type: object
+      description: "What the Policy fixes. A setting that is absent is left to the user"
+      properties:
+        route_mode: { $ref: "#/components/schemas/RouteMode" }
+        routes: { $ref: "#/components/schemas/Routes" }
+        local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { type: boolean, description: "Block traffic while reconnecting, fixed on or off" }
+        local_lan_access: { type: boolean, description: "false turns off access to the visited network while connected in route_mode full, which also stops printing there; true fixes it as allowed. Absent leaves it allowed, and only a Policy can set it" }
+    PolicyInput:
+      type: object
+      required: [name, group_ids, account_devices, all_networks, network_ids, settings]
+      description: "A Device matches when it is on one of the Networks and either its owner is in one of the Groups or it is Account-owned and account_devices is true. At least one Group or account_devices is needed"
+      properties:
+        name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+        group_ids:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/GroupID" }
+        account_devices: { type: boolean, description: "Also match Account-owned Devices" }
+        all_networks: { type: boolean, description: "Every Network, including ones added later; network_ids must then be empty" }
+        network_ids:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/NetworkID" }
+        settings: { $ref: "#/components/schemas/PolicySettings" }
+    Policy:
+      type: object
+      required: [id, name, position, group_ids, account_devices, all_networks, network_ids, settings, device_count, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/PolicyID" }
+        name: { type: string, maxLength: 255 }
+        position: { type: integer, minimum: 1, maximum: 100, description: "Place in the list; 1 is tried first" }
+        group_ids:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/GroupID" }
+        account_devices: { type: boolean }
+        all_networks: { type: boolean }
+        network_ids:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/NetworkID" }
+        settings: { $ref: "#/components/schemas/PolicySettings" }
+        device_count: { type: integer, maximum: 1000000, description: "Devices this Policy applies to now" }
+        created_at: { type: string, maxLength: 64, format: date-time }
+    PolicyList:
+      type: object
+      required: [version, items]
+      properties:
+        version: { type: string, maxLength: 64, description: "Changes whenever a Policy or the order does; send it back to reorder" }
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/Policy" }
+        changed_by:
+          type: object
+          description: "Who made the latest change to the list. Absent when it never changed, or the change was made by the Account's owner, or by someone no longer in the Account or without a name"
+          required: [id, name]
+          properties:
+            id: { $ref: "#/components/schemas/UserID" }
+            name: { type: string, maxLength: 255 }
+    PolicyOrder:
+      type: object
+      required: [version, policy_ids]
+      properties:
+        version: { type: string, maxLength: 64 }
+        policy_ids:
+          type: array
+          maxItems: 100
+          description: "Every Policy of the Account, in the new order"
+          items: { $ref: "#/components/schemas/PolicyID" }
     Network:
       type: object
       required: [id, name, subnet, mtu, keepalive, default_route_mode, default_routes]
@@ -2942,10 +4460,13 @@ components:
         mtu: { type: integer, maximum: 1500, examples: [1420] }
         keepalive: { type: integer, maximum: 3600, examples: [25] }
         suspended: { type: boolean, description: "True while the Network is Suspended: read-only, its Devices cannot connect" }
+        limited: { type: boolean, description: "Only the chosen Groups may use the Network, besides owners and admins; see its access. Absent for members" }
         add_device_refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "Set by GET one Network, for every role: why adding or enabling a Device here would be refused now (a Quota limit, or the Account being over Quota); absent when there is room" }
+        add_remote_bridge_refused: { $ref: "#/components/schemas/AddDeviceRefused", description: "The same for adding a Remote bridge, which also counts towards Devices per Network: kind remote_bridges is the Account's limit, scope per_network a full Network" }
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
         default_local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        default_block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     Version:
       type: object
       required: [version, instance_id]
@@ -3436,7 +4957,10 @@ components:
       properties:
         id: { $ref: "#/components/schemas/DeviceID" }
         name: { type: string, maxLength: 255 }
-        owner: { type: string, maxLength: 320, format: email, description: Email of the User who added it }
+        owner: { type: string, maxLength: 320, format: email, description: "Email of the User it belongs to; for an Account-owned Device, of the User who last held or added it. See account_owned and added_by" }
+        account_owned: { type: boolean, description: "The Device belongs to the Account rather than a member; only owners and admins can see and manage it" }
+        owner_name: { type: string, maxLength: 255, description: "Name of the User in owner; absent until they set one, and once erased" }
+        added_by: { type: string, maxLength: 320, description: "Name, or email without one, of the User who added the Device; handing it over does not change it. Absent once that User is erased" }
         address: { type: string, maxLength: 255, examples: [172.16.208.2], description: WireGuard and VTEP address }
         public_key: { type: string, maxLength: 64, description: Empty while the Device is pending }
         os: { type: string, maxLength: 100, description: Reported by the Client at sign-in; absent for manually added Devices }
@@ -3446,6 +4970,8 @@ components:
         mac: { type: string, maxLength: 17, pattern: "^([0-9a-f]{2}:){5}[0-9a-f]{2}$", examples: ["02:4c:52:a1:b2:c3"], description: "The MAC address of the Device's bridged interface on the Network's LAN, reported by the Client (PUT /client/lan-ip); only in the Device list; absent until reported" }
         app_version: { type: string, maxLength: 50, description: Reported by the Client at sign-in; absent for manually added Devices }
         status: { type: string, enum: [enabled, disabled, pending, suspended], description: "pending: created with an Enrolment token, no key yet; it holds an address and counts towards Quota" }
+        access_lost: { type: boolean, description: "Suspended because its User may not use the Network; it resumes when they may, if the Quota has room. Absent otherwise" }
+        suspended_by_sync: { type: boolean, description: "Suspended because user sync suspended its User; it resumes when they return, if the Quota has room. Absent otherwise" }
         created_at: { type: string, maxLength: 64, format: date-time }
         last_handshake: { type: string, maxLength: 64, format: date-time, description: From the Bridge status; absent when unknown or never }
         rx_bytes: { type: integer, maximum: 9007199254740991, format: int64, description: Bytes the Bridge received from this Device; absent when no status }
@@ -3459,6 +4985,11 @@ components:
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
+        managed_settings: { $ref: "#/components/schemas/ManagedSettings" }
+        local_lan_access: { $ref: "#/components/schemas/LocalLanAccess" }
+        policy: { $ref: "#/components/schemas/DevicePolicy" }
+        sign_in: { $ref: "#/components/schemas/SignInDeadline" }
     DeviceEndpoint:
       type: object
       required: [ip, first_seen, last_seen]
@@ -3484,6 +5015,7 @@ components:
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         public_key: { type: string, maxLength: 64, description: Base64 WireGuard public key; the private key never leaves the Client }
+        account_owned: { type: boolean, description: "Create the Device as the Account's rather than the caller's; owners and admins only (403 forbidden otherwise)" }
     CreateNetworkRequest:
       type: object
       required: [name]
@@ -3501,16 +5033,20 @@ components:
         default_route_mode: { $ref: "#/components/schemas/RouteMode" }
         default_routes: { $ref: "#/components/schemas/Routes" }
         default_local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        default_block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     UpdateDeviceRequest:
       type: object
       minProperties: 1
-      description: "Changing route_mode, routes or local_ipv6 needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise); switching to full clears routes unless the request sets them"
+      description: "Changing route_mode, routes, local_ipv6 or block_reconnecting needs the Device's owner, or an owner or admin of the Account (403 forbidden otherwise), and 409 setting_managed refuses a change to a setting a Policy manages; switching to full clears routes unless the request sets them"
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         disabled: { type: boolean }
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        account_owned: { type: boolean, description: "true gives the Device to the Account; false gives an Account-owned Device to the member in owner_id. Owners and admins only (403 forbidden otherwise)" }
+        owner_id: { $ref: "#/components/schemas/UserID" }
+        block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
     DeviceAuthorizationRequest:
       type: object
       required: [name, os, app_version]
@@ -3561,6 +5097,7 @@ components:
       required: [name]
       properties:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
+        account_owned: { type: boolean, description: "Create the Device as the Account's rather than the caller's; owners and admins only (403 forbidden otherwise)" }
     EnrolmentToken:
       type: object
       required: [id, name, status, expires_at, use_count, created_by, created_at]
@@ -3573,6 +5110,8 @@ components:
         use_count: { type: integer, maximum: 9007199254740991 }
         created_by: { type: string, maxLength: 320, format: email }
         created_at: { type: string, maxLength: 64, format: date-time }
+        account_owned: { type: boolean, description: Devices it creates belong to the Account }
+        created_by_name: { type: string, maxLength: 255, description: Name of the User in created_by; absent until they set one }
     CreatedEnrolmentToken:
       type: object
       required: [token, enrolment_token, install_command]
@@ -3587,6 +5126,7 @@ components:
         name: { allOf: [{ $ref: "#/components/schemas/Name" }], maxLength: 100 }
         expires_at: { type: string, maxLength: 64, format: date-time, description: No more than 90 days from now }
         max_uses: { type: integer, minimum: 1, maximum: 10000, description: Omit for no limit }
+        account_owned: { type: boolean, description: "Devices the token creates belong to the Account; owners and admins only (403 forbidden otherwise). The token stops working if its creator stops being one" }
     TokenResponse:
       type: object
       required: [access_token, token_type, expires_in, refresh_token]
@@ -3639,6 +5179,9 @@ components:
       type: string
       enum: [block, allow]
       description: "What happens to local IPv6 traffic in full mode when the home LAN has no IPv6: block (default) drops it outside the tunnel; allow lets it leave through the network the Device is on"
+    BlockReconnecting:
+      type: boolean
+      description: "Block traffic while reconnecting in full mode: true allows only the traffic needed to reconnect until the session is back; false (the default, and the meaning of an absent value in a Profile) lets traffic use the local network meanwhile. Omitted in a request, it is left as it is"
     Routes:
       type: array
       maxItems: 100
@@ -3651,6 +5194,63 @@ components:
         route_mode: { $ref: "#/components/schemas/RouteMode" }
         routes: { $ref: "#/components/schemas/Routes" }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
+    ClientVersionSettings:
+      type: object
+      required: [minimum_version, grace_days]
+      properties:
+        minimum_version: { type: string, maxLength: 64, description: "Bare MAJOR.MINOR.PATCH, optionally with a pre-release", examples: [1.4.0] }
+        grace_days: { type: integer, maximum: 30, enum: [0, 3, 7, 14, 30], description: "Days a Device reporting an older version stays connected; 0 drops it at once" }
+    ClientVersionPolicy:
+      type: object
+      description: Versions are what each Client reports; Admin cannot verify them.
+      required: [grace_days, devices, unknown_version_devices, versions]
+      properties:
+        minimum_version: { type: string, maxLength: 64, description: Absent when no version is required, examples: [1.4.0] }
+        grace_days: { type: integer, maximum: 30, enum: [0, 3, 7, 14, 30] }
+        set_by: { type: string, maxLength: 320, description: "Who last changed the minimum or the time to update: their name, or their email when they have none. Absent when no version is required, or their account is gone" }
+        set_at: { type: string, maxLength: 64, format: date-time, description: When the minimum or the time to update was last changed }
+        latest_version: { type: string, maxLength: 64, description: "The latest Client release; absent when it cannot be read", examples: [1.4.0] }
+        versions:
+          type: array
+          maxItems: 50
+          description: "Versions that can be chosen as the minimum, newest first: the latest release, those the Account's Devices report and the current minimum"
+          items: { $ref: "#/components/schemas/ClientVersionOption" }
+        devices:
+          type: array
+          maxItems: 100000
+          description: Devices whose Client reports an older version, soonest deadline first
+          items: { $ref: "#/components/schemas/OutdatedDevice" }
+        unknown_version_devices: { type: integer, minimum: 0, maximum: 100000, description: "Devices whose Client reports a version that cannot be compared, such as a development build. They are never dropped for it" }
+    ClientVersionOption:
+      type: object
+      required: [version, older_devices, users]
+      properties:
+        version: { type: string, maxLength: 64, examples: [1.4.0] }
+        older_devices: { type: integer, minimum: 0, maximum: 100000, description: Devices reporting an older version than this one }
+        users: { type: integer, minimum: 0, maximum: 100000, description: People who would be emailed about those Devices }
+        waiting_since: { type: string, maxLength: 64, format: date-time, description: "When the time to update started for the earliest of those Devices already counting down; absent when none is" }
+    OutdatedDevice:
+      type: object
+      required: [device_id, name, network_id, network_name, app_version, deadline, dropped]
+      properties:
+        device_id: { $ref: "#/components/schemas/DeviceID" }
+        name: { type: string, maxLength: 255 }
+        network_id: { $ref: "#/components/schemas/NetworkID" }
+        network_name: { type: string, maxLength: 255 }
+        owner: { type: string, maxLength: 320, description: Email address of the Device's User; absent when it has none }
+        owner_name: { type: string, maxLength: 255, description: Name of the Device's User; absent when it has none or they gave no name }
+        app_version: { type: string, maxLength: 64, description: The version the Client reports, examples: [1.2.0] }
+        deadline: { type: string, format: date-time, maxLength: 40 }
+        dropped: { type: boolean, description: The deadline has passed and the Bridge no longer accepts the Device }
+    ClientUpdateDeadline:
+      type: object
+      description: The Account requires a newer Client than this Device reports
+      required: [minimum_version, deadline, blocked]
+      properties:
+        minimum_version: { type: string, maxLength: 64, examples: [1.4.0] }
+        deadline: { type: string, format: date-time, maxLength: 40 }
+        blocked: { type: boolean, description: "The deadline has passed and the Bridge no longer accepts this Device. The Client can still sign in, read its Profile, update and report its new version" }
     Profile:
       type: object
       required: [endpoint, bridge_public_key, device_address, bridge_address, mtu, keepalive, network, device, account_id, account_name, route_mode, routes]
@@ -3691,8 +5291,13 @@ components:
             The list is as fresh as the Bridge's last report and Admin does not push changes. After the LAN is renumbered a cached Profile is out of date, so read the Profile again before refusing a lease outside the list.
           items: { type: string, maxLength: 18, examples: [192.168.1.0/24] }
         local_ipv6: { $ref: "#/components/schemas/LocalIPv6" }
+        block_reconnecting: { $ref: "#/components/schemas/BlockReconnecting" }
+        local_lan_access: { $ref: "#/components/schemas/LocalLanAccess" }
+        managed_settings: { $ref: "#/components/schemas/ManagedSettings" }
         min_client_version: { type: string, maxLength: 64, description: Minimum Client version Admin accepts; absent when none is configured, examples: [1.2.0] }
         recommended_client_version: { type: string, maxLength: 64, description: Client version Admin recommends; absent when none is configured, examples: [1.4.0] }
+        update_required: { $ref: "#/components/schemas/ClientUpdateDeadline" }
+        sign_in: { $ref: "#/components/schemas/SignInDeadline" }
     ClientUpdateRequired:
       type: object
       description: The Client sent X-Client-Version below the configured minimum

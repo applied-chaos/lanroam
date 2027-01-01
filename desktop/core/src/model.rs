@@ -1,6 +1,7 @@
 //! What the windows and the tray show, derived from the daemon's answer and the sign-in state.
-use crate::daemon::{ActiveRoute, DaemonError, LocalIPv6, NetworkInfo, RouteMode, Status};
+use crate::daemon::{ActiveRoute, DaemonError, LocalIPv6, Managed, NetworkInfo, Requirement, RouteMode, SignIn, Status};
 use crate::install::InstallView;
+use crate::org::{self, Ask, Held, What};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -58,6 +59,7 @@ pub struct NetworkView {
     pub mode: RouteMode,
     pub routes: Vec<String>,
     pub local_ipv6: LocalIPv6,
+    pub block_reconnecting: bool,
     pub address: String,
     pub lan_ipv4: String,
     pub lan_ipv6: String,
@@ -71,6 +73,13 @@ pub struct NetworkView {
     pub last_error: String,
     pub next_attempt: String,
     pub latency_ms: Option<u32>,
+    pub sign_in: Option<SignIn>,
+    pub update_required: Option<Requirement>,
+    pub connects_again: bool,
+    pub managed: Vec<Managed>,
+    pub local_lan_blocked: bool,
+    /// Why Connect is not offered: the Account dropped its Networks until the user acts.
+    pub held: Option<Held>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -106,6 +115,8 @@ pub struct ViewState {
     pub user_email: String,
     pub networks: Vec<NetworkView>,
     pub update: Update,
+    /// What Accounts ask of this computer, the dropped ones first.
+    pub asks: Vec<Ask>,
     pub signin: SignInView,
     /// Filled in by the shell, which runs the install.
     pub install: InstallView,
@@ -119,9 +130,9 @@ pub struct ViewState {
 fn net_view(n: &NetworkInfo) -> NetworkView {
     NetworkView {
         id: n.network_id.clone(),
-        name: n.network.clone(),
+        name: org::clean(&n.network),
         account_id: n.account_id.clone(),
-        account: n.account.clone(),
+        account: org::clean(&n.account),
         state: if n.revoked {
             NetState::Revoked
         } else if n.disabled {
@@ -139,6 +150,7 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         mode: n.mode,
         routes: n.routes.clone(),
         local_ipv6: n.local_ipv6,
+        block_reconnecting: n.block_reconnecting,
         address: n.address.clone(),
         lan_ipv4: n.lan_ipv4.clone(),
         lan_ipv6: n.lan_ipv6.clone(),
@@ -152,6 +164,12 @@ fn net_view(n: &NetworkInfo) -> NetworkView {
         last_error: n.last_error.clone(),
         next_attempt: n.next_attempt.clone(),
         latency_ms: n.latency_ms,
+        sign_in: n.sign_in.clone(),
+        update_required: n.update_required.clone(),
+        connects_again: n.connects_again,
+        managed: n.managed_settings.clone(),
+        local_lan_blocked: n.local_lan_blocked,
+        held: None,
     }
 }
 
@@ -238,6 +256,7 @@ impl ViewState {
             user_email: String::new(),
             networks: vec![],
             update: Update::None,
+            asks: vec![],
             signin: signin.clone(),
             install: InstallView::Idle,
             admin_url: String::new(),
@@ -248,7 +267,16 @@ impl ViewState {
             Ok(s) => {
                 let mut networks: Vec<_> = s.networks.iter().map(net_view).collect();
                 networks.sort_by(|a, b| (&a.account, &a.account_id).cmp(&(&b.account, &b.account_id)));
+                let asks = org::asks(&networks, chrono::Local::now());
+                for n in &mut networks {
+                    let held = asks.iter().find(|a| a.dropped && a.covers(n)).map(|a| match a.what {
+                        What::Update { .. } => Held::Update,
+                        What::SignIn { .. } => Held::SignIn,
+                    });
+                    n.held = held.filter(|_| matches!(n.state, NetState::Offline | NetState::Connecting));
+                }
                 ViewState {
+                    asks,
                     version: s.version,
                     min_version: s.min_version,
                     signed_in: !networks.is_empty() || session_signed_in,
@@ -354,7 +382,55 @@ pub const MENU_DISCONNECT: &str = "disconnect";
 pub const MENU_SETTINGS: &str = "settings";
 pub const MENU_ABOUT: &str = "about";
 pub const MENU_UPDATE: &str = "update";
+pub const MENU_DISCONNECT_UPDATE: &str = "disconnect-update";
+/// Followed by the Network whose sign-in page to open.
+pub const MENU_SIGN_IN_AGAIN: &str = "signin-again:";
+pub const MENU_DISCONNECT_SIGN_IN: &str = "disconnect-signin:";
 pub const MENU_NETWORK_PREFIX: &str = "network:";
+
+fn push_asks(m: &mut Vec<MenuItem>, s: &ViewState, blocked: bool) {
+    use MenuItem::*;
+    let mut update_shown = false;
+    for a in &s.asks {
+        if matches!(a.what, What::Update { .. }) && std::mem::replace(&mut update_shown, true) {
+            continue;
+        }
+        if !m.is_empty() {
+            m.push(Separator);
+        }
+        match &a.what {
+            What::Update { minimum, .. } => {
+                if a.dropped {
+                    m.push(Text("Update required to connect".into()));
+                    m.push(Head(format!("Installed {}, minimum {minimum}", s.version.trim_start_matches('v'))));
+                } else {
+                    m.push(Text(format!("Update by {}", a.when)));
+                }
+                m.push(if blocked {
+                    action(MENU_DISCONNECT_UPDATE, "Disconnect and update…")
+                } else {
+                    action(MENU_UPDATE, "Update LANRoam…")
+                });
+            }
+            What::SignIn { network_id, .. } => {
+                if a.dropped {
+                    m.push(Text("Sign in to connect".into()));
+                    m.push(Head(format!("Your sign-in ran out {}", a.when)));
+                } else {
+                    m.push(Text(format!("Sign in by {}", a.when)));
+                }
+                if !network_id.is_empty() {
+                    let (prefix, verb) = if blocked {
+                        (MENU_DISCONNECT_SIGN_IN, "Disconnect and sign in to")
+                    } else {
+                        (MENU_SIGN_IN_AGAIN, "Sign in to")
+                    };
+                    m.push(action(&format!("{prefix}{network_id}"), &format!("{verb} {}…", a.account)));
+                }
+            }
+        }
+    }
+}
 
 /// The tray or menu-bar menu. State is in the text, not the icon.
 pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
@@ -411,8 +487,11 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         m.push(action(MENU_DISCONNECT, "Disconnect"));
     } else if blocked {
         m.push(action(MENU_DISCONNECT, "Disconnect"));
-    } else {
+    } else if !s.asks.iter().any(|a| a.dropped) {
         m.push(Head("LANRoam: Disconnected".into()));
+    }
+    if !required {
+        push_asks(&mut m, s, blocked);
     }
     m.push(Separator);
     let by_account = s.networks.windows(2).any(|w| w[0].account_id != w[1].account_id);
@@ -426,7 +505,7 @@ pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
         m.push(Action {
             id: format!("{MENU_NETWORK_PREFIX}{}", n.id),
             text: n.name.clone(),
-            enabled: !required && n.state.can_connect(),
+            enabled: !required && n.held.is_none() && n.state.can_connect(),
             checked: Some(n.state == NetState::Connected),
         });
     }
@@ -750,6 +829,16 @@ mod tests {
     }
 
     #[test]
+    fn the_sign_in_deadline_reaches_the_view_and_a_drop_is_not_connecting() {
+        let mut n = net("a", "Home LAN", false);
+        n.sign_in =
+            serde_json::from_str(r#"{"due_at":"2030-01-05T12:00:00Z","blocked":true,"every_days":7,"url":"https://a.example/x"}"#).unwrap();
+        let v = view(st(vec![n], false));
+        assert_eq!(v.networks[0].state, NetState::Offline);
+        assert!(v.networks[0].sign_in.as_ref().is_some_and(|s| s.blocked && !s.due_soon));
+    }
+
+    #[test]
     fn update_required_still_offers_to_disconnect() {
         let m = tray_menu(&view(st(vec![net("a", "Home LAN", true)], true)));
         assert!(m
@@ -919,9 +1008,11 @@ mod tests {
     fn local_ipv6_defaults_to_block_and_passes_through_to_view() {
         let mut allowed = net("b", "Office", false);
         allowed.local_ipv6 = LocalIPv6::Allow;
+        allowed.block_reconnecting = true;
         let v = view(st(vec![net("a", "Home", false), allowed], false));
         assert_eq!(v.networks[0].local_ipv6, LocalIPv6::Block);
         assert_eq!(v.networks[1].local_ipv6, LocalIPv6::Allow);
+        assert!(!v.networks[0].block_reconnecting && v.networks[1].block_reconnecting);
         assert_eq!(serde_json::to_value(&v.networks[0]).unwrap()["local_ipv6"], "block");
         assert_eq!(serde_json::to_value(&v.networks[1]).unwrap()["local_ipv6"], "allow");
     }
@@ -957,5 +1048,128 @@ mod tests {
         let two = vec![head("LANRoam: Disconnected"), MenuItem::Separator, net("a"), net("b"), quit()];
         assert_eq!(kept_items(&off, &two), (3, 1));
         assert_eq!(kept_items(&[], &off), (0, 0));
+    }
+
+    fn northwind(id: &str, name: &str, connected: bool) -> NetworkInfo {
+        in_account(net(id, name, connected), "n", "Northwind Studio")
+    }
+
+    fn sign_in(blocked: bool) -> SignIn {
+        SignIn {
+            due_at: "2026-12-28T12:00:00Z".into(),
+            blocked,
+            due_soon: !blocked,
+            url: "https://admin.example.net/sso".into(),
+            ..Default::default()
+        }
+    }
+
+    fn requirement(blocked: bool) -> Requirement {
+        Requirement {
+            minimum_version: "v1.2.0".into(),
+            deadline: "2026-12-28T12:00:00Z".into(),
+            blocked,
+        }
+    }
+
+    fn two_accounts(edit: impl Fn(&mut NetworkInfo), connected: bool) -> ViewState {
+        let mut nets = vec![northwind("h", "Head office", connected), northwind("s", "Studio", false)];
+        nets.iter_mut().for_each(&edit);
+        nets.push(in_account(net("r", "Home", false), "r", "Rivera home"));
+        view(st(nets, false))
+    }
+
+    fn enabled(m: &[MenuItem], name: &str) -> bool {
+        m.iter()
+            .find_map(|i| match i {
+                MenuItem::Action { text, enabled, .. } if text == name => Some(*enabled),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_dropped_account_greys_only_its_own_networks() {
+        let v = two_accounts(|n| n.update_required = Some(requirement(true)), false);
+        let m = tray_menu(&v);
+        assert_eq!(
+            texts(&m)[..4],
+            [
+                "Update required to connect",
+                "Installed 1.0.2, minimum 1.2.0",
+                "Update LANRoam…",
+                "-"
+            ]
+        );
+        assert!(!enabled(&m, "Head office") && !enabled(&m, "Studio") && enabled(&m, "Home"));
+        assert_eq!(
+            v.networks.iter().map(|n| n.held).collect::<Vec<_>>(),
+            [Some(Held::Update), Some(Held::Update), None]
+        );
+    }
+
+    #[test]
+    fn a_due_ask_sits_under_the_connection_and_leaves_connect_alone() {
+        let v = two_accounts(|n| n.sign_in = Some(sign_in(false)), true);
+        let m = tray_menu(&v);
+        let t = texts(&m);
+        assert_eq!(t[..4], ["LANRoam: Connected", "Head office", "Disconnect", "-"]);
+        assert!(t[4].starts_with("Sign in by "), "{t:?}");
+        assert_eq!(t[5], "Sign in to Northwind Studio…");
+        assert!(enabled(&m, "Studio"));
+    }
+
+    #[test]
+    fn a_blocked_computer_disconnects_before_it_signs_in_or_updates() {
+        let v = two_accounts(
+            |n| {
+                n.sign_in = Some(sign_in(true));
+                n.traffic_blocked = n.network_id == "h";
+            },
+            false,
+        );
+        let t = texts(&tray_menu(&v));
+        assert_eq!(t[..4], ["LANRoam: Traffic is blocked", "Disconnect", "-", "Sign in to connect"]);
+        assert_eq!(t[5], "Disconnect and sign in to Northwind Studio…");
+        let v = two_accounts(
+            |n| {
+                n.update_required = Some(requirement(true));
+                n.traffic_blocked = n.network_id == "h";
+            },
+            false,
+        );
+        assert!(texts(&tray_menu(&v)).contains(&"Disconnect and update…".to_string()));
+    }
+
+    #[test]
+    fn a_connected_network_shows_a_blocked_sibling_is_out_of_date() {
+        let v = two_accounts(
+            |n| {
+                if n.network_id == "s" {
+                    n.sign_in = Some(sign_in(true));
+                }
+            },
+            true,
+        );
+        assert!(v.asks.is_empty());
+    }
+
+    #[test]
+    fn a_sign_in_promises_a_reconnect_only_while_the_daemon_holds_the_network() {
+        let promised = |held: bool, blocked: bool| {
+            let v = two_accounts(
+                |n| {
+                    n.sign_in = Some(sign_in(true));
+                    n.connects_again = held && n.network_id == "h";
+                    n.traffic_blocked = blocked && n.network_id == "h";
+                },
+                false,
+            );
+            matches!(v.asks[0].what, What::SignIn { connects_again: true, .. })
+        };
+        assert!(promised(true, false));
+        assert!(!promised(false, false));
+        // Disconnect comes first while traffic is blocked, and that ends the hold.
+        assert!(!promised(true, true));
     }
 }

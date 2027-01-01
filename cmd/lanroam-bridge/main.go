@@ -14,13 +14,14 @@ import (
 	"github.com/applied-chaos/lanroam/internal/bridge"
 	"github.com/applied-chaos/lanroam/internal/endpoint"
 	"github.com/applied-chaos/lanroam/internal/psk"
+	"github.com/applied-chaos/lanroam/internal/safetext"
 	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/version"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(safetext.JSONWriter(os.Stderr), nil)))
 	if len(os.Args) > 1 && os.Args[1] == "version" {
 		fmt.Println(versionLine())
 		return

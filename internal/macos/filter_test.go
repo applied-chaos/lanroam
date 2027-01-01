@@ -161,6 +161,87 @@ en5: flags=8863<UP> mtu 1500
 	}
 }
 
+const visitedInterfaces = `lo0: flags=8049<UP,LOOPBACK> mtu 16384
+	inet 127.0.0.1 netmask 0xff000000
+	inet6 ::1 prefixlen 128
+en0: flags=8863<UP> mtu 1500
+	inet6 fe80::1c2b:3a4d%en0 prefixlen 64 secured scopeid 0x4
+	inet6 2001:db8:5:1::77 prefixlen 64 autoconf secured
+	inet 172.20.10.2 netmask 0xfffffff0 broadcast 172.20.10.15
+bridge100: flags=8a63<UP> mtu 1500
+	inet 192.168.64.1 netmask 0xffffff00 broadcast 192.168.64.255
+	member: vmenet0 flags=3<LEARNING,DISCOVER>
+bridge101: flags=8a63<UP> mtu 1500
+	inet 192.168.65.1 netmask 0xffffff00 broadcast 192.168.65.255
+	member: en5 flags=3<LEARNING,DISCOVER>
+	member: vmenet1 flags=3<LEARNING,DISCOVER>
+utun4: flags=8051<UP> mtu 1380
+	inet 10.8.0.2 --> 10.8.0.1 netmask 0xffffff00
+`
+
+func (r *rig) connectWithoutLocalLAN(local plan.LocalIPv6) daemon.Session {
+	r.t.Helper()
+	r.sys.all = visitedInterfaces
+	spec := r.spec(plan.Full)
+	spec.LocalIPv6, spec.BlockLocalLAN = local, true
+	s, err := r.b.Connect(r.t.Context(), spec)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+func TestLocalLANAccessOffLeavesNoVisitedAddressOpen(t *testing.T) {
+	r := newRig(t)
+	s := r.connectWithoutLocalLAN(plan.BlockIPv6)
+	want := openToAll + "pass out quick proto udp from any to 203.0.113.9 port 51820 no state\n" +
+		"pass out quick on { awdl0 llw0 } from any to { fe80::/10 ff02::/16 } no state\n" + blockNames + `pass out quick on { utun4 } no state
+block drop out quick from any to 192.168.160.0/22
+pass out quick on { bridge100 } from any to { 169.254.0.0/16 fe80::/10 192.168.64.0/24 } no state
+block drop out quick all
+`
+	if got := r.pf.anchors[sessionAnchor]; got != want {
+		t.Fatalf("rules:\n%s\nwant:\n%s", got, want)
+	}
+
+	r.sys.all = strings.ReplaceAll(visitedInterfaces, "172.20.10.2 ", "10.1.2.3 ")
+	s.Health(t.Context())
+	if got := r.pf.anchors[sessionAnchor]; got != want {
+		t.Fatalf("a new visited network changed the rules:\n%s", got)
+	}
+	if err := r.undoAll(); err != nil || len(r.pf.anchors) != 0 {
+		t.Fatalf("%v, left behind: %v", err, r.pf.anchors)
+	}
+}
+
+func TestLocalLANAccessOffKeepsAllowedIPv6InternetOnly(t *testing.T) {
+	r := newRig(t)
+	r.connectWithoutLocalLAN(plan.AllowIPv6)
+	want := "block drop out quick from any to { fe80::/10 fc00::/7 ff00::/8 2001:db8:5:1::/64 }\npass out quick inet6 all no state\n"
+	if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, want) {
+		t.Fatalf("rules:\n%s\nwant among them:\n%s", got, want)
+	}
+}
+
+func TestReconnectingWithLocalLANAccessOffKeepsBothRuleSets(t *testing.T) {
+	r := newRig(t)
+	if err := r.b.Hold(t.Context(), reconnecting, r.j); err != nil {
+		t.Fatal(err)
+	}
+	held := r.pf.anchors[holdAnchor]
+	r.connectWithoutLocalLAN(plan.BlockIPv6)
+	if r.pf.anchors[holdAnchor] != held {
+		t.Fatalf("connecting changed the block:\n%s", r.pf.anchors[holdAnchor])
+	}
+	closed := r.pf.anchors[sessionAnchor]
+	if err := r.b.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r.pf.anchors[sessionAnchor] != closed || closed == "" {
+		t.Fatalf("ending the block opened the local LAN:\n%s", r.pf.anchors[sessionAnchor])
+	}
+}
+
 func TestLocalIPv6IsOpenOnlyWhileAllowedAndTheHomeLANHasNone(t *testing.T) {
 	const open = "pass out quick inet6 all no state\n"
 	r := newRig(t)

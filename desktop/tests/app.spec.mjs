@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, user_name: "", user_email: "", networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
-const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
-const studio = { id: "b", name: "Studio", state: "disabled", degraded: false, mode: "full", routes: [], local_ipv6: "block", address: "", lan_ipv4: "", lan_ipv6: "", mac_address: "", active_routes: [], latency_ms: null };
+const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], local_ipv6: "block", block_reconnecting: false, address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
+const studio = { id: "b", name: "Studio", state: "disabled", degraded: false, mode: "full", routes: [], local_ipv6: "block", block_reconnecting: false, address: "", lan_ipv4: "", lan_ipv6: "", mac_address: "", active_routes: [], latency_ms: null };
 const prefs = { launch_at_login: true, auto_update_check: true, release_candidates: false, last_checked: 1765703520, version: "1.0.2", app_update: null };
 const logLines = [
   { time: "09:12:01", level: "info", msg: "update check: 1.0.2 is current" },
@@ -377,7 +377,7 @@ test.describe(`settings ${scheme}`, () => {
     await open(page, withNet(), scheme, { get_settings: prefs });
     await goTo(page, "Settings");
     await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
-    await expect(page.getByLabel("Network")).toHaveCount(0);
+    await expect(page.getByLabel("Network", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Extra routes" })).toBeDisabled();
     await expect(page.getByText("Switch to Subnet mode to add routes.")).toBeVisible();
     await page.getByRole("radio", { name: "Subnet" }).click();
@@ -402,7 +402,7 @@ test.describe(`settings ${scheme}`, () => {
     const office = { ...home, id: "b", name: "Office", state: "offline", mode: "subnet", routes: ["10.9.0.0/16"], lan_ipv4: "", lan_ipv6: "", active_routes: [], latency_ms: null };
     await open(page, { ...base, networks: [home, office] }, scheme, { get_settings: prefs });
     await goTo(page, "Settings");
-    const picker = page.getByLabel("Network");
+    const picker = page.getByLabel("Network", { exact: true });
     await expect(picker).toHaveValue("a");
     await expect(page.getByRole("radio", { name: "Full" })).toBeChecked();
 
@@ -428,7 +428,7 @@ test.describe(`settings ${scheme}`, () => {
     const b = { ...home, id: "b", name: "Home LAN", state: "offline", account_id: "acc_2", account: "Studio Collective" };
     await open(page, { ...base, networks: [a, b] }, scheme, { get_settings: prefs });
     await goTo(page, "Settings");
-    await expect(page.getByLabel("Network").locator("option")).toHaveText([
+    await expect(page.getByLabel("Network", { exact: true }).locator("option")).toHaveText([
       "Home LAN (Smith household)",
       "Home LAN (Studio Collective)",
     ]);
@@ -562,6 +562,32 @@ test.describe(`settings ${scheme}`, () => {
     await open(page, withNet({ mode: "subnet", local_ipv6: "block" }), scheme, { get_settings: prefs });
     await goTo(page, "Settings");
     await expect(page.getByRole("switch", { name: /Block local IPv6/ })).toHaveCount(0);
+  });
+
+  test("block while reconnecting switch shows only in Full mode, updates through set_mode and reverts on error", async ({ page }) => {
+    await open(page, withNet({ mode: "full", block_reconnecting: false }), scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    const sw = page.getByRole("switch", { name: /Block traffic while reconnecting/ });
+    await expect(sw).not.toBeChecked();
+    await expect(page.getByText("Nothing gets online until the connection is back.")).toBeVisible();
+
+    await sw.click();
+    expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], block_reconnecting: true }]]);
+
+    await page.evaluate(() => (window.__fail = "cannot reach Admin, so the routing settings were not changed; try again when you are online"));
+    await sw.click();
+    await expect(page.getByRole("alert")).toContainText("cannot reach Admin");
+    await expect(sw).not.toBeChecked();
+
+    await open(page, withNet({ mode: "full", block_reconnecting: true }), scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    await expect(sw).toBeChecked();
+    await sw.click();
+    expect(await calls(page)).toEqual([["set_mode", { network_id: "a", mode: "full", routes: [], block_reconnecting: false }]]);
+
+    await open(page, withNet({ mode: "subnet", block_reconnecting: true }), scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    await expect(page.getByRole("switch", { name: /Block traffic while reconnecting/ })).toHaveCount(0);
   });
 
   test("the tray can open the Settings page", async ({ page }) => {
@@ -750,4 +776,92 @@ test("about brand mark inherits the light foreground on the ink band in light mo
     brand: getComputedStyle(document.querySelector(".lr-about__band .ae-brand")).color,
   }));
   expect(colors.brand).toBe(colors.band);
+});
+
+const office = { ...home, id: "h", name: "Head office", account_id: "n", account: "Northwind Studio", active_routes: [], routes: [], managed: [], local_lan_blocked: false, held: null };
+const second = { ...office, id: "s", name: "Studio", state: "offline", lan_ipv4: "", latency_ms: null };
+const other = { ...second, id: "r", name: "Home", account_id: "r", account: "Rivera home" };
+const idle = (n, held, over = {}) => ({ ...n, state: "offline", lan_ipv4: "", latency_ms: null, held, last_error: "dropped", ...over });
+const updateAsk = (dropped) => ({ account_id: "n", account: "Northwind Studio", dropped, when: "28 December", kind: "update", minimum: "1.2.0", deadline: "" });
+const signInAsk = (dropped) => ({ account_id: "n", account: "Northwind Studio", dropped, when: "tomorrow, 09:41", kind: "sign_in", connects_again: true, due_at: "", network_id: "h" });
+const due = [office, second, other];
+const dropped = (held) => [idle(office, held), idle(second, held), other];
+const blocked = (held) => [idle(office, held, { traffic_blocked: true }), idle(second, held), other];
+const org = (networks, ...asks) => ({ ...base, networks, asks });
+
+for (const [name, state, lead, text, button, sends] of [
+  ["update due", org(due, updateAsk(false)), "Update by 28 December", "After that, you can't connect to Northwind Studio.", "Update LANRoam…", ["install_update"]],
+  ["update required", org(dropped("update"), updateAsk(true)), "Update required to connect", "Northwind Studio needs 1.2.0. You have 1.0.2.", "Update LANRoam…", ["install_update"]],
+  ["update required while blocked", org(blocked("update"), updateAsk(true)), "Traffic is blocked until you update", "Northwind Studio needs 1.2.0. Disconnect to download it.", "Disconnect and update…", ["disconnect", "install_update"]],
+  ["sign-in due", org(due, signInAsk(false)), "Sign in by tomorrow, 09:41", "After that, Northwind Studio disconnects.", "Sign in", ["sign_in_again"]],
+  ["sign-in needed", org(dropped("sign_in"), signInAsk(true)), "Sign in to Northwind Studio", "Its networks reconnect when you sign in.", "Sign in", ["sign_in_again"]],
+  ["sign-in needed while blocked", org(blocked("sign_in"), signInAsk(true)), "Traffic is blocked until you sign in", "Disconnect from Northwind Studio, then sign in.", "Disconnect and sign in", ["disconnect", "sign_in_again"]],
+]) {
+  test(`${name}: one banner, and its button sends ${sends.join(" then ")}`, async ({ page }) => {
+    await open(page, state);
+    const banner = page.getByRole("alert");
+    await expect(banner).toHaveCount(1);
+    await expect(banner.locator("strong")).toHaveText(lead);
+    await expect(banner.locator("p")).toHaveText(text);
+    await expect(page.locator(".ae-alert")).toHaveCount(1);
+    await banner.getByRole("button", { name: button, exact: true }).click();
+    await expect.poll(async () => (await calls(page)).map((c) => c[0])).toEqual(sends);
+  });
+}
+
+test("a network disconnected before the sign-in is not promised a reconnect", async ({ page }) => {
+  await open(page, org(dropped("sign_in"), { ...signInAsk(true), connects_again: false }));
+  await expect(page.getByRole("alert").locator("p")).toHaveText("Connect again after you sign in.");
+});
+
+test("only the asking account's networks are greyed out", async ({ page }) => {
+  await open(page, org(blocked("sign_in"), signInAsk(true)));
+  const rows = page.locator(".ae-list__item");
+  await expect(rows.nth(0)).toContainText("Offline·Traffic blocked");
+  await expect(rows.nth(0).getByRole("button")).toHaveText("Disconnect");
+  await expect(rows.nth(1)).toContainText("Offline·Sign in to connect");
+  await expect(rows.nth(1).getByRole("button", { name: "Connect" })).toBeDisabled();
+  await expect(rows.nth(2).getByRole("button", { name: "Connect" })).toBeEnabled();
+  await expect(page.getByText("Last attempt failed")).toHaveCount(0);
+});
+
+test("a due ask while traffic is blocked disconnects first", async ({ page }) => {
+  const nets = [{ ...office, state: "connecting", traffic_blocked: true }, second, other];
+  await open(page, org(nets, signInAsk(false)));
+  await expect(page.getByText("Traffic is blocked", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Disconnect and sign in" }).click();
+  await expect.poll(async () => (await calls(page)).map((c) => c[0])).toEqual(["disconnect", "sign_in_again"]);
+});
+
+test("account and network names from the server are shown as text", async ({ page }) => {
+  const evil = '<img src=x onerror="window.__pwned=1">';
+  const nets = [{ ...office, name: evil, account: evil }, { ...other, name: evil }];
+  await open(page, org(nets, { ...updateAsk(false), account: evil }));
+  await expect(page.getByRole("alert")).toContainText(evil);
+  await expect(page.locator(".lr-main img")).toHaveCount(0);
+});
+
+const fixed = { ...office, managed: ["route_mode", "local_ipv6", "block_reconnecting", "local_lan_access"], block_reconnecting: true, local_lan_blocked: true };
+const settingsReplies = { take_page: "settings", get_settings: prefs };
+
+test("settings the organisation fixes are shown locked", async ({ page }) => {
+  await open(page, org([fixed]), "light", settingsReplies);
+  const locked = page.getByRole("region", { name: "Managed by your organisation" });
+  await expect(locked.locator("dt")).toHaveText(["Routing mode", "Block local IPv6", "Block traffic while reconnecting", "Local network access"]);
+  await expect(locked.locator("dd")).toHaveText(["Full", "On", "On", "Off. Printers and other devices near you can't be reached while connected."]);
+  await expect(page.getByRole("radiogroup")).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: /Block/ })).toHaveCount(0);
+  await expect(page.getByPlaceholder("192.168.50.0/24")).toHaveCount(0);
+});
+
+test("settings the organisation leaves alone stay editable", async ({ page }) => {
+  await open(page, org([{ ...office, managed: ["route_mode", "local_lan_access"], local_lan_blocked: true }]), "light", settingsReplies);
+  await expect(page.getByRole("region", { name: "Managed by your organisation" }).locator("dt")).toHaveText(["Routing mode", "Local network access"]);
+  await expect(page.getByRole("switch", { name: /Block local IPv6/ })).toBeEnabled();
+  await expect(page.getByRole("switch", { name: /Block traffic/ })).toBeEnabled();
+});
+
+test("fixed extra routes are listed in Subnet mode", async ({ page }) => {
+  await open(page, org([{ ...office, mode: "subnet", routes: ["10.20.0.0/16", "172.16.5.0/24"], managed: ["route_mode"] }]), "light", settingsReplies);
+  await expect(page.getByRole("region", { name: "Managed by your organisation" }).locator("dd")).toHaveText(["Subnet", "10.20.0.0/16172.16.5.0/24"]);
 });
