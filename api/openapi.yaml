@@ -3374,6 +3374,15 @@ components:
         monthly_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         annual_pence: { type: [integer, "null"], maximum: 9007199254740991 }
         current: { type: boolean }
+        add_ons: { type: array, items: { $ref: "#/components/schemas/BillingPlanAddOn" }, description: "What the Plan sells on top of its limits, from the catalogue; absent when it sells none" }
+    BillingPlanAddOn:
+      type: object
+      required: [key, name]
+      properties:
+        key: { type: string, maxLength: 64, examples: [members] }
+        name: { type: string, maxLength: 255, description: The name of one }
+        monthly_pence: { type: integer, maximum: 9007199254740991, description: The price of one on sale }
+        annual_pence: { type: integer, maximum: 9007199254740991, description: The price of one on sale }
     BillingSubscription:
       type: object
       required: [amount_pence, interval, status]
@@ -4040,6 +4049,13 @@ components:
             busiest_network_devices: { type: integer, maximum: 9007199254740991, format: int64 }
             remote_bridges: { type: integer, maximum: 9007199254740991, format: int64 }
             members: { type: integer, maximum: 9007199254740991, format: int64, description: Memberships not Suspended plus pending Invites }
+        can_buy_more:
+          type: object
+          description: "Whether the owner can buy more of each add-on now, with no reason or price; for owners and admins"
+          required: [members, remote_bridges]
+          properties:
+            members: { type: boolean }
+            remote_bridges: { type: boolean }
         over_quota_since: { type: [string, "null"], maxLength: 64, format: date-time }
         grace:
           description: Set while the Account is over its Quota in the grace period
