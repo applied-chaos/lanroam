@@ -45,8 +45,12 @@ func signInAgain(ctx context.Context, c *ipc.Client, ref string, out io.Writer, 
 	case env.OpenURL != nil && env.OpenURL(u) == nil:
 		fmt.Fprintln(out, "Opened your browser.")
 	}
-	if n.SignIn.Blocked {
-		fmt.Fprintf(out, "If %s does not connect by itself afterwards, run \"%s\".\n", clean(n.Network), clean(ipc.Command("up", n.Network, n.NetworkID)))
+	switch {
+	case !n.SignIn.Blocked:
+	case n.ConnectsAgain:
+		fmt.Fprintf(out, "%s connects again by itself after you sign in.\n", clean(n.Network))
+	default:
+		fmt.Fprintf(out, "Connect again after you sign in: run \"%s\".\n", clean(ipc.Command("up", n.Network, n.NetworkID)))
 	}
 	return nil
 }

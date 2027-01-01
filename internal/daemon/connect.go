@@ -824,7 +824,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		}
 		d.setReconnecting(a.network, h.State != SessionConnected)
 	}
-	stale := time.Since(a.lastProfile) >= d.cfg.ProfileInterval || deadlinePassedSinceRead(r, a.lastProfile)
+	stale := d.profileStale(r, a.lastProfile)
 	// A saved change the session was not built with, such as when the Bridge name could not be looked up.
 	pending := a.sess != nil && !sameSessionRouting(a.built, r)
 	if !lost && !stale && !pending {

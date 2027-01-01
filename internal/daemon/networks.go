@@ -82,6 +82,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 	}
 	if err := d.droppedErr(r); err != nil && !r.Revoked {
 		n.Connected, n.Reconnecting, n.LastError, n.NextAttempt = false, false, err.Error(), ""
+		n.ConnectsAgain = live
 	}
 	return n
 }

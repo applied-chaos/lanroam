@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/ipc"
@@ -36,9 +37,23 @@ func (d *Daemon) recheckAfter(r state.Device) time.Duration {
 	return d.cfg.ProfileInterval
 }
 
-func deadlinePassedSinceRead(r state.Device, read time.Time) bool {
-	s := r.Profile.SignIn
-	return s != nil && !s.Blocked && !time.Now().Before(s.DueAt) && read.Before(s.DueAt)
+// profileStale reports that the Profile last read at read needs reading again. Past a sign-in or update deadline that
+// Admin has not yet enforced, its clock may be behind ours, so it is read at the deadline and then at doubling intervals.
+func (d *Daemon) profileStale(r state.Device, read time.Time) bool {
+	age := time.Since(read)
+	if age >= d.cfg.ProfileInterval {
+		return true
+	}
+	var due []time.Time
+	if s := r.Profile.SignIn; s != nil && !s.Blocked {
+		due = append(due, s.DueAt)
+	}
+	if u := r.Profile.UpdateRequired.For(d.cfg.Version); u != nil && !u.Blocked {
+		due = append(due, u.Deadline)
+	}
+	return slices.ContainsFunc(due, func(at time.Time) bool {
+		return !time.Now().Before(at) && (read.Before(at) || age >= max(d.cfg.SignInPoll, read.Sub(at)))
+	})
 }
 
 func (d *Daemon) warnOncePerDeadline(ctx context.Context) {

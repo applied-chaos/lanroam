@@ -198,3 +198,24 @@ func TestASilentBridgeInSubnetModeAsksAdminWhy(t *testing.T) {
 	e.os.mu.Unlock()
 	e.waitForTraffic("waiting for an update", false)
 }
+
+func TestARequiredUpdateSaysWhetherTheNetworkConnectsAgain(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, quickProfile)
+	e.blockedWhileConnected()
+	if !e.home().ConnectsAgain {
+		t.Fatal("a Network left connected must say it connects again")
+	}
+	if err := e.client.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.home().ConnectsAgain {
+		t.Fatal("a disconnected Network does not connect again")
+	}
+	e.admin.SetUpdateRequired(nil)
+	was := e.os.connectCount()
+	time.Sleep(50 * time.Millisecond)
+	if n := e.home(); n.Connected || e.os.connectCount() != was {
+		t.Fatalf("%+v", n)
+	}
+}

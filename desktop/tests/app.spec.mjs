@@ -783,7 +783,7 @@ const second = { ...office, id: "s", name: "Studio", state: "offline", lan_ipv4:
 const other = { ...second, id: "r", name: "Home", account_id: "r", account: "Rivera home" };
 const idle = (n, held, over = {}) => ({ ...n, state: "offline", lan_ipv4: "", latency_ms: null, held, last_error: "dropped", ...over });
 const updateAsk = (dropped) => ({ account_id: "n", account: "Northwind Studio", dropped, when: "28 December", kind: "update", minimum: "1.2.0", deadline: "" });
-const signInAsk = (dropped) => ({ account_id: "n", account: "Northwind Studio", dropped, when: "tomorrow, 09:41", kind: "sign_in", due_at: "", network_id: "h" });
+const signInAsk = (dropped) => ({ account_id: "n", account: "Northwind Studio", dropped, when: "tomorrow, 09:41", kind: "sign_in", connects_again: true, due_at: "", network_id: "h" });
 const due = [office, second, other];
 const dropped = (held) => [idle(office, held), idle(second, held), other];
 const blocked = (held) => [idle(office, held, { traffic_blocked: true }), idle(second, held), other];
@@ -808,6 +808,11 @@ for (const [name, state, lead, text, button, sends] of [
     await expect.poll(async () => (await calls(page)).map((c) => c[0])).toEqual(sends);
   });
 }
+
+test("a network disconnected before the sign-in is not promised a reconnect", async ({ page }) => {
+  await open(page, org(dropped("sign_in"), { ...signInAsk(true), connects_again: false }));
+  await expect(page.getByRole("alert").locator("p")).toHaveText("Connect again after you sign in.");
+});
 
 test("only the asking account's networks are greyed out", async ({ page }) => {
   await open(page, org(blocked("sign_in"), signInAsk(true)));

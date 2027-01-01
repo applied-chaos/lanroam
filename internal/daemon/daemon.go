@@ -53,7 +53,7 @@ type Config struct {
 	// ProfileInterval is how often a connected Network's Profile is re-fetched (default 10m).
 	ProfileInterval time.Duration
 	// SignInPoll is how often to ask Admin whether a Device dropped for its sign-in is allowed again, for when the
-	// event stream is down.
+	// event stream is down, and the soonest it asks again after a deadline Admin has not yet enforced.
 	SignInPoll time.Duration
 	// BridgeSilence is how long a Full mode session may be SessionUnderlayDown before it counts as lost. The default, 90s,
 	// is how long WireGuard itself keeps trying one handshake.
