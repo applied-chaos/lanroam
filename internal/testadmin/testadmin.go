@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/signin"
@@ -95,6 +96,8 @@ type Admin struct {
 
 	// SignIn is the repeat sign-in the Profile carries; nil leaves the field out, as an Admin that predates it does.
 	SignIn *signin.Deadline
+	// BlockWhenDue answers blocked from the moment a sign-in or update deadline passes, with no event.
+	BlockWhenDue bool
 	// SilentEvents leaves new event streams open but says nothing, as when the stream is down.
 	SilentEvents bool
 
@@ -429,11 +432,15 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			"bridge_address": a.BridgeAddr, "mtu": 1420, "keepalive": 25, "route_mode": a.RouteMode, "routes": a.Routes,
 			"device": map[string]string{"id": a.DeviceID},
 		}
-		if a.UpdateRequired != nil {
-			p["update_required"] = a.UpdateRequired
+		if u := a.UpdateRequired; u != nil {
+			out := *u
+			out.Blocked = out.Blocked || a.BlockWhenDue && !time.Now().Before(out.Deadline)
+			p["update_required"] = out
 		}
-		if a.SignIn != nil {
-			p["sign_in"] = a.SignIn
+		if s := a.SignIn; s != nil {
+			out := *s
+			out.Blocked = out.Blocked || a.BlockWhenDue && !time.Now().Before(out.DueAt)
+			p["sign_in"] = out
 		}
 		if a.LANPrefixes != nil {
 			p["lan_ipv4_prefixes"] = a.LANPrefixes
@@ -617,6 +624,13 @@ func (a *Admin) SetUpdateRequired(r *version.Requirement) {
 	a.mu.Lock()
 	a.UpdateRequired = r
 	a.mu.Unlock()
+}
+
+// Quietly edits the double without telling the event streams.
+func (a *Admin) Quietly(edit func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	edit()
 }
 
 // SetSignIn changes the repeat sign-in the Profile carries, without telling the event streams.

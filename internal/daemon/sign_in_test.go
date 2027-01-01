@@ -11,6 +11,7 @@ import (
 
 	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/signin"
+	"github.com/applied-chaos/lanroam/internal/version"
 )
 
 func (e *env) signIn(due time.Duration, blocked bool) *signin.Deadline {
@@ -165,21 +166,72 @@ func TestWithTheStreamDownADroppedDeviceIsFoundAndPolledBack(t *testing.T) {
 	e.waitSignedBackIn()
 }
 
-func TestADeadlinePassingReadsTheProfileWithoutWaiting(t *testing.T) {
-	t.Parallel()
+// deadlines sets either kind of deadline Admin can put on a Device, telling the event streams.
+var deadlines = map[string]struct {
+	set     func(e *env, at time.Time, blocked bool)
+	refused string
+}{
+	"sign-in": {func(e *env, at time.Time, blocked bool) {
+		e.admin.SignIn = &signin.Deadline{DueAt: at.UTC(), Blocked: blocked, EveryDays: 7, URL: e.admin.SignInURL()}
+	}, "sign in to reconnect"},
+	"update": {func(e *env, at time.Time, blocked bool) {
+		e.admin.UpdateRequired = &version.Requirement{MinimumVersion: "1.4.0", Deadline: at.UTC(), Blocked: blocked}
+	}, "update required"},
+}
+
+func (e *env) waitRefused(why string) {
+	e.t.Helper()
+	e.eventually(why, func() bool { n := e.home(); return !n.Connected && strings.Contains(n.LastError, why) })
+}
+
+// connectedWithEvents connects with no periodic read soon enough to matter, so only a deadline or an event causes one.
+func connectedWithEvents(t *testing.T, poll time.Duration) *env {
 	e := newEnv(t, func(c *daemon.Config) {
 		fastRetries(c)
-		c.ProfileInterval = time.Hour
+		c.Follow, c.ProfileInterval, c.SignInPoll = true, time.Hour, poll
 	})
-	e.admin.SilentEvents = true
-	d := e.signIn(2*time.Second, false)
-	e.admin.SetSignIn(d)
 	e.login()
 	e.up()
-	dropped := *d
-	dropped.Blocked = true
-	e.admin.SetSignIn(&dropped)
-	e.waitSignedOut()
+	e.eventually("the stream is open", func() bool { return e.admin.Streams() > 0 })
+	return e
+}
+
+func TestADeadlinePassingReadsTheProfileWithoutWaiting(t *testing.T) {
+	t.Parallel()
+	for name, d := range deadlines {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := connectedWithEvents(t, time.Hour)
+			e.admin.Change(func() {
+				e.admin.BlockWhenDue = true
+				d.set(e, time.Now().Add(2*time.Second), false)
+			})
+			e.waitRefused(d.refused)
+		})
+	}
+}
+
+func TestAFastClockReadsAgainUntilTheServerAgrees(t *testing.T) {
+	t.Parallel()
+	for name, d := range deadlines {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := connectedWithEvents(t, 5*time.Millisecond)
+			due := time.Now()
+			e.admin.Change(func() { d.set(e, due, false) })
+			e.eventually("the deadline has arrived", func() bool {
+				n := e.home()
+				return n.SignIn != nil || n.UpdateRequired != nil
+			})
+			time.Sleep(50 * time.Millisecond)
+			if !e.home().Connected {
+				t.Fatal("only the server decides")
+			}
+			// The server's clock reaches the deadline later, and it sends no event.
+			e.admin.Quietly(func() { d.set(e, due, true) })
+			e.waitRefused(d.refused)
+		})
+	}
 }
 
 func TestTheServerDecidesWhenTheLocalClockIsWrong(t *testing.T) {
