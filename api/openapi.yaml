@@ -1556,7 +1556,7 @@ paths:
       operationId: deletePolicy
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Delete a Policy (owners and admins). Devices it applied to keep their current values, which are theirs to change unless a later Policy matches. Policies need Enterprise features: 403 enterprise_required without them."
+      summary: "Delete a Policy (owners and admins). Devices it applied to take what a later Policy fixes; every other setting it managed goes back to the Network default (local LAN access to allowed) and is theirs to change. Policies need Enterprise features: 403 enterprise_required without them."
       parameters:
         - name: policyId
           in: path
@@ -1850,7 +1850,7 @@ paths:
       operationId: putSsoOidc
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Connect an OpenID Connect provider or change the connection (owners and admins). A change needs a new test before anyone can sign in, and a new issuer or client ID also ends the sessions opened through the old one. While single sign-on is required, a change is refused: 409 sso_is_required. 422 invalid_issuer, invalid_client_id or client_secret_required. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "Connect an OpenID Connect provider or change the connection (owners and admins). A change other than to the name needs a new test before anyone can sign in, and a new issuer or client ID also ends the sessions opened through the old one. While single sign-on is required, a change other than to the name is refused: 409 sso_is_required. 422 invalid_name, invalid_issuer, invalid_client_id or client_secret_required. Single sign-on needs Enterprise features: 403 enterprise_required without them."
       requestBody:
         required: true
         content:
@@ -1876,7 +1876,7 @@ paths:
       operationId: putSsoSaml
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Connect a SAML provider or change the connection (owners and admins). Give either metadata or all of issuer, sign_in_url and certificate; metadata is never fetched from a URL. A new issuer or sign-in URL needs a new test and ends the sessions, keys and tokens made through the old one; changing only certificates keeps the test. While single sign-on is required, a change that needs a new test, or replaces an OpenID Connect connection, is refused: 409 sso_is_required. 409 saml_disabled. 422 invalid_saml_input, invalid_metadata, invalid_issuer, invalid_sign_in_url or invalid_certificate. Single sign-on needs Enterprise features: 403 enterprise_required without them."
+      summary: "Connect a SAML provider or change the connection (owners and admins). Give either metadata or all of issuer, sign_in_url and certificate, or only a name to rename the connection; metadata is never fetched from a URL. A new issuer or sign-in URL needs a new test and ends the sessions, keys and tokens made through the old one; changing only certificates keeps the test. While single sign-on is required, a change that needs a new test, or replaces an OpenID Connect connection, is refused: 409 sso_is_required. 409 saml_disabled. 422 invalid_name, invalid_saml_input, invalid_metadata, invalid_issuer, invalid_sign_in_url or invalid_certificate. Single sign-on needs Enterprise features: 403 enterprise_required without them."
       requestBody:
         required: true
         content:
@@ -3665,6 +3665,7 @@ components:
         role: { type: string, enum: [owner, admin, member], description: The signed-in User's role in the Account }
         suspended: { type: boolean, description: "The signed-in User's Membership is Suspended: the Account is listed but cannot be opened" }
         sso_required: { type: boolean, description: "This session cannot open the Account: it requires single sign-on. Sign in through it first. Absent otherwise, and enterprise and abuse_suspended are then left out" }
+        sso_provider_name: { type: string, maxLength: 100, description: "What an admin calls the provider to sign in through; only with sso_required, and absent when not named. Customer text: escape it" }
         address_required: { type: boolean, description: "This session cannot open the Account, whose routes answer 403 address_required: the company added this User by an email address, and this sign-in's provider did not vouch for it. The provider must have vouched for it since the company gave the address. Once someone the company added has been owner, only sign-ins known to be theirs open the Account: the one that accepted ownership, and any linked since from a session of one of these. The profile's blocked_accounts says which are not. Sign in through the company, or with a provider that has that address verified. Absent otherwise, and enterprise and abuse_suspended are then left out" }
         enterprise: { type: boolean, description: "The Account's Plan includes Enterprise features; absent when it does not" }
         abuse_suspended: { type: boolean, description: "The Account is Suspended for abuse: its Networks are Suspended and Admin is read-only" }
@@ -3871,6 +3872,8 @@ components:
         allow_missing_email_verified: { type: boolean, description: "Accept a provider that never says whether an address is verified, as Microsoft Entra does not. One that says it is unverified is always refused" }
         tested_at: { type: string, maxLength: 64, format: date-time, description: "When a test sign-in last succeeded with these settings; absent until then, and nobody can sign in meanwhile" }
         failed_test: { $ref: "#/components/schemas/SsoFailedTest" }
+        name: { type: string, maxLength: 100, description: "What the admin calls the provider, such as Northwind Entra ID. Absent when not named. Customer text: escape it" }
+        failing_since: { type: string, maxLength: 64, format: date-time, description: "OpenID Connect only: sign-ins have failed since then because the provider did not answer or its settings could not be read (being rate limited by it does not count). Given once failures are at least five minutes apart with no answer between them and no more than an hour without one; absent again an hour after the last failure, and as soon as the provider answers or the connection changes. Never for SAML, where only the browser reaches the provider" }
         updated_at: { type: string, maxLength: 64, format: date-time }
     SsoFailedTest:
       type: object
@@ -3903,6 +3906,7 @@ components:
         issuer: { type: string, minLength: 1, maxLength: 500, description: "The provider's entity ID, exactly as it gives it" }
         sign_in_url: { type: string, minLength: 1, maxLength: 2000, description: An https URL taking HTTP-Redirect }
         certificate: { type: string, minLength: 1, maxLength: 16384, description: "PEM, or the base64 between its lines" }
+        name: { type: string, maxLength: 100, description: "What to call the provider, trimmed, with something visible and no control or hidden formatting characters. Empty clears it; left out, it stays. Given without the other four, it renames an existing SAML connection: the test and the sessions stay, and it is allowed while single sign-on is required" }
     SsoCertificateInput:
       type: object
       required: [certificate]
@@ -3916,6 +3920,7 @@ components:
         client_id: { type: string, minLength: 1, maxLength: 255 }
         client_secret: { type: string, minLength: 1, maxLength: 1024, writeOnly: true, description: "Never returned. Leave it out to keep the current one, which needs the same issuer" }
         allow_missing_email_verified: { type: boolean, default: false }
+        name: { type: string, maxLength: 100, description: "What to call the provider, trimmed, with something visible and no control or hidden formatting characters. Empty clears it; left out, it stays. Changing only this keeps the test and the sessions, and is allowed while single sign-on is required" }
     InviteID:
       description: "An Invite's public ID. Read case-insensitively, with i and l as 1 and o as 0."
       type: string
