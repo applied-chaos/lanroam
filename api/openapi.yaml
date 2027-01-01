@@ -906,7 +906,7 @@ paths:
       operationId: previewAddOn
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "What setting the number of an add-on costs now and at each renewal. Charges nothing (409 no_subscription, not_offered, past_due, cancelling, free_period, change_scheduled or quota_override, or payment_pending while another change waits for its payment, or reduction_scheduled when buying more of anything, or giving the same add-on another number, while a reduction waits; 502 stripe_unavailable; 503 billing_disabled)"
+      summary: "What setting the number of an add-on costs now and at each renewal. Charges nothing (409 no_subscription, not_offered, past_due, cancelling, free_period, change_scheduled or quota_override, or payment_pending while another change waits for its payment, or reduction_scheduled when this add-on is waiting to go down to another number, or staff_change_scheduled when we have set what happens at the period end; 502 stripe_unavailable; 503 billing_disabled)"
       requestBody:
         required: true
         content:
@@ -930,7 +930,7 @@ paths:
       operationId: setAddOn
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Buy more of an add-on at the previewed price, or reduce it. The number is the total wanted, so repeating a request buys nothing more. The Quota rises once Stripe confirms the payment. Fewer, or 0, charges nothing and waits for the period end (409 price_changed, payment_failed, no_subscription, not_offered, past_due, cancelling, free_period, change_scheduled or quota_override, or payment_pending while another change waits for its payment, or reduction_scheduled when buying more of anything, or giving the same add-on another number, while a reduction waits; 502 stripe_unavailable; 503 billing_disabled)"
+      summary: "Buy more of an add-on at the previewed price, or reduce it. The number is the total wanted, so repeating a request buys nothing more. The Quota rises once Stripe confirms the payment. Fewer, or 0, charges nothing and waits for the period end (409 price_changed, payment_failed, no_subscription, not_offered, past_due, cancelling, free_period, change_scheduled or quota_override, or payment_pending while another change waits for its payment, or reduction_scheduled when this add-on is waiting to go down to another number, or staff_change_scheduled when we have set what happens at the period end; 502 stripe_unavailable; 503 billing_disabled)"
       requestBody:
         required: true
         content:
@@ -971,7 +971,7 @@ paths:
       operationId: previewPlanChange
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "What changing the Plan or billing period of an Account with add-ons costs, and when it happens. Charges nothing. Without add-ons, use the Customer Portal (409 use_portal, or as for add-ons)"
+      summary: "What changing the Plan or billing period of an Account with add-ons costs, and when it happens. Charges nothing. Without add-ons, use the Customer Portal (409 use_portal, reduction_scheduled, or as for add-ons)"
       requestBody:
         required: true
         content:
@@ -994,7 +994,7 @@ paths:
       operationId: changePlan
       tags: [account]
       security: [{ cookieAuth: [] }]
-      summary: "Change the Plan or billing period of an Account with add-ons, at the previewed price. Monthly to annual happens now; anything else at the period end, and leaving the Plan drops its add-ons and replaces a waiting reduction (409 use_portal, payment_pending, or as for add-ons)"
+      summary: "Change the Plan or billing period of an Account with add-ons, at the previewed price. Monthly to annual happens now, and is refused while a reduction waits; anything else at the period end, and leaving the Plan drops its add-ons and replaces a waiting reduction (409 use_portal, payment_pending, reduction_scheduled, or as for add-ons)"
       requestBody:
         required: true
         content:
@@ -3283,10 +3283,19 @@ components:
         effective_at: { type: string, maxLength: 64, format: date-time }
         due_pence: { type: integer, maximum: 9007199254740991, format: int64, description: Charged now; 0 for a change at the period end }
         proration_date: { type: string, maxLength: 64, format: date-time, description: Send back with the change so it costs what was shown; absent for a change at the period end }
-        total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The whole subscription each period afterwards, add-ons included" }
+        total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The whole subscription each period from renews_at, add-ons included and waiting_reductions taken off" }
         previous_total_pence: { type: integer, maximum: 9007199254740991, format: int64, description: "The whole subscription each period today" }
         interval: { type: string, maxLength: 16, description: "monthly or annual, after the change" }
         renews_at: { type: string, maxLength: 64, format: date-time, description: The first renewal at total_pence }
+        waiting_reductions: { type: array, items: { $ref: "#/components/schemas/BillingWaitingReduction" }, description: "Other reductions already waiting, which total_pence includes; absent when there are none" }
+    BillingWaitingReduction:
+      type: object
+      required: [key, name, quantity, at]
+      properties:
+        key: { type: string, maxLength: 64, description: The add-on's key }
+        name: { type: string, maxLength: 255, description: The name of one }
+        quantity: { type: integer, maximum: 9007199254740991, description: The number it goes down to }
+        at: { type: string, maxLength: 64, format: date-time, description: "When it happens" }
     BillingChangeResult:
       type: object
       required: [status]
@@ -3309,7 +3318,7 @@ components:
         pending_quantity: { type: integer, maximum: 9007199254740991, description: The number once a waiting payment is made }
         scheduled_quantity: { type: integer, maximum: 9007199254740991, description: "The number from scheduled_at, when a reduction is waiting. Absent when scheduled_change leaves the Plan, which ends them all" }
         scheduled_at: { type: string, maxLength: 64, format: date-time }
-        blocked: { type: string, maxLength: 64, description: "Why more can't be bought now: no_subscription, past_due, cancelling, free_period, change_scheduled, reduction_scheduled or quota_override; absent when they can. quota_override, and another add-on's reduction, don't stop a reduction" }
+        blocked: { type: string, maxLength: 64, description: "Why more can't be bought now: no_subscription, past_due, cancelling, free_period, change_scheduled, reduction_scheduled (this add-on is waiting to go down) or quota_override; absent when they can. quota_override doesn't stop a reduction" }
     BillingScheduledChange:
       type: object
       required: [plan, interval, at]
