@@ -11,10 +11,22 @@ Restart=on-failure
 StateDirectory=lanroam
 StateDirectoryMode=0700
 NoNewPrivileges=true
+# Not "full": without systemd-resolved, lanroamd replaces /etc/resolv.conf.
+ProtectSystem=true
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+# Not ProtectKernelTunables: lanroamd writes its interface's IPv6 settings under /proc/sys.
 ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+# CAP_DAC_OVERRIDE: resolv.conf can be a link into a folder that systemd-resolved's own account owns.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
 
 [Install]
