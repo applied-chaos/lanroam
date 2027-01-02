@@ -49,7 +49,7 @@ func (d *Daemon) closeRekeyed(from string) {
 // followRekey moves what is held in memory to the new ID, and has supervise rebuild the session closeRekeyed stopped.
 func (d *Daemon) followRekey(from, to string) {
 	if a := d.active; a != nil && a.network == from {
-		d.moveLocked(a, to)
+		d.setNetworkIDLocked(a, to)
 		a.resetBackoff()
 		a.checkNow()
 	}

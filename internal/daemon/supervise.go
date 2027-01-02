@@ -90,7 +90,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 			// Admin may know why, such as a required update.
 			a.lastProfile, a.silentSince = time.Time{}, time.Time{}
 		}
-		d.setReconnecting(h.State != SessionConnected)
+		d.setReconnectingLocked(h.State != SessionConnected)
 	}
 	stale := d.profileStale(r, a.lastProfile)
 	// A saved change the session was not built with, such as when the Bridge name could not be looked up.

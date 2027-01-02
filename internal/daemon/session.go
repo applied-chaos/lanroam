@@ -27,7 +27,6 @@ type active struct {
 	wake                chan struct{} // asks supervise to check now
 }
 
-// session is a connected Session and what it was built from.
 type session struct {
 	Session
 	conn  state.Connection
@@ -35,7 +34,7 @@ type session struct {
 }
 
 // liveView is what status, Admin reports and a disconnect read of the active Network without d.mu, which a connect
-// holds. A stored view never changes: updateLive replaces it.
+// holds. A stored view never changes: updateLiveLocked replaces it.
 type liveView struct {
 	network      string
 	stop         context.CancelFunc // ends supervision, and with it a reconnect in progress
@@ -68,23 +67,22 @@ func (d *Daemon) connectedLocked(ctx context.Context, a *active, s *session) {
 	a.sess, a.full, a.lastHealthyUnderlay, a.currentLossLogged = s, routingOf(s.built).Mode == plan.Full, d.currentUnderlay(ctx), false
 }
 
-// closeLocked stops the session, if there is one. Its changes stay in the journal for the caller to undo.
+// closeLocked leaves the session's changes in the journal for the caller to undo.
 func (d *Daemon) closeLocked(a *active) {
-	d.updateLive(func(v *liveView) { v.sess = nil })
+	d.updateLiveLocked(func(v *liveView) { v.sess = nil })
 	if a.sess != nil {
 		a.sess.Close()
 		a.sess = nil
 	}
 }
 
-// moveLocked follows the active Network to a new ID.
-func (d *Daemon) moveLocked(a *active, to string) {
+func (d *Daemon) setNetworkIDLocked(a *active, to string) {
 	a.network = to
-	d.updateLive(func(v *liveView) { v.network = to })
+	d.updateLiveLocked(func(v *liveView) { v.network = to })
 }
 
-// updateLive publishes a changed copy of the view, unless the Network is being disconnected. Caller holds d.mu.
-func (d *Daemon) updateLive(change func(*liveView)) {
+// updateLiveLocked does nothing once the Network is being disconnected.
+func (d *Daemon) updateLiveLocked(change func(*liveView)) {
 	if v := d.live.Load(); v != nil {
 		next := *v
 		change(&next)
@@ -92,11 +90,10 @@ func (d *Daemon) updateLive(change func(*liveView)) {
 	}
 }
 
-func (d *Daemon) setReconnecting(on bool) {
-	d.updateLive(func(v *liveView) { v.reconnecting = on })
+func (d *Daemon) setReconnectingLocked(on bool) {
+	d.updateLiveLocked(func(v *liveView) { v.reconnecting = on })
 }
 
-// resetBackoff lets the next check rebuild at once.
 func (a *active) resetBackoff() { a.failures, a.retryAt = 0, time.Time{} }
 
 func (a *active) checkNow() {
@@ -112,7 +109,7 @@ func (d *Daemon) observe(ctx context.Context, a *active) Health {
 		_ = d.hold.stop(ctx) // logged, and tried again at the next check
 		rt := routingOf(a.sess.built)
 		sess := &sessionView{bridge: a.sess.conn.Endpoint.Addr(), lanBlocked: rt.BlockLocalLAN && rt.Mode == plan.Full, h: h}
-		d.updateLive(func(v *liveView) { v.sess = sess })
+		d.updateLiveLocked(func(v *liveView) { v.sess = sess })
 	}
 	return h
 }
