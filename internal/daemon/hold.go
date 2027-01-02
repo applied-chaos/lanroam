@@ -24,7 +24,7 @@ const (
 	maxNameservers    = 3
 	// lookupTimeout is for all of them together, and like nextAddressAfter leaves time for the rest of a request.
 	lookupTimeout = 3 * time.Second
-	dialTimeout       = 10 * time.Second
+	dialTimeout   = 10 * time.Second
 	// nextAddressAfter is how long one of several addresses may take. An HTTP request's deadline does not reach the
 	// dialler, so it leaves time for the next address within profileTimeout.
 	nextAddressAfter = 3 * time.Second
