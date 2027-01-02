@@ -33,9 +33,6 @@ func (m *Mode) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// ErrNoPhysicalGateway means the Bridge endpoint needs pinning but no default route off the tunnel exists.
-var ErrNoPhysicalGateway = errors.New("no physical default gateway to pin the WireGuard endpoint to")
-
 // NextHop is a gateway or an interface, never both.
 type NextHop struct {
 	Gateway   netip.Addr
@@ -58,16 +55,15 @@ type DNS struct {
 
 // Input is everything Make needs.
 type Input struct {
-	Mode            Mode
-	Routes          []netip.Prefix // extra routes through the LAN's routers, Subnet mode only
-	Lease           Lease
-	LANs            []netip.Prefix // see CheckLease
-	HostInterface   string
-	Endpoints       []netip.Addr // Bridge endpoints that must keep going via the physical network
-	PhysicalGateway netip.Addr
+	Mode          Mode
+	Routes        []netip.Prefix // extra routes through the LAN's routers, Subnet mode only
+	Lease         Lease
+	LANs          []netip.Prefix // see CheckLease
+	HostInterface string
 }
 
-// Plan is what to add once a lease is held.
+// Plan is what to add once a lease is held. Callers first give the Bridge endpoint a route of its own by the physical
+// network where Covers says that the plan would take it.
 type Plan struct {
 	Routes []Route
 	// IPv6 are Subnet-mode prefixes for the LAN's IPv6 router, which is only known once its advertisement arrives.
@@ -75,10 +71,18 @@ type Plan struct {
 	DNS  *DNS
 }
 
-// Make plans the routes and DNS for a lease, refusing one CheckLease does not accept.
+// Covers reports whether the planned IPv4 routes take traffic to a.
+func (p Plan) Covers(a netip.Addr) bool {
+	return slices.ContainsFunc(p.Routes, func(r Route) bool { return r.Dest.Contains(a) })
+}
+
+// Make plans the routes and DNS for a lease, refusing one without a router or that CheckLease does not accept.
 func Make(in Input) (Plan, error) {
 	if err := CheckLease(in.Lease.Subnet, in.LANs); err != nil {
 		return Plan{}, err
+	}
+	if r := in.Lease.Router; !r.Is4() || r.IsUnspecified() {
+		return Plan{}, errors.New("the home LAN's DHCP server gave no router")
 	}
 	var via, v6 []netip.Prefix
 	switch in.Mode {
@@ -93,14 +97,6 @@ func Make(in Input) (Plan, error) {
 			}
 		}
 	}
-	planned := append([]netip.Prefix{in.Lease.Subnet}, via...)
-
-	for _, ep := range in.Endpoints {
-		if !in.PhysicalGateway.IsValid() && slices.ContainsFunc(planned, func(p netip.Prefix) bool { return p.Contains(ep) }) {
-			return Plan{}, ErrNoPhysicalGateway
-		}
-	}
-
 	p := Plan{IPv6: v6, Routes: []Route{{in.Lease.Subnet, NextHop{Interface: in.HostInterface}}}}
 	for _, v := range via {
 		p.Routes = append(p.Routes, Route{v, NextHop{Gateway: in.Lease.Router}})

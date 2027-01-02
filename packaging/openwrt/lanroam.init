@@ -1,10 +1,12 @@
 #!/bin/sh /etc/rc.common
+# shellcheck shell=busybox disable=SC2034 # rc.common reads the variables
 USE_PROCD=1
 START=95
 STOP=10
 
-EXTRA_COMMANDS="health"
-EXTRA_HELP="	health	Check the kernel matches the Admin's desired state"
+EXTRA_COMMANDS="health bridge_status"
+EXTRA_HELP="	health	Check the kernel matches the Admin's desired state
+	bridge_status	Show the role, the kernel's state and each peer's last handshake"
 
 load_config() {
 	config_load lanroam
@@ -17,10 +19,19 @@ load_config() {
 	config_get_bool block_dhcp main block_dhcp 0
 }
 
-health() {
+run_command() {
 	load_config
 	LANROAM_DATA_DIR="$data_dir" LANROAM_HOST_BRIDGE="$host_bridge" LANROAM_WG_LISTEN_PORT="$listen_port" \
-		LANROAM_BLOCK_DHCP="$block_dhcp" /usr/bin/lanroam-bridge health
+		LANROAM_BLOCK_DHCP="$block_dhcp" /usr/bin/lanroam-bridge "$1"
+}
+
+health() {
+	run_command health
+}
+
+# Not "status": that is procd's own.
+bridge_status() {
+	run_command status
 }
 
 # The token is single use; once the credential is saved, it is cleared so it is not left in backups.
@@ -60,6 +71,7 @@ start_service() {
 	procd_set_param stderr 1
 	procd_close_instance
 	# fd 1000 is procd's service lock: kept open, it would block stop and restart until enrolment.
+	# shellcheck disable=SC3023 # OpenWrt's ash takes them
 	(exec 1000>&-; [ -z "$join_token" ] || clear_join_token_once_enrolled) </dev/null >/dev/null 2>&1 &
 }
 

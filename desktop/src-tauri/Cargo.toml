@@ -15,7 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 lanroam-core = { path = "../core" }
 gethostname = "0.5"
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -32,5 +32,5 @@ tauri = { version = "2", features = ["test"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 base64 = "0.22"
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

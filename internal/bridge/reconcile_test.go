@@ -50,11 +50,22 @@ func TestParseDesiredRejectsBadInput(t *testing.T) {
 		"bad key":        `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":"x","address":"100.96.0.2"}]}`,
 		"outside subnet": `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"10.0.0.2"}]}`,
 		"bridge address": `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"100.96.0.1"}]}`,
+		"broadcast peer": `{"subnet":"100.96.0.0/24","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"100.96.0.255","psk":"` + fixturePSK(t) + `"}]}`,
+		"whole internet": `{"subnet":"0.0.0.0/0","mtu":1420,"keepalive":25,"peers":[]}`,
+		"wider than /8":  `{"subnet":"10.0.0.0/7","mtu":1420,"keepalive":25,"peers":[]}`,
+		"broadcast self": `{"role":"remote_bridge","subnet":"10.200.0.0/24","address":"10.200.0.255","mtu":1420,"keepalive":25,"vni":1001,"peers":[],"bridge":{"public_key":` + key + `,"endpoint":"203.0.113.1:51820","kem_public_key":"KEM"}}`,
 		"duplicate key":  `{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[{"public_key":` + key + `,"address":"100.96.0.2"},{"public_key":` + key + `,"address":"100.96.0.3"}]}`,
 	} {
 		if _, err := bridge.ParseDesired([]byte(in)); err == nil {
 			t.Errorf("%s: expected error", name)
 		}
+	}
+}
+
+func TestParseDesiredAcceptsTheWidestSubnetAndItsLastHost(t *testing.T) {
+	in := `{"subnet":"10.0.0.0/8","mtu":1420,"keepalive":25,"peers":[{"public_key":"TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0=","address":"10.255.255.254","psk":"` + fixturePSK(t) + `"}]}`
+	if _, err := bridge.ParseDesired([]byte(in)); err != nil {
+		t.Fatal(err)
 	}
 }
 

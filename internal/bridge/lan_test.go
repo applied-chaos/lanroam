@@ -61,3 +61,13 @@ func TestStatusAndHelloReportHostName(t *testing.T) {
 		t.Fatalf("status %+v hello %+v", s.status(), s.hello())
 	}
 }
+
+func TestStatusReportsAPeersAddressWithoutItsPort(t *testing.T) {
+	s, k := newApplySyncer(t, nil)
+	dev := newDevice(t)
+	s.applyState(bridgeState(t, dev))
+	k.SetEndpoint(dev, netip.MustParseAddrPort("203.0.113.5:40123"))
+	if st := s.status(); len(st.Peers) != 1 || st.Peers[0].Endpoint != "203.0.113.5" {
+		t.Fatalf("peers %+v", st.Peers)
+	}
+}

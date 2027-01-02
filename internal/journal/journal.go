@@ -163,6 +163,9 @@ func (j *Journal) Complete(id uint64) error {
 func (j *Journal) Rename(from, to string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.f == nil {
+		return errNotOpen // rewrite would open the file again
+	}
 	if !slices.ContainsFunc(j.pending, func(o Op) bool { return o.Network == from }) {
 		return nil
 	}

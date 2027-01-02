@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/applied-chaos/lanroam/internal/durable"
 )
 
 // Write replaces path with data (mode perm): temp file, fsync, then a rename that is on disk when Write returns.
@@ -17,13 +19,16 @@ func Write(path string, data []byte, perm os.FileMode) error {
 	tmp := f.Name()
 	err = errors.Join(f.Chmod(perm), write(f, data))
 	if err == nil {
-		err = replace(tmp, path)
+		err = durable.Rename(tmp, path)
 	}
 	if err != nil {
 		_ = Remove(tmp)
 	}
 	return err
 }
+
+// Remove deletes path, and returns once it would stay deleted after a power loss.
+func Remove(path string) error { return durable.Remove(path) }
 
 func write(f *os.File, data []byte) error {
 	_, err := f.Write(data)

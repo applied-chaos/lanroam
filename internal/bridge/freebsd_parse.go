@@ -194,7 +194,7 @@ func parseWGDump(out []byte, c *Current) error {
 			}
 		}
 		if ap, err := netip.ParseAddrPort(p[2]); err == nil {
-			ps.Endpoint = ap.Addr().Unmap()
+			ps.Endpoint = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 		}
 		if a, err := netip.ParsePrefix(p[3]); err == nil && a.Addr().Is4() && a.Bits() == 32 {
 			ps.Address = a.Addr()

@@ -9,11 +9,13 @@ import (
 
 // PSK is a Device's preshared key material for one Bridge key. The previous key is kept for one fallback.
 type PSK struct {
-	BridgeKEMKey string    `json:"bridge_kem_key"` // the Bridge ML-KEM public key encapsulated to
-	Ciphertext   string    `json:"ciphertext"`     // what Admin relays to the Bridge for Current
-	Current      string    `json:"current"`        // base64 preshared key
-	Previous     string    `json:"previous,omitempty"`
-	Created      time.Time `json:"created"`
+	BridgeKEMKey string `json:"bridge_kem_key"` // the Bridge ML-KEM public key encapsulated to
+	// BridgeKey is the Bridge WireGuard public key bound into Current; empty in records older Clients saved.
+	BridgeKey  string    `json:"bridge_key,omitempty"`
+	Ciphertext string    `json:"ciphertext"` // what Admin relays to the Bridge for Current
+	Current    string    `json:"current"`    // base64 preshared key
+	Previous   string    `json:"previous,omitempty"`
+	Created    time.Time `json:"created"`
 	// FellBackAt is set when the handshake with Current failed and Previous is in use.
 	FellBackAt time.Time `json:"fell_back_at,omitempty"`
 }
@@ -30,9 +32,9 @@ func (p PSK) Active() string {
 func (p PSK) CanFallBack() bool { return p.Previous != "" && p.FellBackAt.IsZero() }
 
 // Rotated is p after a new encapsulation: the key that was working becomes the fallback.
-func (p *PSK) Rotated(bridgeKEMKey, ciphertext string, key psk.Key, now time.Time) *PSK {
-	n := &PSK{BridgeKEMKey: bridgeKEMKey, Ciphertext: ciphertext, Current: key.String(), Created: now}
-	if p != nil && p.BridgeKEMKey == bridgeKEMKey {
+func (p *PSK) Rotated(bridgeKEMKey, bridgeKey, ciphertext string, key psk.Key, now time.Time) *PSK {
+	n := &PSK{BridgeKEMKey: bridgeKEMKey, BridgeKey: bridgeKey, Ciphertext: ciphertext, Current: key.String(), Created: now}
+	if p != nil && p.BridgeKEMKey == bridgeKEMKey && (p.BridgeKey == "" || p.BridgeKey == bridgeKey) {
 		n.Previous = p.Active()
 	}
 	return n
@@ -44,12 +46,12 @@ const (
 	RetryAfterFallback = time.Hour
 )
 
-// Due reports whether the Client should make a new encapsulation to bridgeKEMKey, given the ciphertext Admin holds.
-func (p *PSK) Due(bridgeKEMKey, adminCiphertext string, now time.Time) bool {
+// Due reports whether the Client should make a new encapsulation to the Bridge with these keys, given the ciphertext Admin holds.
+func (p *PSK) Due(bridgeKEMKey, bridgeKey, adminCiphertext string, now time.Time) bool {
 	switch {
 	case bridgeKEMKey == "":
 		return false // the Bridge has not published a key yet
-	case p == nil || p.BridgeKEMKey != bridgeKEMKey || p.Ciphertext != adminCiphertext:
+	case p == nil || p.BridgeKEMKey != bridgeKEMKey || p.BridgeKey != bridgeKey || p.Ciphertext != adminCiphertext:
 		return true
 	case !p.FellBackAt.IsZero():
 		return now.Sub(p.FellBackAt) >= RetryAfterFallback

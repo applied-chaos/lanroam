@@ -2,6 +2,7 @@
 package windows
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -55,8 +56,8 @@ type Address struct {
 // System is what the backend needs from Windows' network configuration.
 type System interface {
 	Adapter() (Adapter, error)
-	// Prepare resets our adapter and applies c. It leaves the link down.
-	Prepare(c AdapterConfig) error
+	// Prepare resets our adapter and applies c, or gives up when ctx ends. It leaves the link down.
+	Prepare(ctx context.Context, c AdapterConfig) error
 	// Reset removes every address and route on our adapter. A GUID that is no longer our adapter is left alone.
 	Reset(guid string) error
 	// Routes lists both families without the host routes Windows keeps for its own addresses.
@@ -72,8 +73,8 @@ type System interface {
 	// UnrouteDNS ends it, and succeeds when there is nothing to end.
 	RouteDNS(domains []string, servers []netip.Addr) error
 	UnrouteDNS() error
-	// OnlyDNS blocks looking up names through any other interface until release runs or the process ends.
-	OnlyDNS(guid string) (release func(), err error)
+	// OnlyDNS blocks looking up names, but for what allow lets through, until release runs or the process ends.
+	OnlyDNS(allow []Pass) (release func(), err error)
 	// BlockIPv6 blocks IPv6 internet traffic through any other interface, except to endpoint, until release runs or the process ends.
 	BlockIPv6(guid string, endpoint netip.Addr) (release func(), err error)
 	// BlockAll blocks all traffic but except until release runs or the process ends.

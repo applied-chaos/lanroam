@@ -29,35 +29,43 @@ const (
 )
 
 // Debounce reports current once at the start, then after each burst of raw signals: when they pause for settleTime, or
-// every maxSettleTime while they don't. A slow reader gets only the latest. It stops when ctx ends or raw closes.
+// every maxSettleTime while they don't. A slow reader gets only the latest. It stops when ctx ends, or when raw closes,
+// after reporting a burst still settling. A nil raw never signals, for a system whose changes cannot be watched.
 func Debounce(ctx context.Context, raw <-chan struct{}, current func() Underlay) <-chan Underlay {
 	out := make(chan Underlay, 1)
 	go func() {
-		out <- current()
-		var settled, overdue <-chan time.Time
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case _, ok := <-raw:
-				if !ok {
-					return
-				}
-				settled = time.After(settleTime)
-				if overdue == nil {
-					overdue = time.After(maxSettleTime)
-				}
-				continue
-			case <-settled:
-			case <-overdue:
-			}
-			settled, overdue = nil, nil
+		report := func() {
 			u := current()
 			select {
 			case <-out:
 			default:
 			}
 			out <- u
+		}
+		report()
+		settle := time.NewTimer(0)
+		settle.Stop()
+		defer settle.Stop()
+		var overdue time.Time // zero between bursts
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-raw:
+				if !ok {
+					if !overdue.IsZero() {
+						report()
+					}
+					return
+				}
+				if overdue.IsZero() {
+					overdue = time.Now().Add(maxSettleTime)
+				}
+				settle.Reset(min(settleTime, time.Until(overdue)))
+			case <-settle.C:
+				overdue = time.Time{}
+				report()
+			}
 		}
 	}()
 	return out

@@ -48,6 +48,22 @@ reset
 printf 'const a = 1\n// a\n// b\n// c\n' >c.ts
 expect 1 "ts fails"
 rm c.ts
+for ext in rs js mjs; do
+	printf 'let a = 1;\n// a\n// b\n' >"c.$ext"
+	expect 0 "two-line $ext comment passes"
+	printf '// c\n' >>"c.$ext"
+	expect 1 "three-line $ext comment fails"
+	printf 'let a = 1; // see #12\n' >"c.$ext" # private-refs:allow
+	expect 1 "ticket ref in $ext fails"
+	rm "c.$ext"
+done
+printf '//! a\n//! b\n//! c\n' >c.rs
+expect 1 "long Rust module comment fails"
+printf '/// a\n/// b\n/// c\nfn f() {}\n' >c.rs
+expect 1 "long Rust doc comment fails"
+printf '/// a\n#[test]\n#[ignore]\nfn f() {}\n' >c.rs
+expect 0 "Rust attributes are not comments"
+rm c.rs
 reset
 first=$(git rev-list --max-parents=0 HEAD)
 git checkout -q --orphan empty && git rm -rqf . && git commit -q --allow-empty -m e

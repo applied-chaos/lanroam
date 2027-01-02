@@ -7,7 +7,7 @@ MARKER='private-refs:allow'
 SELF='scripts/private-refs'
 
 # ERE, case-insensitive. The number patterns are kept free of literal digit runs so this file never matches itself.
-GENERIC='(^|[^[:alnum:]])(adr|ticket|issue|forgejo)[ _#/-]*[0-9]+|(^|[^[:alnum:]])(fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved|ref|refs)[: ]+#[0-9]+|ticket/[0-9]|docs/decisions|/Users/'
+GENERIC='(^|[^[:alnum:]])(adr|ticket|issue|forgejo)[ _#/-]*[0-9]+|(^|[^[:alnum:]])(fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved|ref|refs)[: ]+#[0-9]+|ticket/[0-9]|(^|[^[:alnum:]])work/[0-9]|docs/decisions|/Users/'
 # Bare #N reads as an issue ref, but colours and CSS custom properties share the shape.
 HASHREF='(^|[^[:alnum:]&%#])#[0-9]+([^[:alnum:]]|$)'
 COLOUR='["'"'"']#[0-9]+["'"'"']|:[[:space:]]*#[0-9]+;|#[0-9a-f]*[a-f][0-9a-f]*([^[:alnum:]]|$)'
@@ -25,7 +25,7 @@ filter() {
 		printf '%s\n' "$allowed" | grep -iE "$GENERIC" || true
 		printf '%s\n' "$allowed" | grep -iE "$HASHREF" | grep -viE "$COLOUR" || true
 		if [ -n "${HOSTS:-}" ]; then
-			printf '%s\n' "$allowed" | grep -iF -f "$HOSTS" || true
+			printf '%s\n' "$allowed" | grep -iF -e "$HOSTS" || true
 		fi
 	} | sort -u | sed '/^$/d'
 }
@@ -54,11 +54,8 @@ commit_lines() { # BASE HEAD: "sha<TAB>line" for each message line
 }
 
 HOSTS=""
-load_hosts() { # FILE: strip comments and blanks (a blank pattern would match every line)
-	HOSTS=$(mktemp)
-	trap 'rm -f "$HOSTS"' EXIT
-	grep -vE '^[[:space:]]*(#|$)' "$1" >"$HOSTS" || true
-	[ -s "$HOSTS" ] || HOSTS=""
+load_hosts() { # FILE: one pattern per line, without comments and blanks (a blank pattern would match every line)
+	HOSTS=$(grep -vE '^[[:space:]]*(#|$)' "$1" || true)
 }
 
 if [ "${1:-}" = "-f" ]; then

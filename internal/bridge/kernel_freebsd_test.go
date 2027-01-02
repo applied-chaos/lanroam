@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
 	"github.com/applied-chaos/lanroam/internal/bridge"
 )
 
@@ -24,7 +26,7 @@ func realBSD(t *testing.T) func() bridge.Kernel {
 	}
 	clean()
 	t.Cleanup(clean)
-	sh("kldload -n if_wg if_vxlan if_bridge pf && sysctl net.link.bridge.pfil_member=1 net.link.bridge.pfil_onlyip=0 && ifconfig bridge create name br0 up")
+	sh("kldload -n if_wg if_vxlan if_bridge pf && sysctl net.link.bridge.pfil_member=1 net.link.bridge.pfil_onlyip=0 && ifconfig bridge create name br0 up && { pfctl -si | grep -q 'Status: Enabled' || pfctl -e; }")
 	return func() bridge.Kernel { return bridge.NewFreeBSD("br0", bridge.ExecRunner) }
 }
 
@@ -39,6 +41,41 @@ func TestRemoteBridgeRealFreeBSD(t *testing.T) {
 	out, _ := exec.Command("pfctl", "-a", "lanroam", "-sr").CombinedOutput()
 	if !strings.Contains(string(out), "lanroam") {
 		t.Fatalf("pf anchor not loaded:\n%s", out)
+	}
+}
+
+func TestBridgeWithNoDevicesRealFreeBSD(t *testing.T) {
+	k := realBSD(t)
+	d := loadFixture(t)
+	d.Peers = nil
+	cfg := bridge.Config{PrivateKey: wgtypes.Key{1}, ListenPort: 51899, HostBridge: "br0"}
+	if _, err := bridge.Reconcile(k(), cfg, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.Health(k(), cfg, d); err != nil {
+		t.Fatalf("a fresh process finds it unhealthy: %v", err)
+	}
+}
+
+func TestAnchorRecoversRealFreeBSD(t *testing.T) {
+	k := realBSD(t)
+	d := bridgeWithRemote(t)
+	cfg := bridge.Config{PrivateKey: wgtypes.Key{1}, ListenPort: 51899, HostBridge: "br0"}
+	if _, err := bridge.Reconcile(k(), cfg, d); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("pfctl", "-a", "lanroam", "-F", "all").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if bridge.Health(k(), cfg, d) == nil {
+		t.Fatal("healthy without its firewall rules")
+	}
+	if _, err := bridge.Reconcile(k(), cfg, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.Health(k(), cfg, d); err != nil {
+		out, _ := exec.Command("sh", "-c", "pfctl -a lanroam -sn; pfctl -a lanroam -sr").CombinedOutput()
+		t.Fatalf("not repaired: %v\n%s", err, out)
 	}
 }
 

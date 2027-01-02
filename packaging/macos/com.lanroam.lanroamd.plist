@@ -12,6 +12,9 @@
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<!-- launchd kills it after 20 seconds otherwise; a stop can wait up to 30 for a sign-in token from Admin. -->
+	<key>ExitTimeOut</key>
+	<integer>60</integer>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>StandardErrorPath</key>

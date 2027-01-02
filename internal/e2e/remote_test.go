@@ -179,7 +179,12 @@ func (a *bridgeAdmin) serveIn(ns, addr string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = orig.Close(); _ = netns.Set(orig) }()
+	defer func() {
+		if err := netns.Set(orig); err != nil {
+			t.Errorf("leave the namespace: %v", err)
+		}
+		_ = orig.Close()
+	}()
 	h, err := netns.GetFromName(ns)
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +239,7 @@ func TestRemoteBridgeJoinsItsLANToTheNetwork(t *testing.T) {
 	a := &bridgeAdmin{t: t, conns: map[bridge.Role]chan []byte{}, sent: map[bridge.Role]string{},
 		checkStatus: testadmin.Schema(t, "BridgeStatus"), checkState: testadmin.Schema(t, "DesiredState")}
 	url := a.serveIn(nsBridge, bridgeUnderlay)
-	bin := filepath.Join(r.bins, "lanroam-bridge")
+	bin := filepath.Join(builtBinDir, "lanroam-bridge")
 	node := func(ns, data, token string) {
 		start(t, ns, []string{"LANROAM_DATA_DIR=" + filepath.Join(r.dir, data), "LANROAM_HOST_BRIDGE=br0", "LANROAM_ADMIN_URL=" + url,
 			"LANROAM_JOIN_TOKEN=" + token, "LANROAM_WG_LISTEN_PORT=51820"}, bin)

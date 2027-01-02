@@ -4,6 +4,7 @@ package linux
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -40,6 +41,43 @@ func TestLocalDNSLastsUntilALeaseBringsAServer(t *testing.T) {
 	}
 }
 
+func TestAFilterCountsAsActiveOnlyOnceLoaded(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root could load the filter")
+	}
+	j, err := journal.Open(filepath.Join(t.TempDir(), "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	s := &session{b: &Backend{}, spec: daemon.Spec{Mode: plan.Full, Journal: j}}
+	s.p.Endpoint = netip.MustParseAddrPort("203.0.113.9:51820")
+	if err := s.keepFilter(nil, netip.MustParsePrefix("192.168.160.0/24")); err == nil {
+		t.Fatal("setup: the filter was loaded without the right to")
+	}
+	if s.b.filtering.Load() {
+		t.Fatal("a filter that failed to load counts as active")
+	}
+}
+
+func TestLocalDNSServersAreFoundBehindALocalStub(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, servers string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(servers), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stub := write("stub", "nameserver 127.0.0.1\n")
+	behind := write("behind", "nameserver 10.20.0.1\nnameserver 8.8.8.8\n")
+	other := write("other", "nameserver 8.8.8.8\nnameserver fe80::1%eth0\n")
+	got := fmt.Sprint(nameserversInAny(stub, behind, filepath.Join(dir, "missing"), other))
+	if want := "[10.20.0.1:53 8.8.8.8:53 [fe80::1%eth0]:53]"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
 // stubResolvectl puts a stand-in first in PATH that logs its arguments and then runs script.
 func stubResolvectl(t *testing.T, script string) (calls func() string) {
 	t.Helper()
@@ -66,6 +104,35 @@ func TestAHomeDomainFixedDuringASessionIsTakenUp(t *testing.T) {
 	}
 	if got := calls(); strings.Count(got, "dns "+VXLANInterface+" 192.168.160.1") != 1 || !strings.Contains(got, "domain "+VXLANInterface+" ~home.lan") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestARenewedLeaseChangesTheHomeDNSServerAndDomain(t *testing.T) {
+	calls := stubResolvectl(t, "")
+	subnet := &session{b: &Backend{DNS: DNSResolved}, spec: daemon.Spec{Mode: plan.Subnet}}
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "resolv.conf")
+	j, err := journal.Open(filepath.Join(dir, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	full := &session{b: &Backend{DNS: DNSResolvConf, ResolvConf: conf, StateDir: dir}, spec: daemon.Spec{Mode: plan.Full, Journal: j}}
+	first := dhcp.Lease{DNS: []netip.Addr{netip.MustParseAddr("192.168.160.1")}, Domain: "home.lan"}
+	renewed := dhcp.Lease{DNS: []netip.Addr{netip.MustParseAddr("192.168.160.2")}, Domain: "new.lan"}
+	for _, l := range []dhcp.Lease{first, renewed, renewed, {}} { // a lease without DNS keeps what there was
+		subnet.followDNS(t.Context(), l)
+		full.followDNS(t.Context(), l)
+	}
+	got := calls()
+	if strings.Count(got, "dns "+VXLANInterface+" 192.168.160.2") != 1 || !strings.HasSuffix(got, "domain "+VXLANInterface+" ~new.lan\ndefault-route "+VXLANInterface+" no\n") {
+		t.Errorf("resolvectl %q", got)
+	}
+	if b, err := os.ReadFile(conf); err != nil || !strings.HasSuffix(string(b), "nameserver 192.168.160.2\nsearch new.lan\n") {
+		t.Errorf("resolv.conf %q, %v", b, err)
+	}
+	if n := len(j.Pending()); n != 1 {
+		t.Errorf("%d journal entries for one file", n)
 	}
 }
 

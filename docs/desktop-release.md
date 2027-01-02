@@ -15,9 +15,9 @@ The app is unprivileged. Its Install button (shown when the service is missing, 
 
 ## Signing
 
-The macOS app, the disk image and the `lanroam` and `lanroamd` binaries (in the app and in the darwin tarballs) are signed with a Developer ID certificate and the hardened runtime, then notarised by Apple. The app and the disk image carry the stapled ticket, so they open offline; a bare binary cannot, so macOS looks its ticket up online. `scripts/macos-sign.sh` signs the binaries and notarises the tarball contents and the disk image; Tauri signs and notarises the app.
+The macOS app, the disk image and the `lanroam` and `lanroamd` binaries (in the app and in the darwin tarballs) are signed with a Developer ID certificate and the hardened runtime, then notarised by Apple. The app and the disk image carry the stapled ticket, so they open offline; a bare binary cannot, so macOS looks its ticket up online. `scripts/macos-sign.sh` signs the binaries and notarises the tarball contents and the disk image; Tauri signs and notarises the app. The script types the Apple password at `notarytool`'s prompt, so that it is not in the process list; Tauri passes it as an argument, so notarise only on a computer whose other users you trust.
 
-The secrets live in the `release` environment. It admits only `v*` tags and needs a reviewer's approval, so the `darwin`, `windows` and `release` jobs wait for that on each tag. A tag build in this repository fails if an Apple secret or `MINISIGN_SECRET_KEY` is missing. Forks and manual runs build unsigned.
+The secrets live in the `release` environment. It admits only `v*` tags and needs a reviewer's approval, so the `darwin`, `windows` and `release` jobs wait for that on each tag. A tag build in this repository fails if an Apple secret, `TAURI_SIGNING_PRIVATE_KEY` or `MINISIGN_SECRET_KEY` is missing. Forks and manual runs build unsigned.
 
 | Secret | Used for |
 | --- | --- |

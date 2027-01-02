@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,8 +22,29 @@ import (
 const (
 	nameserverTimeout = 2 * time.Second
 	maxNameservers    = 3
-	dialTimeout       = 10 * time.Second
+	// lookupTimeout is for all of them together, and like nextAddressAfter leaves time for the rest of a request.
+	lookupTimeout = 3 * time.Second
+	dialTimeout   = 10 * time.Second
+	// nextAddressAfter is how long one of several addresses may take. An HTTP request's deadline does not reach the
+	// dialler, so it leaves time for the next address within profileTimeout.
+	nextAddressAfter = 3 * time.Second
 )
+
+// share is the most that the next of left steps may take, so that each gets part of the time ctx has left.
+func share(ctx context.Context, most time.Duration, left int) time.Duration {
+	if end, ok := ctx.Deadline(); ok {
+		return min(most, time.Until(end)/time.Duration(left))
+	}
+	return most
+}
+
+// dialBudget is how long to try an address when left addresses, itself included, are untried.
+func dialBudget(ctx context.Context, left int) time.Duration {
+	if left > 1 {
+		return share(ctx, nextAddressAfter, left)
+	}
+	return share(ctx, dialTimeout, left)
+}
 
 // hold keeps traffic blocked between Full mode sessions, and finds Admin and the Bridge while the system's resolver is
 // blocked too. It has its own lock because Admin calls dial while d.mu is held.
@@ -77,7 +99,7 @@ func (h *hold) stop(ctx context.Context) error {
 	return nil
 }
 
-func (h *hold) allow(ctx context.Context, change func(*Hold)) (on bool) {
+func (h *hold) allow(ctx context.Context, change func(*Hold)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	was := h.let
@@ -85,7 +107,6 @@ func (h *hold) allow(ctx context.Context, change func(*Hold)) (on bool) {
 	if h.on && (was.Bridge != h.let.Bridge || !slices.Equal(was.Admin, h.let.Admin) || !slices.Equal(was.Nameservers, h.let.Nameservers)) {
 		h.applyLocked(ctx)
 	}
-	return h.on
 }
 
 func (h *hold) allowBridge(ctx context.Context, ep netip.AddrPort) {
@@ -104,6 +125,7 @@ func (h *hold) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{a}, nil
 	}
+	name := strings.TrimSuffix(host, ".")
 	if !h.isOn() {
 		system := h.system
 		if system == nil {
@@ -111,19 +133,19 @@ func (h *hold) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
 		}
 		addrs, err := system(ctx, host)
 		if err == nil && len(addrs) > 0 {
-			h.known.Store(host, addrs)
+			h.known.Store(name, addrs)
 		}
 		return addrs, err
 	}
 	ns := h.os.Nameservers(ctx)
 	ns = ns[:min(len(ns), maxNameservers)]
 	h.allow(ctx, func(l *Hold) { l.Nameservers = ns })
-	addrs, err := askNameservers(ctx, ns, host)
+	addrs, err := askNameservers(ctx, ns, name)
 	if err == nil {
-		h.known.Store(host, addrs)
+		h.known.Store(name, addrs)
 		return addrs, nil
 	}
-	if old, ok := h.known.Load(host); ok && ctx.Err() == nil {
+	if old, ok := h.known.Load(name); ok && ctx.Err() == nil {
 		return old.([]netip.Addr), nil
 	}
 	return nil, err
@@ -131,16 +153,19 @@ func (h *hold) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
 
 func askNameservers(ctx context.Context, servers []netip.AddrPort, host string) ([]netip.Addr, error) {
 	err := errors.New("the local network has no DNS server")
-	for _, s := range servers {
+	for i, s := range servers {
 		r := net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, network, s.String())
 		}}
-		qctx, cancel := context.WithTimeout(ctx, nameserverTimeout)
+		qctx, cancel := context.WithTimeout(ctx, share(ctx, nameserverTimeout, len(servers)-i+1)) // one share is for the dial
 		var addrs []netip.Addr
 		// The final dot keeps the resolver from also trying the host in the search domains.
 		addrs, err = r.LookupNetIP(qctx, "ip", host+".")
 		cancel()
+		if err == nil && len(addrs) == 0 {
+			err = fmt.Errorf("no address for %s", host)
+		}
 		if err == nil {
 			for i := range addrs {
 				addrs[i] = addrs[i].Unmap()
@@ -175,16 +200,20 @@ func (h *hold) dial(ctx context.Context, network, addr string) (net.Conn, error)
 	if err != nil {
 		return nil, fmt.Errorf("port %q: %w", port, err)
 	}
-	addrs, err := h.lookup(ctx, host)
+	lctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	addrs, err := h.lookup(lctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("look up %s: %w", host, err)
 	}
 	let := make([]netip.AddrPort, len(addrs))
 	for i, a := range addrs {
-		let[i] = netip.AddrPortFrom(a, uint16(p))
+		let[i] = netip.AddrPortFrom(a.Unmap(), uint16(p))
 	}
+	slices.SortStableFunc(let, func(a, b netip.AddrPort) int { return a.Addr().BitLen() - b.Addr().BitLen() }) // IPv4 first
 	h.allow(ctx, func(l *Hold) { l.Admin = let })
-	for _, a := range let {
+	for i, a := range let {
+		d.Timeout = dialBudget(ctx, len(let)-i)
 		var c net.Conn
 		if c, err = d.DialContext(ctx, network, a.String()); err == nil {
 			return c, nil
@@ -201,6 +230,6 @@ func (h *hold) reached(ctx context.Context, host string, c net.Conn) {
 	}
 	ap := a.AddrPort()
 	ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
-	h.known.Store(host, []netip.Addr{ap.Addr()})
+	h.known.Store(strings.TrimSuffix(host, "."), []netip.Addr{ap.Addr()})
 	h.allow(ctx, func(l *Hold) { l.Admin = []netip.AddrPort{ap} })
 }

@@ -34,7 +34,8 @@ func TestHoldBlocksAllButReconnecting(t *testing.T) {
 		{Family: windows.V6, ICMPv6Type: 143},
 		{Family: windows.V4, Daemon: true, Protocol: windows.UDP, Remote: addr("203.0.113.9"), RemotePort: 51820},
 		{Family: windows.V6, Daemon: true, Protocol: windows.TCP, Remote: addr("2001:db8::5"), RemotePort: 443},
-		{Family: windows.V6, Daemon: true, Remote: addr("fe80::1"), RemotePort: 53},
+		{Family: windows.V6, Daemon: true, Protocol: windows.UDP, Remote: addr("fe80::1"), RemotePort: 53},
+		{Family: windows.V6, Daemon: true, Protocol: windows.TCP, Remote: addr("fe80::1"), RemotePort: 53},
 	}
 	if len(r.sys.blocks) != 1 || !slices.Equal(r.sys.blocks[0], want) {
 		t.Fatalf("blocks %+v", r.sys.blocks)

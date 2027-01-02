@@ -8,13 +8,27 @@ ExecStart=/usr/bin/lanroamd
 # Also runs after a crash, so a stopped service never leaves traffic blocked.
 ExecStopPost=/usr/bin/lanroamd unblock
 Restart=on-failure
+# A stop can wait up to 30 seconds for a sign-in token from Admin; some distributions lower the default.
+TimeoutStopSec=60
 StateDirectory=lanroam
 StateDirectoryMode=0700
 NoNewPrivileges=true
+# Not "full": without systemd-resolved, lanroamd replaces /etc/resolv.conf.
+ProtectSystem=true
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+# Not ProtectKernelTunables: lanroamd writes its interface's IPv6 settings under /proc/sys.
 ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+# CAP_DAC_OVERRIDE: resolv.conf can be a link into a folder that systemd-resolved's own account owns.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
 
 [Install]

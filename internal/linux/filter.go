@@ -151,11 +151,12 @@ func toSubnet(p netip.Prefix) []expr.Any {
 
 // openLocalIPv6: the user lets IPv6 use the local network, and the home LAN has none.
 func (s *session) openLocalIPv6() bool {
-	return s.spec.LocalIPv6 == plan.AllowIPv6 && (s.v6 == nil || !s.v6.router.IsValid())
+	return s.spec.LocalIPv6 == plan.AllowIPv6 && !s.v6.Router().IsValid()
 }
 
-// sessionRules keep traffic in the tunnel whatever the routes say.
-func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]expr.Any {
+// sessionRules keep traffic in the tunnel whatever the routes say. Outside it, names may go only to containers, virtual
+// machines and nameservers.
+func (s *session) sessionRules(links map[int]localLink, home netip.Prefix, nameservers []netip.AddrPort) [][]expr.Any {
 	accept, drop := &expr.Verdict{Kind: expr.VerdictAccept}, &expr.Verdict{Kind: expr.VerdictDrop}
 	var rules [][]expr.Any
 	add := func(v *expr.Verdict, match []expr.Any) { rules = append(rules, append(match, v)) }
@@ -169,6 +170,7 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]e
 			guests = append(guests, l.name)
 		case linkOutside:
 			visited = append(append(visited, l.subnets...), l.ipv6...)
+		case linkOwn:
 		}
 	}
 	slices.Sort(vpns)
@@ -181,13 +183,13 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix) [][]e
 	for _, name := range guests {
 		add(accept, leavingBy(name))
 	}
+	for _, n := range nameservers {
+		add(accept, to(unix.IPPROTO_UDP, n))
+		add(accept, to(unix.IPPROTO_TCP, n))
+	}
 	for _, proto := range []byte{unix.IPPROTO_UDP, unix.IPPROTO_TCP} {
 		for _, p := range plan.NamePorts {
-			v := drop
-			if p == plan.DNSPort && s.localDNS {
-				v = accept
-			}
-			add(v, toPort(proto, p))
+			add(drop, toPort(proto, p))
 		}
 	}
 	for _, name := range vpns {
@@ -214,8 +216,12 @@ func (s *session) keepFilter(links map[int]localLink, home netip.Prefix) error {
 	if s.spec.Mode != plan.Full {
 		return nil
 	}
-	rules := s.sessionRules(links, home)
-	if reflect.DeepEqual(rules, s.filter.rules) && tableHasRules(sessionTable, len(rules)) {
+	var nameservers []netip.AddrPort
+	if s.localDNS {
+		nameservers = s.b.localDNSServers()
+	}
+	rules := s.sessionRules(links, home, nameservers)
+	if reflect.DeepEqual(rules, s.filter.rules) && tableIntact(sessionTable, s.filter.loaded) {
 		return nil
 	}
 	if !s.filter.recorded {
@@ -224,11 +230,12 @@ func (s *session) keepFilter(links map[int]localLink, home netip.Prefix) error {
 		}
 		s.filter.recorded = true
 	}
-	s.b.filtering.Store(true)
-	if err := replaceTable(sessionTable, rules); err != nil {
+	loaded, err := loadTable(sessionTable, rules)
+	if err != nil {
 		return fmt.Errorf("keep traffic in the tunnel with nftables: %w", err)
 	}
-	s.filter.rules = rules
+	s.b.filtering.Store(true)
+	s.filter.rules, s.filter.loaded = rules, loaded
 	return nil
 }
 
@@ -261,13 +268,51 @@ func replaceTable(id table, rules [][]expr.Any) error {
 	return c.Flush()
 }
 
-func tableHasRules(id table, n int) bool {
+// loadTable is replaceTable for a table that tableIntact checks later. It returns the rules as the kernel lists them,
+// which need not be how we wrote them.
+func loadTable(id table, rules [][]expr.Any) ([][]expr.Any, error) {
+	if err := replaceTable(id, rules); err != nil {
+		return nil, err
+	}
+	loaded, err := readTable(id)
+	if err == nil && len(loaded) != len(rules) {
+		err = fmt.Errorf("table %s has %d rules, not the %d just loaded", tables[id].name, len(loaded), len(rules))
+	}
+	return loaded, err
+}
+
+// readTable fails unless the table's chain sees all that leaves, as replaceTable set it up.
+func readTable(id table) ([][]expr.Any, error) {
 	c, err := nftables.New()
 	if err != nil {
-		return false
+		return nil, err
 	}
-	rules, err := c.GetRules(&nftables.Table{Family: tables[id].family, Name: tables[id].name}, &nftables.Chain{Name: tables[id].chain})
-	return err == nil && len(rules) == n
+	t, err := c.ListTableOfFamily(tables[id].name, tables[id].family)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := c.ListChain(t, tables[id].chain)
+	if err != nil {
+		return nil, err
+	}
+	if t.Flags != 0 || ch.Type != nftables.ChainTypeFilter || ch.Hooknum == nil || *ch.Hooknum != *nftables.ChainHookPostrouting ||
+		ch.Policy == nil || *ch.Policy != nftables.ChainPolicyAccept {
+		return nil, fmt.Errorf("table %s is no longer as it was set up", t.Name)
+	}
+	listed, err := c.GetRules(t, ch)
+	if err != nil {
+		return nil, err
+	}
+	rules := make([][]expr.Any, len(listed))
+	for i, r := range listed {
+		rules[i] = r.Exprs
+	}
+	return rules, nil
+}
+
+func tableIntact(id table, loaded [][]expr.Any) bool {
+	now, err := readTable(id)
+	return err == nil && reflect.DeepEqual(now, loaded)
 }
 
 func removeTable(id table) error {

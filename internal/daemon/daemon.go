@@ -58,7 +58,8 @@ type Config struct {
 	// BridgeSilence is how long a Full mode session may be SessionUnderlayDown before it counts as lost. The default, 90s,
 	// is how long WireGuard itself keeps trying one handshake.
 	BridgeSilence time.Duration
-	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
+	// Watch reports the physical network now and after each change to it, until ctx ends. When it cannot see changes it
+	// still reports the network now. Nil leaves only HealthInterval.
 	Watch func(ctx context.Context) <-chan Underlay
 	// Underlay reads the physical network now, to log what changed when a session is lost. Nil logs it as unknown.
 	Underlay func(ctx context.Context) Underlay
@@ -93,25 +94,29 @@ type Daemon struct {
 	confirms   map[string]*awaiting      // browser sign-ins waiting for the user to confirm the Network
 	browser    map[string]*browserSignIn // browser sign-ins waiting for their code, by nonce
 	signingIn  int                       // sign-in requests being served
+	turns      map[string]*turn          // sign-ins being redeemed, by nonce and pending record key
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
 	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
 	reportRetryAt   atomic.Int64
-	sess            atomic.Pointer[sessionView]
 	phase           atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
 	lastErr         atomic.Pointer[connectError]
 	resolvedBridges sync.Map
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
-	unsaved map[string]string
-	server  atomic.Pointer[string] // Admin URL in use
-	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
-	// reconnecting is the ID of the live Network while its session is not up, whether being rebuilt or out of contact.
-	reconnecting atomic.Pointer[string]
-	hold         hold
-	// stopActive ends the supervision of active, and with it a reconnect in progress, without d.mu.
-	stopActive          atomic.Pointer[context.CancelFunc]
+	unsaved             map[string]string
+	server              atomic.Pointer[string]   // Admin URL in use
+	live                atomic.Pointer[liveView] // what is read of active without d.mu; nil once it is being disconnected
+	hold                hold
 	abortRebuild        atomic.Pointer[context.CancelCauseFunc]
 	rebuildInterrupters atomic.Int32
+
+	// life ends as Serve begins to stop, and with it everything spawn started.
+	life    context.Context
+	endLife context.CancelFunc
+	bgMu    sync.Mutex // keeps spawn from adding to bg once life has ended; may be taken while holding mu
+	bg      sync.WaitGroup
+	// late counts exchanges with Admin that must end by themselves, as their answer replaces a token that no longer works.
+	late sync.WaitGroup
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
@@ -181,7 +186,8 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, unsaved: map[string]string{}}
+	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, turns: map[string]*turn{}, unsaved: map[string]string{}}
+	d.life, d.endLife = context.WithCancel(context.WithoutCancel(ctx))
 	d.hold.os, d.hold.journal, d.hold.log = cfg.OS, j, d.log()
 	saved, err := st.Server()
 	if err != nil {
@@ -227,17 +233,22 @@ func (d *Daemon) setServer(ctx context.Context, url string) error {
 	now := time.Now()
 	d.pruneLogins(now)
 	d.pruneBrowser(now)
-	pending, err := d.store.HasPending()
-	if err != nil {
-		return err
+	busy := d.signingIn > 0 || len(d.logins) > 0 || len(d.browser) > 0 || len(d.confirms) > 0
+	if !busy {
+		if busy, err = d.store.HasPending(); err != nil {
+			return err
+		}
 	}
-	if d.signingIn > 0 || len(d.logins) > 0 || len(d.browser) > 0 || pending {
+	if busy {
 		return fail(http.StatusConflict, "finish or wait out the sign-in in progress before changing the Admin server")
 	}
 	if err := d.store.SetServer(url); err != nil {
 		return err
 	}
 	d.useServer(url)
+	d.vmu.Lock()
+	d.seenMin, d.seenRec = "", ""
+	d.vmu.Unlock()
 	return nil
 }
 
@@ -257,28 +268,93 @@ func (d *Daemon) log() *slog.Logger {
 // Journal exposes the change journal for the data plane to record into.
 func (d *Daemon) Journal() *journal.Journal { return d.journal }
 
-// Serve answers socket API requests on ln until ctx ends.
+// spawn runs f until it returns or the daemon stops, whichever it heeds first; Serve waits for it. Once the daemon is
+// stopping it does nothing.
+func (d *Daemon) spawn(f func(ctx context.Context)) {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	if d.life.Err() != nil {
+		return
+	}
+	d.bg.Go(func() { f(d.life) })
+}
+
+// lateGrace is how long the teardown waits at shutdown for a token on its way, as it may cut the connection bringing it.
+// Well under the 10s Windows gives a service when it shuts down.
+const lateGrace = 5 * time.Second
+
+func errStopping() error { return fail(http.StatusServiceUnavailable, "lanroamd is stopping") }
+
+// beginLate registers an exchange that Serve waits for after the teardown, or refuses it once the daemon is stopping.
+func (d *Daemon) beginLate() (done func(), err error) {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	if d.life.Err() != nil {
+		return nil, errStopping()
+	}
+	d.late.Add(1)
+	return d.late.Done, nil
+}
+
+func (d *Daemon) beginStop() {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	d.endLife()
+}
+
+// httpStopTimeout is how long requests in progress get to answer. Their context has already ended.
+const httpStopTimeout = 2 * time.Second
+
+// Serve answers socket API requests on ln until ctx ends, then disconnects and closes the journal. A Daemon serves once.
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	srv := &http.Server{
 		Handler:           d.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       d.cfg.IdleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	ln = newGate(ln, d)
-	go func() { <-ctx.Done(); _ = srv.Close() }()
-	go d.restore()
-	go d.warnOncePerDeadline(ctx)
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	d.spawn(d.restore)
+	d.spawn(d.warnOncePerDeadline)
 	if d.cfg.Follow {
-		go d.followAdmin(ctx)
+		d.spawn(d.followAdmin)
 	}
-	err := srv.Serve(ln)
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-served:
+		cancel()
+	}
+	d.beginStop()
+	// Before any wait: traffic may be blocked, and the service manager may not wait for us.
 	d.unblockNow(ctx)
+	d.stopHTTP(ctx, srv)
+	if err == nil {
+		err = <-served
+	}
+	d.bg.Wait()
 	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {
 		d.log().Error("shutdown failed", "err", derr)
 	}
+	if cerr := d.journal.Close(); cerr != nil {
+		d.log().Error("cannot close the journal", "err", cerr)
+	}
+	d.late.Wait() // last, so that being killed here leaves nothing to undo
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+func (d *Daemon) stopHTTP(ctx context.Context, srv *http.Server) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpStopTimeout)
+	defer cancel()
+	if srv.Shutdown(ctx) != nil {
+		_ = srv.Close()
+	}
 }

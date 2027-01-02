@@ -25,8 +25,6 @@ for bad in v1.2 v1.2.3-rc.1; do
 done
 nl='
 '
-for bad in "1.2.3-rc.1${nl}latest"; do
-	check FAIL refs/heads/develop 0 workflow_dispatch "$bad"
-done
+check FAIL refs/heads/develop 0 workflow_dispatch "1.2.3-rc.1${nl}latest"
 check FAIL refs/tags/v1.2.3 1 push "v1.2.3${nl}latest"
 exit $fail

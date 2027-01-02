@@ -163,9 +163,9 @@ func TestSyncerRetriesAFailedApplyWithBackoff(t *testing.T) {
 		if k.has(revoked) || !k.has(kept) {
 			t.Fatalf("revoked connected %v, kept connected %v", k.has(revoked), k.has(kept))
 		}
-		want := []time.Duration{0, 1, 3, 7, 15, 31, 61, 91}
-		for i := range want {
-			want[i] *= time.Second
+		var want []time.Duration
+		for _, seconds := range []int{0, 1, 3, 7, 15, 31, 61, 91} {
+			want = append(want, time.Duration(seconds)*time.Second)
 		}
 		if attempts = slices.Compact(attempts); !slices.Equal(attempts, want) {
 			t.Fatalf("attempts at %v, want %v", attempts, want)

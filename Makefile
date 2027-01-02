@@ -11,15 +11,17 @@ $(BORINGTUN): wg/Cargo.toml wg/Cargo.lock
 # Local gate. CI runs these targets in separate jobs. Add a check by appending its target to CHECKS.
 GOLANGCI_LINT_VERSION = v2.16.0
 GOLANGCI_LINT_BIN = .tools/golangci-lint-$(GOLANGCI_LINT_VERSION)
+SHELLCHECK_VERSION = v0.12.0
+SHELLCHECK_BIN = .tools/shellcheck-$(SHELLCHECK_VERSION)
 
-CHECKS = tidy-check vet lint comment-lint test-scripts test private-refs desktop-check-if-changed
-FAST_CHECKS = tidy-check vet lint comment-lint
+CHECKS = tidy-check vet lint comment-lint shellcheck test-scripts test private-refs desktop-check-if-changed
+FAST_CHECKS = tidy-check vet lint comment-lint shellcheck
 
 # boringtun is darwin-only (cgo), so Linux skips the Rust build.
 NEEDS_BORINGTUN = $(if $(filter Darwin,$(shell uname -s)),$(BORINGTUN))
 
 .NOTPARALLEL:
-.PHONY: check check-fast tidy-check vet vet-freebsd lint comment-lint test-scripts test private-refs desktop-check desktop-check-if-changed hooks $(CHECKS)
+.PHONY: check check-fast tidy-check vet vet-freebsd lint comment-lint shellcheck test-scripts test private-refs desktop-check desktop-check-if-changed hooks $(CHECKS)
 
 check: $(NEEDS_BORINGTUN) $(CHECKS)
 
@@ -41,6 +43,12 @@ vet-freebsd:
 comment-lint:
 	scripts/comment-lint.sh
 
+$(SHELLCHECK_BIN):
+	scripts/fetch-shellcheck.sh $(SHELLCHECK_VERSION) $@
+
+shellcheck: $(SHELLCHECK_BIN)
+	git grep -lE '^#!.*sh( |$$)' | xargs $(SHELLCHECK_BIN)
+
 test-scripts:
 	sh scripts/comment-lint.test.sh
 	sh scripts/go-latest.test.sh
@@ -50,6 +58,8 @@ test-scripts:
 	sh scripts/opnsense-plugin.test.sh
 	sh scripts/macos-sign.test.sh
 	sh scripts/workflow-pins.test.sh
+	scripts/secret-env.test.sh
+	scripts/desktop-build.test.sh
 	sh scripts/checksums.test.sh
 	scripts/updater-manifest.test.sh
 	bash scripts/rerun-stalled-macos.test.sh
@@ -59,9 +69,11 @@ $(GOLANGCI_LINT_BIN):
 	GOBIN=$(CURDIR)/.tools go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	mv .tools/golangci-lint $@
 
+# Without cgo, the macOS files that use it are left out.
 lint: $(NEEDS_BORINGTUN) $(GOLANGCI_LINT_BIN)
 	GOOS=linux $(GOLANGCI_LINT_BIN) run
 	GOOS=windows $(GOLANGCI_LINT_BIN) run
+	GOOS=darwin CGO_ENABLED=0 $(GOLANGCI_LINT_BIN) run
 	GOOS=freebsd $(GOLANGCI_LINT_BIN) run ./cmd/lanroam-bridge/... ./internal/bridge/...
 
 test: $(NEEDS_BORINGTUN)

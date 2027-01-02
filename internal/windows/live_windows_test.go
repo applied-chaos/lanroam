@@ -663,7 +663,7 @@ func checkNoDNSRule(t *testing.T) {
 
 func TestShadowedRouteLive(t *testing.T) {
 	sp, _ := liveSpec(t, plan.Subnet)
-	u := CurrentUnderlay(winSystem{})
+	u := UnderlayOf(winSystem{})
 	inside := Route{Dest: netip.MustParsePrefix("10.77.77.64/26"), Iface: u.Interface, Gateway: u.Gateway, Metric: 7}
 	if err := (winSystem{}).AddRoute(inside); err != nil {
 		t.Fatal(err)
@@ -691,7 +691,7 @@ func TestBlockIPv6Live(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := CurrentUnderlay(winSystem{})
+	u := UnderlayOf(winSystem{})
 	l, err := luidOf(u.Interface)
 	if err != nil {
 		t.Fatal(err)
@@ -736,13 +736,53 @@ func TestBlockIPv6Live(t *testing.T) {
 	}
 }
 
+func TestOnlyDNSLive(t *testing.T) {
+	tapInf(t)
+	a, err := (winSystem{}).Adapter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := func(to string) bool {
+		c, err := net.DialTimeout("tcp", to, time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		return errors.Is(err, sys.WSAEACCES)
+	}
+	const server, other, web = "192.0.2.53:53", "192.0.2.54:53", "192.0.2.54:443"
+	s := &session{b: &Backend{System: winSystem{}}, adapter: a}
+	defer s.releaseDNS()
+	for _, tc := range []struct {
+		servers []netip.AddrPort
+		server  bool // blocked
+	}{
+		{nil, true},
+		{[]netip.AddrPort{netip.MustParseAddrPort(server), netip.MustParseAddrPort("[2001:db8:77::53]:53")}, false},
+		{nil, true},
+	} {
+		if err := s.holdNames(tc.servers); err != nil {
+			t.Fatal(err)
+		}
+		if got := blocked(server); got != tc.server {
+			t.Errorf("open to %v: the server is blocked %v, want %v", tc.servers, got, tc.server)
+		}
+		if !blocked(other) || blocked(web) {
+			t.Errorf("open to %v: another server must be blocked, and only for lookups", tc.servers)
+		}
+	}
+	s.releaseDNS()
+	if blocked(other) {
+		t.Error("still blocked after release")
+	}
+}
+
 func TestBlockLocalLANLive(t *testing.T) {
 	tapInf(t)
 	a, err := (winSystem{}).Adapter()
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := CurrentUnderlay(winSystem{})
+	u := UnderlayOf(winSystem{})
 	if !u.Gateway.Is4() {
 		t.Skip("needs a physical network with an IPv4 router")
 	}

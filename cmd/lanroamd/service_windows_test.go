@@ -66,7 +66,7 @@ func untilDone(ctx context.Context, ready func()) error {
 }
 
 func TestServiceStopsCleanly(t *testing.T) {
-	for _, cmd := range []svc.Cmd{svc.Stop, svc.Shutdown} {
+	for _, cmd := range []svc.Cmd{svc.Stop, svc.PreShutdown, svc.Shutdown} {
 		m := start(t, untilDone)
 		m.expect(svc.Running)
 		m.requests <- svc.ChangeRequest{Cmd: cmd}
@@ -185,6 +185,32 @@ func TestInstallAndUninstallNeedElevation(t *testing.T) {
 	}
 	if handled, err := osMain([]string{"nonsense"}); !handled || err == nil {
 		t.Fatal("unknown command accepted")
+	}
+}
+
+func TestEachCommandTakesOnlyItsOwnFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"install"}, true},
+		{[]string{"install", "--user", "pat"}, true},
+		{[]string{"install", "--session-user"}, true},
+		{[]string{"install", "--purge"}, false},
+		{[]string{"stop"}, true},
+		{[]string{"stop", "--purge"}, false},
+		{[]string{"stop", "--user", "pat"}, false},
+		{[]string{"uninstall", "--purge"}, true},
+		{[]string{"uninstall", "--session-user"}, false},
+		{[]string{"uninstall", "now"}, false},
+		{[]string{"check-folder", `C:\`}, true},
+		{[]string{"check-folder"}, false},
+		{[]string{"check-folder", "--purge", `C:\`}, false},
+		{[]string{"nonsense"}, false},
+	} {
+		if run, err := command(tc.args[0], tc.args[1:]); (err == nil) != tc.ok || (run != nil) != tc.ok {
+			t.Errorf("%v: %v, want ok %v", tc.args, err, tc.ok)
+		}
 	}
 }
 

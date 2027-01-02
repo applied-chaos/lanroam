@@ -179,4 +179,67 @@ func TestDebounce(t *testing.T) {
 			close(raw)
 		})
 	})
+	t.Run("a change still settling is reported when the signals end", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			raw, n := make(chan struct{}), 0
+			out := daemon.Debounce(t.Context(), raw, func() daemon.Underlay { n++; return daemon.Underlay{Interface: fmt.Sprint(n)} })
+			<-out
+			raw <- struct{}{}
+			close(raw)
+			synctest.Wait()
+			if len(out) != 1 {
+				t.Fatal("the last change was dropped")
+			}
+			if u := <-out; u.Interface != "2" {
+				t.Fatalf("got %q", u.Interface)
+			}
+		})
+	})
+}
+
+func TestAClosedWatchIsIgnored(t *testing.T) {
+	t.Parallel()
+	changes := make(chan daemon.Underlay)
+	e := newEnv(t, func(c *daemon.Config) {
+		c.HealthInterval = time.Hour
+		c.Watch = func(context.Context) <-chan daemon.Underlay { return changes }
+	})
+	e.login()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	open := make(chan struct{})
+	close(open)
+	e.os.mu.Lock()
+	e.os.healthGate = open // counts the checks
+	e.os.mu.Unlock()
+	close(changes)
+	for range 50 {
+		if _, err := e.client.Refresh(context.Background(), "Home"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.os.mu.Lock()
+	defer e.os.mu.Unlock()
+	if e.os.healthWaiting > 1 {
+		t.Fatalf("%d checks after the watch closed", e.os.healthWaiting)
+	}
+}
+
+func TestDebounceReportsOnceWhenChangesCannotBeWatched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := 0
+		out := daemon.Debounce(t.Context(), nil, func() daemon.Underlay { n++; return daemon.Underlay{Interface: "en0"} })
+		if u := <-out; u.Interface != "en0" {
+			t.Fatalf("got %+v", u)
+		}
+		select {
+		case u := <-out:
+			t.Fatalf("reported %+v without a change", u)
+		case <-time.After(time.Minute):
+		}
+		if n != 1 {
+			t.Fatalf("read the network %d times", n)
+		}
+	})
 }

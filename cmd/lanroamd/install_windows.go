@@ -179,12 +179,21 @@ func openOrCreate(m *mgr.Mgr, exe string) (*mgr.Service, error) {
 		s.UpdateConfig(c),
 		s.SetRecoveryActions(restarts(), uint32(failuresForgottenAfter.Seconds())),
 		s.SetRecoveryActionsOnNonCrashFailures(true),
+		allowShutdownTime(s),
 	)
 	if err != nil {
 		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// shutdownTime is how long a Windows shutdown waits for the service, whose default is 10 seconds.
+const shutdownTime = time.Minute
+
+func allowShutdownTime(s *mgr.Service) error {
+	info := struct{ timeoutMS uint32 }{uint32(shutdownTime.Milliseconds())} // SERVICE_PRESHUTDOWN_INFO
+	return windows.ChangeServiceConfig2(s.Handle, windows.SERVICE_CONFIG_PRESHUTDOWN_INFO, (*byte)(unsafe.Pointer(&info)))
 }
 
 // uninstall is safe to repeat. State stays unless purge is set, so a reinstall keeps the machine's sign-ins.
@@ -322,15 +331,15 @@ func driverPackage(dir string) (inf string, err error) {
 }
 
 // onlyAdminsCanReplace refuses a file an ordinary user could swap for their own, since SYSTEM or Windows will run it.
-func onlyAdminsCanReplace(path string, alsoTrusted ...string) error {
-	return installedSafely(errors.Join(onlyAdminsCan(writeRights, path, alsoTrusted...), onlyAdminsCanChange(filepath.Dir(path), alsoTrusted...)))
+func onlyAdminsCanReplace(path string) error {
+	return installedSafely(errors.Join(onlyAdminsCan(writeRights, path), onlyAdminsCanChange(filepath.Dir(path))))
 }
 
-func onlyAdminsCanChange(dir string, alsoTrusted ...string) error {
-	err := onlyAdminsCan(writeRights, dir, alsoTrusted...)
+func onlyAdminsCanChange(dir string) error {
+	err := onlyAdminsCan(writeRights, dir)
 	for err == nil && filepath.Dir(dir) != dir {
 		dir = filepath.Dir(dir)
-		err = onlyAdminsCan(replaceRights, dir, alsoTrusted...)
+		err = onlyAdminsCan(replaceRights, dir)
 	}
 	return err
 }
@@ -342,17 +351,13 @@ func installedSafely(err error) error {
 	return nil
 }
 
-// The caller's account is trusted too, because an elevated installer may own the folder it has just made.
+// checkFolder does not trust the account that runs it: that account's ordinary programs could change what it owns.
 func checkFolder(dir string) error {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	dir, err := realPath(dir)
 	if err != nil {
 		return err
 	}
-	self := user.User.Sid.String()
-	if dir, err = realPath(dir); err != nil {
-		return err
-	}
-	if err := installedSafely(onlyAdminsCanChange(dir, self)); err != nil {
+	if err := installedSafely(onlyAdminsCanChange(dir)); err != nil {
 		return err
 	}
 	for _, name := range []string{"install", `install\lanroamd.exe`, "uninstall.exe"} {
@@ -363,15 +368,15 @@ func checkFolder(dir string) error {
 		if err != nil {
 			return err
 		}
-		if err := onlyAdminsCanReplace(path, self); err != nil {
+		if err := onlyAdminsCanReplace(path); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func onlyAdminsCan(rights windows.ACCESS_MASK, path string, alsoTrusted ...string) error {
-	trusted := append([]string{"S-1-5-18", "S-1-5-32-544", trustedInstaller}, alsoTrusted...)
+func onlyAdminsCan(rights windows.ACCESS_MASK, path string) error {
+	trusted := []string{"S-1-5-18", "S-1-5-32-544", trustedInstaller}
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("check %s: %w", path, err)

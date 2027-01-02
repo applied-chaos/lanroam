@@ -63,6 +63,12 @@ pub fn begin(d: &dyn Daemon, name: &str, os: &str) -> Result<PendingSignIn, Sign
 }
 
 impl PendingSignIn {
+    /// Gives up before the browser is opened.
+    pub fn abandon(self, d: &dyn Daemon) {
+        // Best effort: the daemon expires the sign-in on its own.
+        let _ = d.login_cancel(&self.nonce);
+    }
+
     pub fn complete(self, d: &dyn Daemon, deadline: Instant, cancel: &AtomicBool) -> Result<SignInPreview, SignInError> {
         let nonce = self.nonce.clone();
         let result = self.redeem(d, deadline, cancel);
@@ -163,11 +169,16 @@ mod tests {
     }
 
     fn browser(redirect: &str, query: &str) {
+        let mut c = request(redirect, query);
+        let mut s = String::new();
+        let _ = c.read_to_string(&mut s);
+    }
+
+    fn request(redirect: &str, query: &str) -> std::net::TcpStream {
         let port = redirect.rsplit(':').next().unwrap().split('/').next().unwrap().to_string();
         let mut c = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
         write!(c, "GET /callback?{query} HTTP/1.1\r\n\r\n").unwrap();
-        let mut s = String::new();
-        let _ = c.read_to_string(&mut s);
+        c
     }
 
     fn deadline() -> Instant {
@@ -203,9 +214,8 @@ mod tests {
         let d = Fake::default();
         let p = begin(&d, "box", "linux").unwrap();
         let redirect = d.authorize.lock().unwrap().clone().unwrap().redirect_uri;
-        let t = std::thread::spawn(move || browser(&redirect, "code=evil&state=forged"));
+        let _browser = request(&redirect, "code=evil&state=forged");
         let r = p.complete(&d, Instant::now() + Duration::from_millis(300), &AtomicBool::new(false));
-        t.join().unwrap();
         assert_eq!(r, Err(SignInError::Browser(loopback::Error::TimedOut)));
         assert!(d.code.lock().unwrap().is_none());
     }

@@ -54,14 +54,15 @@ type reported struct {
 func (d *Daemon) wantReport(network string) reported {
 	w := reported{network: network}
 	var bridge netip.Addr
-	if v := d.sess.Load(); v != nil {
-		bridge = v.bridge
+	live := d.live.Load()
+	if live != nil && live.sess != nil {
+		bridge = live.sess.bridge
 	}
 	if ip := d.cfg.LANIP(bridge); ip.IsValid() {
 		w.LANIP = ip.String()
 	}
-	if v := d.sess.Load(); v != nil && v.network == network {
-		w.NetworkIPv4, w.NetworkIPv6 = v.h.Lease, v.h.IPv6
+	if live != nil && live.sess != nil && live.network == network {
+		w.NetworkIPv4, w.NetworkIPv6 = live.sess.h.Lease, live.sess.h.IPv6
 		if r, ok, _ := d.store.Get(network); ok && r.MACSeed != "" {
 			w.MAC = vxlan.MAC(r.MACSeed).String()
 		}

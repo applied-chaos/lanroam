@@ -95,36 +95,31 @@ func Create(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return create(path, sa, windows.CREATE_NEW)
+	return create(path, sa)
 }
 
-// WriteFile writes a file for the user running this process, who can still open it when no longer elevated.
-func WriteFile(path string, data []byte) error {
+// createOwn is Create, but the user running this process may open the file too.
+func createOwn(path string) (*os.File, error) {
 	self, err := Current()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sd, err := self.descriptor(false, []string{systemSID, adminsSID, self.SID})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
 	sa.Length = uint32(unsafe.Sizeof(*sa))
-	f, err := create(path, sa, windows.CREATE_ALWAYS)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	return errors.Join(err, f.Close())
+	return create(path, sa)
 }
 
-func create(path string, sa *windows.SecurityAttributes, disposition uint32) (*os.File, error) {
+func create(path string, sa *windows.SecurityAttributes) (*os.File, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
 	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ, sa,
-		disposition, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "create", Path: path, Err: err}
 	}
@@ -257,8 +252,12 @@ func check(path string, self Self, allowed []string) error {
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
 			return err
 		}
+		// Only this kind is known to hold a SID at SidStart.
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return fmt.Errorf("%s has an access entry of an unknown kind: %s", path, sd)
+		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
-		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !slices.Contains(allowed, sid) {
+		if !slices.Contains(allowed, sid) {
 			return fmt.Errorf("%s has an entry for %s: %s", path, sid, sd)
 		}
 	}
