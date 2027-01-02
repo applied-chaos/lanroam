@@ -12,18 +12,19 @@ import (
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
-// redirect sends one peer's VXLAN traffic to its own tunnel's local port.
-type redirect struct {
+type peerRedirect struct {
 	from netip.Addr
 	to   netip.AddrPort
 }
 
-func redirectTo(x *vxlanInfo) redirect { return redirect{x.remote.Addr(), x.local} }
+func redirectTo(x *vxlanInfo) peerRedirect { return peerRedirect{x.remote.Addr(), x.local} }
 
-func compareRedirects(a, b redirect) int { return cmp.Or(a.from.Compare(b.from), a.to.Compare(b.to)) }
+func compareRedirects(a, b peerRedirect) int {
+	return cmp.Or(a.from.Compare(b.from), a.to.Compare(b.to))
+}
 
-func redirectsFor(ifs map[string]*ifInfo) map[redirect]bool {
-	rs := map[redirect]bool{}
+func redirectsFor(ifs map[string]*ifInfo) map[peerRedirect]bool {
+	rs := map[peerRedirect]bool{}
 	for name, i := range ifs {
 		if ownedTunnel(name, i) && redirectable(i.vxlan.local.Port()) {
 			rs[redirectTo(i.vxlan)] = true
@@ -32,14 +33,13 @@ func redirectsFor(ifs map[string]*ifInfo) map[redirect]bool {
 	return rs
 }
 
-// pfAnchorState is what the kernel has loaded in the anchor.
-type pfAnchorState struct {
+type loadedAnchor struct {
 	rules      BridgeRules
 	signatures []string
-	redirects  map[redirect]bool
+	redirects  map[peerRedirect]bool
 }
 
-func (a pfAnchorState) damaged(ifs map[string]*ifInfo) bool {
+func (a loadedAnchor) damaged(ifs map[string]*ifInfo) bool {
 	var want []string
 	for _, l := range filterRules(a.rules) {
 		want = append(want, ruleSignature(l))
@@ -49,8 +49,8 @@ func (a pfAnchorState) damaged(ifs map[string]*ifInfo) bool {
 }
 
 // pfctl fails on an anchor that was never loaded, so that one is read as empty without asking.
-func (f *FreeBSD) readAnchor() (pfAnchorState, error) {
-	a := pfAnchorState{redirects: map[redirect]bool{}}
+func (f *FreeBSD) readAnchor() (loadedAnchor, error) {
+	a := loadedAnchor{redirects: map[peerRedirect]bool{}}
 	anchors, err := f.run(nil, pfctlCmd, "-sA")
 	if err != nil || !slices.Contains(strings.Fields(string(anchors)), pfAnchor) {
 		return a, err
@@ -98,16 +98,16 @@ func ruleSignature(l string) string {
 }
 
 // parseRedirect reads "rdr pass on wg0 inet proto udp from 10.0.0.5 to 10.0.0.1 port = vxlan -> 10.0.0.1 port 40000".
-func parseRedirect(l string) (redirect, bool) {
+func parseRedirect(l string) (peerRedirect, bool) {
 	w := strings.Fields(l)
 	from, to := slices.Index(w, "from"), slices.Index(w, "->")
 	if len(w) == 0 || w[0] != "rdr" || from < 0 || to < 0 || from+1 >= len(w) || to+3 >= len(w) || w[to+2] != "port" {
-		return redirect{}, false
+		return peerRedirect{}, false
 	}
 	src, err := netip.ParseAddr(w[from+1])
 	dst, derr := netip.ParseAddr(w[to+1])
 	p, perr := strconv.ParseUint(w[to+3], 10, 16)
-	return redirect{src, netip.AddrPortFrom(dst, uint16(p))}, err == nil && derr == nil && perr == nil
+	return peerRedirect{src, netip.AddrPortFrom(dst, uint16(p))}, err == nil && derr == nil && perr == nil
 }
 
 // filterRules: a redirected packet skips these, so the two blocks see only traffic that is not from a tunnel's own peer.
@@ -135,7 +135,7 @@ func filterRules(r BridgeRules) []string {
 }
 
 // pfRules is the whole anchor: pfctl -f replaces its rdr and filter rules in one transaction.
-func pfRules(r BridgeRules, redirects map[redirect]bool) string {
+func pfRules(r BridgeRules, redirects map[peerRedirect]bool) string {
 	var b strings.Builder
 	for _, x := range slices.SortedFunc(maps.Keys(redirects), compareRedirects) {
 		fmt.Fprintf(&b, "rdr pass on %s inet proto udp from %s to %s port %d -> %s port %d\n",

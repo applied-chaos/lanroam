@@ -68,8 +68,8 @@ func TestBPFRecoversWhenAPortIsRecreatedRealFreeBSD(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tap.close()
-	out := bpfWriters{open: openBPFPort, out: map[string]bpfWriter{}}
-	defer out.keep(nil)
+	out := bpfWriters{open: openBPFPort, openByPort: map[string]bpfWriter{}}
+	defer out.closeAllExcept(nil)
 	crosses := func(source byte) {
 		t.Helper()
 		var err error

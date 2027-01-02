@@ -37,7 +37,7 @@ func TestBPFWritersFollowTheirInterface(t *testing.T) {
 	w := bpfWriters{open: func(string) (io.WriteCloser, error) {
 		opened = append(opened, &fakeBPF{})
 		return opened[len(opened)-1], nil
-	}, out: map[string]bpfWriter{}}
+	}, openByPort: map[string]bpfWriter{}}
 	port := tunnelPort{name: "lrb1001", index: 5, vni: 1001}
 	send := func(wantOpened int) {
 		t.Helper()
@@ -51,10 +51,10 @@ func TestBPFWritersFollowTheirInterface(t *testing.T) {
 	send(1)
 	send(1)
 
-	port.index = 6 // recreated under the same name
+	port.index = 6
 	send(2)
 	if !opened[0].closed.Load() {
-		t.Error("the old interface's descriptor was left open")
+		t.Error("a port recreated under the same name kept its old descriptor")
 	}
 
 	opened[1].err = syscall.ENETDOWN // paused by the loop guard
@@ -69,10 +69,10 @@ func TestBPFWritersFollowTheirInterface(t *testing.T) {
 	}
 	send(3)
 
-	w.keep([]tunnelPort{port})
+	w.closeAllExcept([]tunnelPort{port})
 	send(3)
-	w.keep([]tunnelPort{{name: port.name, index: 7}})
-	if !opened[2].closed.Load() || len(w.out) != 0 {
+	w.closeAllExcept([]tunnelPort{{name: port.name, index: 7}})
+	if !opened[2].closed.Load() || len(w.openByPort) != 0 {
 		t.Error("a port that changed index was kept")
 	}
 }

@@ -26,7 +26,6 @@ type tapReader struct {
 	stop  atomic.Bool
 }
 
-// bpfTap reads every watched interface into one queue.
 type bpfTap struct {
 	open    func(ifname string) (bpfReader, error)
 	frames  chan tapFrame
@@ -38,7 +37,6 @@ func newBPFTap(open func(ifname string) (bpfReader, error)) *bpfTap {
 	return &bpfTap{open: open, frames: make(chan tapFrame, 64), reading: map[string]*tapReader{}}
 }
 
-// watch reads exactly the interfaces in ifs, by name and index, and reopens any whose reader failed.
 func (t *bpfTap) watch(ifs map[string]int) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -105,14 +103,13 @@ type bpfWriter struct {
 	index int
 }
 
-// bpfWriters keeps one open descriptor per tunnel port.
 type bpfWriters struct {
-	open func(ifname string) (io.WriteCloser, error)
-	out  map[string]bpfWriter
+	open       func(ifname string) (io.WriteCloser, error)
+	openByPort map[string]bpfWriter
 }
 
 func (w *bpfWriters) send(t tunnelPort, frame []byte) error {
-	d, ok := w.out[t.name]
+	d, ok := w.openByPort[t.name]
 	if ok && d.index != t.index {
 		w.evict(t.name)
 		ok = false
@@ -123,7 +120,7 @@ func (w *bpfWriters) send(t tunnelPort, frame []byte) error {
 			return err
 		}
 		d = bpfWriter{c, t.index}
-		w.out[t.name] = d
+		w.openByPort[t.name] = d
 	}
 	// A port that is down is one the loop guard paused; its descriptor is still good.
 	if _, err := d.Write(frame); err != nil && !errors.Is(err, syscall.ENETDOWN) {
@@ -134,17 +131,16 @@ func (w *bpfWriters) send(t tunnelPort, frame []byte) error {
 }
 
 func (w *bpfWriters) evict(name string) {
-	_ = w.out[name].Close()
-	delete(w.out, name)
+	_ = w.openByPort[name].Close()
+	delete(w.openByPort, name)
 }
 
-// keep closes the descriptors of every port not in ports.
-func (w *bpfWriters) keep(ports []tunnelPort) {
+func (w *bpfWriters) closeAllExcept(ports []tunnelPort) {
 	current := map[string]int{}
 	for _, p := range ports {
 		current[p.name] = p.index
 	}
-	for name, d := range w.out {
+	for name, d := range w.openByPort {
 		if index, ok := current[name]; !ok || index != d.index {
 			w.evict(name)
 		}

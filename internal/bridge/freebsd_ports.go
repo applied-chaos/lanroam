@@ -20,7 +20,7 @@ func settingsOf(p devicePort) devicePortSettings {
 	return devicePortSettings{exists: true, up: p.info.up, local: p.info.vxlan.local.Addr(), master: p.master}
 }
 
-func (s devicePortSettings) matches(p devicePort, redirects map[redirect]bool) bool {
+func (s devicePortSettings) matches(p devicePort, redirects map[peerRedirect]bool) bool {
 	x := p.info.vxlan
 	return x.vni == vxlan.VNI && x.remote.Port() == vxlan.Port && x.local.Addr() == s.local &&
 		p.master == s.master && p.info.up && redirects[redirectTo(x)]
@@ -65,7 +65,7 @@ func remotePorts(ifs map[string]*ifInfo) map[int]Port {
 	return ports
 }
 
-func (f *FreeBSD) sharedState(ports []devicePort, redirects map[redirect]bool) VXLANState {
+func (f *FreeBSD) sharedState(ports []devicePort, redirects map[peerRedirect]bool) VXLANState {
 	s := f.devices
 	if !s.exists && len(ports) > 0 {
 		s = settingsOf(ports[0])
@@ -163,11 +163,11 @@ func (f *FreeBSD) replaceDevicePort(ports []devicePort, dst netip.Addr) error {
 			}
 		}
 	}
-	free, err := f.freeLocalPorts()
+	local, _, err := f.freeLocalPorts()
 	if err != nil {
 		return err
 	}
-	local, s := free[0], f.devices
+	s := f.devices
 	err = f.createVXLAN(fmt.Sprintf("%s%d", devicePortPrefix, local-localPortBase), vxlan.VNI, netip.AddrPortFrom(s.local, local),
 		netip.AddrPortFrom(dst, vxlan.Port), s.master)
 	if err != nil {
@@ -176,13 +176,12 @@ func (f *FreeBSD) replaceDevicePort(ports []devicePort, dst netip.Addr) error {
 	return f.reloadRules()
 }
 
-// createRemotePort takes local ports from the top of the range, as Device ports are named by their place from the bottom.
 func (f *FreeBSD) createRemotePort(p Port) error {
-	free, err := f.freeLocalPorts()
+	_, local, err := f.freeLocalPorts()
 	if err != nil {
 		return err
 	}
-	err = f.createVXLAN(PortName(p.VNI), p.VNI, netip.AddrPortFrom(p.Local, free[len(free)-1]),
+	err = f.createVXLAN(PortName(p.VNI), p.VNI, netip.AddrPortFrom(p.Local, local),
 		netip.AddrPortFrom(p.Remote, uint16(p.DstPort)), p.Master)
 	if err != nil {
 		return err
@@ -198,11 +197,10 @@ func ownedTunnel(name string, i *ifInfo) bool {
 	return i.vxlan != nil && (strings.HasPrefix(name, devicePortPrefix) || strings.HasPrefix(name, ownedPortPrefix))
 }
 
-// freeLocalPorts returns at least one port or an error, lowest first.
-func (f *FreeBSD) freeLocalPorts() ([]uint16, error) {
+func (f *FreeBSD) freeLocalPorts() (lowest, highest uint16, err error) {
 	ifs, err := f.ifconfigAll()
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
 	used := map[uint16]bool{}
 	for name, i := range ifs {
@@ -210,16 +208,19 @@ func (f *FreeBSD) freeLocalPorts() ([]uint16, error) {
 			used[i.vxlan.local.Port()] = true
 		}
 	}
-	var free []uint16
 	for p := uint16(localPortBase); p < localPortLimit; p++ {
-		if !used[p] {
-			free = append(free, p)
+		if used[p] {
+			continue
 		}
+		if lowest == 0 {
+			lowest = p
+		}
+		highest = p
 	}
-	if len(free) == 0 {
-		return nil, fmt.Errorf("no free tunnel port: %d in use", maxLocalPorts)
+	if lowest == 0 {
+		return 0, 0, fmt.Errorf("no free tunnel port: %d in use", maxLocalPorts)
 	}
-	return free, nil
+	return lowest, highest, nil
 }
 
 type bridgeMembers struct {
