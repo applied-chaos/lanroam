@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/netip"
 	"regexp"
@@ -14,10 +16,9 @@ import (
 const redacted = "<redacted>"
 
 var (
-	ipv6Text   = regexp.MustCompile(`[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*`)
-	ipv4Text   = regexp.MustCompile(`\d{1,3}(\.\d{1,3}){3}`)
-	nameText   = regexp.MustCompile(`[A-Za-z0-9.-]+`)
-	jsonString = regexp.MustCompile(`"(\\.|[^"\\])*"`)
+	ipv6Text = regexp.MustCompile(`[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*`)
+	ipv4Text = regexp.MustCompile(`\d{1,3}(\.\d{1,3}){3}`)
+	nameText = regexp.MustCompile(`[A-Za-z0-9.-]+`)
 )
 
 type bridgeAddresses struct {
@@ -82,23 +83,69 @@ func maskAllAddrs(s string) string {
 	return maskAddrs(s, func(netip.Addr) bool { return true })
 }
 
-// scrub masks the Bridge in every string of v's JSON form, so a field added later is covered too.
+// scrub masks the Bridge in every string value of v's JSON form, so a field added later is covered too. It leaves keys
+// alone, since a Bridge may be named like one.
 func (b *bridgeAddresses) scrub(v any) (json.RawMessage, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
-	return jsonString.ReplaceAllFunc(raw, func(lit []byte) []byte {
-		var s string
-		if err := json.Unmarshal(lit, &s); err != nil {
-			return lit
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out bytes.Buffer
+	if err := b.maskValue(dec, &out); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// maskValue copies the next value of dec to out with its strings masked and its keys in the same order.
+func (b *bridgeAddresses) maskValue(dec *json.Decoder, out *bytes.Buffer) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	open, ok := tok.(json.Delim)
+	if !ok {
+		if s, ok := tok.(string); ok {
+			tok = b.mask(s)
 		}
-		out, err := json.Marshal(b.mask(s))
-		if err != nil {
-			return lit
+		return writeToken(out, tok)
+	}
+	out.WriteString(open.String())
+	for first := true; dec.More(); first = false {
+		if !first {
+			out.WriteByte(',')
 		}
-		return out
-	}), nil
+		if open == '{' {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if err := writeToken(out, key); err != nil {
+				return err
+			}
+			out.WriteByte(':')
+		}
+		if err := b.maskValue(dec, out); err != nil {
+			return err
+		}
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprint(out, end)
+	return err
+}
+
+func writeToken(out *bytes.Buffer, tok json.Token) error {
+	lit, err := json.Marshal(tok)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(lit)
+	return err
 }
 
 func (b *bridgeAddresses) dropRoutes(n *diagNetwork) {
