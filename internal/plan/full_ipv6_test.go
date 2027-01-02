@@ -1,4 +1,4 @@
-package linux
+package plan_test
 
 import (
 	"errors"
@@ -115,7 +115,7 @@ func (f *fakeIPv6Table) RemoveFilter() error {
 func (f *fakeIPv6Table) Complete(id uint64) error { return f.j.Complete(id) }
 
 // follow calls Follow and checks that the journal holds one entry for each change in place, and no other.
-func (f *fakeIPv6Table) follow(c *fullIPv6, router netip.Addr) (filter, rest error) {
+func (f *fakeIPv6Table) follow(c *plan.FullIPv6, router netip.Addr) (filter, rest error) {
 	f.t.Helper()
 	filter, rest = c.Follow(f, router)
 	f.checkJournal()
@@ -175,7 +175,7 @@ var (
 	routerA, routerB, noRouter = netip.MustParseAddr("fe80::a"), netip.MustParseAddr("fe80::b"), netip.Addr{}
 )
 
-func mustFollow(t *testing.T, f *fakeIPv6Table, c *fullIPv6, router netip.Addr) {
+func mustFollow(t *testing.T, f *fakeIPv6Table, c *plan.FullIPv6, router netip.Addr) {
 	t.Helper()
 	if filter, rest := f.follow(c, router); filter != nil || rest != nil {
 		t.Fatalf("filter %v, rest %v", filter, rest)
@@ -185,7 +185,7 @@ func mustFollow(t *testing.T, f *fakeIPv6Table, c *fullIPv6, router netip.Addr) 
 func TestFullIPv6FollowsTheHomeRouter(t *testing.T) {
 	for local, without := range map[plan.LocalIPv6]string{plan.BlockIPv6: "blocked filtered", "": "blocked filtered", plan.AllowIPv6: ""} {
 		t.Run("local "+string(local), func(t *testing.T) {
-			f, c := newFakeIPv6Table(t), &fullIPv6{Local: local}
+			f, c := newFakeIPv6Table(t), &plan.FullIPv6{Local: local}
 			mustFollow(t, f, c, noRouter)
 			f.is(without)
 			f.log = nil
@@ -223,7 +223,7 @@ func TestFullIPv6RecoversFromAHalfDoneChangeOfRouter(t *testing.T) {
 		noRouter: "blocked filtered",
 	} {
 		t.Run("then "+next.String(), func(t *testing.T) {
-			f, c := newFakeIPv6Table(t), &fullIPv6{Local: plan.BlockIPv6}
+			f, c := newFakeIPv6Table(t), &plan.FullIPv6{Local: plan.BlockIPv6}
 			mustFollow(t, f, c, routerA)
 			f.failing["default+ 8000::/1 fe80::b"] = true
 			for range 3 {
@@ -240,7 +240,7 @@ func TestFullIPv6RecoversFromAHalfDoneChangeOfRouter(t *testing.T) {
 }
 
 func TestFullIPv6StaysBlockedUntilEveryRouteHomeIsIn(t *testing.T) {
-	f, c := newFakeIPv6Table(t), &fullIPv6{}
+	f, c := newFakeIPv6Table(t), &plan.FullIPv6{}
 	mustFollow(t, f, c, noRouter)
 	f.failing["default+ 8000::/1 fe80::a"] = true
 	if _, rest := f.follow(c, routerA); rest == nil || c.Router().IsValid() {
@@ -252,7 +252,7 @@ func TestFullIPv6StaysBlockedUntilEveryRouteHomeIsIn(t *testing.T) {
 }
 
 func TestFullIPv6RetriesWhatTheSystemRefused(t *testing.T) {
-	f, c := newFakeIPv6Table(t), &fullIPv6{}
+	f, c := newFakeIPv6Table(t), &plan.FullIPv6{}
 	f.failing["block+ 64:ff9b::/96"] = true
 	for range 3 {
 		if filter, rest := f.follow(c, noRouter); filter != nil || rest == nil {
@@ -296,12 +296,12 @@ func TestFullIPv6FailsOnlyWithoutAFilterItNeeds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeIPv6Table(t)
 			f.failing["filter+"] = true
-			if filter, _ := (&fullIPv6{Local: tc.local}).Follow(f, tc.router); (filter != nil) != tc.needed {
+			if filter, _ := (&plan.FullIPv6{Local: tc.local}).Follow(f, tc.router); (filter != nil) != tc.needed {
 				t.Fatalf("got %v, want an error %v", filter, tc.needed)
 			}
 		})
 	}
-	f, c := newFakeIPv6Table(t), &fullIPv6{Local: plan.AllowIPv6}
+	f, c := newFakeIPv6Table(t), &plan.FullIPv6{Local: plan.AllowIPv6}
 	mustFollow(t, f, c, routerA)
 	f.failing["filter-"] = true
 	if filter, rest := f.follow(c, noRouter); filter != nil || rest == nil || !f.filtered {
@@ -313,7 +313,7 @@ func TestFullIPv6FailsOnlyWithoutAFilterItNeeds(t *testing.T) {
 }
 
 func TestFullIPv6HoldsWhileTheRouterIsUnknown(t *testing.T) {
-	hold := func(f *fakeIPv6Table, c *fullIPv6) {
+	hold := func(f *fakeIPv6Table, c *plan.FullIPv6) {
 		t.Helper()
 		if filter, rest := c.Hold(f); filter != nil || rest != nil {
 			t.Fatalf("filter %v, rest %v", filter, rest)
@@ -321,7 +321,7 @@ func TestFullIPv6HoldsWhileTheRouterIsUnknown(t *testing.T) {
 		f.checkJournal()
 	}
 	for local, before := range map[plan.LocalIPv6]string{plan.BlockIPv6: "blocked filtered", plan.AllowIPv6: "filtered"} {
-		f, c := newFakeIPv6Table(t), &fullIPv6{Local: local}
+		f, c := newFakeIPv6Table(t), &plan.FullIPv6{Local: local}
 		hold(f, c)
 		f.is(before)
 		mustFollow(t, f, c, routerA)
@@ -333,7 +333,7 @@ func TestFullIPv6HoldsWhileTheRouterIsUnknown(t *testing.T) {
 		hold(f, c) // repairs a filter that went missing
 		f.is("8000::/1>fe80::a ::/1>fe80::a filtered")
 	}
-	f, c := newFakeIPv6Table(t), &fullIPv6{Local: plan.AllowIPv6}
+	f, c := newFakeIPv6Table(t), &plan.FullIPv6{Local: plan.AllowIPv6}
 	mustFollow(t, f, c, noRouter)
 	hold(f, c)
 	f.is("") // the user's choice, and the home LAN was last seen without IPv6

@@ -53,11 +53,11 @@ func (s *session) primaryScript() string {
 	}
 	mask := net.IP(net.CIDRMask(s.lease.Subnet.Bits(), 32))
 	v4 := service(ipv4Key, fmt.Sprintf("d.add Addresses * %s\nd.add SubnetMasks * %s\n", s.lease.Address, mask), s.lease.Router.String())
-	if !s.v6.routes {
+	router := s.v6.full.Router()
+	if !router.IsValid() {
 		return v4 + "remove " + ipv6Key + "\n"
 	}
-	router, _, _ := strings.Cut(s.v6.defaultRouter, "%")
-	return v4 + service(ipv6Key, fmt.Sprintf("d.add Addresses * %s\nd.add PrefixLength * # 64\n", s.v6.addr), router)
+	return v4 + service(ipv6Key, fmt.Sprintf("d.add Addresses * %s\nd.add PrefixLength * # 64\n", s.v6.addr), router.WithZone("").String())
 }
 
 func (s *session) leavePrimary(ctx context.Context) {

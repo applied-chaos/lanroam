@@ -1,16 +1,14 @@
-package linux
+package plan
 
 import (
 	"errors"
 	"fmt"
 	"net/netip"
-
-	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
-// fullIPv6Ops are the changes fullIPv6 asks of an operating system. A journal entry ID returned with an error is for a
+// FullIPv6Ops are the changes FullIPv6 asks of an operating system. A journal entry ID returned with an error is for a
 // change that was not made. An ID of 0 means there is no entry.
-type fullIPv6Ops interface {
+type FullIPv6Ops interface {
 	// ReplaceDefault sends dst to router instead of old, which is invalid when dst has no route of ours yet.
 	ReplaceDefault(dst netip.Prefix, old, router netip.Addr) (journalID uint64, err error)
 	DeleteDefault(dst netip.Prefix, router netip.Addr) error
@@ -22,10 +20,10 @@ type fullIPv6Ops interface {
 	Complete(journalID uint64) error
 }
 
-// fullIPv6 keeps Full mode's IPv6 in the tunnel, or blocked. The block routes give applications an immediate error; the
+// FullIPv6 keeps Full mode's IPv6 in the tunnel, or blocked. The block routes give applications an immediate error; the
 // filter holds when the local network advertises more specific ones. The zero value blocks local IPv6 and is ready.
-type fullIPv6 struct {
-	Local plan.LocalIPv6
+type FullIPv6 struct {
+	Local LocalIPv6
 
 	followed bool
 	router   netip.Addr
@@ -42,15 +40,15 @@ type homeDefault struct {
 }
 
 // Router is the home LAN's router that every IPv6 default goes through, or invalid.
-func (f *fullIPv6) Router() netip.Addr { return f.router }
+func (f *FullIPv6) Router() netip.Addr { return f.router }
 
 // Hold is for while the home LAN's router is not known: what is open stays open and what is blocked stays blocked. Before
 // the first Follow everything is blocked. filter is why a filter that is needed is not in place.
-func (f *fullIPv6) Hold(ops fullIPv6Ops) (filter, rest error) {
-	if !f.followed || f.filtered || f.Local != plan.AllowIPv6 {
+func (f *FullIPv6) Hold(ops FullIPv6Ops) (filter, rest error) {
+	if !f.followed || f.filtered || f.Local != AllowIPv6 {
 		filter = f.keepFilter(ops)
 	}
-	if f.Local != plan.AllowIPv6 && !f.router.IsValid() {
+	if f.Local != AllowIPv6 && !f.router.IsValid() {
 		rest = f.addBlocks(ops)
 	}
 	return filter, rest
@@ -58,9 +56,9 @@ func (f *fullIPv6) Hold(ops fullIPv6Ops) (filter, rest error) {
 
 // Follow sends IPv6 to router, or blocks or opens it when the home LAN has none. filter is why a filter that is needed is
 // not in place. What failed otherwise is tried again at the next call.
-func (f *fullIPv6) Follow(ops fullIPv6Ops, router netip.Addr) (filter, rest error) {
+func (f *FullIPv6) Follow(ops FullIPv6Ops, router netip.Addr) (filter, rest error) {
 	f.followed = true
-	open := !router.IsValid() && f.Local == plan.AllowIPv6
+	open := !router.IsValid() && f.Local == AllowIPv6
 	if !open {
 		filter = f.keepFilter(ops)
 	}
@@ -79,7 +77,7 @@ func (f *fullIPv6) Follow(ops fullIPv6Ops, router netip.Addr) (filter, rest erro
 	return filter, rest
 }
 
-func (f *fullIPv6) keepFilter(ops fullIPv6Ops) error {
+func (f *FullIPv6) keepFilter(ops FullIPv6Ops) error {
 	id, err := ops.KeepFilter(f.filterID)
 	f.filterID = id
 	if err != nil {
@@ -89,11 +87,11 @@ func (f *fullIPv6) keepFilter(ops fullIPv6Ops) error {
 	return nil
 }
 
-func (f *fullIPv6) routeVia(ops fullIPv6Ops, router netip.Addr) error {
+func (f *FullIPv6) routeVia(ops FullIPv6Ops, router netip.Addr) error {
 	if f.defaults == nil {
 		f.defaults = map[netip.Prefix]homeDefault{}
 	}
-	for _, d := range plan.IPv6Default {
+	for _, d := range IPv6Default {
 		dst := netip.MustParsePrefix(d.Dest)
 		old := f.defaults[dst]
 		if old.router == router {
@@ -113,12 +111,12 @@ func (f *fullIPv6) routeVia(ops fullIPv6Ops, router netip.Addr) error {
 }
 
 // withdraw blocks before it removes the routes home, so that local IPv6 cannot leak in between.
-func (f *fullIPv6) withdraw(ops fullIPv6Ops) error {
+func (f *FullIPv6) withdraw(ops FullIPv6Ops) error {
 	var errs []error
-	if f.Local != plan.AllowIPv6 {
+	if f.Local != AllowIPv6 {
 		errs = append(errs, f.addBlocks(ops))
 	}
-	for _, r := range plan.IPv6Default {
+	for _, r := range IPv6Default {
 		dst := netip.MustParsePrefix(r.Dest)
 		d, ok := f.defaults[dst]
 		if !ok {
@@ -137,12 +135,12 @@ func (f *fullIPv6) withdraw(ops fullIPv6Ops) error {
 	return errors.Join(errs...)
 }
 
-func (f *fullIPv6) addBlocks(ops fullIPv6Ops) error {
+func (f *FullIPv6) addBlocks(ops FullIPv6Ops) error {
 	if f.blocks == nil {
 		f.blocks = map[netip.Prefix]uint64{}
 	}
 	var errs []error
-	for _, p := range plan.IPv6BlockPrefixes {
+	for _, p := range IPv6BlockPrefixes {
 		if _, ok := f.blocks[p]; ok {
 			continue
 		}
@@ -156,9 +154,9 @@ func (f *fullIPv6) addBlocks(ops fullIPv6Ops) error {
 	return errors.Join(errs...)
 }
 
-func (f *fullIPv6) removeBlocks(ops fullIPv6Ops) error {
+func (f *FullIPv6) removeBlocks(ops FullIPv6Ops) error {
 	var errs []error
-	for _, p := range plan.IPv6BlockPrefixes {
+	for _, p := range IPv6BlockPrefixes {
 		id, ok := f.blocks[p]
 		if !ok {
 			continue
@@ -173,7 +171,7 @@ func (f *fullIPv6) removeBlocks(ops fullIPv6Ops) error {
 	return errors.Join(errs...)
 }
 
-func complete(ops fullIPv6Ops, journalID uint64) error {
+func complete(ops FullIPv6Ops, journalID uint64) error {
 	if journalID == 0 {
 		return nil
 	}

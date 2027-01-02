@@ -42,7 +42,7 @@ type session struct {
 	closeConn func() error
 	physGW    netip.Addr
 	endpoint  netip.Addr
-	v6        fullIPv6
+	v6        plan.FullIPv6
 	routes    []plan.Route
 	contest   plan.Contest
 	shadowed  map[routeOp]uint64 // journal entry of each route shadowRoute removed

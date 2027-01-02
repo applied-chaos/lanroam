@@ -17,9 +17,6 @@ import (
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
-// ipv6Wait is how long Full mode holds IPv6 back for the LAN's router to appear. Without one, IPv6 stays on the local network.
-const ipv6Wait = 5 * time.Second
-
 // Backend is the Windows daemon.OS. New fills it with the production parts.
 type Backend struct {
 	System   System
@@ -54,6 +51,7 @@ type Forwarder interface {
 // Connect brings a Network up: adapter, data plane, DHCP, routes, DNS and IPv6.
 func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session, error) {
 	s := &session{b: b, spec: spec, endpoint: spec.Conn.Endpoint.Addr().Unmap()}
+	s.v6.full.Local = spec.LocalIPv6
 	if err := s.establish(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -85,11 +83,12 @@ type session struct {
 	}
 	v6 struct {
 		addr   string
-		wanted []netip.Prefix
-		router netip.Addr // LAN router wanted goes through; invalid while they wait
-		// release ends the block on the physical network's IPv6, nil when there is none; it is due at until.
+		full   plan.FullIPv6
+		wanted []netip.Prefix // Subnet mode's
+		router netip.Addr     // LAN router wanted goes through; invalid while they wait
+		// release ends the block on the physical network's IPv6, nil when there is none.
 		release func()
-		until   time.Time
+		until   time.Time // how long to wait for the LAN's router before opening local IPv6
 	}
 }
 
@@ -165,81 +164,10 @@ func (s *session) establish(ctx context.Context) error {
 	if err := s.applyLease(); err != nil {
 		return err
 	}
-	s.v6.addr = s.address6()
-	router := s.desiredRouter6()
-	if err := s.keepIPv6Blocked(router); err != nil {
-		return err
-	}
-	if err := s.followIPv6(router); err != nil {
+	if err := errors.Join(s.followIPv6()); err != nil {
 		return err
 	}
 	return s.keepLocalLANBlocked()
-}
-
-func (s *session) blockLocalIPv6() bool {
-	return s.spec.Mode == plan.Full && s.spec.LocalIPv6 != plan.AllowIPv6
-}
-
-func (s *session) holdIPv6() error {
-	if s.spec.Mode != plan.Full {
-		return nil
-	}
-	if s.blockLocalIPv6() {
-		release, err := s.b.System.BlockIPv6(s.adapter.GUID, s.endpoint)
-		if err != nil {
-			return fmt.Errorf("block local IPv6: %w", err)
-		}
-		s.v6.release = release
-		return nil
-	}
-	table, err := s.b.System.Routes()
-	if err != nil {
-		return err
-	}
-	public := netip.MustParseAddr(plan.IPv6Default[0].Probe)
-	if !slices.ContainsFunc(table, func(r Route) bool { return r.Iface != s.adapter.GUID && r.Dest.Contains(public) }) {
-		return nil
-	}
-	if s.v6.release, err = s.b.System.BlockIPv6(s.adapter.GUID, s.endpoint); err != nil {
-		return fmt.Errorf("hold IPv6 back: %w", err)
-	}
-	s.v6.until = s.b.Now().Add(ipv6Wait)
-	return nil
-}
-
-func (s *session) releaseIPv6() {
-	if s.v6.release != nil {
-		s.v6.release()
-		s.v6.release = nil
-	}
-}
-
-// keepIPv6Blocked blocks local IPv6 where the user wants that, and beside the home LAN's IPv6 whatever they want: routes
-// alone lose to more specific ones that the local network advertises.
-func (s *session) keepIPv6Blocked(router netip.Addr) error {
-	if s.spec.Mode != plan.Full || s.v6.release != nil || (!s.blockLocalIPv6() && !router.IsValid()) {
-		return nil
-	}
-	release, err := s.b.System.BlockIPv6(s.adapter.GUID, s.endpoint)
-	if err != nil {
-		return fmt.Errorf("block local IPv6: %w", err)
-	}
-	s.v6.release = release
-	return nil
-}
-
-func (s *session) followIPv6(router netip.Addr) error {
-	if err := s.route6(router); err != nil {
-		return err
-	}
-	if s.v6.release == nil || s.v6.router.IsValid() || s.blockLocalIPv6() {
-		return nil
-	}
-	if !s.b.Now().Before(s.v6.until) {
-		s.b.log().Info("no IPv6 router on LAN; IPv6 internet stays on local network")
-		s.releaseIPv6()
-	}
-	return nil
 }
 
 const pollInterval = 250 * time.Millisecond
@@ -267,11 +195,7 @@ func (s *session) applyLease() error {
 	for _, r := range p.Routes {
 		s.planned = append(s.planned, r.Dest)
 	}
-	if s.v6.wanted = p.IPv6; s.spec.Mode == plan.Full {
-		for _, r := range plan.IPv6Default {
-			s.v6.wanted = append(s.v6.wanted, netip.MustParsePrefix(r.Dest))
-		}
-	}
+	s.v6.wanted = p.IPv6
 	if s.covered(s.planned) {
 		if err := s.pin(); err != nil {
 			return err
@@ -302,20 +226,26 @@ func (s *session) applyLease() error {
 
 // addRoute journals and adds r. A route that was there before us is used but never journalled, so never deleted.
 func (s *session) addRoute(r Route) error {
+	_, err := s.addRouteID(r)
+	return err
+}
+
+func (s *session) addRouteID(r Route) (journalID uint64, err error) {
 	table, err := s.b.System.Routes()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if slices.ContainsFunc(table, r.same) {
-		return nil
+		return 0, nil
 	}
-	if err := s.record(opRoute, routeArgs(r)); err != nil {
-		return err
+	id, err := s.spec.Journal.Record(journal.Op{Kind: string(opRoute), Network: s.spec.Network, Args: routeArgs(r)})
+	if err != nil {
+		return 0, err
 	}
 	if err := s.b.System.AddRoute(r); err != nil {
-		return fmt.Errorf("route %s: %w", r.Dest, err)
+		return id, fmt.Errorf("route %s: %w", r.Dest, err)
 	}
-	return nil
+	return id, nil
 }
 
 // shadow removes routes that would pull home LAN traffic onto the physical network. Without a known physical path it
@@ -447,64 +377,6 @@ func (s *session) repin(table []Route) bool {
 	return true
 }
 
-// address6 is our stable IPv6 address on the LAN, public before unique-local, or "".
-func (s *session) address6() string {
-	as, _ := s.b.System.Addresses(s.adapter.GUID)
-	var local string
-	for _, a := range as {
-		ip := a.Prefix.Addr()
-		if !ip.Is6() || !a.Preferred || a.Temporary || !ip.IsGlobalUnicast() {
-			continue
-		}
-		if !ip.IsPrivate() {
-			return ip.String()
-		}
-		local = ip.String()
-	}
-	return local
-}
-
-func (s *session) desiredRouter6() netip.Addr {
-	if len(s.v6.wanted) == 0 {
-		return netip.Addr{}
-	}
-	ours, err := netip.ParseAddr(s.v6.addr)
-	if err != nil || (s.spec.Mode == plan.Full && ours.IsPrivate()) {
-		return netip.Addr{}
-	}
-	router, _ := s.plane.Router6(ours)
-	return router
-}
-
-func (s *session) route6(router netip.Addr) error {
-	if len(s.v6.wanted) == 0 {
-		return nil
-	}
-	if router == s.v6.router {
-		return nil
-	}
-	if router.IsValid() && s.covered(s.v6.wanted) {
-		if err := s.pin(); err != nil {
-			return err
-		}
-	}
-	for _, p := range s.v6.wanted {
-		if s.v6.router.IsValid() {
-			if _, err := s.b.System.DeleteRoute(Route{Dest: p, Iface: s.adapter.GUID, Gateway: s.v6.router}); err != nil {
-				return err
-			}
-		}
-		if router.IsValid() {
-			if err := s.addRoute(Route{Dest: p, Iface: s.adapter.GUID, Gateway: router}); err != nil {
-				return err
-			}
-		}
-	}
-	s.b.log().Info("IPv6 router changed", "from", s.v6.router, "to", router)
-	s.v6.router = router
-	return nil
-}
-
 const pingTimeout = time.Second
 
 // Health checks the session and repairs what it can: it re-pins the endpoint and rebinds the socket after a network change.
@@ -528,14 +400,13 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
 	}
-	s.v6.addr = s.address6()
-	router := s.desiredRouter6()
-	if err := s.keepIPv6Blocked(router); err != nil {
-		h.State, h.Reason = daemon.SessionLost, err.Error()
+	filter, rest := s.followIPv6()
+	if filter != nil {
+		h.State, h.Reason = daemon.SessionLost, filter.Error()
 		return h
 	}
-	if err := s.followIPv6(router); err != nil {
-		s.b.log().Warn("cannot update IPv6 routes", "err", err)
+	if rest != nil {
+		s.b.log().Warn("cannot update IPv6 routes", "err", rest)
 	}
 	s.followDNS()
 	s.updateDNS()
@@ -550,7 +421,7 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 	}
 	h.LocalDNS, h.RefusedDomain = s.localDNS, plan.RefusedDomain(s.spec.Mode, s.lease)
 	h.IPv6, h.Routes = s.v6.addr, s.installedRoutes()
-	if !s.v6.router.IsValid() && s.spec.Mode != plan.Full {
+	if !s.v6.router.IsValid() {
 		h.PendingRoutes = s.v6.wanted
 	}
 	if !ok || age > daemon.HandshakeStaleAfter {
@@ -623,6 +494,11 @@ func (s *session) installedRoutes() []plan.Route {
 	}
 	for _, r := range s.routes {
 		add(r)
+	}
+	if router := s.v6.full.Router(); router.IsValid() {
+		for _, d := range plan.IPv6Default {
+			add(Route{Dest: netip.MustParsePrefix(d.Dest), Gateway: router})
+		}
 	}
 	if s.v6.router.IsValid() {
 		for _, p := range s.v6.wanted {

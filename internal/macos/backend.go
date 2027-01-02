@@ -273,7 +273,7 @@ func (s *session) establish(ctx context.Context) error {
 		return err
 	}
 	s.dropHomeRoutes(ctx, s.routeTable(ctx))
-	if s.v6.routes { // IPv6 that was open until now goes through the tunnel
+	if s.v6.full.Router().IsValid() { // IPv6 that was open until now goes through the tunnel
 		if err := s.applyFilter(ctx); err != nil {
 			return err
 		}

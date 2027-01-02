@@ -1147,10 +1147,24 @@ func TestFullModeIPv6FollowsTheRouter(t *testing.T) {
 	if r.has("::/1 {TAP} fe80::1") || !r.has("::/1 {TAP} fe80::2") {
 		t.Errorf("routes %v", r.sys.routes())
 	}
+	journalled := func() (gateways []string) {
+		for _, op := range r.j.Pending() {
+			if strings.HasSuffix(op.Args["dest"], "::/1") {
+				gateways = append(gateways, op.Args["gateway"])
+			}
+		}
+		return gateways
+	}
+	if got := journalled(); !slices.Equal(got, []string{"fe80::2", "fe80::2"}) {
+		t.Errorf("the journal has IPv6 defaults through %v", got)
+	}
 	r.plane.router = netip.Addr{}
 	s.Health(context.Background())
 	if r.has("::/1 {TAP} fe80::2") {
 		t.Error("the IPv6 default outlived its router")
+	}
+	if got := journalled(); len(got) != 0 {
+		t.Errorf("the journal still has IPv6 defaults through %v", got)
 	}
 }
 
