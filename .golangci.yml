@@ -40,7 +40,7 @@ linters:
       - path: _(windows|freebsd)\.go$
         linters: [gosec]
         text: G103
-      # Packet fields and kernel structures: the values are bounded by the formats they are read from or written to.
+      # Packet fields, kernel structures and indexes of short lists: the values are bounded well inside the smaller type.
       - path: ^(cmd/lanroamd/.*_windows|internal/(bridge|dhcp|dnsforward|linux|packet|plan|vxlan|windows)/.*)\.go$
         linters: [gosec]
         text: G115

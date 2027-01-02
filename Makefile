@@ -46,7 +46,6 @@ comment-lint:
 $(SHELLCHECK_BIN):
 	scripts/fetch-shellcheck.sh $(SHELLCHECK_VERSION) $@
 
-# Every tracked file with a shell's shebang, whatever its name.
 shellcheck: $(SHELLCHECK_BIN)
 	git grep -lE '^#!.*sh( |$$)' | xargs $(SHELLCHECK_BIN)
 
@@ -65,12 +64,12 @@ test-scripts:
 	scripts/updater-manifest.test.sh
 	bash scripts/rerun-stalled-macos.test.sh
 
-# The host is Linux in the CI lint job; the other systems' files are linted from there too. Without cgo, the macOS files
-# that use it are left out.
+# The host is Linux in the CI lint job; the other systems' files are linted from there too.
 $(GOLANGCI_LINT_BIN):
 	GOBIN=$(CURDIR)/.tools go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	mv .tools/golangci-lint $@
 
+# Without cgo, the macOS files that use it are left out.
 lint: $(NEEDS_BORINGTUN) $(GOLANGCI_LINT_BIN)
 	GOOS=linux $(GOLANGCI_LINT_BIN) run
 	GOOS=windows $(GOLANGCI_LINT_BIN) run

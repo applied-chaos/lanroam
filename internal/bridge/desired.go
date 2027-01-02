@@ -232,9 +232,12 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 
 // ResolveEndpoint looks up a Remote bridge's Bridge endpoint as a Device does; on failure the tunnel keeps its last address.
 func (d Desired) ResolveEndpoint(ctx context.Context) (Desired, error) {
+	if d.Remote == nil {
+		return d, nil
+	}
 	b, l, err := remoteBridgePeer(d)
 	if err != nil {
-		return d, nil //nolint:nilerr // not a Remote bridge, so there is nothing to look up
+		return d, err
 	}
 	ep, err := d.Remote.Bridge.Resolve(ctx)
 	if err != nil {
