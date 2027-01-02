@@ -50,8 +50,8 @@ func TestLoginMakesAKeyTheBridgeDerivesToo(t *testing.T) {
 	e := newEnv(t, nil)
 	e.login()
 	d := e.device()
-	if d.KEMPrivate == "" || len(e.admin.KEMKeys) != 1 || e.admin.KEMKeys[0] != d.KEMPublic {
-		t.Fatalf("ML-KEM key not registered: %v", e.admin.KEMKeys)
+	if d.KEMPrivate == "" || len(e.admin.Calls().KEMKeys) != 1 || e.admin.Calls().KEMKeys[0] != d.KEMPublic {
+		t.Fatalf("ML-KEM key not registered: %v", e.admin.Calls().KEMKeys)
 	}
 	if d.PSK == nil || d.PSK.Current != e.bridgeKey(d).String() {
 		t.Fatalf("Client and Bridge disagree: %+v", d.PSK)
@@ -74,8 +74,8 @@ func TestKeyIsRotatedAfterThirtyDaysKeepingTheOldOneAsFallback(t *testing.T) {
 	}
 	_ = e.client.Down(context.Background())
 	e.agePSK(29 * 24 * time.Hour)
-	if _, err := e.client.Up(context.Background(), "Home"); err != nil || len(e.admin.PSKSubmissions) != 1 {
-		t.Fatalf("29 days: %v %d", err, len(e.admin.PSKSubmissions))
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil || len(e.admin.Calls().PSKSubmissions) != 1 {
+		t.Fatalf("29 days: %v %d", err, len(e.admin.Calls().PSKSubmissions))
 	}
 	_ = e.client.Down(context.Background())
 	e.agePSK(2 * 24 * time.Hour)
@@ -83,8 +83,8 @@ func TestKeyIsRotatedAfterThirtyDaysKeepingTheOldOneAsFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := e.device()
-	if len(e.admin.PSKSubmissions) != 2 || d.PSK.Previous != first.Current || d.PSK.Current == first.Current || d.PSK.Current != e.bridgeKey(d).String() {
-		t.Fatalf("rotation: %d submissions, %+v", len(e.admin.PSKSubmissions), d.PSK)
+	if len(e.admin.Calls().PSKSubmissions) != 2 || d.PSK.Previous != first.Current || d.PSK.Current == first.Current || d.PSK.Current != e.bridgeKey(d).String() {
+		t.Fatalf("rotation: %d submissions, %+v", len(e.admin.Calls().PSKSubmissions), d.PSK)
 	}
 	if got := e.os.specs[len(e.os.specs)-1].Conn.PSK.String(); got != d.PSK.Current {
 		t.Fatal("the tunnel is not using the new key")
@@ -102,7 +102,7 @@ func TestNewBridgeKeyMakesANewEncapsulationWithNoFallback(t *testing.T) {
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
 	}
-	if d := e.device(); d.PSK.BridgeKEMKey != pub || d.PSK.Previous != "" || len(e.admin.PSKSubmissions) != 2 {
+	if d := e.device(); d.PSK.BridgeKEMKey != pub || d.PSK.Previous != "" || len(e.admin.Calls().PSKSubmissions) != 2 {
 		t.Fatalf("%+v", d.PSK)
 	}
 }
@@ -164,8 +164,8 @@ func TestANewBridgeWireGuardKeyMakesANewEncapsulationWithNoFallback(t *testing.T
 		t.Fatal(err)
 	}
 	d := e.device()
-	if len(e.admin.PSKSubmissions) != 2 || d.PSK.Previous != "" || d.PSK.Current != e.bridgeKey(d).String() {
-		t.Fatalf("%d submissions, %+v", len(e.admin.PSKSubmissions), d.PSK)
+	if len(e.admin.Calls().PSKSubmissions) != 2 || d.PSK.Previous != "" || d.PSK.Current != e.bridgeKey(d).String() {
+		t.Fatalf("%d submissions, %+v", len(e.admin.Calls().PSKSubmissions), d.PSK)
 	}
 }
 

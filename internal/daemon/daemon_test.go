@@ -746,7 +746,7 @@ func TestTokenLoginEnrolsWithoutApprovalAndSendsMachineID(t *testing.T) {
 	if len(id) < 16 {
 		t.Fatalf("machine id %q", id)
 	}
-	if v := e.admin.Versions; len(v) == 0 || v[0] != "1.2.3" {
+	if v := e.admin.Calls().Versions; len(v) == 0 || v[0] != "1.2.3" {
 		t.Fatalf("X-Client-Version %v", v)
 	}
 
@@ -882,11 +882,7 @@ func TestLoginToAConnectedNetworkSubmitsNoSecret(t *testing.T) {
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
 	}
-	submissions := func() int {
-		e.admin.Lock()
-		defer e.admin.Unlock()
-		return len(e.admin.PSKSubmissions)
-	}
+	submissions := func() int { return len(e.admin.Calls().PSKSubmissions) }
 	before := submissions()
 	e.admin.AddToken("lre_again", 1)
 	if _, err := e.client.LoginToken(context.Background(), ipc.TokenLogin{Token: "lre_again", Name: "box", OS: "linux"}); err == nil {
@@ -911,10 +907,8 @@ func TestMachineIDFromTheSystemIsSentOnSignInAndRefresh(t *testing.T) {
 	if _, err := e.client.Refresh(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
 	}
-	e.admin.Lock()
-	defer e.admin.Unlock()
-	if n := len(e.admin.RefreshMachines); n == 0 || e.admin.RefreshMachines[n-1] != id {
-		t.Fatalf("refreshed as %q", e.admin.RefreshMachines)
+	if ms := e.admin.Calls().RefreshMachines; len(ms) == 0 || ms[len(ms)-1] != id {
+		t.Fatalf("refreshed as %q", ms)
 	}
 }
 
@@ -1044,10 +1038,7 @@ func TestDecliningABrowserLoginStoresNothingAndRevokesTheDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.admin.Lock()
-	sent := len(e.admin.PSKSubmissions)
-	e.admin.Unlock()
-	if sent != 0 {
+	if len(e.admin.Calls().PSKSubmissions) != 0 {
 		t.Fatal("submitted a secret before the user confirmed, which is when Admin hands over a reused Device")
 	}
 	if err := e.client.LoginDecline(context.Background(), pv.ConfirmID); err != nil {

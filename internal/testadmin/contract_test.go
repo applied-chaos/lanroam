@@ -82,3 +82,36 @@ func TestFakeAdminAndClientFollowThePinnedContract(t *testing.T) {
 		t.Fatal("want 403")
 	}
 }
+
+func TestSettingsChangeSafelyWhileAClientCalls(t *testing.T) {
+	a := testadmin.NewWith(testadmin.Contract(t))
+	defer a.Close()
+	a.Approve()
+	ctx := context.Background()
+	cl := admin.New(a.URL, nil).WithVersion("1.2.3")
+	tok, err := cl.ExchangeDeviceCode(ctx, "dc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for range 50 {
+			if _, err := cl.RegisterDevice(ctx, tok.AccessToken, "pub", ""); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for running := true; running; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			running = false
+		default:
+			a.Quietly(func() { a.DeviceAddr = "100.96.0.3" })
+		}
+	}
+}

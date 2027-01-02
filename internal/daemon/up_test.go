@@ -330,8 +330,8 @@ func TestPendingRoutingIsUploadedOnceOnTheNextSync(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(e.admin.RoutingPuts) != 1 || e.admin.RouteMode != "subnet" {
-		t.Fatalf("puts %v mode %q", e.admin.RoutingPuts, e.admin.RouteMode)
+	if len(e.admin.Calls().RoutingPuts) != 1 || e.admin.RouteMode != "subnet" {
+		t.Fatalf("puts %v mode %q", e.admin.Calls().RoutingPuts, e.admin.RouteMode)
 	}
 	dev, _, _ = e.store().Get(testadmin.DefaultNetworkID)
 	if dev.PendingRouting != nil || dev.Profile.RouteMode != plan.Subnet || len(dev.Profile.Routes) != 1 {
@@ -372,8 +372,8 @@ func TestPendingRoutingKeepsAModeAlreadySetInAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := e.client.Refresh(context.Background(), "Home")
-	if err != nil || len(e.admin.RoutingPuts) != 0 || len(n.Routes) != 1 || n.Routes[0].String() != "10.30.0.0/16" {
-		t.Fatalf("%+v %v puts %v", n, err, e.admin.RoutingPuts)
+	if err != nil || len(e.admin.Calls().RoutingPuts) != 0 || len(n.Routes) != 1 || n.Routes[0].String() != "10.30.0.0/16" {
+		t.Fatalf("%+v %v puts %v", n, err, e.admin.Calls().RoutingPuts)
 	}
 	if dev, _, _ = e.store().Get(testadmin.DefaultNetworkID); dev.PendingRouting != nil {
 		t.Fatalf("kept the local mode: %+v", dev)

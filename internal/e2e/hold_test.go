@@ -168,7 +168,7 @@ func TestTrafficStaysBlockedWhileReconnecting(t *testing.T) {
 			t.Fatal("setup: nothing left to clean up")
 		}
 		// What the service manager runs when the service stops for any reason.
-		if out, err := r.client(filepath.Join(r.bins, "lanroamd"), "unblock"); err != nil {
+		if out, err := r.client(filepath.Join(bins, "lanroamd"), "unblock"); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 		if r.held() {
@@ -189,7 +189,7 @@ func TestTrafficStaysBlockedWhileReconnecting(t *testing.T) {
 		if err := os.WriteFile(journal, []byte("damaged\n"+was), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		broken := start(t, nsClient, []string{"LANROAM_STATE_DIR=" + r.state, "LANROAM_SOCKET=" + r.sock}, filepath.Join(r.bins, "lanroamd"))
+		broken := start(t, nsClient, []string{"LANROAM_STATE_DIR=" + r.state, "LANROAM_SOCKET=" + r.sock}, filepath.Join(bins, "lanroamd"))
 		<-broken.done
 		if r.held() {
 			t.Fatal("still blocked")
