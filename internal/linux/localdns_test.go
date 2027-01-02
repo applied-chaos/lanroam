@@ -107,6 +107,35 @@ func TestAHomeDomainFixedDuringASessionIsTakenUp(t *testing.T) {
 	}
 }
 
+func TestARenewedLeaseChangesTheHomeDNSServerAndDomain(t *testing.T) {
+	calls := stubResolvectl(t, "")
+	subnet := &session{b: &Backend{DNS: DNSResolved}, spec: daemon.Spec{Mode: plan.Subnet}}
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "resolv.conf")
+	j, err := journal.Open(filepath.Join(dir, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	full := &session{b: &Backend{DNS: DNSResolvConf, ResolvConf: conf, StateDir: dir}, spec: daemon.Spec{Mode: plan.Full, Journal: j}}
+	first := dhcp.Lease{DNS: []netip.Addr{netip.MustParseAddr("192.168.160.1")}, Domain: "home.lan"}
+	renewed := dhcp.Lease{DNS: []netip.Addr{netip.MustParseAddr("192.168.160.2")}, Domain: "new.lan"}
+	for _, l := range []dhcp.Lease{first, renewed, renewed, {}} { // a lease without DNS keeps what there was
+		subnet.followDNS(t.Context(), l)
+		full.followDNS(t.Context(), l)
+	}
+	got := calls()
+	if strings.Count(got, "dns "+VXLANInterface+" 192.168.160.2") != 1 || !strings.HasSuffix(got, "domain "+VXLANInterface+" ~new.lan\ndefault-route "+VXLANInterface+" no\n") {
+		t.Errorf("resolvectl %q", got)
+	}
+	if b, err := os.ReadFile(conf); err != nil || !strings.HasSuffix(string(b), "nameserver 192.168.160.2\nsearch new.lan\n") {
+		t.Errorf("resolv.conf %q, %v", b, err)
+	}
+	if n := len(j.Pending()); n != 1 {
+		t.Errorf("%d journal entries for one file", n)
+	}
+}
+
 func TestAStuckResolverDoesNotHoldUpDisconnecting(t *testing.T) {
 	stubResolvectl(t, "exec sleep 60")
 	start := time.Now()

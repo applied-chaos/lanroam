@@ -36,7 +36,7 @@ func watchFiles(ctx context.Context, paths ...string) (<-chan struct{}, error) {
 		watched[int32(wd)] = append(watched[int32(wd)], filepath.Base(p))
 	}
 	context.AfterFunc(ctx, func() { _ = f.Close() })
-	out := make(chan struct{})
+	out := make(chan struct{}, 1)
 	go func() {
 		defer close(out)
 		buf := make([]byte, 16*(unix.SizeofInotifyEvent+unix.NAME_MAX+1))
@@ -46,7 +46,10 @@ func watchFiles(ctx context.Context, paths ...string) (<-chan struct{}, error) {
 				return
 			}
 			if mentions(buf[:n], watched) {
-				out <- struct{}{}
+				select {
+				case out <- struct{}{}:
+				default: // a signal is already waiting
+				}
 			}
 		}
 	}()
@@ -56,7 +59,11 @@ func watchFiles(ctx context.Context, paths ...string) (<-chan struct{}, error) {
 func mentions(events []byte, watched map[int32][]string) bool {
 	for len(events) >= unix.SizeofInotifyEvent {
 		wd := int32(binary.NativeEndian.Uint32(events))
-		end := unix.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(events[12:]))
+		nameLen := binary.NativeEndian.Uint32(events[12:])
+		if uint64(nameLen) > uint64(len(events)-unix.SizeofInotifyEvent) {
+			return false
+		}
+		end := unix.SizeofInotifyEvent + int(nameLen)
 		name, _, _ := bytes.Cut(events[unix.SizeofInotifyEvent:end], []byte{0})
 		if slices.Contains(watched[wd], string(name)) {
 			return true
