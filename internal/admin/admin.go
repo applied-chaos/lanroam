@@ -28,6 +28,9 @@ type Client struct {
 	version string
 }
 
+// keepRedirect returns a redirect as the answer: following it would hand tokens to wherever it points.
+func keepRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // WithVersion sends this Client's version (bare semver) as X-Client-Version on every call.
 func (c *Client) WithVersion(v string) *Client {
 	c.version = v
@@ -39,7 +42,9 @@ func New(base string, h *http.Client) *Client {
 	if h == nil {
 		h = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Client{base: strings.TrimSuffix(base, "/") + "/api/v1", http: h}
+	own := *h
+	own.CheckRedirect = keepRedirect
+	return &Client{base: strings.TrimSuffix(base, "/") + "/api/v1", http: &own}
 }
 
 // CloseIdle drops pooled connections, whose source address may no longer exist.
@@ -80,25 +85,32 @@ func IsUnauthorized(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
 }
 
-// IsDisabled reports Admin refusing a refresh because the Device is disabled.
+// IsDisabled reports Admin refusing a call because the Device is disabled.
 func IsDisabled(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && e.Reason == "device_disabled"
+	return errors.As(err, &e) && (e.Reason == "device_disabled" || e.Code == "device_disabled")
 }
 
-// IsSuspended reports Admin refusing a call because the Device, Network, Membership or Account is Suspended.
+// IsRefusal reports Admin itself turning a request down. A proxy's error page and a rate limit are not refusals.
+func IsRefusal(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code != "" && e.Status/100 == 4 && e.Status != http.StatusTooManyRequests
+}
+
+// IsSuspended reports Admin refusing a call because the Device, Network, Membership or Account is Suspended. The status
+// alone does not say so: captive portals and proxies answer 403 too.
 func IsSuspended(err error) bool {
 	var e *Error
 	if !errors.As(err, &e) {
 		return false
 	}
-	return e.Status == http.StatusForbidden ||
-		e.Reason == "suspended" ||
-		e.Code == "account_suspended" ||
-		e.Code == "device_suspended" ||
-		e.Code == "network_suspended" ||
-		e.Code == "suspended" ||
-		(e.Code == "access_denied" && strings.Contains(strings.ToLower(e.Description), "suspend"))
+	switch e.Code {
+	case "account_suspended", "device_suspended", "network_suspended", "membership_suspended", "suspended":
+		return true
+	case "access_denied":
+		return strings.Contains(strings.ToLower(e.Description), "suspend")
+	}
+	return e.Reason == "suspended"
 }
 
 type DeviceAuthorization struct {
@@ -218,34 +230,48 @@ func (c *Client) do(ctx context.Context, method, path string, bearer string, for
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		return answerError(resp)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
 		return err
-	}
-	if resp.StatusCode/100 != 2 {
-		e := &Error{Status: resp.StatusCode}
-		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
-			e.RetryAfter = time.Duration(n) * time.Second
-		}
-		var p struct {
-			Error       string `json:"error"`
-			Code        string `json:"code"`
-			Description string `json:"error_description"`
-			Message     string `json:"message"`
-			Reason      string `json:"reason"`
-			Min         string `json:"min_client_version"`
-			Recommended string `json:"recommended_client_version"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		e.Code, e.Reason = cmp.Or(p.Error, p.Code), p.Reason
-		e.Description = cmp.Or(p.Description, p.Message)
-		e.MinClientVersion, e.RecommendedClientVersion = p.Min, p.Recommended
-		return e
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
 	return json.Unmarshal(raw, out)
+}
+
+const maxAnswer = 1 << 20
+
+func answerError(resp *http.Response) error {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	if err != nil {
+		return err
+	}
+	e := &Error{Status: resp.StatusCode}
+	if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
+		e.RetryAfter = time.Duration(n) * time.Second
+	}
+	if resp.StatusCode/100 == 3 {
+		e.Description = "unexpected redirect; check the Admin server address"
+		return e
+	}
+	var p struct {
+		Error       string `json:"error"`
+		Code        string `json:"code"`
+		Description string `json:"error_description"`
+		Message     string `json:"message"`
+		Reason      string `json:"reason"`
+		Min         string `json:"min_client_version"`
+		Recommended string `json:"recommended_client_version"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	e.Code, e.Reason = cmp.Or(p.Error, p.Code), p.Reason
+	e.Description = cmp.Or(p.Description, p.Message)
+	e.MinClientVersion, e.RecommendedClientVersion = p.Min, p.Recommended
+	return e
 }
 
 // withMachineID adds machine_id unless empty, which the contract rejects.
