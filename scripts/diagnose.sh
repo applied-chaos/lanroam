@@ -15,11 +15,13 @@ redact() {
   sep='[[:space:]]*(=>|[:=])[[:space:]]*'
   # A quoted value, and one in JSON that is itself inside a JSON string; either may be cut off by the end of the line.
   value='"([^\"]|\\.)*("|$)|\\"([^\"]|\\\\\\"|\\\\)*(\\"|$)|\\{2,}"[^"]*("|$)|'"'[^']*'|[^[:space:],}\"']+"
+  # A password may hold an unescaped slash, so a port and path followed by an @ are hidden as well.
   redact_pem | sed -E \
     -e 's/(lr[a-z]_)[A-Za-z0-9_-]+/\1[REDACTED]/g' \
     -e 's/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]*)*/[REDACTED-JWT]/g' \
+    -e "s/(:\\/\\/)[^/:[:space:]\"'<>]*:[^[:space:]\"'<>]*@/\\1[REDACTED]@/g" \
     -e "s/(:\\/\\/)[^/[:space:]\"'<>]+@/\\1[REDACTED]@/g" \
-    -e "s/[A-Za-z0-9._~%+-]+:[^]/@\\\"'[:space:]]+@([A-Za-z0-9[])/[REDACTED]@\\1/g" \
+    -e "s/[A-Za-z0-9._~%+-]+:[^]@\\\"'[:space:]]+@([A-Za-z0-9[])/[REDACTED]@\\1/g" \
     -e "s/(${cookie}${quote}${sep}).*/\\1[REDACTED]/" \
     -e "s/(${auth}${quote}${sep}\\[?${quote})[Dd][Ii][Gg][Ee][Ss][Tt][[:space:]].*/\\1[REDACTED]/" \
     -e "s/(${auth}${quote}${sep}\\[?${quote})[A-Za-z]+[[:space:]]+[^]\\\"'[:space:]]+/\\1[REDACTED]/g" \

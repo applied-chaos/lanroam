@@ -67,6 +67,12 @@ EOF
 redacts 'URL credentials' 'kim hunter2 p@ss only-user' 'https:// admin.example:8443/path socks5:// proxy.example mail@host.example' <<EOF
 https://kim:hunter2@admin.example:8443/path socks5://kim:p@ss@proxy.example https://only-user@admin.example mail@host.example
 EOF
+redacts 'a slash in the password' 'pa/ss user' 'https:// host.example/x kim https://h.example:8443/x' <<EOF
+{"url":"https://user:pa/ss@host.example/x"} kim socks5 https://h.example:8443/x
+EOF
+redacts 'a slash in a password without a scheme' 'hun/ter2 ter2' 'proxy.example:3128' <<EOF
+pat:hun/ter2@proxy.example:3128
+EOF
 redacts 'credentials without a scheme' 'pat hunter2' 'proxy.example:3128' <<EOF
 proxy pat:hunter2@proxy.example:3128
 EOF
