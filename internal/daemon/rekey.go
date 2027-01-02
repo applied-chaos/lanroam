@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"time"
-
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/state"
@@ -44,24 +42,16 @@ func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 // closeRekeyed stops a connected session so nothing more is journalled under the old ID.
 func (d *Daemon) closeRekeyed(from string) {
 	if a := d.active; a != nil && a.network == from {
-		d.sess.Store(nil)
-		if a.sess != nil {
-			a.sess.Close()
-			a.sess = nil
-		}
+		d.closeLocked(a)
 	}
 }
 
 // followRekey moves what is held in memory to the new ID, and has supervise rebuild the session closeRekeyed stopped.
 func (d *Daemon) followRekey(from, to string) {
 	if a := d.active; a != nil && a.network == from {
-		a.network = to
-		a.failures, a.retryAt = 0, time.Time{}
+		d.setNetworkIDLocked(a, to)
+		a.resetBackoff()
 		a.checkNow()
-		d.live.Store(&to)
-		if d.isReconnecting(from) {
-			d.reconnecting.Store(&to)
-		}
 	}
 	if e := d.lastErr.Load(); e != nil && e.network == from {
 		d.lastErr.Store(nil)

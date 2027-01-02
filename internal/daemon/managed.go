@@ -61,10 +61,7 @@ func (d *Daemon) applyNewPolicyAndExplainLocked(ctx context.Context, r state.Dev
 			r.PendingRouting = nil
 		}
 		a.lastProfile, a.retryAt = time.Time{}, time.Time{}
-		select {
-		case a.wake <- struct{}{}:
-		default:
-		}
+		a.checkNow()
 	} else if fresh, err := d.refreshProfile(ctx, r); err == nil {
 		r = fresh
 	}
