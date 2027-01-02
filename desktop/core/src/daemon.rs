@@ -318,9 +318,7 @@ impl SocketDaemon {
             body.len()
         );
         s.write_all(req.as_bytes()).map_err(|e| DaemonError::Io(e.to_string()))?;
-        let mut raw = Vec::new();
-        s.read_to_end(&mut raw).map_err(|e| DaemonError::Io(e.to_string()))?;
-        let (status, body) = parse_response(&raw)?;
+        let (status, body) = parse_response(&read_reply(&mut s)?)?;
         if (200..300).contains(&status) {
             return Ok(body);
         }
@@ -355,6 +353,20 @@ impl SocketDaemon {
     }
 }
 
+/// Far above the largest real reply, the last 500 log lines.
+const MAX_REPLY: u64 = 16 << 20;
+
+fn read_reply(s: &mut impl Read) -> Result<Vec<u8>, DaemonError> {
+    let mut raw = Vec::new();
+    s.take(MAX_REPLY + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| DaemonError::Io(e.to_string()))?;
+    if raw.len() as u64 > MAX_REPLY {
+        return Err(DaemonError::Io("The LANRoam service sent too large a reply.".into()));
+    }
+    Ok(raw)
+}
+
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
 }
@@ -377,11 +389,9 @@ fn parse_response(raw: &[u8]) -> Result<(u16, String), DaemonError> {
             if size == 0 {
                 break;
             }
-            if body.len() < size + 2 {
-                return Err(bad());
-            }
+            let end = size.checked_add(2).filter(|&end| end <= body.len()).ok_or_else(bad)?;
             out.extend_from_slice(&body[..size]);
-            body = &body[size + 2..];
+            body = &body[end..];
         }
     } else {
         out.extend_from_slice(body);
@@ -582,6 +592,28 @@ mod tests {
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n{\"versio\r\n11\r\nn\":\"9\",\"networks\"\r\n4\r\n:[]}\r\n0\r\n\r\n",
         );
         assert_eq!(d.status().unwrap().version, "9");
+    }
+
+    #[test]
+    fn a_chunk_longer_than_the_reply_is_unreadable() {
+        for size in ["ffffffffffffffff", "fffffffffffffffe", "9", "10000000000000000"] {
+            let raw = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\n{{}}\r\n0\r\n\r\n");
+            assert!(matches!(parse_response(raw.as_bytes()), Err(DaemonError::Io(_))), "{size}");
+        }
+    }
+
+    #[test]
+    fn a_reply_is_read_only_up_to_the_limit() {
+        assert_eq!(
+            read_reply(&mut std::io::repeat(b'x').take(MAX_REPLY)).unwrap().len() as u64,
+            MAX_REPLY
+        );
+        let mut endless = std::io::repeat(b'x').take(MAX_REPLY * 2);
+        assert_eq!(
+            read_reply(&mut endless).map(|r| r.len()).unwrap_err().to_string(),
+            "The LANRoam service sent too large a reply."
+        );
+        assert!(endless.limit() >= MAX_REPLY - 1, "read past the limit");
     }
 
     #[test]

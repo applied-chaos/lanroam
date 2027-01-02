@@ -1,5 +1,5 @@
 use crate::{commands, open, show_about, show_main, show_settings, sign_in, updater, AppState};
-use lanroam_core::model::{self, Frame, MenuItem, TrayIcon};
+use lanroam_core::model::{self, Frame, MenuItem, TrayIcon, ViewState};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem as NativeItem, MenuItemKind, PredefinedMenuItem, Submenu};
@@ -220,13 +220,11 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
 
 pub(crate) fn setup_tray(app: &mut App, state: Arc<AppState>, woken: Receiver<()>) -> tauri::Result<()> {
     let handle = app.handle().clone();
-    let initial = state.view();
-    if initial.daemon == model::DaemonState::Ok {
-        state.cache_admin_url(&initial.admin_url);
-    }
-    let first = model::tray_menu(&initial);
+    // lanroamd may take a minute to answer, so the thread below asks it and this one only draws.
+    let first = model::starting_tray_menu();
     let mut dark = dark_tray_icon();
-    let image = tray_image(model::tray_icon(&initial), dark)?;
+    let mut shown_icon = TrayIcon::Disconnected;
+    let image = tray_image(shown_icon, dark)?;
     #[cfg(windows)]
     {
         let st = state.clone();
@@ -247,24 +245,24 @@ pub(crate) fn setup_tray(app: &mut App, state: Arc<AppState>, woken: Receiver<()
     let h2 = handle.clone();
     std::thread::spawn(move || {
         let mut shown = first;
-        let mut prev = initial;
-        let mut shown_icon = model::tray_icon(&prev);
+        let mut prev: Option<ViewState> = None;
         loop {
-            let _ = woken.recv_timeout(shown_icon.poll_interval());
+            if prev.is_some() {
+                let _ = woken.recv_timeout(shown_icon.poll_interval());
+            }
             while woken.try_recv().is_ok() {}
             let view = st.view();
             if view.daemon == model::DaemonState::Ok {
                 st.cache_admin_url(&view.admin_url);
             }
-            for n in st.notifications(&prev, &view) {
+            for n in prev.iter().flat_map(|p| st.notifications(p, &view)) {
                 let mut b = h2.notification().builder().title(n.title);
                 if let Some(body) = n.body {
                     b = b.body(note_body(body));
                 }
                 let _ = b.show();
             }
-            prev = view;
-            let icon = shown_icon.then(model::tray_icon(&prev));
+            let icon = shown_icon.then(model::tray_icon(&view));
             let now_dark = dark_tray_icon();
             if icon != shown_icon || now_dark != dark {
                 if let Ok(img) = tray_image(icon, now_dark) {
@@ -277,7 +275,8 @@ pub(crate) fn setup_tray(app: &mut App, state: Arc<AppState>, woken: Receiver<()
                     dark = now_dark;
                 }
             }
-            let next = model::tray_menu(&prev);
+            let next = model::tray_menu(&view);
+            prev = Some(view);
             if let Err(e) = update_menu(&handle, &menu, &shown, &next) {
                 eprintln!("menu: {e}");
                 let Ok(m) = build_menu(&handle, &next) else { continue };
