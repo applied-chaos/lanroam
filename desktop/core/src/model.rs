@@ -432,18 +432,20 @@ fn push_asks(m: &mut Vec<MenuItem>, s: &ViewState, blocked: bool) {
     }
 }
 
+/// The menu until lanroamd first answers: what works without it, which also ends every other menu.
+pub fn starting_tray_menu() -> Vec<MenuItem> {
+    vec![
+        action(MENU_OPEN, "Open LANRoam"),
+        action(MENU_SETTINGS, "Settings…"),
+        MenuItem::Separator,
+        action(MENU_QUIT, "Quit LANRoam"),
+    ]
+}
+
 /// The tray or menu-bar menu. State is in the text, not the icon.
 pub fn tray_menu(s: &ViewState) -> Vec<MenuItem> {
     use MenuItem::*;
-    let tail = || {
-        vec![
-            Separator,
-            action(MENU_OPEN, "Open LANRoam"),
-            action(MENU_SETTINGS, "Settings…"),
-            Separator,
-            action(MENU_QUIT, "Quit LANRoam"),
-        ]
-    };
+    let tail = || [vec![Separator], starting_tray_menu()].concat();
     let mut m = vec![];
     match s.daemon {
         DaemonState::NotInstalled => return [vec![Head("LANRoam: Service not installed".into())], tail()].concat(),
@@ -1022,6 +1024,13 @@ mod tests {
         assert_eq!(serde_json::to_value(Page::Networks).unwrap(), "networks");
         assert_eq!(serde_json::to_value(Page::Settings).unwrap(), "settings");
         assert_eq!(serde_json::to_value(Page::Diagnostics).unwrap(), "diagnostics");
+    }
+
+    #[test]
+    fn the_starting_menu_stays_open_when_the_service_answers() {
+        let v = ViewState::from_status(Err(DaemonError::NotRunning), SignInView::Idle, false);
+        let (starting, next) = (starting_tray_menu(), tray_menu(&v));
+        assert_eq!(kept_items(&starting, &next), (0, starting.len()));
     }
 
     #[test]
