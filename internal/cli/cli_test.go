@@ -175,6 +175,21 @@ func TestLoginAddsNothingUnlessConfirmed(t *testing.T) {
 	}
 }
 
+func TestLoginThatCannotBeStoredLeavesNoDeviceInAdmin(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+	if code, _, errs := r.run("up", "Home"); code != 0 {
+		t.Fatal(errs)
+	}
+	code, _, errs := r.run("login")
+	if code == 0 || !strings.Contains(errs, "is connected") {
+		t.Fatalf("login %d %q", code, errs)
+	}
+	if _, revoked, _ := r.admin.Snapshot(); len(revoked) != 1 {
+		t.Fatalf("revoked %v, want the Device that could not be stored", revoked)
+	}
+}
+
 func TestDiagWritesRedactedBundleToFile(t *testing.T) {
 	r := newRig(t)
 	r.run("login")

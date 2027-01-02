@@ -56,7 +56,8 @@ linters:
       - path: ^internal/windows/adapter_windows\.go$
         linters: [gosec]
         text: G70[23]
-      # Jitter and DNS query IDs: math/rand/v2's own functions are randomly seeded and cannot be predicted from their output.
+      # Jitter and DNS query IDs: math/rand/v2's own functions use the runtime's ChaCha8, seeded by the system, so earlier
+      # output does not reveal the next. A forged answer would also have to guess the port, new for each upstream query.
       - path: ^internal/(bridge/loopcheck|daemon/(follow|rebuild)|dnsforward/(mdns|upstream))\.go$
         linters: [gosec]
         text: G404

@@ -217,3 +217,29 @@ func TestAHungAddressLeavesTimeForTheNext(t *testing.T) {
 		}
 	})
 }
+
+func TestSilentDNSServersFitInsideARequestWhoseDeadlineIsNotPassedOn(t *testing.T) {
+	t.Parallel()
+	var silent []netip.AddrPort
+	for range maxNameservers {
+		pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		silent = append(silent, netip.MustParseAddrPort(pc.LocalAddr().String()))
+	}
+	port := bothFamilies(t, "127.0.0.1")
+	h := &hold{os: &heldOS{nameservers: silent}, log: slog.New(slog.DiscardHandler)}
+	h.known.Store("admin.example.com", []netip.Addr{netip.MustParseAddr("127.0.0.1")})
+	h.start(t.Context())
+	began := time.Now()
+	c, err := h.dial(t.Context(), "tcp", net.JoinHostPort("admin.example.com", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	if took := time.Since(began); took > profileTimeout-time.Second {
+		t.Fatalf("connected after %v, too late for a request with %v", took, profileTimeout)
+	}
+}
