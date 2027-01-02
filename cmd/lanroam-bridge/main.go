@@ -86,10 +86,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// viaOpenWRTInit runs the init script's action when the service's settings are not in the environment, as in a plain
-// OpenWRT shell. The script always sets LANROAM_HOST_BRIDGE, so it does not come back here.
+// viaOpenWRTInit runs the init script's action when the service's settings are not all in the environment, as in a plain
+// OpenWRT shell. The script always sets both, so it does not come back here.
 func viaOpenWRTInit(action string, stdout, stderr io.Writer) (code int, ok bool) {
-	if os.Getenv("LANROAM_HOST_BRIDGE") != "" {
+	if os.Getenv("LANROAM_HOST_BRIDGE") != "" && os.Getenv("LANROAM_DATA_DIR") != "" {
 		return 0, false
 	}
 	if _, err := os.Stat(openWRTInitScript); err != nil {

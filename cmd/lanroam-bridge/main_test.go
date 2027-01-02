@@ -278,6 +278,11 @@ func TestOnOpenWRTAPlainShellUsesTheServicesSettings(t *testing.T) {
 	}
 
 	t.Setenv("LANROAM_HOST_BRIDGE", "br0")
+	t.Setenv("LANROAM_DATA_DIR", "")
+	if code := runCommand([]string{"status"}, &bytes.Buffer{}, &bytes.Buffer{}); code != 3 {
+		t.Errorf("with only the host bridge set: exit code %d, want the init script's", code)
+	}
+
 	t.Setenv("LANROAM_DATA_DIR", t.TempDir())
 	var out bytes.Buffer
 	if code := runCommand([]string{"status"}, &out, &bytes.Buffer{}); code != 1 || out.Len() != 0 {
