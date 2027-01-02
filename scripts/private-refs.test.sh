@@ -16,6 +16,9 @@ check() { # want(flagged|clean) text [hostfile]
 n=999
 check flagged "see #$n"
 check flagged "ticket-$n"
+check flagged "work/$n-slug"
+check clean "homework/$n"
+check clean "work/some-slug"
 check flagged "see adr $n"
 check flagged "ADR$n"
 check flagged "/Users/someone/src"
@@ -67,6 +70,8 @@ merge_scan() { # want(flagged|clean) merge message
 merge_scan clean "Merge pull request #12 from someone/topic"
 merge_scan clean "Merge branch 'side'"
 merge_scan clean "Merge branch 'side' into develop"
+merge_scan flagged "Merge branch 'develop' into work/$n-thing"
+merge_scan flagged "Merge pull request #12 from someone/work/$n-thing"
 merge_scan flagged "Merge ticket/$n: thing"
 merge_scan flagged "Merge branch 'ticket/$n'"
 merge_scan flagged "Merge pull request #12 from someone/topic for ADR-00$n"

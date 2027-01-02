@@ -7,7 +7,7 @@ MARKER='private-refs:allow'
 SELF='scripts/private-refs'
 
 # ERE, case-insensitive. The number patterns are kept free of literal digit runs so this file never matches itself.
-GENERIC='(^|[^[:alnum:]])(adr|ticket|issue|forgejo)[ _#/-]*[0-9]+|(^|[^[:alnum:]])(fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved|ref|refs)[: ]+#[0-9]+|ticket/[0-9]|docs/decisions|/Users/'
+GENERIC='(^|[^[:alnum:]])(adr|ticket|issue|forgejo)[ _#/-]*[0-9]+|(^|[^[:alnum:]])(fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved|ref|refs)[: ]+#[0-9]+|ticket/[0-9]|(^|[^[:alnum:]])work/[0-9]|docs/decisions|/Users/'
 # Bare #N reads as an issue ref, but colours and CSS custom properties share the shape.
 HASHREF='(^|[^[:alnum:]&%#])#[0-9]+([^[:alnum:]]|$)'
 COLOUR='["'"'"']#[0-9]+["'"'"']|:[[:space:]]*#[0-9]+;|#[0-9a-f]*[a-f][0-9a-f]*([^[:alnum:]]|$)'
