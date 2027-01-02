@@ -62,11 +62,23 @@ const usage = `usage: lanroam <command>
   version
 `
 
+// errUsage means the command line made no sense, so nothing was done.
+var errUsage = errors.New("unexpected arguments")
+
+// declineTimeout only limits the wait: lanroamd finishes a decline it has been sent.
+var declineTimeout = 10 * time.Second
+
+func isHelp(arg string) bool { return arg == "--help" || arg == "-help" || arg == "-h" }
+
 // Run executes one command and returns the process exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
+	}
+	if args[0] == "help" || slices.ContainsFunc(args, isHelp) {
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
 	c := ipc.Dial(env.Socket)
 	var err error
@@ -114,7 +126,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			}
 		}
 	case "down":
-		if err = c.Down(ctx); err == nil {
+		if len(args) != 1 {
+			err = errUsage
+		} else if err = c.Down(ctx); err == nil {
 			fmt.Fprintln(stdout, "Disconnected")
 		}
 	case "set":
@@ -172,8 +186,16 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			err = env.Update(ctx, stdout, rc, pinned)
 		}
 	case "version":
-		fmt.Fprintln(stdout, "lanroam", version.String())
+		if len(args) != 1 {
+			err = errUsage
+		} else {
+			fmt.Fprintln(stdout, "lanroam", version.String())
+		}
 	default:
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	if errors.Is(err, errUsage) {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
@@ -191,10 +213,19 @@ func argAt(args []string, i int) string {
 	return ""
 }
 
+// flags returns the flags of a command, and a parser that refuses anything else among args.
 func flags(name string, args []string) (*flag.FlagSet, func() error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	return fs, func() error { return fs.Parse(args) }
+	return fs, func() error {
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if fs.NArg() > 0 {
+			return errUsage
+		}
+		return nil
+	}
 }
 
 func onOff(v string) (bool, error) {
@@ -263,10 +294,10 @@ func setMode(ctx context.Context, c *ipc.Client, args []string, out io.Writer) e
 }
 
 func login(ctx context.Context, c *ipc.Client, args []string, out io.Writer, env Env) error {
-	fs, parse := flags("login", args)
+	fs, _ := flags("login", args)
 	name := fs.String("name", env.Hostname, "device name")
 	token := fs.String("token", "", "enrolment token (headless; no browser)")
-	if err := parse(); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	switch {
@@ -343,7 +374,9 @@ func confirmLogin(ctx context.Context, c *ipc.Client, pv ipc.SignInPreview, out 
 	if yes {
 		return c.LoginConfirm(ctx, pv.ConfirmID)
 	}
-	if err := c.LoginDecline(context.WithoutCancel(ctx), pv.ConfirmID); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), declineTimeout)
+	defer cancel()
+	if err := c.LoginDecline(ctx, pv.ConfirmID); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
 	return ipc.NetworkInfo{}, errors.New("sign-in not confirmed, nothing was added; to confirm in a script run 'echo y | lanroam login', or use --token")
@@ -483,6 +516,7 @@ const (
 	localLANBlocked         = "Off while connected: printers and other devices on the network you are visiting cannot be reached."
 	blockedWarning          = "Traffic is blocked: run lanroam down to go online without LANRoam."
 	blockedForUpdateWarning = "Traffic is blocked: run lanroam down before downloading the update."
+	blockedForSignInWarning = "Traffic is blocked: run lanroam down before signing in on this computer."
 )
 
 func managedNames(ms []plan.ManagedSetting) string {
@@ -541,8 +575,11 @@ func details(out io.Writer, n ipc.NetworkInfo) {
 	}
 	if n.TrafficBlocked {
 		warning := blockedWarning
-		if blocked {
+		switch {
+		case blocked:
 			warning = blockedForUpdateWarning
+		case n.SignIn != nil && n.SignIn.Blocked:
+			warning = blockedForSignInWarning
 		}
 		fmt.Fprintf(out, "  Warning      %s\n", warning)
 	}
