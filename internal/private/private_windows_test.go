@@ -4,7 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 // loosen lets everyone in, as a folder made under ProgramData partly does. Temp folders are private already.
@@ -114,5 +117,27 @@ func TestNewObjectsNameTheirOwner(t *testing.T) {
 		if o, _, err := sd.Owner(); err != nil || o.String() != tc.want {
 			t.Errorf("%+v: owner %v %v, want %s", tc.self, o, err, tc.want)
 		}
+	}
+}
+
+func TestCheckRefusesAnEntryOfAnotherKind(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	if err := WriteFile(p, nil); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(XA;;FA;;;SY;(Member_of {SID(BA)}))")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(p, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckOwn(p); err == nil || !strings.Contains(err.Error(), "unknown kind") {
+		t.Fatalf("err = %v", err)
 	}
 }
