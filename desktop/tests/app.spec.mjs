@@ -934,6 +934,22 @@ test("a click while the answer is being shown sends nothing", async ({ page }) =
   expect(await calls(page)).toEqual([["confirm_sign_in", {}]]);
 });
 
+test("a poll does not let a second click through before the answer is shown", async ({ page }) => {
+  await page.clock.install();
+  await open(page, confirming);
+  const join = page.getByRole("button", { name: "Join Home" });
+  await expect(join).toBeVisible();
+  await hold(page, "get_state");
+  await join.click();
+  await expect.poll(() => heldCount(page)).toBe(1);
+  await page.clock.runFor(4000);
+  await release(page, { ...base, networks: [home] });
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+  if (await join.isVisible()) await join.click();
+  expect(await calls(page)).toEqual([["confirm_sign_in", {}]]);
+  await expect(page.getByRole("heading", { name: "Networks" })).toBeVisible();
+});
+
 test("a running update does not stop a sign-in", async ({ page }) => {
   await open(page, { ...base, update: "required", networks: [{ ...home, state: "revoked" }] });
   await hold(page, "install_update");

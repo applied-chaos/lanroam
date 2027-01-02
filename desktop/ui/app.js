@@ -553,10 +553,19 @@ function render() {
   initLogs();
 }
 
-// Each refresh and action starts a new generation; a refresh from an older one is dropped.
 let generation = 0;
+let refreshing = 0;
 
 async function refresh() {
+  refreshing++;
+  try {
+    await load();
+  } finally {
+    refreshing--;
+  }
+}
+
+async function load() {
   const mine = ++generation;
   const next = await call("get_state");
   const want = await call("take_page");
@@ -564,7 +573,7 @@ async function refresh() {
     page = want;
     routingNetId = "";
     // The request is taken only once, so a refresh that was overtaken still has to show it.
-    if (mine !== generation) return refresh();
+    if (mine !== generation) return load();
   }
   const on = next.daemon === "ok" ? page : "";
   const nextSettings = on === "settings" ? await call("get_settings") : settings;
@@ -593,7 +602,7 @@ const SIMPLE_CMDS = {
 };
 
 const AFTER_DISCONNECT = { "disconnect-update": "install_update", "disconnect-sign-in": "sign_in_again" };
-// Actions that share a value here run one at a time, until their result is on screen.
+// Actions that share a value here run one at a time.
 const ONCE = {
   "sign-in": "sign-in",
   "sign-in-again": "sign-in",
@@ -710,7 +719,8 @@ root.addEventListener("click", (e) => {
   act(el.dataset.act, payload);
 });
 
-const poll = () => setTimeout(() => refresh().catch(() => {}).finally(poll), 1500);
+// A poll gives way to an action's refresh: overtaking it would let a second click through before the result shows.
+const poll = () => setTimeout(() => (refreshing ? poll() : refresh().catch(() => {}).finally(poll)), 1500);
 refresh()
   .catch((e) => (root.textContent = String(e)))
   .finally(poll);
