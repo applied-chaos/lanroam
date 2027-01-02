@@ -161,6 +161,9 @@ func (d *Daemon) pick(ref string) (state.Device, error) {
 func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.life.Err() != nil {
+		return ipc.NetworkInfo{}, fail(http.StatusServiceUnavailable, "lanroamd is stopping")
+	}
 	r, err := d.pick(ref)
 	if err != nil {
 		return ipc.NetworkInfo{}, err
@@ -203,7 +206,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		d.log().Error("up failed", "network", r.NetworkName, "err", err)
 		return ipc.NetworkInfo{}, err
 	}
-	sctx, cancel := context.WithCancel(context.Background())
+	sctx, cancel := context.WithCancel(d.life)
 	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, built: built, cancel: cancel, lastProfile: time.Now(), full: routingOf(built).Mode == plan.Full, lastHealthyUnderlay: d.currentUnderlay(ctx), wake: make(chan struct{}, 1)}
 	d.stopActive.Store(&cancel)
 	d.live.Store(&r.NetworkID)
@@ -212,7 +215,8 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if err := d.store.SetLast(r.NetworkID); err != nil {
 		d.log().Warn("cannot remember connected network", "network", r.NetworkName, "err", err)
 	}
-	go d.supervise(sctx, d.active)
+	a := d.active
+	d.spawn(func(context.Context) { d.supervise(sctx, a) })
 	return d.info(r), nil
 }
 
@@ -369,7 +373,7 @@ func (d *Daemon) disconnect(ctx context.Context) error {
 	if err := errors.Join(d.store.ClearLast(), d.downLocked(ctx)); err != nil {
 		if a := d.active; a != nil && !a.finishing {
 			a.finishing = true
-			go d.finishDown(context.WithoutCancel(ctx), a)
+			d.spawn(func(ctx context.Context) { d.finishDown(ctx, a) })
 		}
 		return err
 	}
@@ -378,9 +382,16 @@ func (d *Daemon) disconnect(ctx context.Context) error {
 }
 
 // finishDown retries a failed disconnect, which may have left the computer's DNS or routes pointing into the tunnel.
+// When ctx ends, Serve makes the last attempt.
 func (d *Daemon) finishDown(ctx context.Context, a *active) {
+	t := time.NewTicker(d.cfg.HealthInterval)
+	defer t.Stop()
 	for {
-		time.Sleep(d.cfg.HealthInterval)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 		d.mu.Lock()
 		if d.active != a {
 			d.mu.Unlock()
@@ -417,18 +428,18 @@ func (d *Daemon) observe(ctx context.Context, a *active) Health {
 
 // restore reconnects the Network that was connected when the daemon last stopped. A failed attempt is retried by
 // supervise with the usual backoff while status shows the Network as reconnecting.
-func (d *Daemon) restore() {
+func (d *Daemon) restore(ctx context.Context) {
 	id, err := d.store.Last()
 	if err != nil || id == "" {
 		return
 	}
 	d.mu.Lock()
 	r, ok, err := d.store.Get(id)
-	if err != nil || !ok || r.Revoked || standing(r) != nil || d.active != nil {
+	if err != nil || !ok || r.Revoked || standing(r) != nil || d.active != nil || ctx.Err() != nil {
 		d.mu.Unlock()
 		return
 	}
-	sctx, cancel := context.WithCancel(context.Background())
+	sctx, cancel := context.WithCancel(ctx)
 	a := &active{network: id, cancel: cancel, wake: make(chan struct{}, 1)}
 	d.active = a
 	d.stopActive.Store(&cancel)
@@ -436,7 +447,7 @@ func (d *Daemon) restore() {
 	d.reconnecting.Store(&id)
 	d.superviseLocked(sctx, a, nil)
 	d.mu.Unlock()
-	go d.supervise(sctx, a)
+	d.spawn(func(context.Context) { d.supervise(sctx, a) })
 }
 
 // downLocked stops the active session and undoes every pending change, including leftovers of earlier failures.
@@ -536,7 +547,10 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 	}
 	at, err := d.accessLocked(ctx, &r)
 	if err != nil {
-		return ipc.NetworkInfo{}, d.routingErr(r, change, err)
+		if rerr := refused(&r, err); rerr != nil {
+			return ipc.NetworkInfo{}, rerr
+		}
+		return ipc.NetworkInfo{}, d.routingErr(change, err)
 	}
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
@@ -548,7 +562,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 		if rerr := d.refusedCall(ctx, &r, err); rerr != nil {
 			return ipc.NetworkInfo{}, rerr
 		}
-		return ipc.NetworkInfo{}, d.routingErr(r, change, err)
+		return ipc.NetworkInfo{}, d.routingErr(change, err)
 	}
 	r.Profile.RouteMode, r.Profile.Routes = got.RouteMode, got.Routes
 	r.Profile.LocalIPv6 = cmp.Or(got.LocalIPv6, localIPv6, cur.LocalIPv6, plan.BlockIPv6)
@@ -562,7 +576,7 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
 		if d.droppedErr(r) != nil {
 			d.waitUntilServedLocked(context.WithoutCancel(ctx), a, r)
-		} else if block != nil && sameSessionRouting(before, r) {
+		} else if sameSessionRouting(before, r) && (block != nil || (a.sess != nil && sameSessionRouting(a.built, r))) {
 			d.applyBlockOnlyLocked(context.WithoutCancel(ctx), a, r)
 		} else {
 			d.keepClosedLocked(context.WithoutCancel(ctx), a, r)
@@ -587,11 +601,12 @@ const (
 	changeRouting           routingChange = "routing settings"
 )
 
-func (d *Daemon) routingErr(r state.Device, change routingChange, err error) error {
+// routingErr explains a failed change. The caller has ruled out that Admin refused the Device itself.
+func (d *Daemon) routingErr(change routingChange, err error) error {
 	var ae *admin.Error
 	switch {
-	case refused(&r, err) != nil:
-		return refused(&r, err)
+	case admin.IsUnauthorized(err):
+		return fail(http.StatusBadGateway, "Admin did not accept the %s change; try again", change)
 	case errors.As(err, &ae) && ae.Code == "client_update_required":
 		return d.translateAdminErr(err)
 	case errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Description != "":

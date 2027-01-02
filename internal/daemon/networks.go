@@ -357,12 +357,15 @@ func (d *Daemon) status() (ipc.Status, error) {
 func (d *Daemon) checkUpdate(ctx context.Context) (ipc.Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	rec, err := d.adm().RecommendedVersion(ctx)
+	a := d.adm()
+	rec, err := a.RecommendedVersion(ctx)
 	if err != nil {
 		return ipc.Status{}, fmt.Errorf("could not check for updates: %w", err)
 	}
 	d.vmu.Lock()
-	d.seenRec = rec
+	if d.adm() == a { // else the server changed meanwhile
+		d.seenRec = rec
+	}
 	d.vmu.Unlock()
 	return d.status()
 }
