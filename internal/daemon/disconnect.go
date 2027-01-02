@@ -15,8 +15,8 @@ func (d *Daemon) down(ctx context.Context) error {
 // unblockNow stops any reconnect and lets traffic out without d.mu, which a reconnect holds until it fails. The user may be
 // waiting to get online, or the service manager to kill us. downLocked does the rest.
 func (d *Daemon) unblockNow(ctx context.Context) {
-	if stop := d.stopActive.Load(); stop != nil {
-		(*stop)()
+	if v := d.live.Load(); v != nil {
+		v.stop()
 	}
 	_ = d.hold.stop(ctx) // downLocked retries it and reports the error
 }
@@ -77,19 +77,14 @@ func (d *Daemon) reportCleared(ctx context.Context, network string) {
 }
 
 // downLocked stops the active session and undoes every pending change, including leftovers of earlier failures.
-// If the undo fails the Network stays marked as tearing down, so that it is retried.
+// If the undo fails the Network stays active but not live, so that it is retried.
 func (d *Daemon) downLocked(ctx context.Context) error {
-	d.live.Store(nil)
-	d.sess.Store(nil)
+	if v := d.live.Swap(nil); v != nil {
+		v.stop()
+	}
 	d.lastErr.Store(nil)
-	d.reconnecting.Store(nil)
-	if a := d.active; a != nil {
-		a.tearingDown = true
-		a.cancel()
-		if a.sess != nil {
-			a.sess.Close()
-			a.sess = nil
-		}
+	if d.active != nil {
+		d.closeLocked(d.active)
 	}
 	if err := errors.Join(d.hold.stop(ctx), d.journal.Replay(d.undoer(ctx))); err != nil {
 		return err

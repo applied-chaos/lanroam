@@ -159,10 +159,10 @@ func (d *Daemon) setMode(ctx context.Context, ref string, req ipc.ModeRequest) (
 	if err := d.store.Save(r); err != nil {
 		return ipc.NetworkInfo{}, err
 	}
-	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown {
+	if a := d.active; d.isLive(r.NetworkID) {
 		if d.droppedErr(r) != nil {
 			d.waitUntilServedLocked(context.WithoutCancel(ctx), a, r)
-		} else if sameSessionRouting(before, r) && (block != nil || (a.sess != nil && sameSessionRouting(a.built, r))) {
+		} else if sameSessionRouting(before, r) && (block != nil || (a.sess != nil && sameSessionRouting(a.sess.built, r))) {
 			d.applyBlockOnlyLocked(context.WithoutCancel(ctx), a, r)
 		} else {
 			d.keepClosedLocked(context.WithoutCancel(ctx), a, r)

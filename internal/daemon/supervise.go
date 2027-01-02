@@ -19,12 +19,7 @@ func (d *Daemon) restore(ctx context.Context) {
 		d.mu.Unlock()
 		return
 	}
-	sctx, cancel := context.WithCancel(ctx)
-	a := &active{network: id, cancel: cancel, wake: make(chan struct{}, 1)}
-	d.active = a
-	d.stopActive.Store(&cancel)
-	d.live.Store(&id)
-	d.reconnecting.Store(&id)
+	sctx, a := d.startLocked(ctx, id, nil)
 	d.superviseLocked(sctx, a, nil)
 	d.mu.Unlock()
 	d.spawn(func(context.Context) { d.supervise(sctx, a) })
@@ -50,7 +45,7 @@ func (d *Daemon) supervise(ctx context.Context, a *active) {
 			}
 			d.mu.Lock()
 			if a.movedTo(u) {
-				a.failures, a.retryAt = 0, time.Time{}
+				a.resetBackoff()
 			}
 			d.mu.Unlock()
 		}
@@ -95,11 +90,11 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 			// Admin may know why, such as a required update.
 			a.lastProfile, a.silentSince = time.Time{}, time.Time{}
 		}
-		d.setReconnecting(a.network, h.State != SessionConnected)
+		d.setReconnecting(h.State != SessionConnected)
 	}
 	stale := d.profileStale(r, a.lastProfile)
 	// A saved change the session was not built with, such as when the Bridge name could not be looked up.
-	pending := a.sess != nil && !sameSessionRouting(a.built, r)
+	pending := a.sess != nil && !sameSessionRouting(a.sess.built, r)
 	if !lost && !stale && !pending {
 		if d.reportChanged(a.network) && !time.Now().Before(a.retryAt) {
 			d.reportSession(ctx, r)
@@ -142,7 +137,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	lost = lost || a.sess == nil
 	if !lost {
 		conn, err := d.connectionOf(ctx, r)
-		if err != nil || (conn == a.conn && sameSessionRouting(a.built, r)) {
+		if err != nil || (conn == a.sess.conn && sameSessionRouting(a.sess.built, r)) {
 			return false
 		}
 		d.log().Info("profile changed; reconnecting", "network", r.NetworkName)
@@ -153,7 +148,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 	}
 	if err != nil && moved {
 		d.log().Info("network changed while reconnecting; starting again", "network", r.NetworkName)
-		a.failures, a.retryAt = 0, time.Time{}
+		a.resetBackoff()
 		d.lastErr.Store(nil)
 		return true
 	}
@@ -164,7 +159,7 @@ func (d *Daemon) superviseLocked(ctx context.Context, a *active, changes <-chan 
 		d.log().Error("reconnect failed", "network", r.NetworkName, "err", err, "next_attempt", a.retryAt.Format(time.TimeOnly))
 		return changed
 	}
-	a.failures, a.retryAt = 0, time.Time{}
+	a.resetBackoff()
 	if !moved {
 		// The rebuild's own changes trigger a check, so a session lost again at once would otherwise loop.
 		a.retryAt = time.Now().Round(0).Add(d.cfg.HealthInterval)

@@ -73,7 +73,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 	if r.Revoked {
 		return ipc.NetworkInfo{}, errRevoked(r)
 	}
-	if a := d.active; a != nil && a.network == r.NetworkID && !a.tearingDown && d.droppedErr(r) == nil {
+	if d.isLive(r.NetworkID) && d.droppedErr(r) == nil {
 		return d.info(r), nil
 	}
 	d.phase.Store(&connectPhase{r.NetworkID, "starting"})
@@ -99,7 +99,7 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		d.reportCleared(ctx, prev)
 		_ = d.store.ClearLast()
 	}
-	sess, conn, built, err := d.connectLocked(ctx, r)
+	sess, err := d.connectLocked(ctx, r)
 	// Connecting may have read the Profile again, which rotates the refresh token.
 	if fresh, ok, _ := d.store.Get(r.NetworkID); ok {
 		r = fresh
@@ -108,16 +108,12 @@ func (d *Daemon) up(ctx context.Context, ref string) (_ ipc.NetworkInfo, err err
 		d.log().Error("up failed", "network", r.NetworkName, "err", err)
 		return ipc.NetworkInfo{}, err
 	}
-	sctx, cancel := context.WithCancel(d.life)
-	d.active = &active{network: r.NetworkID, sess: sess, conn: conn, built: built, cancel: cancel, lastProfile: time.Now(), full: routingOf(built).Mode == plan.Full, lastHealthyUnderlay: d.currentUnderlay(ctx), wake: make(chan struct{}, 1)}
-	d.stopActive.Store(&cancel)
-	d.live.Store(&r.NetworkID)
-	d.observe(sctx, d.active)
+	sctx, a := d.startLocked(ctx, r.NetworkID, sess)
+	d.observe(sctx, a)
 	d.reportSession(ctx, r)
 	if err := d.store.SetLast(r.NetworkID); err != nil {
 		d.log().Warn("cannot remember connected network", "network", r.NetworkName, "err", err)
 	}
-	a := d.active
 	d.spawn(func(context.Context) { d.supervise(sctx, a) })
 	return d.info(r), nil
 }
@@ -183,38 +179,37 @@ func (d *Daemon) resolveEndpoint(ctx context.Context, s string) (string, error) 
 	return ap.String(), nil
 }
 
-// connectLocked is connectOnce, reading the Profile again before it accepts that a lease is outside the home LAN. built
-// is the record it connected with, which that reading may have changed.
-func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (_ Session, _ state.Connection, built state.Device, _ error) {
-	sess, conn, err := d.connectOnce(ctx, r)
+// connectLocked is connectOnce, reading the Profile again before it accepts that a lease is outside the home LAN. That
+// may change the record the session is built from.
+func (d *Daemon) connectLocked(ctx context.Context, r state.Device) (*session, error) {
+	sess, err := d.connectOnce(ctx, r)
 	var outside *plan.OutsideLANsError
 	if !errors.As(err, &outside) || ctx.Err() != nil || len(d.journal.PendingFor(r.NetworkID)) > 0 {
-		return sess, conn, r, err
+		return sess, err
 	}
 	// The home LAN may just have been renumbered. An unreachable Admin leaves the cached list in force.
 	fresh, ferr := d.refreshProfile(ctx, r)
 	if ferr != nil {
-		return nil, conn, r, ferr
+		return nil, ferr
 	}
 	if plan.CheckLease(outside.Subnet, fresh.Profile.LANIPv4Prefixes) != nil {
-		return nil, conn, r, err
+		return nil, err
 	}
-	sess, conn, err = d.connectOnce(ctx, fresh)
-	return sess, conn, fresh, err
+	return d.connectOnce(ctx, fresh)
 }
 
 // connectOnce parses the Profile and brings the data plane up, undoing whatever it changed if that fails.
-func (d *Daemon) connectOnce(ctx context.Context, r state.Device) (Session, state.Connection, error) {
+func (d *Daemon) connectOnce(ctx context.Context, r state.Device) (*session, error) {
 	ep, err := d.resolveEndpoint(ctx, r.Profile.Endpoint)
 	if err != nil {
-		return nil, state.Connection{}, err
+		return nil, err
 	}
 	// r may be saved below, and the disk keeps the Bridge's name.
 	dialled := r
 	dialled.Profile.Endpoint = ep
 	conn, err := dialled.Connection()
 	if err != nil {
-		return nil, conn, fmt.Errorf("invalid profile from Admin: %w", err)
+		return nil, fmt.Errorf("invalid profile from Admin: %w", err)
 	}
 	progress := func(step string) { d.phase.Store(&connectPhase{r.NetworkID, step}) }
 	progress("starting")
@@ -242,10 +237,10 @@ func (d *Daemon) connectOnce(ctx context.Context, r state.Device) (Session, stat
 		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr != nil {
 			err = fmt.Errorf("%w (and rolling back failed: %v)", err, uerr)
 		}
-		return nil, conn, err
+		return nil, err
 	}
 	d.lastErr.Store(nil)
-	return sess, conn, nil
+	return &session{Session: sess, conn: conn, built: r}, nil
 }
 
 func (d *Daemon) connectionOf(ctx context.Context, r state.Device) (state.Connection, error) {

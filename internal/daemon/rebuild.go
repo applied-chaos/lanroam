@@ -27,9 +27,9 @@ func retryTime(base time.Duration, failures int) time.Time {
 // waitUntilServedLocked drops a session the Bridge no longer serves, keeping the Network wanted so that it connects
 // again once allowed.
 func (d *Daemon) waitUntilServedLocked(ctx context.Context, a *active, r state.Device) {
-	d.setReconnecting(a.network, false)
+	d.setReconnecting(false)
 	d.lastErr.Store(nil)
-	a.failures, a.retryAt = 0, time.Time{}
+	a.resetBackoff()
 	d.keepClosedLocked(ctx, a, r)
 	had := a.sess != nil
 	if err := d.dropLocked(ctx, a); err != nil {
@@ -99,16 +99,16 @@ func (d *Daemon) rebuildLocked(ctx context.Context, a *active, r state.Device) (
 			a.retryAt = time.Time{}
 			err = errInterruptedBySetting
 		}
-		d.setReconnecting(a.network, err != nil)
+		d.setReconnecting(err != nil)
 	}()
 	if err := d.dropLocked(ctx, a); err != nil {
 		return err
 	}
-	sess, conn, built, err := d.connectLocked(ctx, r)
+	sess, err := d.connectLocked(ctx, r)
 	if err != nil {
 		return err
 	}
-	a.sess, a.conn, a.built, a.full, a.lastHealthyUnderlay, a.currentLossLogged = sess, conn, built, routingOf(built).Mode == plan.Full, d.currentUnderlay(ctx), false
+	d.connectedLocked(ctx, a, sess)
 	d.observe(ctx, a) // cut short, it proves nothing, and the next check decides
 	return nil
 }

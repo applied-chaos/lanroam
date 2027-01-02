@@ -37,8 +37,11 @@ func mergeProfile(cur state.Profile, p admin.Profile) state.Profile {
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
-	live := d.isLive(r.NetworkID)
-	reconnecting := d.isReconnecting(r.NetworkID)
+	var view liveView
+	if v := d.live.Load(); v != nil && v.network == r.NetworkID {
+		view = *v
+	}
+	live, reconnecting := view.network != "", view.reconnecting
 	rt := routingOf(r)
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
@@ -55,7 +58,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 			n.NextAttempt = e.next.UTC().Format(time.RFC3339)
 		}
 	}
-	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
+	if v := view.sess; n.Connected && v != nil {
 		n.RefusedDomain, n.LocalLANBlocked = v.h.RefusedDomain, v.lanBlocked
 		n.LANIPv4, n.LANIPv6, n.MACAddress = v.h.Lease, v.h.IPv6, vxlan.MAC(r.MACSeed).String()
 		n.LocalDNS, n.DNSContested = v.h.LocalDNS, v.h.DNSContested
@@ -113,13 +116,8 @@ func (d *Daemon) connecting(network string) bool {
 }
 
 func (d *Daemon) isLive(network string) bool {
-	id := d.live.Load()
-	return id != nil && *id == network
-}
-
-func (d *Daemon) isReconnecting(network string) bool {
-	id := d.reconnecting.Load()
-	return id != nil && *id == network
+	v := d.live.Load()
+	return v != nil && v.network == network
 }
 
 func (d *Daemon) networks() ([]ipc.NetworkInfo, error) {

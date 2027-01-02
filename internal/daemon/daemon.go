@@ -98,19 +98,14 @@ type Daemon struct {
 	lastReport atomic.Pointer[reported] // what Admin last answered for
 	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
 	reportRetryAt   atomic.Int64
-	sess            atomic.Pointer[sessionView]
 	phase           atomic.Pointer[connectPhase] // read without d.mu: connecting holds it
 	lastErr         atomic.Pointer[connectError]
 	resolvedBridges sync.Map
 	// unsaved holds a rotated refresh token that could not be written to disk, by Network ID.
-	unsaved map[string]string
-	server  atomic.Pointer[string] // Admin URL in use
-	live    atomic.Pointer[string] // ID of the connected Network; read without d.mu so status never blocks
-	// reconnecting is the ID of the live Network while its session is not up, whether being rebuilt or out of contact.
-	reconnecting atomic.Pointer[string]
-	hold         hold
-	// stopActive ends the supervision of active, and with it a reconnect in progress, without d.mu.
-	stopActive          atomic.Pointer[context.CancelFunc]
+	unsaved             map[string]string
+	server              atomic.Pointer[string]   // Admin URL in use
+	live                atomic.Pointer[liveView] // what is read of active without d.mu; nil once it is being disconnected
+	hold                hold
 	abortRebuild        atomic.Pointer[context.CancelCauseFunc]
 	rebuildInterrupters atomic.Int32
 
