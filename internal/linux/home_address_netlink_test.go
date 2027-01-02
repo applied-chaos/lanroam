@@ -95,6 +95,11 @@ func (r *homeLAN) address(prefix string) (netlink.Addr, bool) {
 	return netlink.Addr{}, false
 }
 
+func (r *homeLAN) reaches(a netip.Addr) bool {
+	rs, err := r.h.RouteGet(a.AsSlice())
+	return err == nil && len(rs) > 0 && rs[0].LinkIndex == r.vx.Attrs().Index
+}
+
 func waitUntil(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for end := time.Now().Add(4 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
@@ -149,9 +154,14 @@ func TestNetlinkHomeIPv6FollowsRenewalAndExpiry(t *testing.T) {
 	const brief = "2001:db8:5:2::/64"
 	r.advertise(t, homePrefix{brief, 1, 1})
 	waitUntil(t, "a brief address", func() bool { _, ok := r.address(brief); return ok })
+	neighbour := netip.MustParsePrefix(brief).Addr().Next()
+	if !r.reaches(neighbour) {
+		t.Fatalf("no route to %s", neighbour)
+	}
+	// The kernel may list an expired route for another 30 seconds, but does not use it.
 	waitUntil(t, "expiry", func() bool {
 		_, ok := r.address(brief)
-		return !ok && !hasRoute(r.h, r.vx, netip.MustParsePrefix(brief))
+		return !ok && !r.reaches(neighbour)
 	})
 }
 

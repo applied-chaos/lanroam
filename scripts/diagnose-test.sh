@@ -127,6 +127,7 @@ printf '#!/bin/sh\necho Test\n' > "$tmp/uname"
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/chowned"\n' "$tmp" > "$tmp/chown"
 chmod +x "$tmp/uname" "$tmp/chown"
 report() { PATH="$tmp:$PATH" SUDO_USER=someone sh "$here/diagnose.sh" | sed -n 's/^Diagnostics written to //p'; }
+# shellcheck disable=SC2012 # the options of stat and find differ between systems
 mode() { ls -ld "$1" | cut -c1-10; }
 first=$(report)
 second=$(report)

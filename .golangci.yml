@@ -1,8 +1,73 @@
 version: "2"
 linters:
+  enable:
+    - bodyclose
+    - contextcheck
+    - durationcheck
+    - errorlint
+    - exhaustive
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - unparam
   settings:
     errcheck:
       exclude-functions:
         - fmt.Fprint
         - fmt.Fprintf
         - fmt.Fprintln
+    exhaustive:
+      default-signifies-exhaustive: true
+    gocritic:
+      disable-all: true
+      enabled-checks:
+        - exitAfterDefer
+    misspell:
+      locale: UK
+      ignore-rules:
+        - unauthorized # an error code in the Admin API
+  exclusions:
+    rules:
+      # Test data is fixed, helpers keep the arguments that make a call readable, and setup has no context to pass on.
+      - path: _test\.go$
+        linters: [contextcheck, gosec, unparam]
+      # A state being applied is finished rather than cut short at shutdown, and renewal outlives the request that connected.
+      - path: ^(cmd/lanroam-bridge/daemon|internal/bridge/sync(_admin|_apply)?|internal/linux/backend)\.go$
+        linters: [contextcheck]
+        text: resolveEndpoint|reconcileFile|startRenewing
+      # Calls into Windows and the BSD packet filter take raw pointers.
+      - path: _(windows|freebsd)\.go$
+        linters: [gosec]
+        text: G103
+      # Packet fields, kernel structures and indexes of short lists: the values are bounded well inside the smaller type.
+      - path: ^(cmd/lanroamd/.*_windows|internal/(bridge|dhcp|dnsforward|linux|packet|plan|vxlan|windows)/.*)\.go$
+        linters: [gosec]
+        text: G115
+      # The programs run are fixed, or chosen by this code; none goes through a shell.
+      - path: ^(cmd/lanroam(-bridge)?|internal/(bridge|linux|macos|windows))/
+        linters: [gosec]
+        text: G204
+      # Paths come from the system, this code or the administrator's settings.
+      - path: ^(cmd/lanroam(d|-bridge)|internal/(bridge|durable|journal|linux|private|state|windows))/
+        linters: [gosec]
+        text: G304
+      # Renaming our adapter runs netsh.exe from the system folder, and the driver's path is an installer argument.
+      - path: ^internal/windows/adapter_windows\.go$
+        linters: [gosec]
+        text: G70[23]
+      # Jitter and DNS query IDs: math/rand/v2's own functions are randomly seeded and cannot be predicted from their output.
+      - path: ^internal/(bridge/loopcheck|daemon/(follow|rebuild)|dnsforward/(mdns|upstream))\.go$
+        linters: [gosec]
+        text: G404
+      # Device keys are saved on purpose, in a folder only the service can read.
+      - path: ^internal/state/state\.go$
+        linters: [gosec]
+        text: G117
+      # A kernel setting, the local API's socket (callers are checked by user), a private folder, and a mode Windows ignores.
+      - path: ^internal/(linux/ipv6|daemon/peercred_unix|private/private_(other|windows))\.go$
+        linters: [gosec]
+        text: G30[126]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

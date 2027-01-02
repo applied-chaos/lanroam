@@ -108,8 +108,11 @@ func (s *session) setup(ctx context.Context) error {
 func (s *session) pinEndpoint() error {
 	ep := s.p.Endpoint.Addr().AsSlice()
 	rs, err := s.nl.RouteGet(ep)
-	if err != nil || len(rs) == 0 {
-		return fmt.Errorf("no route to the bridge endpoint %s: %v", s.p.Endpoint.Addr(), err)
+	if err != nil {
+		return fmt.Errorf("no route to the bridge endpoint %s: %w", s.p.Endpoint.Addr(), err)
+	}
+	if len(rs) == 0 {
+		return fmt.Errorf("no route to the bridge endpoint %s", s.p.Endpoint.Addr())
 	}
 	s.endpoint = s.p.Endpoint.Addr()
 	return s.installPin(rs[0])

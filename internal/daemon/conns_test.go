@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -17,8 +18,8 @@ import (
 func closedWithin(c net.Conn, d time.Duration) bool {
 	_ = c.SetReadDeadline(time.Now().Add(d))
 	_, err := c.Read(make([]byte, 1))
-	ne, timeout := err.(net.Error)
-	return err != nil && (!timeout || !ne.Timeout())
+	var ne net.Error
+	return err != nil && (!errors.As(err, &ne) || !ne.Timeout())
 }
 
 // drainedWithin reads c to its end, which it must reach before d.
@@ -65,7 +66,11 @@ func TestIdleAuthorisedConnectionsTimeOut(t *testing.T) {
 	if _, err := c.Write([]byte("GET /v1/status HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := http.ReadResponse(bufio.NewReader(c), nil); err != nil {
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resp.Body.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if !closedWithin(c, 3*time.Second) {

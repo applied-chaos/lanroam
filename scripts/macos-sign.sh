@@ -25,6 +25,7 @@ case $cmd in
     security set-keychain-settings "$KEYCHAIN" # never locks by itself
     security unlock-keychain -p "$pw" "$KEYCHAIN"
     # Any process can read arguments, so the password is typed at notarytool's prompt, which needs a terminal.
+    # shellcheck disable=SC2016 # expect expands the variables
     expect -c '
       log_user 0
       set timeout 60

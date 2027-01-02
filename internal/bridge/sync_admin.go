@@ -27,14 +27,14 @@ func (s *Syncer) wsLoop(ctx context.Context) error {
 			return err
 		}
 		if ctx.Err() != nil {
-			return nil
+			return nil //nolint:nilerr // stopping is not a failure
 		}
 		if time.Since(start) > s.cfg.RetryMax {
 			backoff = s.cfg.Retry
 		}
 		s.log.Warn("admin WebSocket down; polling until it returns", "err", err, "retry_in", backoff)
 		if clock.Sleep(ctx, backoff) != nil {
-			return nil
+			return nil //nolint:nilerr // stopping is not a failure
 		}
 		backoff = min(backoff*2, s.cfg.RetryMax)
 	}
@@ -49,6 +49,7 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 	cancelDial()
 	if err != nil {
 		if resp != nil {
+			defer func() { _ = resp.Body.Close() }()
 			// The library leaves at most 1 KiB of the body, already read.
 			if body, rerr := io.ReadAll(resp.Body); rerr == nil && revoked(resp, body) {
 				return ErrRevoked

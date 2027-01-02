@@ -164,6 +164,12 @@ func rcode(answer []byte) dnsmessage.RCode {
 	return dnsmessage.RCode(binary.BigEndian.Uint16(answer[2:]) & rcodeMask)
 }
 
+// settles reports whether answer is one that asking another server would not improve on.
+func settles(answer []byte) bool {
+	code := rcode(answer)
+	return code == dnsmessage.RCodeSuccess || code == dnsmessage.RCodeNameError
+}
+
 // udpLimit is the largest UDP answer the sender of query takes, and whether it speaks EDNS.
 func udpLimit(query []byte) (limit int, edns bool) {
 	limit = 512

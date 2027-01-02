@@ -39,8 +39,9 @@ func main() {
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := serve(ctx, logTo, func() {}); err != nil {
+	err := serve(ctx, logTo, func() {})
+	stop()
+	if err != nil {
 		slog.Error("lanroamd failed", "err", err)
 		os.Exit(1)
 	}

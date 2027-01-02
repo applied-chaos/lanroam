@@ -235,7 +235,7 @@ func (d *Daemon) connectOnce(ctx context.Context, r state.Device) (*session, err
 	if err != nil {
 		d.lastErr.Store(&connectError{network: r.NetworkID, msg: err.Error()})
 		if uerr := d.journal.ReplayFor(r.NetworkID, d.undoer(ctx)); uerr != nil {
-			err = fmt.Errorf("%w (and rolling back failed: %v)", err, uerr)
+			err = fmt.Errorf("%w (and rolling back failed: %w)", err, uerr)
 		}
 		return nil, err
 	}

@@ -170,6 +170,7 @@ func (s *session) sessionRules(links map[int]localLink, home netip.Prefix, names
 			guests = append(guests, l.name)
 		case linkOutside:
 			visited = append(append(visited, l.subnets...), l.ipv6...)
+		case linkOwn:
 		}
 	}
 	slices.Sort(vpns)

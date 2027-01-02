@@ -1,6 +1,7 @@
 #!/bin/bash
 # Usage: openwrt-check.sh PACKAGE IMAGE [DOCKER_PLATFORM]   e.g. dist/lanroam-bridge_linux_amd64.apk openwrt/rootfs:x86-64-openwrt-25.12
 # Needs Docker and a host kernel with bridge, vxlan and wireguard. The kmod packages are stubbed: the container shares the host kernel.
+# shellcheck disable=SC2016 # variables in single quotes are expanded inside the container
 set -euo pipefail
 pkg=$1 image=$2
 fmt=${pkg##*.}

@@ -16,7 +16,9 @@ import (
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
-func main() {
+func main() { os.Exit(run()) }
+
+func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	host, _ := os.Hostname()
@@ -47,5 +49,5 @@ func main() {
 	if runtime.GOOS == "windows" {
 		up = nil // the installer updates the app and service together
 	}
-	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Env{Socket: socket, Hostname: host, OS: runtime.GOOS, Stdin: os.Stdin, Token: os.Getenv("LANROAM_TOKEN"), Update: up, OpenURL: opener()}))
+	return cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, cli.Env{Socket: socket, Hostname: host, OS: runtime.GOOS, Stdin: os.Stdin, Token: os.Getenv("LANROAM_TOKEN"), Update: up, OpenURL: opener()})
 }

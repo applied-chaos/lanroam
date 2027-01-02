@@ -179,7 +179,12 @@ func (a *bridgeAdmin) serveIn(ns, addr string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = orig.Close(); _ = netns.Set(orig) }()
+	defer func() {
+		if err := netns.Set(orig); err != nil {
+			t.Errorf("leave the namespace: %v", err)
+		}
+		_ = orig.Close()
+	}()
 	h, err := netns.GetFromName(ns)
 	if err != nil {
 		t.Fatal(err)

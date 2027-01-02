@@ -167,6 +167,7 @@ func (s *winService) Execute(_ []string, requests <-chan svc.ChangeRequest, stat
 					status <- stopping
 					cancel()
 				}
+			default: // Windows sends only the controls accepted above
 			}
 		case <-tick:
 			// Undoing routes can take a while; a changing checkpoint tells Windows it is not stuck.
