@@ -2,6 +2,7 @@ package linux
 
 import (
 	"fmt"
+	"log/slog"
 	"net/netip"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
@@ -42,7 +43,7 @@ func newFullIPv6(mode plan.Mode, localIPv6 plan.LocalIPv6) *fullIPv6 {
 }
 
 // sync keeps IPv6 in the tunnel, or blocked. The routes give applications an immediate error; the filter holds when
-// the local network advertises more specific ones.
+// the local network advertises more specific ones. It fails only when a filter that is needed is not in place.
 func (f *fullIPv6) sync(ops fullIPv6Ops) error {
 	if f.mode != plan.Full {
 		return nil
@@ -54,7 +55,9 @@ func (f *fullIPv6) sync(ops fullIPv6Ops) error {
 	}
 	f.syncRoutes(ops, gw)
 	if !gw.IsValid() && f.localIPv6 == plan.AllowIPv6 && f.filterID != filterNotRecorded {
-		if err = ops.RemoveFilter(f.filterID); err == nil {
+		if rerr := ops.RemoveFilter(f.filterID); rerr != nil {
+			slog.Warn("cannot open local IPv6", "err", rerr) // tried again at the next check
+		} else {
 			f.filterID = filterNotRecorded
 		}
 	}

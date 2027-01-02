@@ -4,14 +4,18 @@ package linux
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/wgctrl"
@@ -146,6 +150,119 @@ func TestNetlinkFullModeKeepsTrafficOffTheVisitedNetwork(t *testing.T) {
 	f.wantFlows(t, true, blocked...)
 }
 
+func TestNetlinkFullModeRepairsAnAlteredFilter(t *testing.T) {
+	for id, probe := range map[table]flow{
+		sessionTable: {"udp", 0, netip.AddrPortFrom(visitedRouter, 53)},
+		ipv6Table:    {"udp", 0, netip.AddrPortFrom(outside, 4000)},
+	} {
+		family, name, chain := map[table]string{sessionTable: "inet", ipv6Table: "ip6"}[id], tables[id].name, tables[id].chain
+		for what, script := range map[string]string{
+			"first rule swapped": "insert rule %[1]s accept\ndelete rule %[1]s handle %[2]d\n",
+			"emptied":            "flush chain %[1]s\n",
+			"never reached":      "flush chain %[1]s\ndelete chain %[1]s\nadd chain %[1]s { type filter hook prerouting priority 0; policy accept; }\n",
+			"not a base chain":   "flush chain %[1]s\ndelete chain %[1]s\nadd chain %[1]s\n",
+			"policy changed":     "add chain %[1]s { policy drop; }\n",
+			"dormant":            "add table %[3]s { flags dormant; }\n",
+		} {
+			t.Run(name+" "+what, func(t *testing.T) {
+				f := newVisitor(t, plan.BlockIPv6)
+				f.addRoute(t, f.phys, netlink.Route{Dst: hostNet(outside.AsSlice())})
+				f.healthy(t)
+				f.wantFlows(t, false, probe)
+				before, err := readTable(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nft(t, fmt.Sprintf(script, family+" "+name+" "+chain, firstHandle(t, id), family+" "+name))
+				if what == "never reached" || what == "not a base chain" {
+					addRules(t, id, before)
+				}
+				if tableIntact(id, before) {
+					t.Error("the change went unnoticed")
+				}
+				f.healthy(t)
+				f.wantFlows(t, false, probe)
+				if !tableIntact(id, before) {
+					t.Error("not repaired")
+				}
+			})
+		}
+	}
+}
+
+func nft(t *testing.T, script string) {
+	t.Helper()
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("nft: %v: %s\n%s", err, out, script)
+	}
+}
+
+func ourRules(t *testing.T, id table) (*nftables.Conn, []*nftables.Rule) {
+	t.Helper()
+	c, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := c.GetRules(&nftables.Table{Family: tables[id].family, Name: tables[id].name}, &nftables.Chain{Name: tables[id].chain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, rules
+}
+
+func firstHandle(t *testing.T, id table) uint64 {
+	t.Helper()
+	_, rules := ourRules(t, id)
+	return rules[0].Handle
+}
+
+func addRules(t *testing.T, id table, rules [][]expr.Any) {
+	t.Helper()
+	c, _ := ourRules(t, id)
+	tb := &nftables.Table{Family: tables[id].family, Name: tables[id].name}
+	for _, r := range rules {
+		c.AddRule(&nftables.Rule{Table: tb, Chain: &nftables.Chain{Name: tables[id].chain}, Exprs: r})
+	}
+	if err := c.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNetlinkAnUntouchedFilterIsLeftInPlace(t *testing.T) {
+	f := newVisitor(t, plan.BlockIPv6)
+	f.healthy(t)
+	marker := map[table]*nftables.Table{}
+	for _, id := range []table{sessionTable, ipv6Table} {
+		marker[id] = &nftables.Table{Family: tables[id].family, Name: tables[id].name}
+		nft(t, fmt.Sprintf("add chain %s %s marker\n", map[table]string{sessionTable: "inet", ipv6Table: "ip6"}[id], tables[id].name))
+	}
+	f.healthy(t)
+	c, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tb := range marker {
+		if _, err := c.ListChain(tb, "marker"); err != nil {
+			t.Errorf("%s was written again: %v", tb.Name, err)
+		}
+	}
+}
+
+func TestNetlinkASessionWithoutItsIPv6FilterIsLost(t *testing.T) {
+	f := newVisitor(t, plan.AllowIPv6)
+	f.healthy(t)
+	sendRA(t, f.homeLAN, 1800)
+	waitFor(t, "the home LAN router", func() bool { return (&netlinkIPv6Ops{s: f.s, vx: f.vx}).LANRouter() == f.homeRouter })
+	if err := f.s.spec.Journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if h := f.s.Health(t.Context()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "IPv6") {
+		t.Fatalf("%s %q with local IPv6 open beside the home LAN's", h.State, h.Reason)
+	}
+}
+
 func TestNetlinkFullModeDropsWhatAVisitedRouteDivertsUntilItIsRemoved(t *testing.T) {
 	f := newVisitor(t, plan.BlockIPv6)
 	f.healthy(t)
@@ -245,9 +362,19 @@ func TestNetlinkFullModeLeavesNamesOpenWithoutAHomeDNSServer(t *testing.T) {
 	f := newVisitor(t, plan.BlockIPv6)
 	f.s.localDNS = true
 	f.s.lease.DNS = nil
+	other := netip.MustParseAddr("10.20.0.9")
+	f.neighbour(t, f.phys, other, f.attacker)
 	f.healthy(t)
-	f.wantFlows(t, true, flow{"udp", 0, netip.AddrPortFrom(visitedRouter, 53)})
-	f.wantFlows(t, false, flow{"udp", 0, netip.AddrPortFrom(visitedRouter, 5355)})
+	at := netip.AddrPortFrom
+	f.wantFlows(t, true, flow{"udp", 0, at(visitedRouter, 53)}, flow{"tcp", 0, at(visitedRouter, 53)})
+	f.wantFlows(t, false, flow{"udp", 0, at(visitedRouter, 5355)}, flow{"udp", 0, at(other, 53)}, flow{"tcp", 0, at(other, 53)})
+
+	if err := os.WriteFile(f.s.b.ResolvConf, []byte("nameserver "+other.String()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.healthy(t)
+	f.wantFlows(t, true, flow{"udp", 0, at(other, 53)})
+	f.wantFlows(t, false, flow{"udp", 0, at(visitedRouter, 53)})
 
 	f.s.lease.DNS = []netip.Addr{netip.MustParseAddr("192.168.160.1")}
 	f.healthy(t)

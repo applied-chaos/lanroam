@@ -71,14 +71,6 @@ func kernelHasIPv6() bool {
 	return err == nil
 }
 
-func applyIPv6Filter(endpoint netip.Addr) error {
-	return replaceTable(ipv6Table, ipv6FilterRules(endpoint))
-}
-
-func ipv6FilterHasAllRules(endpoint netip.Addr) bool {
-	return tableHasRules(ipv6Table, len(ipv6FilterRules(endpoint)))
-}
-
 func removeIPv6Filter() error { return removeTable(ipv6Table) }
 
 // noNFTables reports a kernel without nf_tables: nfnetlink answers EINVAL for a subsystem it does not have.

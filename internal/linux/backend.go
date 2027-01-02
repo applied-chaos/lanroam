@@ -40,7 +40,7 @@ type Backend struct {
 	LeaseTimeout time.Duration // default 30s
 	Pinger       bridge.Pinger // nil uses bridge.ICMPPinger
 
-	filtering atomic.Bool // a session's filter is loaded
+	filtering atomic.Bool // a session's filter is in force
 }
 
 // Connect brings the tunnel, DHCP lease, routes and DNS up. Every change is journalled before it is made.
@@ -94,7 +94,7 @@ func (s *session) setup(ctx context.Context) error {
 	if err := s.applyLease(ctx, vx, lease); err != nil {
 		return err
 	}
-	if err := s.routeIPv6(); err != nil && s.spec.LocalIPv6 != plan.AllowIPv6 {
+	if err := s.routeIPv6(); err != nil {
 		return err
 	}
 	s.routeSubnet6()
