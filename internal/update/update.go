@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/applied-chaos/lanroam/internal/durable"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
 
@@ -66,6 +67,13 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 		fmt.Fprintf(out, "lanroam %s is up to date\n", version.Bare(o.Current))
 		return nil
 	}
+	if err := o.resolveLinks(); err != nil {
+		return err
+	}
+	asset, install, err := o.pick(version.Bare(tag), order > 0)
+	if err != nil {
+		return err
+	}
 	dl := o.BaseURL + "/releases/download/" + tag + "/"
 	sums, err := fetch(ctx, dl+"SHA256SUMS", maxSums)
 	if err != nil {
@@ -81,7 +89,6 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 	if err := verifyVersion(sums, version.Bare(tag)); err != nil {
 		return err
 	}
-	asset, install := o.pick(version.Bare(tag), order > 0)
 	body, err := fetch(ctx, dl+asset, maxAsset)
 	if err != nil {
 		return err
@@ -111,10 +118,29 @@ func (o Options) target(ctx context.Context) (string, error) {
 	}
 }
 
-func (o Options) pick(ver string, downgrade bool) (string, func(asset string, body []byte) error) {
+// resolveLinks finds the installed command behind a link to it, so that what is replaced is the install, not the link.
+func (o *Options) resolveLinks() error {
+	exe, err := filepath.EvalSymlinks(o.Exe)
+	if err != nil {
+		return fmt.Errorf("find the installed lanroam: %w", err)
+	}
+	o.Exe = exe
+	if dir, err := filepath.EvalSymlinks(o.PackageDir); err == nil && o.PackageDir != "" {
+		o.PackageDir = dir
+	}
+	return nil
+}
+
+func (o Options) pick(ver string, downgrade bool) (string, func(asset string, body []byte) error, error) {
 	if o.GOOS == "linux" && o.PackageDir != "" && filepath.Dir(o.Exe) == filepath.Clean(o.PackageDir) {
 		asset, tool, flags := "lanroam_"+ver+"_"+o.GOARCH+".deb", "dpkg", []string{"-i"}
 		if !o.Has("dpkg") {
+			if !o.Has("rpm") {
+				return "", nil, errors.New("lanroam was installed from a package, but there is neither dpkg nor rpm here to update it")
+			}
+			if rpmArch[o.GOARCH] == "" {
+				return "", nil, fmt.Errorf("there is no rpm package for %s", o.GOARCH)
+			}
 			asset, tool, flags = "lanroam-"+ver+"-1."+rpmArch[o.GOARCH]+".rpm", "rpm", []string{"-U"}
 			if downgrade {
 				flags = append(flags, "--oldpackage")
@@ -131,7 +157,7 @@ func (o Options) pick(ver string, downgrade bool) (string, func(asset string, bo
 				return err
 			}
 			return o.Exec(tool, append(flags, f)...)
-		}
+		}, nil
 	}
 	return "lanroam_" + ver + "_" + o.GOOS + "_" + o.GOARCH + ".tar.gz", func(_ string, body []byte) error {
 		dir := filepath.Dir(o.Exe)
@@ -142,7 +168,7 @@ func (o Options) pick(ver string, downgrade bool) (string, func(asset string, bo
 			return o.Exec("launchctl", "kickstart", "-k", "system/com.lanroam.lanroamd")
 		}
 		return o.Exec("systemctl", "restart", "lanroamd")
-	}
+	}, nil
 }
 
 var rpmArch = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
@@ -243,6 +269,7 @@ func replaceBinaries(dirs map[string]string, tgz []byte) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	staged := map[string]string{}
 	cleanup := func() {
@@ -273,7 +300,7 @@ func replaceBinaries(dirs map[string]string, tgz []byte) error {
 		if cerr == nil && n2 > maxFile {
 			cerr = fmt.Errorf("%s in the release archive is too large", n)
 		}
-		if err := errors.Join(cerr, f.Chmod(0o755), f.Close()); err != nil {
+		if err := errors.Join(cerr, f.Chmod(0o755), f.Sync(), f.Close()); err != nil {
 			cleanup()
 			return err
 		}
@@ -286,18 +313,18 @@ func replaceBinaries(dirs map[string]string, tgz []byte) error {
 	var swapped []string
 	rollback := func() {
 		for _, n := range swapped {
-			_ = os.Rename(filepath.Join(dirs[n], n+".old"), filepath.Join(dirs[n], n))
+			_ = durable.Rename(filepath.Join(dirs[n], n+".old"), filepath.Join(dirs[n], n))
 		}
 	}
 	for _, n := range []string{"lanroamd", "lanroam"} {
 		dst := filepath.Join(dirs[n], n)
-		if err := os.Rename(dst, dst+".old"); err != nil {
+		if err := backUp(dst); err != nil {
 			rollback()
 			cleanup()
 			return needRoot(err)
 		}
 		swapped = append(swapped, n)
-		if err := os.Rename(staged[n], dst); err != nil {
+		if err := durable.Rename(staged[n], dst); err != nil {
 			rollback()
 			cleanup()
 			return needRoot(err)
@@ -307,6 +334,25 @@ func replaceBinaries(dirs map[string]string, tgz []byte) error {
 		_ = os.Remove(filepath.Join(dirs[n], n+".old"))
 	}
 	return nil
+}
+
+// backUp keeps path as path.old. A link leaves path in place, so a crash never leaves no binary at all; a filesystem
+// without links gets a rename.
+func backUp(path string) error {
+	old := path + ".old"
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		if _, oldErr := os.Lstat(old); oldErr == nil {
+			return nil // an interrupted update left only the backup
+		}
+		return err
+	}
+	if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if os.Link(path, old) == nil {
+		return nil
+	}
+	return os.Rename(path, old)
 }
 
 func needRoot(err error) error {
