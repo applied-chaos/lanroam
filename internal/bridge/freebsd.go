@@ -56,14 +56,15 @@ const (
 	wgCmd       = "/usr/local/bin/wg"
 
 	// pfAnchor holds both the rdr and the filter rules; OPNsense's ruleset reaches it through the plugin.
-	pfAnchor        = "lanroam"
-	passRuleGroup   = "lanroam"
-	loopPausedGroup = "lanroam_paused"
-	// FreeBSD's vxlan has no head-end replication and one VNI per socket, so each Device gets its own port on a
-	// local UDP port of its own, and pf redirects the Device's VXLAN traffic to it.
+	pfAnchor         = "lanroam"
+	passRuleGroup    = "lanroam"
+	loopPausedGroup  = "lanroam_paused"
 	devicePortPrefix = "lrd"
-	devicePortBase   = 40000
-	maxDevicePorts   = 4096
+	// FreeBSD's vxlan has no head-end replication, and a socket takes every VNI on it from any sender. So each tunnel
+	// has a local UDP port of its own, and pf redirects only its own peer's VXLAN traffic to it.
+	localPortBase  = 40000
+	maxLocalPorts  = 4096
+	localPortLimit = localPortBase + maxLocalPorts
 )
 
 // FreeBSD drives if_wg, if_vxlan, if_bridge and pf through their command-line tools.
@@ -136,19 +137,17 @@ func (f *FreeBSD) Current() (Current, error) {
 		return Current{}, err
 	}
 	// FreeBSD's bridge drops non-IP frames only with pf ether rules, which OPNsense's ruleset cannot anchor.
-	c := Current{NoBeaconDrop: true, NoTunnelFilter: true}
+	c := Current{NoBeaconDrop: true, NoTunnelFilter: true, PortPerDevice: true}
 	if hb := ifs[f.hostBridge]; hb != nil {
 		c.HostBridge = hb.inGroup("bridge")
 		c.LAN = hb.addrs
 	}
-	if c.Rules, err = f.readRules(); err != nil {
-		return Current{}, err
-	}
-	rdr, err := f.readRedirects()
+	a, err := f.readAnchor()
 	if err != nil {
 		return Current{}, err
 	}
-	c.VXLAN = f.sharedState(devicePorts(ifs), rdr)
+	c.Rules, c.RulesDamaged = a.rules, a.damaged(ifs)
+	c.VXLAN = f.sharedState(devicePorts(ifs), a.redirects)
 	c.Ports = remotePorts(ifs)
 	wg := ifs[Interface]
 	if wg == nil {
@@ -214,10 +213,12 @@ func (f *FreeBSD) Apply(a Action) error {
 	}
 	switch a := a.(type) {
 	case CreatePort:
-		p := a.Port
-		return f.createVXLAN(PortName(p.VNI), p.VNI, netip.AddrPortFrom(p.Local, vxlan.Port), netip.AddrPortFrom(p.Remote, uint16(p.DstPort)), p.Master)
+		return f.createRemotePort(a.Port)
 	case DeletePort:
-		return f.destroy(PortName(a.Port.VNI))
+		if err := f.destroy(PortName(a.Port.VNI)); err != nil {
+			return err
+		}
+		return f.reloadRules()
 	case SetBridgeRules:
 		return f.loadRules(a.Rules)
 	case CreateLink:
