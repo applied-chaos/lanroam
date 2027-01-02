@@ -284,7 +284,7 @@ func (s *Store) Save(d Device) error {
 func (s *Store) Get(networkID string) (Device, bool, error) {
 	p, err := s.path(networkID)
 	if err != nil {
-		return Device{}, false, nil
+		return Device{}, false, nil //nolint:nilerr // no Device can have an invalid Network ID
 	}
 	b, err := s.read(p)
 	if errors.Is(err, os.ErrNotExist) {

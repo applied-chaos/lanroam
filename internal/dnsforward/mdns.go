@@ -3,6 +3,7 @@ package dnsforward
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -236,8 +237,9 @@ func supported(t dnsmessage.Type) bool {
 	case dnsmessage.TypeA, dnsmessage.TypeAAAA, dnsmessage.TypeCNAME, dnsmessage.TypePTR, dnsmessage.TypeSRV,
 		dnsmessage.TypeTXT, dnsmessage.TypeNS, dnsmessage.TypeMX, dnsmessage.TypeSOA:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 // parseLocal returns the records in an mDNS response that answer q. exists means it has any address or record of q's name.
@@ -259,7 +261,7 @@ func parseLocal(msg []byte, ids map[uint16]bool, q question) (found []dnsmessage
 	}
 	for range maxRecords {
 		rh, err := p.AnswerHeader()
-		if err == dnsmessage.ErrSectionDone {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
 		}
 		if err != nil {

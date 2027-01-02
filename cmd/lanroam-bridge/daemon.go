@@ -144,7 +144,7 @@ func serve(ctx context.Context, k bridge.Kernel, s settings) error {
 			os.Getenv("LANROAM_JOIN_TOKEN"), key.PublicKey(), port)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil
+				return nil //nolint:nilerr // stopping is not a failure
 			}
 			return fmt.Errorf("enrol: %w", err)
 		}
@@ -165,7 +165,7 @@ func followFile(ctx context.Context, k bridge.Kernel, cfg bridge.Config, psks *b
 			slog.Error("reconcile failed", "err", err)
 		}
 		if clock.Sleep(ctx, 2*time.Second) != nil {
-			return nil
+			return nil //nolint:nilerr // stopping is not a failure
 		}
 	}
 }

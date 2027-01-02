@@ -97,7 +97,7 @@ func (h *hold) stop(ctx context.Context) error {
 	return nil
 }
 
-func (h *hold) allow(ctx context.Context, change func(*Hold)) (on bool) {
+func (h *hold) allow(ctx context.Context, change func(*Hold)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	was := h.let
@@ -105,7 +105,6 @@ func (h *hold) allow(ctx context.Context, change func(*Hold)) (on bool) {
 	if h.on && (was.Bridge != h.let.Bridge || !slices.Equal(was.Admin, h.let.Admin) || !slices.Equal(was.Nameservers, h.let.Nameservers)) {
 		h.applyLocked(ctx)
 	}
-	return h.on
 }
 
 func (h *hold) allowBridge(ctx context.Context, ep netip.AddrPort) {

@@ -37,7 +37,7 @@ func runResolvectl(ctx context.Context, args ...string) (string, error) {
 		if cause := context.Cause(ctx); cause != nil {
 			err = cause
 		}
-		return "", fmt.Errorf("resolvectl %s: %v: %s", args[0], err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("resolvectl %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
 }

@@ -11,8 +11,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"golang.org/x/net/dns/dnsmessage"
 )
 
 const (
@@ -50,8 +48,7 @@ func (s *Server) forward(ctx context.Context, n *Network, query []byte, q questi
 			s.stats.serverFailures.Add(1)
 			continue
 		}
-		switch rcode(answer) {
-		case dnsmessage.RCodeSuccess, dnsmessage.RCodeNameError:
+		if settles(answer) {
 			n.good.Store(int32(k))
 			return answer, nil
 		}
@@ -114,8 +111,7 @@ func (s *Server) forwardUDP(ctx context.Context, n *Network, query []byte, q que
 				try()
 				continue
 			}
-			switch rcode(r.answer) {
-			case dnsmessage.RCodeSuccess, dnsmessage.RCodeNameError:
+			if settles(r.answer) {
 				n.good.Store(int32(r.server))
 				return r.answer, nil
 			}

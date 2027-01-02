@@ -52,8 +52,9 @@ func ParseInstallMode(s string) InstallMode {
 	switch m := InstallMode(s); m {
 	case InstallModeNative, InstallModeDocker, InstallModeOpenWRT, InstallModeOPNsense:
 		return m
+	default:
+		return InstallModeUnknown
 	}
-	return InstallModeUnknown
 }
 
 func (m *InstallMode) UnmarshalJSON(b []byte) error {

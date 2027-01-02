@@ -14,7 +14,7 @@ import (
 // signInErr is set once Admin says the sign-in is overdue. The local clock never decides that.
 func (d *Daemon) signInErr(r state.Device) error {
 	if s := r.Profile.SignIn; s == nil || !s.Blocked || standing(r) != nil {
-		return nil
+		return nil //nolint:nilerr // that error is reported instead
 	}
 	org := cmp.Or(r.Profile.AccountName, r.NetworkName)
 	login, up := ipc.Command("login", r.NetworkName, r.NetworkID), ipc.Command("up", r.NetworkName, r.NetworkID)

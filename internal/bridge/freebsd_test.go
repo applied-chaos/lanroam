@@ -261,7 +261,7 @@ func (h *bsdHost) wgCmd(stdin []byte, a []string) ([]byte, error) {
 			k++
 			pk, err := key()
 			if err != nil || a[k] != "/dev/stdin" {
-				return nil, fmt.Errorf("wg: private key: %v", err)
+				return nil, fmt.Errorf("wg: private key: %w", err)
 			}
 			h.wg.priv = pk
 		case "listen-port":
@@ -285,7 +285,7 @@ func (h *bsdHost) wgCmd(stdin []byte, a []string) ([]byte, error) {
 			k++
 			psk, err := key()
 			if err != nil || a[k] != "/dev/stdin" {
-				return nil, fmt.Errorf("wg: psk: %v", err)
+				return nil, fmt.Errorf("wg: psk: %w", err)
 			}
 			peer.psk = psk
 		case "allowed-ips":

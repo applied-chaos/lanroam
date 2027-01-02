@@ -234,7 +234,7 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 func (d Desired) ResolveEndpoint(ctx context.Context) (Desired, error) {
 	b, l, err := remoteBridgePeer(d)
 	if err != nil {
-		return d, nil
+		return d, nil //nolint:nilerr // not a Remote bridge, so there is nothing to look up
 	}
 	ep, err := d.Remote.Bridge.Resolve(ctx)
 	if err != nil {
@@ -259,7 +259,7 @@ func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
 	if err != nil {
 		d, cerr := LoadCachedDesired(dir)
 		if cerr != nil {
-			return Desired{}, fmt.Errorf("desired state unavailable (%w) and %v", err, cerr)
+			return Desired{}, fmt.Errorf("desired state unavailable (%w) and %w", err, cerr)
 		}
 		return d, nil
 	}
