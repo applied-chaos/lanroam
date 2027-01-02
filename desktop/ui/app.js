@@ -16,7 +16,6 @@ let notice = "";
 let serverError = "";
 let checked = "";
 let routingNetId = "";
-let acting = false;
 const LEVELS = ["debug", "info", "warn", "error"];
 const DEGRADED_HINT = "Cleanup pending from an earlier connection.";
 
@@ -176,14 +175,13 @@ const attempt = (n) => {
   return `<span class="ae-list__meta lr-net-meta__error">Last attempt failed: ${esc(n.last_error)}${at ? ` · Next attempt at ${at}` : ""}</span>`;
 };
 
-const connectBtn = (n) =>
-  n.traffic_blocked
-    ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" data-act="disconnect" data-id="${esc(n.id)}">Disconnect</button>`
-    : n.state === "revoked"
-    ? `<button class="ae-btn ae-btn--primary ae-btn--sm" type="button" data-act="sign-in">Sign in</button>`
-    : n.state === "connecting" && !n.held
-    ? `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" disabled>Connecting…</button>`
-    : `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" ${n.state !== "connected" && (netStatus(n).blocked || state.update === "required") ? "disabled" : ""} data-act="${n.state === "connected" ? "disconnect" : "connect"}" data-id="${esc(n.id)}">${n.state === "connected" ? "Disconnect" : "Connect"}</button>`;
+const connectBtn = (n) => {
+  if (n.traffic_blocked || n.state === "connected") return askButton("disconnect", "Disconnect");
+  if (n.state === "revoked") return `<button class="ae-btn ae-btn--primary ae-btn--sm" type="button" data-act="sign-in">Sign in</button>`;
+  if (n.state === "connecting" && !n.held) return `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" disabled>Connecting…</button>`;
+  const off = netStatus(n).blocked || state.update === "required";
+  return `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button"${off ? " disabled" : ""} data-act="connect" data-id="${esc(n.id)}">Connect</button>`;
+};
 
 const networkRow = (n) =>
   `<li><div class="ae-list__item ae-list__item--tall"><span class="ae-list__body"><span class="ae-list__title"><bdi>${esc(n.name)}</bdi></span><span class="ae-list__meta lr-net-meta"${n.state === "connecting" ? ` role="status"` : ""}>${meta(n)}</span>${attempt(n)}</span><span class="ae-list__trail">${connectBtn(n)}</span></div></li>`;
@@ -237,14 +235,13 @@ const isBlocked = (s) => s.networks.some((n) => n.traffic_blocked);
 
 const updateRequired = (s) => {
   if (s.update !== "required") return "";
-  const who = s.networks[0]?.name ?? "LANRoam";
   const again = s.networks.some((n) => n.state === "connected");
   const blocked = isBlocked(s);
   return alertBanner(
     "warning",
     icon("alert-triangle", "ae-alert__icon"),
     "alert",
-    `<strong>Update required to ${again ? "reconnect" : "connect"}</strong><p>${esc(who)} needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.${blocked ? " Disconnect before you update." : ""}</p>`,
+    `<strong>Update required to ${again ? "reconnect" : "connect"}</strong><p>LANRoam needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.${blocked ? " Disconnect before you update." : ""}</p>`,
     `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button"${blocked ? " disabled" : ""} data-act="install-update">Update LANRoam…</button>`,
   );
 };
@@ -287,7 +284,7 @@ const refusedDomain = (s) => {
 
 const noHomeDNS = (s) =>
   s.networks.some((n) => n.state === "connected" && n.local_dns)
-    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>No home DNS server</strong><p>Lookups use the local network's DNS.</p>`)
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>No home DNS server</strong><p>Lookups use this computer's usual DNS.</p>`)
     : "";
 
 const contestedDNS = (s) =>
@@ -472,8 +469,7 @@ const diagMeta = (n) => {
 };
 
 function diagnostics(s) {
-  const ui = logUi ?? { levels: LEVELS, q: "", wrap: true };
-  const chips = LEVELS.map((l) => `<button class="ae-log-viewer__chip" type="button" data-level="${l}" data-ae-log-level="${l}" aria-pressed="${ui.levels.includes(l)}">${l[0].toUpperCase()}${l.slice(1)}</button>`).join("");
+  const chips = LEVELS.map((l) => `<button class="ae-log-viewer__chip" type="button" data-level="${l}" data-ae-log-level="${l}" aria-pressed="true">${l[0].toUpperCase()}${l.slice(1)}</button>`).join("");
   const rows = [
     `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">Daemon</span><span class="ae-list__meta">lanroamd ${esc(s.version)} · ${esc(s.socket)}</span></span><span class="ae-list__trail"><span class="ae-status ae-status--online">Running</span></span></div></li>`,
     ...s.networks.map(
@@ -481,10 +477,10 @@ function diagnostics(s) {
         `<li><div class="ae-list__item"><span class="ae-list__body"><span class="ae-list__title">${esc(n.name)}</span><span class="ae-list__meta">${diagMeta(n)}</span></span><span class="ae-list__trail">${statusBadge(netStatus(n))}</span></div></li>`,
     ),
   ].join("");
-  const log = `<div class="ae-log-viewer" data-ae-log-viewer${ui.wrap ? ` data-wrap="true"` : ""} style="--ae-log-height:340px" role="region" aria-label="Log viewer">
+  const log = `<div class="ae-log-viewer" data-ae-log-viewer data-wrap="true" style="--ae-log-height:340px" role="region" aria-label="Log viewer">
   <div class="ae-log-viewer__bar"><div class="ae-log-viewer__filters" role="group" aria-label="Levels">${chips}</div>
-  <input class="ae-input ae-input--sm ae-log-viewer__search" type="search" placeholder="Search logs" aria-label="Search logs" data-ae-log-search value="${esc(ui.q)}">
-  <div class="ae-log-viewer__tools"><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" aria-pressed="${ui.wrap}" data-ae-log-wrap>Wrap</button></div></div>
+  <input class="ae-input ae-input--sm ae-log-viewer__search" type="search" placeholder="Search logs" aria-label="Search logs" data-ae-log-search>
+  <div class="ae-log-viewer__tools"><button class="ae-btn ae-btn--ghost ae-btn--sm" type="button" aria-pressed="true" data-ae-log-wrap>Wrap</button></div></div>
   <div class="ae-log-viewer__body" tabindex="0" role="log" aria-label="Log lines">${logs.map(logLine).join("")}</div></div>`;
   return shell(s, `${header("Diagnostics", "", `<button class="ae-btn ae-btn--ghost" type="button" data-act="export-diag">${icon("download")}Export diagnostics</button>`)}${note(notice)}${alert(error)}<ul class="ae-list" aria-label="Status">${rows}</ul>${log}`);
 }
@@ -499,51 +495,93 @@ function view(s) {
   return networks(s);
 }
 
-// What the person has typed or filtered lives in the DOM; read it before a re-render replaces it.
-let logUi = null;
+// What the person has typed or filtered lives in the DOM, so a re-render carries it over.
+const FIELDS = ["#server", "#route", "[data-ae-log-search]"];
 let shownPage = "";
-function snapshot() {
+
+const fields = () =>
+  FIELDS.flatMap((selector) => {
+    const el = root.querySelector(selector);
+    if (!el) return [];
+    return [{ selector, el, network: el.form?.dataset.networkId, focused: el === document.activeElement, selection: [el.selectionStart, el.selectionEnd, el.selectionDirection] }];
+  });
+
+function restoreFields(before) {
+  for (const now of fields()) {
+    const old = before.find((f) => f.selector === now.selector && f.network === now.network);
+    if (!old || now.el.disabled) continue;
+    if (old.el.value !== old.el.defaultValue) now.el.value = old.el.value;
+    if (!old.focused) continue;
+    now.el.focus({ preventScroll: true });
+    now.el.setSelectionRange(...old.selection);
+  }
+}
+
+const logFilters = () => {
   const log = root.querySelector("[data-ae-log-viewer]");
-  logUi = log && {
-    levels: [...log.querySelectorAll("[data-ae-log-level][aria-pressed=true]")].map((b) => b.dataset.aeLogLevel),
-    q: log.querySelector("[data-ae-log-search]").value,
-    wrap: log.querySelector("[data-ae-log-wrap]").getAttribute("aria-pressed") === "true",
-  };
-  const a = document.activeElement;
-  return a && a.id === "route" ? { id: a.id, value: a.value } : null;
+  return log && { log, wrap: log.querySelector("[data-ae-log-wrap]"), levels: [...log.querySelectorAll("[data-ae-log-level]")] };
+};
+
+function restoreLogFilters(before) {
+  const now = logFilters();
+  if (!before || !now) return;
+  now.levels.forEach((chip, i) => chip.setAttribute("aria-pressed", before.levels[i].getAttribute("aria-pressed")));
+  now.log.dataset.wrap = before.wrap.getAttribute("aria-pressed");
+}
+
+// Once its text is saved, a field shows what the service reports again.
+function settle(id, sent) {
+  const el = document.getElementById(id);
+  if (el?.value === sent) el.defaultValue = sent;
 }
 
 function render() {
   if (!state) return;
   const html = view(state);
   if (html === shown) return;
-  const keep = snapshot();
+  const before = fields();
+  const filters = logFilters();
   const top = shownPage === page ? root.querySelector(".lr-main")?.scrollTop : 0;
   shown = html;
   shownPage = page;
   root.innerHTML = html;
   const main = root.querySelector(".lr-main");
   if (main && top) main.scrollTop = top;
-  if (keep) {
-    const el = document.getElementById(keep.id);
-    if (el && !el.disabled) {
-      el.value = keep.value;
-      el.focus({ preventScroll: true });
-    }
-  }
+  restoreFields(before);
+  restoreLogFilters(filters);
   window.AE?.init?.();
   initLogs();
 }
 
+let generation = 0;
+let refreshing = 0;
+
 async function refresh() {
-  state = await call("get_state");
+  refreshing++;
+  try {
+    await load();
+  } finally {
+    refreshing--;
+  }
+}
+
+async function load() {
+  const mine = ++generation;
+  const next = await call("get_state");
   const want = await call("take_page");
   if (want) {
     page = want;
     routingNetId = "";
+    // The request is taken only once, so a refresh that was overtaken still has to show it.
+    if (mine !== generation) return load();
   }
-  if (state.daemon === "ok" && page === "settings") settings = await call("get_settings");
-  if (state.daemon === "ok" && page === "diagnostics") logs = await call("get_logs");
+  const on = next.daemon === "ok" ? page : "";
+  const nextSettings = on === "settings" ? await call("get_settings") : settings;
+  const nextLogs = on === "diagnostics" ? await call("get_logs") : logs;
+  if (mine !== generation) return;
+  state = next;
+  settings = nextSettings;
+  logs = nextLogs;
   render();
 }
 
@@ -564,13 +602,32 @@ const SIMPLE_CMDS = {
 };
 
 const AFTER_DISCONNECT = { "disconnect-update": "install_update", "disconnect-sign-in": "sign_in_again" };
-const ONCE = new Set(["install-update", "sign-in-again", ...Object.keys(AFTER_DISCONNECT)]);
+// Actions that share a value here run one at a time.
+const ONCE = {
+  "sign-in": "sign-in",
+  "sign-in-again": "sign-in",
+  "disconnect-sign-in": "sign-in",
+  "confirm-sign-in": "answer",
+  "decline-sign-in": "answer",
+  "install-update": "update",
+  "disconnect-update": "update",
+};
+const busy = new Set();
 
 async function act(name, id) {
-  if (ONCE.has(name)) {
-    if (acting) return;
-    acting = true;
+  const group = ONCE[name];
+  if (!group) return run(name, id);
+  if (busy.has(group)) return;
+  busy.add(group);
+  try {
+    await run(name, id);
+  } finally {
+    busy.delete(group);
   }
+}
+
+async function run(name, id) {
+  generation++;
   error = "";
   try {
     if (name === "refresh") return await refresh();
@@ -584,6 +641,7 @@ async function act(name, id) {
       if (id.local_ipv6 != null) payload.local_ipv6 = id.local_ipv6;
       if (id.block_reconnecting != null) payload.block_reconnecting = id.block_reconnecting;
       await call("set_mode", payload);
+      if (id.typed) settle("route", id.typed);
     } else if (name === "remove-route") {
       const net = state.networks.find((n) => n.id === id.network_id);
       if (net) await call("set_mode", { network_id: net.id, mode: "subnet", routes: net.routes.filter((r) => r !== id.route) });
@@ -608,8 +666,6 @@ async function act(name, id) {
     }
   } catch (e) {
     error = String(e);
-  } finally {
-    if (ONCE.has(name)) acting = false;
   }
   shown = "";
   await refresh();
@@ -635,8 +691,10 @@ root.addEventListener("change", (e) => {
 root.addEventListener("submit", async (e) => {
   if (e.target.id === "set-server") {
     e.preventDefault();
+    const url = e.target.server.value;
     try {
-      await call("set_admin_server", { url: e.target.server.value });
+      await call("set_admin_server", { url });
+      settle("server", url);
       serverError = "";
     } catch (err) {
       serverError = String(err);
@@ -646,9 +704,10 @@ root.addEventListener("submit", async (e) => {
   }
   if (e.target.id !== "add-route") return;
   e.preventDefault();
-  const v = e.target.route.value.trim();
+  const typed = e.target.route.value;
+  const v = typed.trim();
   const net = state.networks.find((n) => n.id === e.target.dataset.networkId);
-  if (v && net) act("set-mode", { network_id: net.id, mode: "subnet", routes: [...net.routes, v] });
+  if (v && net) act("set-mode", { network_id: net.id, mode: "subnet", routes: [...net.routes, v], typed });
 });
 
 root.addEventListener("click", (e) => {
@@ -660,5 +719,8 @@ root.addEventListener("click", (e) => {
   act(el.dataset.act, payload);
 });
 
-refresh().catch((e) => (root.textContent = String(e)));
-setInterval(() => refresh().catch(() => {}), 1500);
+// A poll gives way to an action's refresh: overtaking it would let a second click through before the result shows.
+const poll = () => setTimeout(() => (refreshing ? poll() : refresh().catch(() => {}).finally(poll)), 1500);
+refresh()
+  .catch((e) => (root.textContent = String(e)))
+  .finally(poll);
