@@ -544,3 +544,27 @@ func TestNetlinkLocalLANAccessOffKeepsAllowedIPv6InternetOnly(t *testing.T) {
 	f.wantFlows(t, true, flow{"udp", 0, at(outside, 4000)})
 	f.wantFlows(t, false, flow{"udp", 0, at(onLink, 4000)}, flow{"udp", 0, at(neighbourLL.WithZone("phys0"), 4000)})
 }
+
+func TestNetlinkABridgePinKeepsOneJournalEntry(t *testing.T) {
+	f := newVisitor(t, plan.BlockIPv6)
+	pin := func(gw string) error {
+		return f.s.installPin(netlink.Route{LinkIndex: f.phys.Attrs().Index, Gw: netip.MustParseAddr(gw).AsSlice()})
+	}
+	want := func(gw string) {
+		t.Helper()
+		ops := journalledRoutes(f.s, netip.PrefixFrom(f.s.endpoint, 32))
+		if len(ops) != 1 || ops[0].Args["gw"] != gw {
+			t.Fatalf("journalled %+v, want only the pin by %s", ops, gw)
+		}
+	}
+	for _, gw := range []string{"10.20.0.77", "10.20.0.78"} {
+		if err := pin(gw); err != nil {
+			t.Fatal(err)
+		}
+		want(gw)
+	}
+	if err := pin("198.18.0.1"); err == nil {
+		t.Fatal("pinned by a gateway that cannot be reached")
+	}
+	want("10.20.0.78")
+}

@@ -123,6 +123,9 @@ func TestSharedSubnetInSubnetModeKeepsTheLocalRouter(t *testing.T) {
 	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
 		t.Fatalf("%+v", h)
 	}
+	if script := r.sys.dynamicStore["State:/Network/Service/lanroam/DNS"]; script != "" {
+		t.Errorf("a health check sent home names to the local router:\n%s", script)
+	}
 	r.sys.arp = strings.Replace(r.sys.arp, homeMAC, "a6:4a:f2:1e:c4:19", 1)
 	if h := s.Health(context.Background()); h.State != daemon.SessionLost {
 		t.Errorf("kept routes to a home router that has been replaced: %+v", h)

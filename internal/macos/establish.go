@@ -127,21 +127,33 @@ func (s *session) establish(ctx context.Context) error {
 
 func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
 	script := ScutilDNS(d, dnsKey)
-	err := s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, command{name: cmdScutil, stdin: script})
+	if script == s.appliedDNSScript {
+		return nil
+	}
+	set := command{name: cmdScutil, stdin: script}
+	var err error
+	if s.appliedDNSScript == "" {
+		err = s.apply(ctx, journal.Op{Kind: string(opDNS), Args: map[string]string{"key": dnsKey}}, set)
+	} else { // the same key, so its journal entry holds
+		_, err = s.b.run(ctx, set)
+	}
 	if err == nil {
 		s.appliedDNSScript = script
 	}
 	return err
 }
 
-// followDNS takes up a DNS server or home domain the LAN first offers after connect.
+// followDNS takes up a DNS server or home domain that the LAN first offers, or changes, after connect.
 func (s *session) followDNS(ctx context.Context, l plan.Lease) {
-	d := plan.DNSFor(s.spec.Mode, l)
-	if s.appliedDNSScript != "" || d == nil {
+	d := s.reachableDNS(plan.DNSFor(s.spec.Mode, l))
+	if d == nil {
 		return
 	}
 	if err := s.applyDNS(ctx, *d); err != nil {
 		s.b.log().Warn("cannot send names to LAN DNS", "err", err)
+		return
+	}
+	if !s.localDNS {
 		return
 	}
 	s.localDNS = false

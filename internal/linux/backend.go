@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -134,10 +136,7 @@ func (s *session) installPin(r netlink.Route) error {
 		s.pins = map[hop]bool{}
 	}
 	s.pins[hop{l.Attrs().Name, s.physGW}] = true
-	if err := s.recordRoute(opRoute, pin, l.Attrs().Name); err != nil {
-		return err
-	}
-	return s.nl.RouteReplace(&pin)
+	return s.replaceJournalledRoute(pin, l.Attrs().Name)
 }
 
 // repin follows the physical path when the underlay changes (a new gateway, or Wi-Fi to Ethernet), then
@@ -374,12 +373,36 @@ func (s *session) shadowRoute(r netlink.Route, ro routeOp) error {
 	return nil
 }
 
-func (s *session) recordRoute(kind opKind, r netlink.Route, dev string) error {
+func (s *session) replaceJournalledRoute(r netlink.Route, dev string) error {
 	ro, err := routeOpOf(r, dev)
 	if err != nil {
 		return err
 	}
-	return s.record(kind, ro.args())
+	id, err := s.spec.Journal.Record(journal.Op{Kind: string(opRoute), Network: s.spec.Network, Args: ro.args()})
+	if err != nil {
+		return err
+	}
+	if err := s.nl.RouteReplace(&r); err != nil {
+		return errors.Join(err, s.spec.Journal.Complete(id))
+	}
+	if s.ownRouteEntries == nil {
+		s.ownRouteEntries = map[netip.Prefix][]uint64{}
+	}
+	s.forgetRoute(ro.dst)
+	s.ownRouteEntries[ro.dst] = append(s.ownRouteEntries[ro.dst], id)
+	return nil
+}
+
+// forgetRoute completes the journal entries of our routes to dst that are gone. It keeps those the journal fails to
+// complete for the next call; undoing one does no harm.
+func (s *session) forgetRoute(dst netip.Prefix) {
+	s.ownRouteEntries[dst] = slices.DeleteFunc(s.ownRouteEntries[dst], func(id uint64) bool {
+		err := s.spec.Journal.Complete(id)
+		if err != nil {
+			slog.Warn("cannot complete the journal entry of a route that is gone", "dest", dst, "err", err)
+		}
+		return err == nil
+	})
 }
 
 func toPlanLease(l dhcp.Lease) plan.Lease {

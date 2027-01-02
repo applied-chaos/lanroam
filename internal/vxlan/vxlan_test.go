@@ -29,6 +29,17 @@ func TestInnerHeadersRoundTrip(t *testing.T) {
 	}
 }
 
+func TestInnerFrameEndsWhereTheUDPLengthSays(t *testing.T) {
+	frame := bytes.Repeat([]byte{0xab}, 60)
+	pkt := make([]byte, vxlan.InnerHeaderLen+len(frame)+4)
+	vxlan.WriteInnerHeaders(pkt, bridge, local, len(frame))
+	copy(pkt[vxlan.InnerHeaderLen:], frame)
+	pkt[3] += 4 // the IP packet has 4 more bytes than the datagram
+	if got, ok := vxlan.InnerFrame(pkt, bridge, self); !ok || !bytes.Equal(got, frame) {
+		t.Fatalf("ok %v, got %x", ok, got)
+	}
+}
+
 // Header bytes worked out by hand from RFC 791, 768 and 7348 for a 60-byte frame, 100.96.0.2 -> 100.96.0.1, VNI 10.
 func TestInnerHeadersKnownBytes(t *testing.T) {
 	pkt := make([]byte, vxlan.InnerHeaderLen)
@@ -51,13 +62,16 @@ func TestInnerFrameRejects(t *testing.T) {
 		t.Fatal("good packet rejected")
 	}
 	for name, mut := range map[string]func([]byte){
-		"fragment":   func(p []byte) { p[6] = 0x20 },
-		"not udp":    func(p []byte) { p[9] = 6 },
-		"wrong port": func(p []byte) { p[23] = 1 },
-		"wrong vni":  func(p []byte) { p[34] = 11 },
-		"no I flag":  func(p []byte) { p[28] = 0 },
-		"truncated":  func(p []byte) { p[3] = 250 },
-		"own frame":  func(p []byte) { copy(p[vxlan.InnerHeaderLen+6:], self) },
+		"fragment":                            func(p []byte) { p[6] = 0x20 },
+		"not udp":                             func(p []byte) { p[9] = 6 },
+		"wrong port":                          func(p []byte) { p[23] = 1 },
+		"wrong vni":                           func(p []byte) { p[34] = 11 },
+		"no I flag":                           func(p []byte) { p[28] = 0 },
+		"truncated":                           func(p []byte) { p[3] = 250 },
+		"no UDP length":                       func(p []byte) { p[25] = 0 },
+		"UDP length without room for a frame": func(p []byte) { p[25] = 8 + vxlan.HeaderLen + 13 },
+		"UDP length past the IP packet":       func(p []byte) { p[25]++ },
+		"own frame":                           func(p []byte) { copy(p[vxlan.InnerHeaderLen+6:], self) },
 	} {
 		p := bytes.Clone(good)
 		mut(p)

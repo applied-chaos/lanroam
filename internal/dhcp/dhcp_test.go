@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"testing"
 	"time"
 
@@ -86,11 +87,9 @@ func (s *fakeServer) Send(p []byte) error {
 	return nil
 }
 
-var errTimeout = errors.New("timeout")
-
 func (s *fakeServer) ReadFrom(p []byte, _ time.Time) (int, error) {
 	if len(s.replies) == 0 {
-		return 0, errTimeout
+		return 0, os.ErrDeadlineExceeded
 	}
 	n := copy(p, s.replies[0])
 	s.replies = s.replies[1:]
@@ -100,7 +99,7 @@ func (s *fakeServer) ReadFrom(p []byte, _ time.Time) (int, error) {
 func ip(s string) netip.Addr { return netip.MustParseAddr(s) }
 
 func TestAcquireReturnsTheLeaseTheServerGave(t *testing.T) {
-	c := &dhcp.Client{Conn: &fakeServer{}, MAC: mac, Timeout: time.Millisecond}
+	c := &dhcp.Client{Conn: &fakeServer{}, MAC: mac}
 	l, err := c.Acquire(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +116,7 @@ func TestAcquireReturnsTheLeaseTheServerGave(t *testing.T) {
 
 func TestAcquireRestartsAfterNAKAndIgnoresForeignReplies(t *testing.T) {
 	s := &fakeServer{nakFirst: true, wrongXID: true}
-	c := &dhcp.Client{Conn: s, MAC: mac, Timeout: time.Millisecond}
+	c := &dhcp.Client{Conn: s, MAC: mac}
 	if _, err := c.Acquire(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -138,14 +137,14 @@ func TestAcquireGivesUpWhenContextEnds(t *testing.T) {
 type silent struct{}
 
 func (*silent) Send([]byte) error { return nil }
-func (*silent) ReadFrom([]byte, time.Time) (int, error) {
-	time.Sleep(time.Millisecond)
-	return 0, errTimeout
+func (*silent) ReadFrom(_ []byte, deadline time.Time) (int, error) {
+	time.Sleep(time.Until(deadline))
+	return 0, os.ErrDeadlineExceeded
 }
 
 func TestRenewKeepsAddressViaCiaddr(t *testing.T) {
 	s := &fakeServer{}
-	c := &dhcp.Client{Conn: s, MAC: mac, Timeout: time.Millisecond}
+	c := &dhcp.Client{Conn: s, MAC: mac}
 	l, _ := c.Acquire(context.Background())
 	nl, err := c.Renew(context.Background(), l)
 	if err != nil || nl.Address != l.Address {
@@ -163,7 +162,7 @@ func TestAcquireRejectsUnsafeMasks(t *testing.T) {
 	for _, mask := range [][]byte{{0, 0, 0, 0}, {255, 0, 255, 0}, {255, 255, 255, 254}, {255, 255, 255, 255}} {
 		s := &fakeServer{mask: mask}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-		c := &dhcp.Client{Conn: s, MAC: mac, Timeout: time.Millisecond}
+		c := &dhcp.Client{Conn: s, MAC: mac}
 		if l, err := c.Acquire(ctx); err == nil {
 			t.Errorf("mask %v accepted: %+v", mask, l)
 		}
@@ -178,7 +177,7 @@ func TestAcquireRejectsNonsensicalAddresses(t *testing.T) {
 	} {
 		s := &fakeServer{yiaddr: a}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-		c := &dhcp.Client{Conn: s, MAC: mac, Timeout: time.Millisecond}
+		c := &dhcp.Client{Conn: s, MAC: mac}
 		if l, err := c.Acquire(ctx); err == nil {
 			t.Errorf("address %v accepted: %+v", a, l)
 		}
@@ -188,7 +187,7 @@ func TestAcquireRejectsNonsensicalAddresses(t *testing.T) {
 
 func TestAcquireDropsInvalidDomainButKeepsLease(t *testing.T) {
 	for _, d := range []string{"x.test\nnameserver 192.0.2.1", ".", "a.test com", "~.", "-a.test", "a..test", "a_b.test", ""} {
-		c := &dhcp.Client{Conn: &fakeServer{domain: &d}, MAC: mac, Timeout: time.Millisecond}
+		c := &dhcp.Client{Conn: &fakeServer{domain: &d}, MAC: mac}
 		l, err := c.Acquire(context.Background())
 		if err != nil || l.Domain != "" || l.Address != ip("192.168.161.50") {
 			t.Errorf("domain %q: %+v %v", d, l, err)
@@ -198,8 +197,68 @@ func TestAcquireDropsInvalidDomainButKeepsLease(t *testing.T) {
 
 func TestAcquireNormalisesDomainCase(t *testing.T) {
 	d := "Home.LAN"
-	c := &dhcp.Client{Conn: &fakeServer{domain: &d}, MAC: mac, Timeout: time.Millisecond}
+	c := &dhcp.Client{Conn: &fakeServer{domain: &d}, MAC: mac}
 	if l, err := c.Acquire(context.Background()); err != nil || l.Domain != "home.lan" {
 		t.Fatalf("%+v %v", l, err)
+	}
+}
+
+func TestAnExchangeEndsSoonAfterItsContext(t *testing.T) {
+	c := &dhcp.Client{Conn: &silent{}, MAC: mac, Timeout: time.Hour}
+	for name, run := range map[string]func(context.Context) error{
+		"acquire": func(ctx context.Context) error { _, err := c.Acquire(ctx); return err },
+		"renew": func(ctx context.Context) error {
+			_, err := c.Renew(ctx, dhcp.Lease{Address: ip("192.168.161.50")})
+			return err
+		},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() { result <- run(ctx) }()
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: still waiting for a reply", name)
+		}
+	}
+}
+
+type interfaceGoneConn struct{}
+
+var errBroken = errors.New("network is down")
+
+func (interfaceGoneConn) Send([]byte) error                       { return nil }
+func (interfaceGoneConn) ReadFrom([]byte, time.Time) (int, error) { return 0, errBroken }
+
+func TestASocketErrorEndsTheExchangeAtOnce(t *testing.T) {
+	c := &dhcp.Client{Conn: interfaceGoneConn{}, MAC: mac}
+	start := time.Now()
+	if _, err := c.Acquire(t.Context()); !errors.Is(err, errBroken) {
+		t.Errorf("acquire: %v", err)
+	}
+	if _, err := c.Renew(t.Context(), dhcp.Lease{Address: ip("192.168.161.50")}); !errors.Is(err, errBroken) {
+		t.Errorf("renew: %v", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("took %v", took)
+	}
+}
+
+func TestRenewalStartsBeforeTheLeaseExpires(t *testing.T) {
+	for _, c := range []struct{ t1, want time.Duration }{
+		{0, 30 * time.Minute},
+		{20 * time.Minute, 20 * time.Minute},
+		{59 * time.Minute, 59 * time.Minute},
+		{time.Hour, 30 * time.Minute},
+		{1<<32*time.Second - time.Second, 30 * time.Minute},
+	} {
+		if got := (dhcp.Lease{Duration: time.Hour, Renew: c.t1}).RenewAfter(); got != c.want {
+			t.Errorf("T1 %v: renews after %v, want %v", c.t1, got, c.want)
+		}
 	}
 }

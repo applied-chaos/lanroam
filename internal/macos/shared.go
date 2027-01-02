@@ -94,17 +94,24 @@ func (s *session) planShared(ctx context.Context, p *plan.Plan) error {
 			return err
 		}
 	}
-	if p.DNS == nil {
-		return nil
-	}
-	dns := *p.DNS
-	dns.Servers = slices.DeleteFunc(slices.Clone(dns.Servers), func(a netip.Addr) bool { return a == s.shared.router })
-	p.DNS = &dns
-	if len(dns.Servers) == 0 {
+	offered := p.DNS != nil
+	if p.DNS = s.reachableDNS(p.DNS); offered && p.DNS == nil {
 		s.b.log().Warn("home names go to the local DNS server: the home one has the same address as the local router", "address", s.shared.router)
-		p.DNS = nil
 	}
 	return nil
+}
+
+// reachableDNS is d without the home server whose address means the local router, or nil if that leaves none.
+func (s *session) reachableDNS(d *plan.DNS) *plan.DNS {
+	if d == nil || s.spec.Mode == plan.Full || !s.sameRouter() {
+		return d
+	}
+	dns := *d
+	dns.Servers = slices.DeleteFunc(slices.Clone(dns.Servers), func(a netip.Addr) bool { return a == s.shared.router })
+	if len(dns.Servers) == 0 {
+		return nil
+	}
+	return &dns
 }
 
 func (s *session) homeRouterMAC(ctx context.Context) string {
