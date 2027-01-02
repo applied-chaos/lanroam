@@ -188,6 +188,32 @@ func TestInstallAndUninstallNeedElevation(t *testing.T) {
 	}
 }
 
+func TestEachCommandTakesOnlyItsOwnFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"install"}, true},
+		{[]string{"install", "--user", "pat"}, true},
+		{[]string{"install", "--session-user"}, true},
+		{[]string{"install", "--purge"}, false},
+		{[]string{"stop"}, true},
+		{[]string{"stop", "--purge"}, false},
+		{[]string{"stop", "--user", "pat"}, false},
+		{[]string{"uninstall", "--purge"}, true},
+		{[]string{"uninstall", "--session-user"}, false},
+		{[]string{"uninstall", "now"}, false},
+		{[]string{"check-folder", `C:\`}, true},
+		{[]string{"check-folder"}, false},
+		{[]string{"check-folder", "--purge", `C:\`}, false},
+		{[]string{"nonsense"}, false},
+	} {
+		if run, err := command(tc.args[0], tc.args[1:]); (err == nil) != tc.ok || (run != nil) != tc.ok {
+			t.Errorf("%v: %v, want ok %v", tc.args, err, tc.ok)
+		}
+	}
+}
+
 func TestMachinePathEditsKeepEverythingElse(t *testing.T) {
 	const dir = `C:\Program Files\LANRoam\cli`
 	for _, tc := range []struct{ before, with, without string }{

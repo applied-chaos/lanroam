@@ -32,12 +32,16 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
 !macroend
 
 ; Run before anything already in $INSTDIR, using our own copy of lanroamd, as the one there may be another user's.
-!macro LanroamCheckFolder FAILED
+!macro LanroamTryFolder
   InitPluginsDir
   File "/oname=$PLUGINSDIR\lanroamd.exe" "${LANROAMD_BUILT}"
   nsExec::ExecToStack '"$PLUGINSDIR\lanroamd.exe" check-folder "$INSTDIR"'
   Pop $LanroamExit
   Pop $LanroamOutput
+!macroend
+
+!macro LanroamCheckFolder FAILED
+  !insertmacro LanroamTryFolder
   ${If} $LanroamExit != "0"
     !insertmacro LanroamError "${FAILED} because it is not safe to run what is in $INSTDIR. Only administrators may be able to change that folder, as in Program Files.$\n$\n$LanroamOutput"
     SetErrorLevel 1
@@ -126,6 +130,24 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
   Pop $LanroamOutput
 !macroend
 
+; Tauri has made the folder by now, and the built-in Administrator account would own it. An empty folder is made again for
+; the Administrators group; one with files in it is never taken over, as RMDir leaves it alone.
+!macro LanroamRemakeEmptyFolder
+  !insertmacro LanroamTryFolder
+  ${If} $LanroamExit != "0"
+    SetOutPath "$PLUGINSDIR" ; the current folder cannot be removed
+    RMDir "$INSTDIR"
+    ${IfNot} ${FileExists} "$INSTDIR\*.*"
+      CreateDirectory "$INSTDIR"
+      !insertmacro LanroamOwn "$INSTDIR" ""
+      nsExec::ExecToStack '"$SYSDIR\icacls.exe" "$INSTDIR" /reset /Q' ; drops the account's own access too
+      Pop $LanroamExit
+      Pop $LanroamOutput
+    ${EndIf}
+    SetOutPath "$INSTDIR"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ${If} ${IsNativeARM64}
     !insertmacro LanroamError "LANRoam's network driver does not run on Windows for ARM."
@@ -137,6 +159,7 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
     SetErrorLevel 1
     Abort
   ${EndIf}
+  !insertmacro LanroamRemakeEmptyFolder
   !insertmacro LanroamCheckFolder "LANRoam was not installed"
   ReadRegStr $LanroamOutput SHCTX "${UNINSTKEY}" "UninstallString"
   ${If} $LanroamOutput != ""
