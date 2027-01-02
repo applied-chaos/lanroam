@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./steady.mjs";
 
 const base = { daemon: "ok", daemon_message: "", version: "1.0.2", min_version: "1.1.0", socket: "/var/run/lanroam.sock", signed_in: true, user_name: "", user_email: "", networks: [], update: "none", signin: { phase: "idle" }, install: { phase: "idle" }, admin_url: "https://admin.example.net" };
 const home = { id: "a", name: "Home LAN", state: "connected", degraded: false, mode: "full", routes: [], local_ipv6: "block", block_reconnecting: false, address: "172.16.208.2", lan_ipv4: "192.168.1.84", lan_ipv6: "2001:db8:1::57", mac_address: "02:4c:52:a1:b2:c3", active_routes: [{ dest: "192.168.0.0/24", via: "feth100" }, { dest: "0.0.0.0/1", via: "192.168.0.1" }, { dest: "2001:db8:5::/48", via: "", pending: true }], latency_ms: 18 };
@@ -767,6 +767,14 @@ test("names from the daemon are escaped", async ({ page }) => {
   await expect(page.getByText("<img src=x onerror=alert(1)>", { exact: true })).toBeVisible();
   await expect(page.locator(".ae-sidebar__user-name")).toHaveText("<b>Jess</b>");
   await expect(page.locator(".ae-sidebar__user-meta")).toHaveText("<script>alert(1)</script>@example.net");
+});
+
+test("the About window's band and rule span the window", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 400 });
+  await open(page, base, "light", { get_about: { version: "1.0.2" } }, "/about.html");
+  const widths = () => page.locator(".lr-about__band, .ae-spectrum-rule").evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [r.x, r.width]));
+  await expect.poll(widths).toEqual([[0, 320], [0, 320]]);
+  expect(await page.locator(".lr-about__band").evaluate((el) => el.getBoundingClientRect().y)).toBe(0);
 });
 
 test("about brand mark inherits the light foreground on the ink band in light mode", async ({ page }) => {
