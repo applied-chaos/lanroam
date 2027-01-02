@@ -44,8 +44,8 @@ type homeDefault struct {
 // Router is the last router that both IPv6 defaults went through, until both are gone; else invalid.
 func (f *FullIPv6) Router() netip.Addr { return f.router }
 
-// Hold is for while the home LAN's router is not known: what is open stays open and what is blocked stays blocked. Before
-// the first Follow it blocks whatever the setting, where the system has a filter for that. filter is why a filter that is needed is not in place.
+// Hold leaves IPv6 as it is while the home LAN's router is not known. Before the first Follow it blocks whatever the setting,
+// where the system has a filter for that. filter is why a filter that is needed is not in place.
 func (f *FullIPv6) Hold(ops FullIPv6Ops) (filter, rest error) {
 	rest = f.retryCompleting(ops)
 	if !f.followed || f.filtered || f.Local != AllowIPv6 {
