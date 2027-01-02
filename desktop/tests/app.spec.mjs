@@ -35,6 +35,21 @@ async function open(page, state, scheme = "light", replies = {}, url = "/") {
 }
 const calls = (page) => page.evaluate(() => window.__calls);
 
+// Keeps the replies to cmd waiting until release() answers them, oldest first.
+const hold = (page, cmd) =>
+  page.evaluate((held) => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__held = [];
+    window.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+      if (cmd !== held) return invoke(cmd, args);
+      if (!cmd.startsWith("get_") && cmd !== "take_page") window.__calls.push([cmd, args]);
+      return new Promise((resolve) => window.__held.push(resolve));
+    };
+  }, cmd);
+const heldCount = (page) => page.evaluate(() => window.__held.length);
+const release = (page, value) => page.evaluate((v) => window.__held.shift()(v), value);
+const setLatency = (page, ms) => page.evaluate((ms) => (window.__state = { ...window.__state, networks: window.__state.networks.map((n) => ({ ...n, latency_ms: ms })) }), ms);
+
 const scheme = "light";
 
 test.describe(scheme, () => {
@@ -215,7 +230,7 @@ test.describe(scheme, () => {
     await rows.nth(1).getByRole("button", { name: "Connect" }).click();
     await rows.nth(0).getByRole("button", { name: "Disconnect" }).click();
     await page.getByRole("button", { name: "Join another network" }).click();
-    expect(await calls(page)).toEqual([["connect", { network: "c" }], ["disconnect", { network: "a" }], ["sign_in", {}]]);
+    expect(await calls(page)).toEqual([["connect", { network: "c" }], ["disconnect", {}], ["sign_in", {}]]);
   });
 
   test("a clicked connect shows connecting before the daemon answers", async ({ page }) => {
@@ -463,6 +478,66 @@ test.describe(`settings ${scheme}`, () => {
     await expect(box).toHaveValue("10.9.");
   });
 
+  for (const label of ["Extra routes", "Admin server"]) {
+    test(`${label} keeps its text, cursor and focus through refreshes`, async ({ page }) => {
+      await page.clock.install();
+      await open(page, withNet({ mode: "subnet" }), scheme, { get_settings: prefs });
+      await goTo(page, "Settings");
+      const box = page.getByRole("textbox", { name: label });
+      await box.fill("half-typed");
+      await box.evaluate((el) => el.setSelectionRange(2, 5, "backward"));
+      const selection = () => box.evaluate((el) => [el.selectionStart, el.selectionEnd, el.selectionDirection]);
+      for (const version of ["1.0.3", "1.0.4"]) {
+        await page.evaluate((v) => (window.__replies.get_settings = { ...window.__replies.get_settings, version: v }), version);
+        await page.clock.runFor(2000);
+        await expect(page.getByText(`Version ${version}.`)).toBeVisible();
+        await expect(box).toBeFocused();
+        expect(await box.inputValue()).toBe("half-typed");
+        expect(await selection()).toEqual([2, 5, "backward"]);
+      }
+      await box.blur();
+      await page.evaluate(() => (window.__replies.get_settings = { ...window.__replies.get_settings, version: "1.0.5" }));
+      await page.clock.runFor(2000);
+      await expect(page.getByText("Version 1.0.5.")).toBeVisible();
+      expect(await box.inputValue()).toBe("half-typed");
+      await expect(box).not.toBeFocused();
+    });
+  }
+
+  test("an added route leaves the box and a refused one stays in it", async ({ page }) => {
+    await open(page, withNet({ mode: "subnet" }), scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    const box = page.getByRole("textbox", { name: "Extra routes" });
+    await page.evaluate(() => (window.__fail = "not a CIDR"));
+    await box.fill("10.9.0.0/16");
+    await box.press("Enter");
+    await expect(page.getByRole("alert")).toContainText("not a CIDR");
+    await expect(box).toHaveValue("10.9.0.0/16");
+    await page.evaluate(() => (window.__fail = null));
+    await box.press("Enter");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(box).toHaveValue("");
+  });
+
+  test("a half-typed route is not carried to another network", async ({ page }) => {
+    await open(page, { ...base, networks: [{ ...home, mode: "subnet" }, { ...studio, mode: "subnet" }] }, scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    const box = page.getByRole("textbox", { name: "Extra routes" });
+    await box.fill("10.9.");
+    await page.getByLabel("Network", { exact: true }).selectOption("b");
+    await expect(box).toHaveValue("");
+  });
+
+  test("a saved Admin server shows the address the service keeps", async ({ page }) => {
+    await open(page, { ...base, networks: [] }, scheme, { get_settings: prefs });
+    await goTo(page, "Settings");
+    const field = page.getByLabel("Admin server");
+    await field.fill("https://staging.example.net/");
+    await page.evaluate(() => (window.__state = { ...window.__state, admin_url: "https://staging.example.net" }));
+    await field.press("Enter");
+    await expect(field).toHaveValue("https://staging.example.net");
+  });
+
   test("launch at login, auto updates and check now", async ({ page }) => {
     await open(page, withNet(), scheme, { get_settings: prefs, check_update: "1.2.0" });
     await goTo(page, "Settings");
@@ -640,6 +715,27 @@ test.describe(`diagnostics ${scheme}`, () => {
     await expect(page.getByRole("searchbox", { name: "Search logs" })).toHaveValue("reconnect");
   });
 
+  test("log search and filters stay put through every refresh", async ({ page }) => {
+    await page.clock.install();
+    await open(page, state, scheme, { get_logs: logLines });
+    await goTo(page, "Diagnostics");
+    const box = page.getByRole("searchbox", { name: "Search logs" });
+    await page.getByRole("button", { name: "Debug" }).click();
+    await page.getByRole("button", { name: "Wrap" }).click();
+    await box.fill("reconnect");
+    await box.evaluate((el) => el.setSelectionRange(2, 5));
+    for (const msg of ["first later line", "second later line", "third later line"]) {
+      await page.evaluate((m) => (window.__replies.get_logs = [...window.__replies.get_logs, { time: "09:41:00", level: "info", msg: m }]), msg);
+      await page.clock.runFor(2000);
+      await expect(page.locator(".ae-log-viewer__line", { hasText: msg })).toHaveCount(1);
+      expect(await box.inputValue()).toBe("reconnect");
+      await expect(box).toBeFocused();
+      expect(await box.evaluate((el) => [el.selectionStart, el.selectionEnd])).toEqual([2, 5]);
+      expect(await page.getByRole("button", { name: "Debug" }).getAttribute("aria-pressed")).toBe("false");
+      expect(await page.getByRole("button", { name: "Wrap" }).getAttribute("aria-pressed")).toBe("false");
+    }
+  });
+
   test("renders structured log attributes and filters by level and attribute", async ({ page }) => {
     const structured = [
       { time: "09:12:01", level: "warn", msg: "session lost; rebuilding", attrs: { network: "Home", reason: "lease changed" } },
@@ -738,6 +834,112 @@ test("update required shows what to do and offers the update", async ({ page }) 
   await expect(page.getByRole("alert")).toContainText("LANRoam needs 1.1.0 or later. You have 1.0.2.");
   await page.getByRole("button", { name: "Update LANRoam…" }).click();
   expect(await calls(page)).toEqual([["install_update", {}]]);
+});
+
+test("a refresh is not read out as a whole window", async ({ page }) => {
+  await open(page, { ...base, networks: [home] });
+  await expect(page.getByRole("heading", { name: "Networks" })).toBeVisible();
+  await expect(page.locator("#app")).not.toHaveAttribute("aria-live");
+});
+
+test("polling waits for the last refresh to finish", async ({ page }) => {
+  await page.clock.install();
+  await open(page, { ...base, networks: [home] });
+  await expect(page.getByText("18 ms")).toBeVisible();
+  await hold(page, "get_state");
+  await page.clock.runFor(8000);
+  expect(await heldCount(page)).toBe(1);
+  await release(page, { ...base, networks: [{ ...home, latency_ms: 31 }] });
+  await expect(page.getByText("31 ms")).toBeVisible();
+  await page.clock.runFor(2000);
+  expect(await heldCount(page)).toBe(1);
+});
+
+test("polling goes on after a refresh fails", async ({ page }) => {
+  await page.clock.install();
+  await open(page, { ...base, networks: [home] });
+  await expect(page.getByText("18 ms")).toBeVisible();
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async () => {
+      window.__TAURI_INTERNALS__.invoke = invoke;
+      throw "lost";
+    };
+  });
+  await setLatency(page, 32);
+  await page.clock.runFor(4000);
+  await expect(page.getByText("32 ms")).toBeVisible();
+});
+
+test("a slow poll cannot put back what an action changed", async ({ page }) => {
+  await page.clock.install();
+  await open(page, { ...base, networks: [home] });
+  await expect(page.getByText("18 ms")).toBeVisible();
+  await hold(page, "get_state");
+  await page.clock.runFor(2000);
+  expect(await heldCount(page)).toBe(1);
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect.poll(() => heldCount(page)).toBe(2);
+  const off = { ...base, networks: [{ ...home, state: "offline", latency_ms: null }] };
+  await page.evaluate((s) => window.__held.pop()(s), off);
+  await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+  await release(page, { ...base, networks: [home] });
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+  await expect(page.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+});
+
+test("a page the tray asks for opens even when an action overtakes that refresh", async ({ page }) => {
+  await page.clock.install();
+  await open(page, { ...base, networks: [home] }, "light", { get_settings: prefs });
+  await expect(page.getByText("18 ms")).toBeVisible();
+  await hold(page, "take_page");
+  await page.clock.runFor(2000);
+  expect(await heldCount(page)).toBe(1);
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect.poll(() => heldCount(page)).toBe(2);
+  await release(page, "settings");
+  await expect.poll(() => heldCount(page)).toBe(2);
+  await page.evaluate(() => window.__held.forEach((answer) => answer(null)));
+  await expect(page.getByRole("switch", { name: "Launch at login" })).toBeChecked();
+});
+
+const confirming = { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee", approver_email: "" } };
+for (const [name, state, cmd, first, second] of [
+  ["sign-in", { ...base, signed_in: false }, "sign_in", "Sign in with browser", "Sign in with browser"],
+  ["confirmation", confirming, "confirm_sign_in", "Join Home", "Join Home"],
+  ["refusal", confirming, "decline_sign_in", "Cancel", "Cancel"],
+  ["confirmation then a refusal", confirming, "confirm_sign_in", "Join Home", "Cancel"],
+]) {
+  test(`a second click sends no second ${name}`, async ({ page }) => {
+    await open(page, state);
+    await hold(page, cmd);
+    await page.getByRole("button", { name: first }).click();
+    await page.getByRole("button", { name: second }).click();
+    expect((await calls(page)).map(([c]) => c)).toEqual([cmd]);
+    await release(page, null);
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+    await page.getByRole("button", { name: first }).click();
+    expect((await calls(page)).map(([c]) => c)).toEqual([cmd, cmd]);
+  });
+}
+
+test("a click while the answer is being shown sends nothing", async ({ page }) => {
+  await open(page, confirming);
+  const join = page.getByRole("button", { name: "Join Home" });
+  await expect(join).toBeVisible();
+  await hold(page, "get_state");
+  await join.click();
+  await expect.poll(() => heldCount(page)).toBeGreaterThan(0);
+  await join.click();
+  expect(await calls(page)).toEqual([["confirm_sign_in", {}]]);
+});
+
+test("a running update does not stop a sign-in", async ({ page }) => {
+  await open(page, { ...base, update: "required", networks: [{ ...home, state: "revoked" }] });
+  await hold(page, "install_update");
+  await page.getByRole("button", { name: "Update LANRoam…" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  expect((await calls(page)).map(([c]) => c)).toEqual(["install_update", "sign_in"]);
 });
 
 test("AE assets load under the app CSP with no console errors", async ({ page }) => {
