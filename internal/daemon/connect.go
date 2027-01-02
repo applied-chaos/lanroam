@@ -746,7 +746,11 @@ func (d *Daemon) rebuildWatching(ctx context.Context, a *active, r state.Device,
 			select {
 			case <-ctx.Done():
 				return
-			case u := <-changes:
+			case u, ok := <-changes:
+				if !ok {
+					changes = nil
+					continue
+				}
 				changed = true
 				if a.movedTo(u) {
 					moved = true
@@ -774,7 +778,11 @@ func (d *Daemon) supervise(ctx context.Context, a *active) {
 			return
 		case <-t.C:
 		case <-a.wake:
-		case u := <-changes:
+		case u, ok := <-changes:
+			if !ok {
+				changes = nil
+				continue
+			}
 			d.mu.Lock()
 			if a.movedTo(u) {
 				a.failures, a.retryAt = 0, time.Time{}
