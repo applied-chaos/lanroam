@@ -45,9 +45,10 @@ type session struct {
 	v6        plan.FullIPv6
 	routes    []plan.Route
 	contest   plan.Contest
-	shadowed  map[routeOp]uint64 // journal entry of each route shadowRoute removed
-	pins      map[hop]bool       // every way the Bridge was pinned to
-	claimed   []plan.Route       // home addresses taken from the local network
+	shadowed  map[routeOp]uint64        // journal entry of each route shadowRoute removed
+	ownRoutes map[netip.Prefix][]uint64 // journal entries of the routes from replaceRoute
+	pins      map[hop]bool              // every way the Bridge was pinned to
+	claimed   []plan.Route              // home addresses taken from the local network
 	filter    struct {
 		recorded bool
 		rules    [][]expr.Any
