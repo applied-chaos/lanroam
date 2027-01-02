@@ -159,7 +159,7 @@ func TestARebootAfterACrashDoesNotStopTheNextStart(t *testing.T) {
 
 // systemDNS is what `scutil --dns` prints on a network with these servers.
 func systemDNS(servers ...string) string {
-	out := "DNS configuration\n\nresolver #1\n"
+	out := "DNS configuration\n\nresolver #" + "1\n"
 	for i, s := range servers {
 		out += fmt.Sprintf("  nameserver[%d] : %s\n", i, s)
 	}
