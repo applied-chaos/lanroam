@@ -70,7 +70,6 @@ const (
 	frameRoom  = 2048
 	queueDepth = 256
 	batchSize  = 32
-	pingID     = 0x4c52
 )
 
 type packet struct {
@@ -97,9 +96,7 @@ type plane struct {
 	failure atomic.Pointer[error]
 	routers routers6
 
-	pingMu  sync.Mutex
-	pingSeq uint16
-	pings   map[uint16]chan struct{}
+	pings *vxlan.Pings
 }
 
 // NewPlaneOn returns a Plane over an open adapter and a UDP bind. It owns port from here on.
@@ -115,7 +112,7 @@ func NewPlaneOn(cfg PlaneConfig, port FramePort, bind conn.Bind, log *slog.Logge
 		cfg: cfg, port: port, bind: bind, log: log,
 		events: make(chan tun.Event, 1), out: make(chan packet, queueDepth), done: make(chan struct{}),
 		free:  sync.Pool{New: func() any { b := make([]byte, frameRoom); return &b }},
-		pings: map[uint16]chan struct{}{},
+		pings: vxlan.NewPings(cfg.Local, cfg.Remote),
 	}, nil
 }
 
@@ -196,39 +193,19 @@ func (p *plane) Router6(addr netip.Addr) (netip.Addr, bool) {
 func (p *plane) Stats() (rx, tx uint64) { return p.rx.Load(), p.tx.Load() }
 
 func (p *plane) Ping(ctx context.Context) (time.Duration, error) {
-	p.pingMu.Lock()
-	p.pingSeq++
-	seq := p.pingSeq
-	ch := make(chan struct{})
-	p.pings[seq] = ch
-	p.pingMu.Unlock()
-	defer func() {
-		p.pingMu.Lock()
-		delete(p.pings, seq)
-		p.pingMu.Unlock()
-	}()
-
-	req := vxlan.EchoRequest(p.cfg.Local, p.cfg.Remote, pingID, seq)
-	buf := *p.free.Get().(*[]byte)
-	n := copy(buf, req)
-	start := time.Now()
-	select {
-	case p.out <- packet{buf, n}:
-	case <-ctx.Done():
-		p.free.Put(&buf)
-		return 0, ctx.Err()
-	case <-p.done:
-		p.free.Put(&buf)
-		return 0, os.ErrClosed
-	}
-	select {
-	case <-ch:
-		return time.Since(start), nil
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	case <-p.done:
-		return 0, os.ErrClosed
-	}
+	return p.pings.Ping(ctx, p.done, func(request []byte) error {
+		buf := *p.free.Get().(*[]byte)
+		select {
+		case p.out <- packet{buf, copy(buf, request)}:
+			return nil
+		case <-ctx.Done():
+			p.free.Put(&buf)
+			return ctx.Err()
+		case <-p.done:
+			p.free.Put(&buf)
+			return os.ErrClosed
+		}
+	})
 }
 
 func (p *plane) Err() error {
@@ -270,14 +247,10 @@ func (p *plane) readFrames() {
 func (p *plane) deliver(inner []byte) {
 	frame, ok := vxlan.InnerFrame(inner, p.cfg.Remote, p.cfg.MAC)
 	if !ok {
-		if seq, ok := vxlan.EchoReplySeq(inner, p.cfg.Remote, p.cfg.Local, pingID); ok {
-			p.pingMu.Lock()
-			if ch := p.pings[seq]; ch != nil {
-				delete(p.pings, seq)
-				close(ch)
-			}
-			p.pingMu.Unlock()
-		} else if reply := vxlan.EchoReply(inner, p.cfg.Remote, p.cfg.Local); reply != nil && len(reply) <= frameRoom {
+		if p.pings.Take(inner) {
+			return
+		}
+		if reply := vxlan.EchoReply(inner, p.cfg.Remote, p.cfg.Local); reply != nil && len(reply) <= frameRoom {
 			select {
 			case p.out <- packet{append(make([]byte, 0, frameRoom), reply...)[:frameRoom], len(reply)}:
 			default:

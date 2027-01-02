@@ -26,7 +26,6 @@ const (
 )
 
 const (
-	pingID      = 0x4c52
 	tickEvery   = 250 * time.Millisecond
 	stopTimeout = 5 * time.Second
 )
@@ -85,13 +84,11 @@ type link struct {
 	loops    sync.WaitGroup
 	stopOnce sync.Once
 
-	pingMu  sync.Mutex
-	pingSeq uint16
-	pings   map[uint16]chan struct{}
+	pings *vxlan.Pings
 }
 
 func newLink(cfg PlaneConfig, tun tunnel, dial func(netip.AddrPort, int) (int, error)) *link {
-	return &link{cfg: cfg, tun: tun, dial: dial, done: make(chan struct{}), pings: map[uint16]chan struct{}{}}
+	return &link{cfg: cfg, tun: tun, dial: dial, done: make(chan struct{}), pings: vxlan.NewPings(cfg.Local, cfg.Remote)}
 }
 
 // socket returns the current socket for the caller to release, or nil once stopped.
@@ -211,48 +208,17 @@ func (l *link) HandshakeAge() (time.Duration, bool) {
 }
 
 func (l *link) Ping(ctx context.Context) (time.Duration, error) {
-	l.pingMu.Lock()
-	l.pingSeq++
-	seq := l.pingSeq
-	ch := make(chan struct{})
-	l.pings[seq] = ch
-	l.pingMu.Unlock()
-	defer func() {
-		l.pingMu.Lock()
-		delete(l.pings, seq)
-		l.pingMu.Unlock()
-	}()
-
-	req := vxlan.EchoRequest(l.cfg.Local, l.cfg.Remote, pingID, seq)
-	out := make([]byte, 2048)
-	start := time.Now()
-	var r wgResult
-	if !l.withTunnel(func(t tunnel) { r = t.encrypt(req, out) }) {
-		return 0, os.ErrClosed
-	}
-	if r.op == opNetwork {
-		if err := l.send(out[:r.size]); err != nil {
-			return 0, err
+	return l.pings.Ping(ctx, l.done, func(request []byte) error {
+		out := make([]byte, 2048)
+		var r wgResult
+		if !l.withTunnel(func(t tunnel) { r = t.encrypt(request, out) }) {
+			return os.ErrClosed
 		}
-	}
-	select {
-	case <-ch:
-		return time.Since(start), nil
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	case <-l.done:
-		return 0, os.ErrClosed
-	}
-}
-
-// pong ends the Ping waiting for seq.
-func (l *link) pong(seq uint16) {
-	l.pingMu.Lock()
-	defer l.pingMu.Unlock()
-	if ch := l.pings[seq]; ch != nil {
-		delete(l.pings, seq)
-		close(ch)
-	}
+		if r.op != opNetwork {
+			return nil // BoringTun keeps it until there is a session
+		}
+		return l.send(out[:r.size])
+	})
 }
 
 func (l *link) start(loops ...func()) error {

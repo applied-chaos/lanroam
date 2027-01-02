@@ -229,8 +229,8 @@ func (p *plane) packetLoop(b *batch) {
 				if w, _ := unix.Write(p.bpf, frame); w > 0 {
 					p.rx.Add(uint64(len(frame)))
 				}
-			} else if seq, ok := vxlan.EchoReplySeq(packet, p.cfg.Remote, p.cfg.Local, pingID); ok {
-				p.pong(seq)
+			} else if p.pings.Take(packet) {
+				continue
 			} else if reply := vxlan.EchoReply(packet, p.cfg.Remote, p.cfg.Local); reply != nil {
 				if e := p.tun.encrypt(reply, echo); e.op == opNetwork {
 					_, _ = unix.Write(s.fd, echo[:e.size])

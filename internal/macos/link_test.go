@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
 // fakeTunnel's freed is deliberately unguarded: a call racing free is a data race, as it is in the C library.
@@ -225,8 +227,9 @@ func TestPingEndsWithItsReply(t *testing.T) {
 	start(t, l)
 	defer l.stop(func() {})
 	go func() {
-		if _, _, err := bridge.ReadFromUDP(make([]byte, 2048)); err == nil {
-			l.pong(1)
+		buf := make([]byte, 2048)
+		if n, _, err := bridge.ReadFromUDP(buf); err == nil {
+			l.pings.Take(vxlan.EchoReply(buf[:n], l.cfg.Local, l.cfg.Remote))
 		}
 	}()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
