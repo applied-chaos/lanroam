@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
@@ -48,6 +49,39 @@ func (d *Daemon) holdServer() (a *admin.Client, release func()) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.signingIn--
+	}
+}
+
+// turn is held by one sign-in request at a time. users counts its holder and those waiting for it.
+type turn struct {
+	held  chan struct{}
+	users int
+}
+
+// takeTurn waits until no other request is redeeming what key names, so that two never save different key pairs for one
+// grant. Take the turn of a nonce before that of a pending record. Do not hold d.mu.
+func (d *Daemon) takeTurn(ctx context.Context, key string) (release func(), err error) {
+	d.mu.Lock()
+	t := d.turns[key]
+	if t == nil {
+		t = &turn{held: make(chan struct{}, 1)}
+		d.turns[key] = t
+	}
+	t.users++
+	d.mu.Unlock()
+	leave := func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if t.users--; t.users == 0 {
+			delete(d.turns, key)
+		}
+	}
+	select {
+	case t.held <- struct{}{}:
+		return func() { <-t.held; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
 	}
 }
 
@@ -211,7 +245,13 @@ func (d *Daemon) loginToken(ctx context.Context, in ipc.TokenLogin) (ipc.Network
 	}
 	a, release := d.holdServer()
 	defer release()
-	return d.enrolWith(ctx, a, pendingKey("token:"+in.Token), d.tokenErr, func(pub, kem string) (admin.Token, error) {
+	key := pendingKey("token:" + in.Token)
+	done, err := d.takeTurn(ctx, key)
+	if err != nil {
+		return ipc.NetworkInfo{}, err
+	}
+	defer done()
+	return d.enrolWith(ctx, a, key, d.tokenErr, func(pub, kem string) (admin.Token, error) {
 		return a.ExchangeEnrolmentToken(ctx, in.Token, pub, kem, in.Name, in.OS, d.cfg.Version, mid)
 	})
 }
@@ -271,24 +311,34 @@ func (d *Daemon) loginCode(ctx context.Context, in ipc.CodeLogin) (ipc.SignInPre
 		}
 		return d.translateEnrolErr(err)
 	}
-	// The code and verifier only ever go to the Admin whose sign-in page was opened.
+	_, release := d.holdServer()
+	defer release()
+	nonceDone, err := d.takeTurn(ctx, "nonce:"+in.Nonce)
+	if err != nil {
+		return ipc.SignInPreview{}, err
+	}
+	defer nonceDone()
+	key := pendingKey("pkce:" + in.Code)
+	keyDone, err := d.takeTurn(ctx, key)
+	if err != nil {
+		return ipc.SignInPreview{}, err
+	}
+	defer keyDone()
+	// Only now, as the request waited for may have finished this sign-in.
 	d.mu.Lock()
 	b, ok := d.browser[in.Nonce]
 	ok = ok && time.Now().Before(b.expires)
-	if ok {
-		d.signingIn++
-	}
+	confirming := slices.ContainsFunc(slices.Collect(maps.Values(d.confirms)), func(c *awaiting) bool { return c.p.Key == key })
 	d.mu.Unlock()
 	if !ok {
 		return ipc.SignInPreview{}, fail(410, "sign-in expired; sign in again")
 	}
-	defer func() {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		d.signingIn--
-	}()
+	if confirming {
+		return ipc.SignInPreview{}, fail(http.StatusConflict, "this sign-in is already waiting to be confirmed")
+	}
+	// The code and verifier only ever go to the Admin whose sign-in page was opened.
 	a := b.adm
-	p, at, err := d.redeem(ctx, a, pendingKey("pkce:"+in.Code), mapErr, func(string, string) (admin.Token, error) {
+	p, at, err := d.redeem(ctx, a, key, mapErr, func(string, string) (admin.Token, error) {
 		tok, err := a.ExchangeAuthorizationCode(ctx, in.Code, in.CodeVerifier, in.RedirectURI)
 		if err == nil && subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(in.Nonce)) != 1 {
 			return admin.Token{}, fail(400, "sign-in response did not match this request; sign in again")
@@ -359,13 +409,25 @@ func (d *Daemon) loginConfirm(ctx context.Context, id string) (ipc.NetworkInfo, 
 		return ipc.NetworkInfo{}, fail(410, "sign-in expired; sign in again")
 	}
 	at, err := d.refreshPending(ctx, a.a, &a.p)
+	if admin.IsCode(err, "invalid_grant") && !admin.IsSuspended(err) && !admin.IsDisabled(err) {
+		if err := d.store.DeletePending(a.p.Key); err != nil {
+			d.log().Warn("cannot remove pending enrolment record", "err", err)
+		}
+		return ipc.NetworkInfo{}, fail(410, "this sign-in has ended; sign in again")
+	}
+	var n ipc.NetworkInfo
+	if err != nil {
+		err = d.translateAdminErr(err)
+	} else {
+		n, err = d.storeDevice(ctx, a.a, at, a.p, a.dev, a.prof)
+	}
 	if err != nil {
 		d.mu.Lock()
 		d.confirms[id] = a
 		d.mu.Unlock()
-		return ipc.NetworkInfo{}, d.translateAdminErr(err)
+		return ipc.NetworkInfo{}, err
 	}
-	return d.storeDevice(ctx, a.a, at, a.p, a.dev, a.prof)
+	return n, nil
 }
 
 // loginDecline removes the Device a sign-in registered, so a refused Network keeps nothing of this machine.
@@ -380,6 +442,9 @@ func (d *Daemon) loginDecline(ctx context.Context, id string) error {
 
 // discard revokes the registered Device and drops its pending record. Best effort: Admin cleans up unused Devices.
 func (d *Daemon) discard(ctx context.Context, a *awaiting) {
+	// Detached, as the caller may have gone and nothing tries again.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
+	defer cancel()
 	if at, err := d.refreshPending(ctx, a.a, &a.p); err == nil {
 		if err := a.a.RevokeDevice(ctx, at); err != nil {
 			d.log().Warn("could not revoke declined device", "device", a.dev.ID, "err", err)
@@ -439,9 +504,8 @@ func (d *Daemon) redeem(ctx context.Context, a *admin.Client, key string, mapErr
 	if p.RefreshToken == "" {
 		tok, err := redeem(p.PublicKey, p.KEMPublic)
 		if err != nil {
-			var ae *admin.Error
 			var pe *apiErr
-			if errors.As(err, &pe) || (errors.As(err, &ae) && ae.Status < 500) {
+			if errors.As(err, &pe) || admin.IsRefusal(err) {
 				_ = d.store.DeletePending(p.Key) // refused outright; no Device exists
 			}
 			return p, "", mapErr(err)
@@ -466,7 +530,7 @@ func (d *Daemon) tokenErr(err error) error {
 
 func (d *Daemon) translateEnrolErr(err error) error {
 	var ae *admin.Error
-	if errors.As(err, &ae) && (ae.Code == "access_denied" || ae.Code == "quota_exceeded" || ae.Status == http.StatusForbidden) {
+	if errors.As(err, &ae) && (ae.Code == "access_denied" || ae.Code == "quota_exceeded" || (ae.Code != "" && ae.Status == http.StatusForbidden)) {
 		msg := ae.Description
 		if msg == "" {
 			msg = ae.Code
