@@ -118,3 +118,37 @@ func TestContestGivesUpOnlyOnARouteThatKeepsComingBack(t *testing.T) {
 		t.Fatal("still counting old removals")
 	}
 }
+
+func TestHalvesSplitsOnlyIPv4SubnetsThatHaveHalves(t *testing.T) {
+	for in, want := range map[string][]netip.Prefix{
+		"192.168.160.9/22": pfxs("192.168.160.0/23", "192.168.162.0/23"),
+		"10.0.0.0/8":       pfxs("10.0.0.0/9", "10.128.0.0/9"),
+		"0.0.0.0/0":        pfxs("0.0.0.0/1", "128.0.0.0/1"),
+		"192.168.1.4/31":   pfxs("192.168.1.4/32", "192.168.1.5/32"),
+		"192.168.1.4/32":   nil,
+		"fd00::/64":        nil,
+		"::ffff:0:0/96":    nil,
+	} {
+		if got := plan.Halves(netip.MustParsePrefix(in)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", in, got, want)
+		}
+	}
+	if got := plan.Halves(netip.Prefix{}); got != nil {
+		t.Errorf("no prefix: got %v", got)
+	}
+}
+
+func TestContestForgetsRoutesThatStayedAway(t *testing.T) {
+	var c plan.Contest
+	start := time.Unix(1000, 0)
+	route := func(i byte) plan.SystemRoute {
+		return plan.SystemRoute{Dest: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, i, 0}), 24), Interface: "eth0"}
+	}
+	for i := range byte(50) {
+		c.Removable(route(i), start)
+	}
+	c.Removable(route(100), start.Add(30*time.Second))
+	if !c.Removable(route(101), start.Add(61*time.Second)) || c.Tracked() != 2 {
+		t.Fatalf("%d routes remembered, want only the two from the last minute", c.Tracked())
+	}
+}

@@ -75,10 +75,13 @@ type Plan struct {
 	DNS  *DNS
 }
 
-// Make plans the routes and DNS for a lease, refusing one CheckLease does not accept.
+// Make plans the routes and DNS for a lease, refusing one without a router or that CheckLease does not accept.
 func Make(in Input) (Plan, error) {
 	if err := CheckLease(in.Lease.Subnet, in.LANs); err != nil {
 		return Plan{}, err
+	}
+	if r := in.Lease.Router; !r.Is4() || r.IsUnspecified() {
+		return Plan{}, errors.New("the home LAN's DHCP server gave no router")
 	}
 	var via, v6 []netip.Prefix
 	switch in.Mode {

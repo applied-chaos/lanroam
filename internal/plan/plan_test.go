@@ -200,3 +200,23 @@ func TestCheckLeaseHoldsALeaseToTheReportedSubnets(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckLeaseTakesOnlyIPv4(t *testing.T) {
+	for _, p := range []netip.Prefix{netip.MustParsePrefix("fd00::/64"), netip.MustParsePrefix("fd00::/24"), netip.MustParsePrefix("::ffff:10.0.0.0/120"), {}} {
+		if err := plan.CheckLease(p, nil); err == nil {
+			t.Errorf("accepted %v", p)
+		}
+	}
+}
+
+func TestMakeNeedsAnIPv4Router(t *testing.T) {
+	for _, router := range []netip.Addr{{}, ip("0.0.0.0"), ip("fe80::1")} {
+		for _, mode := range []plan.Mode{plan.Subnet, plan.Full} {
+			l := testLease()
+			l.Router = router
+			if p, err := plan.Make(plan.Input{Mode: mode, Lease: l, HostInterface: "feth100"}); err == nil {
+				t.Errorf("router %v in %s: planned %+v", router, mode, p.Routes)
+			}
+		}
+	}
+}
