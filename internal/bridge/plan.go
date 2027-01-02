@@ -16,7 +16,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
 		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules, RulesDamaged: cur.RulesDamaged,
-			NoBeaconDrop: cur.NoBeaconDrop, NoTunnelFilter: cur.NoTunnelFilter}
+			NoBeaconDrop: cur.NoBeaconDrop, NoTunnelFilter: cur.NoTunnelFilter, PortPerDevice: cur.PortPerDevice}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -63,7 +63,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 		if cur.VXLAN.Exists {
 			acts = append(acts, DeleteVXLAN{})
 		}
-	} else {
+	} else if cur.VXLAN.Exists || !cur.PortPerDevice || slices.ContainsFunc(d.Peers, func(p Peer) bool { return p.Link == nil }) {
 		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
 	}
 	return append(acts, planPorts(cfg, d, cur.Ports)...)

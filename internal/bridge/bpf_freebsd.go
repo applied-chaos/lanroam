@@ -1,12 +1,10 @@
 package bridge
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -87,94 +85,62 @@ func assembleBPF(filter []bpf.Instruction) ([]unix.BpfInsn, error) {
 	return out, nil
 }
 
-type tapFrame struct {
-	ifindex int
-	b       []byte
+type bpfFD int
+
+func (fd bpfFD) Write(b []byte) (int, error) { return unix.Write(int(fd), b) }
+
+func (fd bpfFD) Close() error { return unix.Close(int(fd)) }
+
+func openBPFPort(ifname string) (io.WriteCloser, error) {
+	fd, err := openBPFWriter(ifname)
+	if err != nil {
+		return nil, err
+	}
+	return bpfFD(fd), nil
 }
 
-type bpfTap struct {
-	prog   []unix.BpfInsn
-	frames chan tapFrame
-	mu     sync.Mutex
-	open   map[string]*atomic.Bool
+type bpfFrames struct {
+	bpfFD
+	buf []byte
 }
 
-func newBPFTap(filter []bpf.Instruction) (*bpfTap, error) {
+func openBPFTap(filter []bpf.Instruction) (*bpfTap, error) {
 	prog, err := assembleBPF(filter)
 	if err != nil {
 		return nil, err
 	}
-	return &bpfTap{prog: prog, frames: make(chan tapFrame, 64), open: map[string]*atomic.Bool{}}, nil
-}
-
-func (t *bpfTap) watch(ifs map[string]int) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for name, stop := range t.open {
-		if _, ok := ifs[name]; !ok {
-			stop.Store(true)
-			delete(t.open, name)
-		}
-	}
-	var errs []error
-	for name, index := range ifs {
-		if t.open[name] != nil {
-			continue
-		}
-		fd, n, err := openBPFReader(name, t.prog)
+	return newBPFTap(func(ifname string) (bpfReader, error) {
+		fd, n, err := openBPFReader(ifname, prog)
 		if err != nil {
-			errs = append(errs, err)
-			continue
+			return nil, err
 		}
-		stop := &atomic.Bool{}
-		t.open[name] = stop
-		go t.read(fd, n, index, stop)
-	}
-	return errors.Join(errs...)
+		return &bpfFrames{bpfFD(fd), make([]byte, n)}, nil
+	}), nil
 }
 
-func (t *bpfTap) read(fd, bufLen, ifindex int, stop *atomic.Bool) {
-	defer func() { _ = unix.Close(fd) }()
-	buf := make([]byte, bufLen)
+func (r *bpfFrames) read(emit func([]byte)) error {
+	n, err := unix.Read(int(r.bpfFD), r.buf)
+	if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	hdrLen := int(unsafe.Sizeof(unix.BpfHdr{}))
-	for !stop.Load() {
-		n, err := unix.Read(fd, buf)
-		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
-			continue
-		} else if err != nil {
-			return
+	for p := r.buf[:n]; len(p) >= hdrLen; {
+		h := (*unix.BpfHdr)(unsafe.Pointer(&p[0]))
+		end := int(h.Hdrlen) + int(h.Caplen)
+		if end > len(p) {
+			break
 		}
-		for p := buf[:n]; len(p) >= hdrLen; {
-			h := (*unix.BpfHdr)(unsafe.Pointer(&p[0]))
-			end := int(h.Hdrlen) + int(h.Caplen)
-			if end > len(p) {
-				break
-			}
-			select {
-			case t.frames <- tapFrame{ifindex, bytes.Clone(p[h.Hdrlen:end])}:
-			default: // the reader is behind; a beacon or an offer comes again
-			}
-			// BPF_WORDALIGN: records are aligned to sizeof(long)
-			next := (end + 7) &^ 7
-			if next >= len(p) {
-				break
-			}
-			p = p[next:]
+		emit(p[h.Hdrlen:end])
+		// BPF_WORDALIGN: records are aligned to sizeof(long)
+		next := (end + 7) &^ 7
+		if next >= len(p) {
+			break
 		}
+		p = p[next:]
 	}
-}
-
-func (t *bpfTap) next(timeout time.Duration) (tapFrame, bool) {
-	select {
-	case f := <-t.frames:
-		return f, true
-	case <-time.After(timeout):
-		return tapFrame{}, false
-	}
-}
-
-func (t *bpfTap) close() {
-	_ = t.watch(nil)
+	return nil
 }
 
 func hostBridgeMembers(k *FreeBSD, hostBridge string) (bridgeMembers, error) {

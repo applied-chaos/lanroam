@@ -39,6 +39,8 @@ type Port struct {
 	MTU           int
 	RouteMTU      int // of the route to Remote; zero if none
 	Up, Hairpin   bool
+	// Unredirected is a port the firewall never sends traffic to, as an earlier release made it.
+	Unredirected bool
 }
 
 type Config struct {
@@ -133,6 +135,8 @@ type Current struct {
 	NoBeaconDrop bool
 	// NoTunnelFilter is a kernel whose tunnel devices each take only their own peer's traffic.
 	NoTunnelFilter bool
+	// PortPerDevice is a kernel with no shared vxlan device, so without Devices there is none to report.
+	PortPerDevice bool
 }
 
 // TunnelPeer is the one source address allowed to send on a tunnel number.
