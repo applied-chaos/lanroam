@@ -72,7 +72,7 @@ func hostBridgeMembers(nl *netlink.Handle, hostBridge string) (linuxBridgeMember
 			if a.Statistics != nil {
 				m.received += a.Statistics.RxPackets
 			}
-		case !strings.HasPrefix(a.Name, ownedPortPrefix):
+		case a.Name != VXLANInterface && !strings.HasPrefix(a.Name, ownedPortPrefix):
 			m.lan[a.Index] = true
 			if a.OperState == netlink.OperUp || a.OperState == netlink.OperUnknown {
 				m.up = append(m.up, a.Index)

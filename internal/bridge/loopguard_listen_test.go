@@ -344,3 +344,36 @@ func TestBridgeAndPortsThatCannotListenForwardAtOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestLoopGuardKeepsGuardingThroughAFailedRead(t *testing.T) {
+	onListenLAN(t, RoleRemoteBridge, loopView{}, func(l *listenLAN, guard *LoopGuard, farEnd func(bool)) {
+		farEnd(true)
+		time.Sleep(4 * time.Second)
+		if !l.isOpen() {
+			t.Fatal("never opened, so this proves nothing")
+		}
+		l.with(func() { l.failView = 1 << 30 })
+		time.Sleep(2 * BeaconInterval)
+		l.hear(lanIndex, guard)
+		time.Sleep(BeaconInterval)
+		if l.isOpen() || !guard.Detected() {
+			t.Fatal("a loop was missed while the host bridge could not be read")
+		}
+	})
+}
+
+func TestIdleLoopGuardTicksAllocateNothing(t *testing.T) {
+	g, _, _, _ := guardPair(t)
+	now := time.Now()
+	loops := map[int]*loopState{}
+	if n := testing.AllocsPerRun(100, func() { g.tickTunnelLoops(loops, now) }); n != 0 {
+		t.Errorf("tunnel loops: %v allocations a tick", n)
+	}
+	var check loopCheck
+	v := loopView{remote: true, tunnels: []tunnelPort{{index: tunnelIndex, vni: testVNI}}, up: []int{lanIndex}}
+	check.tick(v, now)
+	check.tick(v, now)
+	if n := testing.AllocsPerRun(100, func() { check.tick(v, now) }); n != 0 {
+		t.Errorf("loop check: %v allocations a tick", n)
+	}
+}

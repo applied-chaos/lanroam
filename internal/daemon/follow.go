@@ -130,7 +130,8 @@ func (d *Daemon) adminChanged(ctx context.Context, network string, unblocked *at
 		return
 	}
 	if a := d.active; a != nil && a.network == network {
-		a.lastProfile, a.failures, a.retryAt = time.Time{}, 0, time.Time{}
+		a.lastProfile = time.Time{}
+		a.resetBackoff()
 		a.checkNow()
 		unblocked.Store(false) // supervise reconnects it
 		return

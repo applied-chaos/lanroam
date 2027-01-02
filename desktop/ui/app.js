@@ -117,7 +117,7 @@ function confirmSignIn(s) {
   const email = printable(s.signin.approver_email);
   const approver = email ? `Approved by <strong><bdi>${email}</bdi></strong>.` : "The server did not name the approver.";
   return centre(
-    `<section class="ae-card"><div class="ae-card__body ae-stack"><h1>Join this network?</h1><p class="ae-help">Your browser sign-in joined this computer to <strong><bdi>${n}</bdi></strong>, owned by <strong><bdi>${a}</bdi></strong>. Only continue if you chose that network and trust that account.</p><p class="ae-help">${approver}</p><button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="confirm-sign-in">Join ${n}</button><button class="ae-btn ae-btn--ghost ae-btn--block" type="button" data-act="decline-sign-in">Cancel</button></div></section>`,
+    `<section class="ae-card"><div class="ae-card__body ae-stack"><h1>Join this network?</h1><p class="ae-help">Your browser sign-in joined this computer to <strong><bdi>${n}</bdi></strong>, owned by <strong><bdi>${a}</bdi></strong>. Only continue if you chose that network and trust that account.</p><p class="ae-help">${approver}</p>${alert(error)}<button class="ae-btn ae-btn--primary ae-btn--block" type="button" data-act="confirm-sign-in">Join ${n}</button><button class="ae-btn ae-btn--ghost ae-btn--block" type="button" data-act="decline-sign-in">Cancel</button></div></section>`,
     "",
     false,
     brand,

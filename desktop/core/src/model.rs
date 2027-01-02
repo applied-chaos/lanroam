@@ -222,7 +222,7 @@ pub fn tray_icon(v: &ViewState) -> TrayIcon {
 }
 
 /// Networks whose connect call has not returned yet, so they show as connecting before the daemon says so.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PendingConnects(Vec<String>);
 
 impl PendingConnects {

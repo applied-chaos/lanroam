@@ -1,4 +1,4 @@
-use crate::{commands, open, show_about, show_main, show_settings, start_sign_in, updater, AppState, Phase};
+use crate::{commands, open, show_about, show_main, show_settings, sign_in, updater, AppState};
 use lanroam_core::model::{self, Frame, MenuItem, TrayIcon};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -157,17 +157,16 @@ pub(crate) fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 fn update_app(app: &AppHandle, st: &Arc<AppState>) {
     if let Err(e) = tauri::async_runtime::block_on(updater::install_app_update(app, st)) {
         eprintln!("update: {e}");
-        open(app, updater::RELEASES_URL);
+        if let Err(e) = open(app, updater::RELEASES_URL) {
+            eprintln!("releases page: {e}");
+        }
     }
 }
 
 fn sign_in_again(app: &AppHandle, st: &AppState, network: &str) {
-    match commands::sign_in_url(st, network) {
-        Ok(url) => open(app, &url),
-        Err(e) => {
-            show_main(app);
-            eprintln!("sign in: {e}");
-        }
+    if let Err(e) = commands::sign_in_url(st, network).and_then(|url| open(app, &url)) {
+        show_main(app);
+        eprintln!("sign in: {e}");
     }
 }
 
@@ -182,9 +181,8 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         model::MENU_QUIT => app.exit(0),
         model::MENU_SIGN_IN | model::MENU_JOIN => {
             show_main(&app);
-            if let Err(e) = start_sign_in(&app, &st) {
-                st.shared.lock().unwrap().phase = Phase::Failed(e);
-            }
+            // The window shows the failure.
+            let _ = sign_in::start(&app, &st);
         }
         model::MENU_DISCONNECT => {
             let _ = st.down();

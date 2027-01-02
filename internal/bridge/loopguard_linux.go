@@ -64,7 +64,7 @@ func (p *packetLoopIO) recv(buf []byte) (int, int, error) {
 func (p *packetLoopIO) view() (loopView, error) {
 	m, err := hostBridgeMembers(p.nl, p.hostBridge)
 	if err != nil {
-		return loopView{lan: map[int]bool{}}, err
+		return loopView{}, err
 	}
 	return loopView{tunnels: m.tunnels, lan: m.lan, up: m.up, received: m.received}, nil
 }

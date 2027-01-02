@@ -37,6 +37,8 @@ func (e pskEntry) active() string {
 	return e.Current
 }
 
+func (e pskEntry) pending() bool { return e.Previous != "" && !e.FellBack }
+
 func (e pskEntry) usable() bool {
 	if _, err := psk.ParseKey(e.Current); err != nil {
 		return false
@@ -140,7 +142,7 @@ func (s *PSKStore) Tick(handshakes map[wgtypes.Key]time.Time) (bool, error) {
 	defer s.mu.Unlock()
 	changed, swapped := false, false
 	for k, e := range s.peers {
-		if e.Previous == "" || e.FellBack {
+		if !e.pending() {
 			continue
 		}
 		switch {
@@ -180,8 +182,22 @@ func (s *PSKStore) saveLocked() error {
 	return nil
 }
 
-// TickKernel is Tick with the handshakes read from k.
+func (s *PSKStore) awaitingHandshake() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.peers {
+		if e.pending() {
+			return true
+		}
+	}
+	return false
+}
+
+// TickKernel is Tick with the handshakes read from k, which it leaves alone when no rotation is pending.
 func (s *PSKStore) TickKernel(k Kernel) (bool, error) {
+	if !s.awaitingHandshake() {
+		return s.Tick(nil) // still saves what an earlier write could not
+	}
 	cur, err := k.Current()
 	if err != nil {
 		return false, err
