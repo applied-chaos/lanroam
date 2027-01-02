@@ -132,7 +132,6 @@ func (s *session) establishIPv6(ctx context.Context) error {
 	return s.routeSubnet6(ctx)
 }
 
-// followIPv6 reads the tunnel's IPv6 address and, in Full mode, sends IPv6 to the home LAN's router.
 func (s *session) followIPv6(ctx context.Context) error {
 	router, err := s.homeIPv6(ctx)
 	if s.spec.Mode != plan.Full {

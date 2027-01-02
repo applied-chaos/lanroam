@@ -31,6 +31,8 @@ type FullIPv6 struct {
 	blocks   map[netip.Prefix]uint64
 	filtered bool
 	filterID uint64
+
+	uncompleted []uint64
 }
 
 // homeDefault is one of our default routes. They can differ while a change of router is half done.
@@ -39,17 +41,18 @@ type homeDefault struct {
 	journalID uint64
 }
 
-// Router is the home LAN's router that every IPv6 default goes through, or invalid.
+// Router is the last router that both IPv6 defaults went through, until both are gone; else invalid.
 func (f *FullIPv6) Router() netip.Addr { return f.router }
 
 // Hold is for while the home LAN's router is not known: what is open stays open and what is blocked stays blocked. Before
-// the first Follow everything is blocked. filter is why a filter that is needed is not in place.
+// the first Follow it blocks whatever the setting, where the system has a filter for that. filter is why a filter that is needed is not in place.
 func (f *FullIPv6) Hold(ops FullIPv6Ops) (filter, rest error) {
+	rest = f.retryCompleting(ops)
 	if !f.followed || f.filtered || f.Local != AllowIPv6 {
 		filter = f.keepFilter(ops)
 	}
 	if f.Local != AllowIPv6 && !f.router.IsValid() {
-		rest = f.addBlocks(ops)
+		rest = errors.Join(rest, f.addBlocks(ops))
 	}
 	return filter, rest
 }
@@ -58,6 +61,7 @@ func (f *FullIPv6) Hold(ops FullIPv6Ops) (filter, rest error) {
 // not in place. What failed otherwise is tried again at the next call.
 func (f *FullIPv6) Follow(ops FullIPv6Ops, router netip.Addr) (filter, rest error) {
 	f.followed = true
+	retried := f.retryCompleting(ops)
 	open := !router.IsValid() && f.Local == AllowIPv6
 	if !open {
 		filter = f.keepFilter(ops)
@@ -67,11 +71,12 @@ func (f *FullIPv6) Follow(ops FullIPv6Ops, router netip.Addr) (filter, rest erro
 	} else {
 		rest = f.withdraw(ops)
 	}
+	rest = errors.Join(retried, rest)
 	if open && (f.filtered || f.filterID != 0) {
 		if err := ops.RemoveFilter(); err != nil {
 			return nil, errors.Join(rest, fmt.Errorf("open local IPv6: %w", err))
 		}
-		rest = errors.Join(rest, complete(ops, f.filterID))
+		rest = errors.Join(rest, f.complete(ops, f.filterID))
 		f.filtered, f.filterID = false, 0
 	}
 	return filter, rest
@@ -91,6 +96,7 @@ func (f *FullIPv6) routeVia(ops FullIPv6Ops, router netip.Addr) error {
 	if f.defaults == nil {
 		f.defaults = map[netip.Prefix]homeDefault{}
 	}
+	var errs []error
 	for _, d := range IPv6Default {
 		dst := netip.MustParsePrefix(d.Dest)
 		old := f.defaults[dst]
@@ -99,15 +105,13 @@ func (f *FullIPv6) routeVia(ops FullIPv6Ops, router netip.Addr) error {
 		}
 		id, err := ops.ReplaceDefault(dst, old.router, router)
 		if err != nil {
-			return errors.Join(fmt.Errorf("route %s: %w", dst, err), complete(ops, id))
+			return errors.Join(append(errs, fmt.Errorf("route %s: %w", dst, err), f.complete(ops, id))...)
 		}
 		f.defaults[dst] = homeDefault{router, id}
-		if err := complete(ops, old.journalID); err != nil {
-			return err
-		}
+		errs = append(errs, f.complete(ops, old.journalID))
 	}
 	f.router = router
-	return f.removeBlocks(ops)
+	return errors.Join(append(errs, f.removeBlocks(ops))...)
 }
 
 // withdraw blocks before it removes the routes home, so that local IPv6 cannot leak in between.
@@ -127,7 +131,7 @@ func (f *FullIPv6) withdraw(ops FullIPv6Ops) error {
 			continue
 		}
 		delete(f.defaults, dst)
-		errs = append(errs, complete(ops, d.journalID))
+		errs = append(errs, f.complete(ops, d.journalID))
 	}
 	if len(f.defaults) == 0 {
 		f.router = netip.Addr{}
@@ -146,7 +150,7 @@ func (f *FullIPv6) addBlocks(ops FullIPv6Ops) error {
 		}
 		id, err := ops.AddBlock(p)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("block local IPv6 to %s: %w", p, err), complete(ops, id))
+			errs = append(errs, fmt.Errorf("block local IPv6 to %s: %w", p, err), f.complete(ops, id))
 			continue
 		}
 		f.blocks[p] = id
@@ -166,14 +170,28 @@ func (f *FullIPv6) removeBlocks(ops FullIPv6Ops) error {
 			continue
 		}
 		delete(f.blocks, p)
-		errs = append(errs, complete(ops, id))
+		errs = append(errs, f.complete(ops, id))
 	}
 	return errors.Join(errs...)
 }
 
-func complete(ops FullIPv6Ops, journalID uint64) error {
-	if journalID == 0 {
-		return nil
+// complete keeps an entry the journal could not complete, to try again at the next call.
+func (f *FullIPv6) complete(ops FullIPv6Ops, journalIDs ...uint64) error {
+	var errs []error
+	for _, id := range journalIDs {
+		if id == 0 {
+			continue
+		}
+		if err := ops.Complete(id); err != nil {
+			f.uncompleted = append(f.uncompleted, id)
+			errs = append(errs, fmt.Errorf("complete journal entry %d: %w", id, err))
+		}
 	}
-	return ops.Complete(journalID)
+	return errors.Join(errs...)
+}
+
+func (f *FullIPv6) retryCompleting(ops FullIPv6Ops) error {
+	ids := f.uncompleted
+	f.uncompleted = nil
+	return f.complete(ops, ids...)
 }

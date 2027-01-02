@@ -112,7 +112,12 @@ func (f *fakeIPv6Table) RemoveFilter() error {
 	return nil
 }
 
-func (f *fakeIPv6Table) Complete(id uint64) error { return f.j.Complete(id) }
+func (f *fakeIPv6Table) Complete(id uint64) error {
+	if f.failing["complete"] {
+		return errRefused
+	}
+	return f.j.Complete(id)
+}
 
 // follow calls Follow and checks that the journal holds one entry for each change in place, and no other.
 func (f *fakeIPv6Table) follow(c *plan.FullIPv6, router netip.Addr) (filter, rest error) {
@@ -280,6 +285,18 @@ func TestFullIPv6RetriesWhatTheSystemRefused(t *testing.T) {
 	clear(f.failing)
 	mustFollow(t, f, c, noRouter)
 	f.is("blocked filtered")
+}
+
+func TestFullIPv6CompletesJournalEntriesLaterWhenTheJournalFails(t *testing.T) {
+	f, c := newFakeIPv6Table(t), &plan.FullIPv6{}
+	mustFollow(t, f, c, routerA)
+	f.failing["complete"] = true
+	if _, rest := c.Follow(f, routerB); !errors.Is(rest, errRefused) {
+		t.Fatalf("rest %v", rest)
+	}
+	f.is("8000::/1>fe80::b ::/1>fe80::b filtered")
+	clear(f.failing)
+	mustFollow(t, f, c, routerB)
 }
 
 func TestFullIPv6FailsOnlyWithoutAFilterItNeeds(t *testing.T) {

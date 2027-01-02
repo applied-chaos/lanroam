@@ -11,7 +11,6 @@ import (
 
 const macWait = 5 * time.Second
 
-// waitForMAC waits for the adapter to restart with its new MAC address.
 func waitForMAC(ctx context.Context, back func() bool) error {
 	for end := time.Now().Add(macWait); !back(); {
 		if !time.Now().Before(end) {

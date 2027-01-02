@@ -48,7 +48,7 @@ func watchFiles(ctx context.Context, paths ...string) (<-chan struct{}, error) {
 			if mentions(buf[:n], watched) {
 				select {
 				case out <- struct{}{}:
-				default: // a signal is already waiting
+				default:
 				}
 			}
 		}
