@@ -128,6 +128,11 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
   nsExec::ExecToStack '"$SYSDIR\icacls.exe" "${FILE}" /setowner *S-1-5-32-544 /Q ${ARGS}'
   Pop $LanroamExit
   Pop $LanroamOutput
+  ${If} $LanroamExit != "0"
+    !insertmacro LanroamError "LANRoam was not installed because ${FILE} could not be given to the Administrators group. Run this installer again once this is fixed:$\n$\n$LanroamOutput"
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
 !macroend
 
 ; Tauri has made the folder by now, and the built-in Administrator account would own it. An empty folder is made again for
@@ -189,7 +194,6 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
 
 !macro NSIS_HOOK_POSTINSTALL
   DetailPrint "Installing the LANRoam service and network adapter..."
-  StrCpy $LanroamStopped 0
   ${If} $LanroamKeepShortcuts = 1
     StrCpy $NoShortcutMode 0 ; the finish page may still add one when asked
   ${EndIf}
@@ -199,6 +203,7 @@ Var LanroamStopped ; 1 while an upgrade has the old service stopped
   !insertmacro LanroamOwn "$INSTDIR\install" "/T"
   !insertmacro LanroamOwn "$INSTDIR\cli" "/T"
   !insertmacro LanroamOwn "$INSTDIR\licences" "/T"
+  StrCpy $LanroamStopped 0 ; from here lanroamd starts it
   ClearErrors
   ${GetOptions} $InstallerArgs "/LANROAMUSER=" $LanroamUser
   ${If} ${Errors}

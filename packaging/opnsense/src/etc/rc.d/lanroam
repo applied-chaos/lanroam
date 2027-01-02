@@ -66,8 +66,8 @@ lanroam_poststart()
 
 lanroam_health()
 {
-	LANROAM_DATA_DIR=${lanroam_data_dir} LANROAM_HOST_BRIDGE=${lanroam_host_bridge} \
-		LANROAM_WG_LISTEN_PORT=${lanroam_listen_port} LANROAM_BLOCK_DHCP=${lanroam_block_dhcp} \
+	LANROAM_DATA_DIR="${lanroam_data_dir}" LANROAM_HOST_BRIDGE="${lanroam_host_bridge}" \
+		LANROAM_WG_LISTEN_PORT="${lanroam_listen_port}" LANROAM_BLOCK_DHCP="${lanroam_block_dhcp}" \
 		/usr/local/bin/lanroam-bridge health
 }
 

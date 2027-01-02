@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"sync"
 
@@ -10,6 +11,8 @@ import (
 )
 
 const maxLog = 5 << 20
+
+func stderr() io.Writer { return os.Stderr }
 
 // logFile keeps the current log and one older one, each up to max bytes.
 type logFile struct {
