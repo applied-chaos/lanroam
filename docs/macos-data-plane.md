@@ -52,6 +52,8 @@ sudo install -m 0644 packaging/macos/com.lanroam.lanroamd.plist /Library/LaunchD
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.lanroam.lanroamd.plist
 ```
 
+The service logs to `/var/log/lanroamd.log`. `lanroamd` keeps it under 5 MB by dropping the oldest lines.
+
 The socket is `/var/run/lanroam.sock` (mode `0666`). Any local process can connect, and `lanroamd` checks peer credentials on each connection against root and current `lanroam` group membership. If the `lanroam` group does not exist yet, only root is allowed; creating the group or adding a user takes effect on the next connection without restarting the daemon or logging in again.
 
 ## Tests

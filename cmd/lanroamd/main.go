@@ -29,7 +29,8 @@ func newLogger(logTo io.Writer, logs *daemon.LogRing) *slog.Logger {
 }
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(safetext.JSONWriter(os.Stderr), nil)))
+	logTo := stderr()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(safetext.JSONWriter(logTo), nil)))
 	if handled, err := osMain(os.Args[1:]); handled {
 		if err != nil {
 			slog.Error("lanroamd failed", "err", err)
@@ -39,7 +40,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx, os.Stderr, func() {}); err != nil {
+	if err := serve(ctx, logTo, func() {}); err != nil {
 		slog.Error("lanroamd failed", "err", err)
 		os.Exit(1)
 	}

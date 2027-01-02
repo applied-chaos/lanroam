@@ -20,20 +20,33 @@ import (
 
 const enrolmentGrant = "urn:lanroam:params:oauth:grant-type:enrolment_token"
 
+// Calls is what the Client has done so far.
+type Calls struct {
+	Polls           int
+	Revoked         []string    // access tokens that deleted their Device
+	Registers       []string    // public keys registered
+	Refreshes       []string    // refresh tokens presented
+	RefreshMachines []string    // the machine ID sent with each
+	LanIPs          []string    // lan_ip of each accepted report
+	NetworkIPs      [][2]string // network_ipv4 and network_ipv6 of each accepted report
+	MACs            []string    // mac of each accepted report
+	KEMKeys         []string    // Device ML-KEM keys registered
+	PSKSubmissions  []string    // ciphertext of each accepted PUT /client/psk
+	RoutingPuts     []string    // JSON body of each accepted PUT /client/route-mode
+	Versions        []string    // X-Client-Version of each Client call, in order
+}
+
 // Admin records what the Client did and lets tests decide when a code is approved.
+// Its exported fields are settings, and PSKCiphertext what the Client last submitted. Once a Client is running, change them with Change or Quietly.
 type Admin struct {
 	*httptest.Server
 	mu               sync.Mutex
+	calls            Calls
 	Approved         bool
 	Denied           bool
 	SlowOnce         bool
-	Polls            int
-	Revoked          []string // access tokens that deleted their Device
-	Registers        []string // public keys registered
-	Refreshes        []string // refresh tokens presented
-	RefreshMachines  []string // the machine ID sent with each
-	RejectAll        bool     // every refresh and revoke gets 401
-	Disabled         bool     // the Device is disabled: refreshes are refused with that reason
+	RejectAll        bool // every refresh and revoke gets 401
+	Disabled         bool // the Device is disabled: refreshes are refused with that reason
 	streams          map[chan struct{}]bool
 	access           map[string]string    // sign-in by access token
 	psks, kems       map[string]string    // each sign-in's stored ciphertext and Device ML-KEM key
@@ -42,9 +55,6 @@ type Admin struct {
 	ProfileSuspended bool                 // profile gets 403 device_suspended while refresh still succeeds
 	FailRegister     int                  // the next n device registrations get 409
 	QuotaFull        bool                 // device registration gets 403 quota_exceeded
-	LanIPs           []string             // lan_ip of each accepted report
-	NetworkIPs       [][2]string          // network_ipv4 and network_ipv6 of each accepted report
-	MACs             []string             // mac of each accepted report
 	NotRegistered    int                  // the next n lan-ip reports get 409 not_registered
 	LanIPLimited     int                  // the next n lan-ip reports get 429 with Retry-After: 1
 	issued           int
@@ -68,12 +78,10 @@ type Admin struct {
 
 	// MinClient and RecClient are the versions Admin demands and recommends; empty means none.
 	// BridgeKEM is the Bridge's ML-KEM public key the Profile offers; New makes one, and empty means none reported.
-	// PSKCiphertext is what the Client last submitted for it, and KEMKeys the Device ML-KEM keys registered.
+	// PSKCiphertext is what the Client last submitted for it.
 	BridgeKEM, PSKCiphertext string
 	BridgeKEMPrivate         string // for tests that act as the Bridge
-	KEMKeys                  []string
-	PSKSubmissions           []string // ciphertext of each accepted PUT /client/psk
-	FailPSK                  int      // the next n PUT /client/psk get 409 bridge_not_ready
+	FailPSK                  int    // the next n PUT /client/psk get 409 bridge_not_ready
 
 	// RouteMode, Routes and LocalIPv6 are the Device's routing the Profile carries; PUT /client/route-mode replaces them.
 	RouteMode string
@@ -86,8 +94,7 @@ type Admin struct {
 	LocalLANAccess      *bool
 	// ManagedSettings are the settings a Policy fixes; nil leaves the field out. Changing one gets 409 setting_managed.
 	ManagedSettings []string
-	RoutingPuts     []string // JSON body of each accepted PUT /client/route-mode
-	NoRouteMode     bool     // answer PUT /client/route-mode 404, as an Admin that predates it
+	NoRouteMode     bool // answer PUT /client/route-mode 404, as an Admin that predates it
 	// LANPrefixes are the home LAN subnets the Profile carries; nil leaves the field out.
 	LANPrefixes []string
 
@@ -102,7 +109,6 @@ type Admin struct {
 	SilentEvents bool
 
 	MinClient, RecClient string
-	Versions             []string // X-Client-Version of each Client call, in order
 }
 
 // Public IDs the double hands out by default.
@@ -134,7 +140,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		return func(w http.ResponseWriter, r *http.Request) {
 			v := r.Header.Get("X-Client-Version")
 			a.mu.Lock()
-			a.Versions = append(a.Versions, v)
+			a.calls.Versions = append(a.calls.Versions, v)
 			min, rec := a.MinClient, a.RecClient
 			a.mu.Unlock()
 			if min != "" && version.Valid(v) && version.Compare(v, min) < 0 {
@@ -158,8 +164,8 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		defer a.mu.Unlock()
 		if r.Form.Get("grant_type") == "refresh_token" {
 			old := r.Form.Get("refresh_token")
-			a.Refreshes = append(a.Refreshes, old)
-			a.RefreshMachines = append(a.RefreshMachines, r.Form.Get("machine_id"))
+			a.calls.Refreshes = append(a.calls.Refreshes, old)
+			a.calls.RefreshMachines = append(a.calls.RefreshMachines, r.Form.Get("machine_id"))
 			signin, ok := a.live[old]
 			if rs, reused := a.retired[old]; reused {
 				a.dead[rs] = true // reuse of a rotated token revokes the whole sign-in
@@ -213,7 +219,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 200, a.newSignIn())
 			return
 		}
-		a.Polls++
+		a.calls.Polls++
 		switch {
 		case a.Denied:
 			a.json(w, 400, map[string]string{"error": "access_denied"})
@@ -249,17 +255,17 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 409, map[string]string{"code": "conflict", "message": "try again"})
 			return
 		}
-		a.Registers = append(a.Registers, in.PublicKey)
+		a.calls.Registers = append(a.calls.Registers, in.PublicKey)
 		if who := a.signIn(r); in.KEMPublicKey != "" && a.kems[who] != in.KEMPublicKey {
 			a.kems[who] = in.KEMPublicKey
 			delete(a.psks, who) // a new Device key voids the stored ciphertext
 		}
-		if in.KEMPublicKey != "" && (len(a.KEMKeys) == 0 || a.KEMKeys[len(a.KEMKeys)-1] != in.KEMPublicKey) {
-			a.KEMKeys = append(a.KEMKeys, in.KEMPublicKey)
+		if in.KEMPublicKey != "" && (len(a.calls.KEMKeys) == 0 || a.calls.KEMKeys[len(a.calls.KEMKeys)-1] != in.KEMPublicKey) {
+			a.calls.KEMKeys = append(a.calls.KEMKeys, in.KEMPublicKey)
 		}
-		owner := a.UserEmail
+		owner, addr := a.UserEmail, a.DeviceAddr
 		a.mu.Unlock()
-		a.json(w, 200, map[string]any{"id": DefaultDeviceID, "name": "laptop", "owner": owner, "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": a.DeviceAddr, "route_mode": "full", "routes": []string{}})
+		a.json(w, 200, map[string]any{"id": DefaultDeviceID, "name": "laptop", "owner": owner, "status": "enabled", "created_at": "2026-01-02T03:04:05Z", "public_key": in.PublicKey, "address": addr, "route_mode": "full", "routes": []string{}})
 	}))
 	mux.HandleFunc("PUT /api/v1/client/lan-ip", gate(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -286,9 +292,9 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 429, map[string]string{"code": "rate_limited", "message": "slow down"})
 			return
 		}
-		a.LanIPs = append(a.LanIPs, in.LanIP)
-		a.NetworkIPs = append(a.NetworkIPs, [2]string{in.V4, in.V6})
-		a.MACs = append(a.MACs, in.MAC)
+		a.calls.LanIPs = append(a.calls.LanIPs, in.LanIP)
+		a.calls.NetworkIPs = append(a.calls.NetworkIPs, [2]string{in.V4, in.V6})
+		a.calls.MACs = append(a.calls.MACs, in.MAC)
 		w.WriteHeader(204)
 	}))
 	mux.HandleFunc("PUT /api/v1/client/psk", gate(func(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +311,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 		case a.FailPSK > 0:
 			a.FailPSK--
 			a.json(w, 409, map[string]string{"code": "bridge_not_ready", "message": "try again"})
-		case len(a.KEMKeys) == 0:
+		case len(a.calls.KEMKeys) == 0:
 			a.json(w, 409, map[string]string{"code": "no_kem_key", "message": "register an ML-KEM key first"})
 		case a.BridgeKEM == "":
 			a.json(w, 409, map[string]string{"code": "bridge_not_ready", "message": "the Bridge has not reported a key"})
@@ -315,7 +321,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 400, map[string]string{"code": "invalid_request", "message": "bad ciphertext"})
 		default:
 			a.PSKCiphertext, a.psks[a.signIn(r)] = in.Ciphertext, in.Ciphertext
-			a.PSKSubmissions = append(a.PSKSubmissions, in.Ciphertext)
+			a.calls.PSKSubmissions = append(a.calls.PSKSubmissions, in.Ciphertext)
 			w.WriteHeader(204)
 		}
 	}))
@@ -379,7 +385,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			BlockReconnecting *bool `json:"block_reconnecting,omitempty"`
 		}{RouteMode: a.RouteMode, Routes: a.Routes, LocalIPv6: a.LocalIPv6, BlockReconnecting: block}
 		b, _ := json.Marshal(in)
-		a.RoutingPuts = append(a.RoutingPuts, string(b))
+		a.calls.RoutingPuts = append(a.calls.RoutingPuts, string(b))
 		a.json(w, 200, out)
 	}))
 	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
@@ -486,7 +492,7 @@ func NewWith(wrap func(http.Handler) http.Handler) *Admin {
 			a.json(w, 403, map[string]string{"code": "account_suspended", "message": "This account is suspended."})
 			return
 		}
-		a.Revoked = append(a.Revoked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		a.calls.Revoked = append(a.calls.Revoked, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		w.WriteHeader(204)
 	}))
 	var h http.Handler = mux
@@ -546,11 +552,22 @@ func (a *Admin) json(w http.ResponseWriter, code int, v any) {
 // Approve marks the pending code as approved.
 func (a *Admin) Approve() { a.mu.Lock(); a.Approved = true; a.mu.Unlock() }
 
-// Snapshot returns copies of the recorded calls.
-func (a *Admin) Snapshot() (registers, revoked, refreshes []string) {
+// Calls returns a copy of what was recorded. It takes the lock, so do not call it between Lock and Unlock.
+func (a *Admin) Calls() Calls {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return append([]string(nil), a.Registers...), append([]string(nil), a.Revoked...), append([]string(nil), a.Refreshes...)
+	c := a.calls
+	for _, l := range []*[]string{&c.Revoked, &c.Registers, &c.Refreshes, &c.RefreshMachines, &c.LanIPs, &c.MACs, &c.KEMKeys, &c.PSKSubmissions, &c.RoutingPuts, &c.Versions} {
+		*l = slices.Clone(*l)
+	}
+	c.NetworkIPs = slices.Clone(c.NetworkIPs)
+	return c
+}
+
+// Snapshot returns three of the lists in Calls.
+func (a *Admin) Snapshot() (registers, revoked, refreshes []string) {
+	c := a.Calls()
+	return c.Registers, c.Revoked, c.Refreshes
 }
 
 // SwitchNetwork makes later sign-ins join another Network. Existing ones stay in theirs.
@@ -565,7 +582,7 @@ func (a *Admin) SwitchNetwork(id, name string) {
 	a.NetworkID, a.NetworkName = id, name
 }
 
-// Lock and Unlock guard the exported settings and records while a test changes or reads them.
+// Lock and Unlock guard the exported fields while a test changes or reads them.
 func (a *Admin) Lock()   { a.mu.Lock() }
 func (a *Admin) Unlock() { a.mu.Unlock() }
 
@@ -585,7 +602,6 @@ func (a *Admin) AddToken(token string, uses int) {
 	a.tokens[token] = uses
 }
 
-// Enrolments returns the form of each successful Enrolment token redemption.
 // CodeExchanges returns the form of each authorization_code grant, in order.
 func (a *Admin) CodeExchanges() []url.Values {
 	a.mu.Lock()
@@ -593,6 +609,7 @@ func (a *Admin) CodeExchanges() []url.Values {
 	return slices.Clone(a.codes)
 }
 
+// Enrolments returns the form of each successful Enrolment token redemption.
 func (a *Admin) Enrolments() []url.Values {
 	a.mu.Lock()
 	defer a.mu.Unlock()

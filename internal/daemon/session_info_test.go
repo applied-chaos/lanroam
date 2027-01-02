@@ -46,9 +46,7 @@ func captureLog() (*logBuf, *slog.Logger) {
 }
 
 func (e *env) networkIPs() [][2]string {
-	e.admin.Lock()
-	defer e.admin.Unlock()
-	return append([][2]string(nil), e.admin.NetworkIPs...)
+	return e.admin.Calls().NetworkIPs
 }
 
 func (e *env) network() ipc.NetworkInfo {
@@ -252,7 +250,7 @@ func TestTheBridgedMACIsReportedWhileConnectedAndClearedOnDown(t *testing.T) {
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
 	}
-	macs := func() []string { e.admin.Lock(); defer e.admin.Unlock(); return append([]string(nil), e.admin.MACs...) }
+	macs := func() []string { return e.admin.Calls().MACs }
 	if got := macs(); got[len(got)-1] != vxlan.MAC(testadmin.DefaultDeviceID).String() {
 		t.Fatalf("reports %v", got)
 	}

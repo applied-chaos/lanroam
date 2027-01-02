@@ -13,9 +13,7 @@ import (
 )
 
 func (e *env) lanIPs() []string {
-	e.admin.Lock()
-	defer e.admin.Unlock()
-	return slices.Clone(e.admin.LanIPs)
+	return e.admin.Calls().LanIPs
 }
 
 func TestNoLANIPMeansNoReport(t *testing.T) {
