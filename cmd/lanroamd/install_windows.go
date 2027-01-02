@@ -179,12 +179,21 @@ func openOrCreate(m *mgr.Mgr, exe string) (*mgr.Service, error) {
 		s.UpdateConfig(c),
 		s.SetRecoveryActions(restarts(), uint32(failuresForgottenAfter.Seconds())),
 		s.SetRecoveryActionsOnNonCrashFailures(true),
+		allowShutdownTime(s),
 	)
 	if err != nil {
 		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// shutdownTime is how long a Windows shutdown waits for the service, whose default is 10 seconds.
+const shutdownTime = time.Minute
+
+func allowShutdownTime(s *mgr.Service) error {
+	info := struct{ timeoutMS uint32 }{uint32(shutdownTime.Milliseconds())} // SERVICE_PRESHUTDOWN_INFO
+	return windows.ChangeServiceConfig2(s.Handle, windows.SERVICE_CONFIG_PRESHUTDOWN_INFO, (*byte)(unsafe.Pointer(&info)))
 }
 
 // uninstall is safe to repeat. State stays unless purge is set, so a reinstall keeps the machine's sign-ins.

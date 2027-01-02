@@ -76,7 +76,12 @@ impl AppState {
             Err(e) if current => Err(daemon_err(e)),
             // The person signed out while the daemon was storing this Device.
             Ok(n) if !current => self.log_out(&n.network_id),
-            _ => Ok(()),
+            // Signing out declined it while the daemon had it in hand; the daemon takes it back when storing it fails.
+            Err(_) => {
+                decline(self, &confirm_id);
+                Ok(())
+            }
+            Ok(_) => Ok(()),
         }
     }
 
@@ -275,6 +280,23 @@ mod tests {
         st.sign_out().unwrap();
         wait();
         assert_eq!(daemon.cancelled.lock().unwrap().len(), 1);
+        assert_eq!(view(&st), SignInView::Idle);
+    }
+
+    #[test]
+    fn a_confirmation_that_fails_while_signing_out_is_declined() {
+        let daemon = FakeDaemon::with_networks(vec![]);
+        let st = confirming(&daemon, "cf_old");
+        let clicked = st.clone();
+        *daemon.confirm_err.lock().unwrap() = Some(DaemonError::NotRunning);
+        let seen = daemon.clone();
+        daemon.during("login_confirm", move || {
+            clicked.sign_out().unwrap();
+            seen.declined.lock().unwrap().clear(); // the daemon answers 404 while it has the confirmation in hand
+        });
+
+        st.confirm_sign_in().unwrap();
+        assert_eq!(*daemon.declined.lock().unwrap(), ["cf_old"]);
         assert_eq!(view(&st), SignInView::Idle);
     }
 

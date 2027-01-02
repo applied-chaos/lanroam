@@ -66,7 +66,7 @@ func untilDone(ctx context.Context, ready func()) error {
 }
 
 func TestServiceStopsCleanly(t *testing.T) {
-	for _, cmd := range []svc.Cmd{svc.Stop, svc.Shutdown} {
+	for _, cmd := range []svc.Cmd{svc.Stop, svc.PreShutdown, svc.Shutdown} {
 		m := start(t, untilDone)
 		m.expect(svc.Running)
 		m.requests <- svc.ChangeRequest{Cmd: cmd}

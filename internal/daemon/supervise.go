@@ -9,11 +9,12 @@ import (
 // restore reconnects the Network that was connected when the daemon last stopped. A failed attempt is retried by
 // supervise with the usual backoff while status shows the Network as reconnecting.
 func (d *Daemon) restore(ctx context.Context) {
+	d.mu.Lock()
 	id, err := d.store.Last()
 	if err != nil || id == "" {
+		d.mu.Unlock()
 		return
 	}
-	d.mu.Lock()
 	r, ok, err := d.store.Get(id)
 	if err != nil || !ok || r.Revoked || standing(r) != nil || d.active != nil || ctx.Err() != nil {
 		d.mu.Unlock()

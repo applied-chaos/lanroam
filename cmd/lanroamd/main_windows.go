@@ -153,13 +153,13 @@ func (s *winService) Execute(_ []string, requests <-chan svc.ChangeRequest, stat
 		case <-ready:
 			ready = nil
 			if tick == nil {
-				status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+				status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptPreShutdown | svc.AcceptShutdown}
 			}
 		case r := <-requests:
 			switch r.Cmd {
 			case svc.Interrogate:
 				status <- r.CurrentStatus
-			case svc.Stop, svc.Shutdown:
+			case svc.Stop, svc.PreShutdown, svc.Shutdown:
 				if tick == nil {
 					t := time.NewTicker(stopWait / 4)
 					defer t.Stop()
