@@ -16,6 +16,32 @@ The same binary can run as a remote bridge, which joins a second LAN to the netw
 | `LANROAM_BLOCK_DHCP` | `1` blocks DHCP on a remote bridge, whatever Admin says |
 | `LANROAM_DESIRED_STATE_FILE` | Reads settings from a file instead of Admin, for development |
 
+## Commands
+
+| Command | Meaning |
+| --- | --- |
+| none | Runs the bridge |
+| `status` | Shows the role, whether the kernel matches the desired state, and each peer's last handshake |
+| `health` | Checks that the kernel matches the desired state, and prints the role |
+| `version` | Shows the version |
+| `help` | Lists the commands |
+
+`status` and `health` change nothing. They exit with 1 if the kernel does not match, and need root and the same settings as the bridge:
+
+```
+$ lanroam-bridge status
+Role:    bridge
+Kernel:  matches the desired state
+Peers:
+  TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0=  100.96.0.2       last handshake: 42s ago
+```
+
+Any other command prints the usage and exits with 2.
+
+In Docker, run `docker exec CONTAINER /app status`. On OpenWRT, both commands read `/etc/config/lanroam`.
+
+## Keys
+
 The bridge keeps its ML-KEM private key in `kem.key` in the data directory, and its current and previous preshared keys in `psk-state.json`. [Encryption](client.md#encryption) explains how they are used.
 
 ## Linux and Docker
@@ -53,7 +79,7 @@ uci commit lanroam
 /etc/init.d/lanroam restart
 ```
 
-`/etc/init.d/lanroam health` runs the health check and changes nothing.
+`lanroam-bridge status` shows how the bridge is doing, and `lanroam-bridge health` runs the health check. `/etc/init.d/lanroam status` only says whether the service runs.
 
 ## OPNsense
 

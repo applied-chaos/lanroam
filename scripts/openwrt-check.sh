@@ -100,6 +100,27 @@ ls -l /etc/config/lanroam | grep -q "^-rw-------"
 /etc/init.d/lanroam restart 2>/dev/null || true
 sleep 3
 ps | grep -q "[l]anroam-bridge"
+# status and health find settings that are not the defaults from a plain shell.
+ip link add br-check type bridge
+ip link set br-check up
+mkdir -p /etc/lanroam-check
+uci set lanroam.main.host_bridge=br-check
+uci set lanroam.main.data_dir=/etc/lanroam-check
+uci set lanroam.main.listen_port=51999
+uci commit lanroam
+/etc/init.d/lanroam stop
+echo "{\"subnet\":\"100.96.0.0/16\",\"mtu\":1420,\"keepalive\":25,\"peers\":[]}" > /tmp/desired.json
+LANROAM_DATA_DIR=/etc/lanroam-check LANROAM_HOST_BRIDGE=br-check LANROAM_WG_LISTEN_PORT=51999 \
+	LANROAM_DESIRED_STATE_FILE=/tmp/desired.json lanroam-bridge 2>/tmp/daemon.log &
+daemon=$!
+for _ in $(seq 20); do lanroam-bridge health >/dev/null 2>&1 && break; sleep 1; done
+[ "$(lanroam-bridge health)" = bridge ] || { cat /tmp/daemon.log; lanroam-bridge health; exit 1; }
+lanroam-bridge status | grep -q "^Kernel:  matches the desired state$"
+uci set lanroam.main.listen_port=51998
+uci commit lanroam
+! lanroam-bridge status 2>/dev/null
+! lanroam-bridge health 2>/dev/null
+kill $daemon
 if [ "$FMT" = apk ]; then apk del --no-network lanroam-bridge; else opkg remove lanroam-bridge; fi
 ! test -e /usr/bin/lanroam-bridge
 ! ls /etc/rc.d/*lanroam* 2>/dev/null

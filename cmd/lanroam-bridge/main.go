@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -20,25 +22,89 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
+const usage = `Usage: lanroam-bridge [command]
+
+With no command, runs the bridge.
+
+Commands:
+  status   show the role, whether the kernel matches the desired state, and each peer's last handshake
+  health   check that the kernel matches the desired state
+  version  show the version
+  help     show this text
+`
+
+// openWRTInit is the service's init script, which reads /etc/config/lanroam.
+var openWRTInit = "/etc/init.d/lanroam"
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(safetext.JSONWriter(os.Stderr), nil)))
-	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Println(versionLine())
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "health" {
-		r, err := health()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "unhealthy:", err)
-			os.Exit(1)
+	os.Exit(command(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// command runs one command and returns its exit code.
+func command(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		if err := run(); err != nil {
+			slog.Error("bridge failed", "err", err)
+			return 1
 		}
-		fmt.Println(r)
-		return
+		return 0
 	}
-	if err := run(); err != nil {
-		slog.Error("bridge failed", "err", err)
-		os.Exit(1)
+	if len(args) > 1 {
+		_, _ = fmt.Fprintf(stderr, "%s takes no arguments\n\n%s", args[0], usage)
+		return 2
 	}
+	switch args[0] {
+	case "version":
+		_, _ = fmt.Fprintln(stdout, versionLine())
+	case "help", "--help", "-h":
+		_, _ = fmt.Fprint(stdout, usage)
+	case "health":
+		if code, ok := viaOpenWRTInit("health", stdout, stderr); ok {
+			return code
+		}
+		var role bridge.Role
+		err := withKernel(func(k bridge.Kernel, s settings) (err error) {
+			role, err = health(k, s)
+			return err
+		})
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "unhealthy:", err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stdout, role)
+	case "status":
+		if code, ok := viaOpenWRTInit("bridge_status", stdout, stderr); ok {
+			return code
+		}
+		if err := withKernel(func(k bridge.Kernel, s settings) error { return status(k, s, stdout) }); err != nil {
+			_, _ = fmt.Fprintln(stderr, "unhealthy:", err)
+			return 1
+		}
+	default:
+		_, _ = fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
+		return 2
+	}
+	return 0
+}
+
+// viaOpenWRTInit runs the init script's action when the service's settings are not in the environment, as in a plain
+// OpenWRT shell. The script always sets LANROAM_HOST_BRIDGE, so it does not come back here.
+func viaOpenWRTInit(action string, stdout, stderr io.Writer) (code int, ok bool) {
+	if os.Getenv("LANROAM_HOST_BRIDGE") != "" {
+		return 0, false
+	}
+	if _, err := os.Stat(openWRTInit); err != nil {
+		return 0, false
+	}
+	cmd := exec.Command(openWRTInit, action)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := cmd.Run()
+	if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1, true
+	}
+	return cmd.ProcessState.ExitCode(), true
 }
 
 type settings struct {
@@ -70,41 +136,93 @@ func (s settings) config(key wgtypes.Key) bridge.Config {
 	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge, BlockDHCP: s.blockDHCP}
 }
 
-// health compares the kernel with the cached desired state; it never changes anything.
-func health() (bridge.Role, error) {
+func withKernel(f func(bridge.Kernel, settings) error) error {
 	s, err := loadSettings()
 	if err != nil {
-		return "", err
+		return err
 	}
+	if s.hostBridge == "" {
+		return errNoHostBridge
+	}
+	k, err := bridge.OpenKernel(s.hostBridge)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = k.Close() }()
+	return f(k, s)
+}
+
+// health compares the kernel with the cached desired state; it never changes anything.
+func health(k bridge.Kernel, s settings) (bridge.Role, error) {
 	d, err := bridge.LoadCachedDesired(s.dataDir)
 	if err != nil {
 		return "", err
 	}
-	key, err := bridge.LoadOrCreateKey(s.dataDir)
+	return d.Role(), checkHealth(k, s, d)
+}
+
+func checkHealth(k bridge.Kernel, s settings, d bridge.Desired) error {
+	key, err := bridge.LoadKey(s.dataDir)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if d.Remote != nil {
 		if d, err = bridge.LookupRemotePSK(s.dataDir, d); err != nil {
-			return "", err
+			return err
 		}
 	} else {
-		pskStore, _, err := openPSKs(s.dataDir, key)
+		kem, err := bridge.LoadKEMKey(s.dataDir)
 		if err != nil {
-			return "", err
+			return err
+		}
+		pskStore, err := bridge.OpenPSKStore(s.dataDir, kem, key.PublicKey())
+		if err != nil {
+			return err
 		}
 		d = pskStore.Peek(d)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	d, _ = d.ResolveEndpoint(ctx)
-	k, err := bridge.OpenKernel(s.hostBridge)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = k.Close() }()
-	return d.Role(), bridge.Health(k, s.config(key), d)
+	return bridge.Health(k, s.config(key), d)
 }
+
+// status writes what health checks and each peer's last handshake, and returns health's error. It changes nothing.
+func status(k bridge.Kernel, s settings, w io.Writer) error {
+	d, err := bridge.LoadCachedDesired(s.dataDir)
+	if err != nil {
+		return err
+	}
+	cur, err := k.Current()
+	if err != nil {
+		return err
+	}
+	unhealthy := checkHealth(k, s, d)
+	kernel := "matches the desired state"
+	if unhealthy != nil {
+		kernel = unhealthy.Error()
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Role:    %s\nKernel:  %s\n", d.Role(), kernel)
+	if len(d.Peers) == 0 {
+		b.WriteString("Peers:   none\n")
+	} else {
+		b.WriteString("Peers:\n")
+	}
+	for _, p := range d.Peers {
+		handshake := "never"
+		if at := cur.Peers[p.Key].LastHandshake; !at.IsZero() {
+			handshake = max(0, time.Since(at)).Round(time.Second).String() + " ago"
+		}
+		fmt.Fprintf(&b, "  %s  %-15s  last handshake: %s\n", p.Key, p.Address, handshake)
+	}
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return err
+	}
+	return unhealthy
+}
+
+var errNoHostBridge = errors.New("LANROAM_HOST_BRIDGE is required: the name of the host bridge containing the LAN NIC")
 
 func run() error {
 	s, err := loadSettings()
@@ -112,7 +230,7 @@ func run() error {
 		return err
 	}
 	if s.hostBridge == "" {
-		return fmt.Errorf("LANROAM_HOST_BRIDGE is required: the name of the host bridge containing the LAN NIC")
+		return errNoHostBridge
 	}
 	if s.desiredFile == "" && s.adminURL == "" {
 		return fmt.Errorf("set LANROAM_ADMIN_URL (enrol with Admin) or LANROAM_DESIRED_STATE_FILE (local file)")

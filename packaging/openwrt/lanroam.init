@@ -3,8 +3,9 @@ USE_PROCD=1
 START=95
 STOP=10
 
-EXTRA_COMMANDS="health"
-EXTRA_HELP="	health	Check the kernel matches the Admin's desired state"
+EXTRA_COMMANDS="health bridge_status"
+EXTRA_HELP="	health	Check the kernel matches the Admin's desired state
+	bridge_status	Show the role, the kernel's state and each peer's last handshake"
 
 load_config() {
 	config_load lanroam
@@ -17,10 +18,19 @@ load_config() {
 	config_get_bool block_dhcp main block_dhcp 0
 }
 
-health() {
+run_command() {
 	load_config
 	LANROAM_DATA_DIR="$data_dir" LANROAM_HOST_BRIDGE="$host_bridge" LANROAM_WG_LISTEN_PORT="$listen_port" \
-		LANROAM_BLOCK_DHCP="$block_dhcp" /usr/bin/lanroam-bridge health
+		LANROAM_BLOCK_DHCP="$block_dhcp" /usr/bin/lanroam-bridge "$1"
+}
+
+health() {
+	run_command health
+}
+
+# Not "status": that is procd's own.
+bridge_status() {
+	run_command status
 }
 
 # The token is single use; once the credential is saved, it is cleared so it is not left in backups.
