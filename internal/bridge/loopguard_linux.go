@@ -10,6 +10,8 @@ import (
 	"github.com/vishvananda/netlink/nl"
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
+
+	"github.com/applied-chaos/lanroam/internal/packet"
 )
 
 const (
@@ -39,7 +41,7 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 }
 
 func (p *packetLoopIO) send(t tunnelPort, frame []byte) error {
-	to := &unix.SockaddrLinklayer{Ifindex: t.index, Protocol: htons(beaconEtherType), Halen: 6}
+	to := &unix.SockaddrLinklayer{Ifindex: t.index, Protocol: packet.Htons(beaconEtherType), Halen: 6}
 	copy(to.Addr[:], beaconDst)
 	if err := unix.Sendto(p.fd, frame, 0, to); err != nil && !errors.Is(err, unix.ENETDOWN) {
 		return err
@@ -64,7 +66,7 @@ func (p *packetLoopIO) recv(buf []byte) (int, int, error) {
 func (p *packetLoopIO) view() (loopView, error) {
 	m, err := hostBridgeMembers(p.nl, p.hostBridge)
 	if err != nil {
-		return loopView{lan: map[int]bool{}}, err
+		return loopView{}, err
 	}
 	return loopView{tunnels: m.tunnels, lan: m.lan, up: m.up, received: m.received}, nil
 }

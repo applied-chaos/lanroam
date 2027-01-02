@@ -106,12 +106,15 @@ func equalFold(a, b []byte) bool {
 		}
 		return c
 	}
+	if len(a) != len(b) {
+		return false
+	}
 	for i := range a {
 		if lower(a[i]) != lower(b[i]) {
 			return false
 		}
 	}
-	return len(a) == len(b)
+	return true
 }
 
 // reverse returns the address a PTR question under in-addr.arpa or ip6.arpa asks about.
@@ -159,6 +162,12 @@ func failure(query []byte, q question, code dnsmessage.RCode) []byte {
 
 func rcode(answer []byte) dnsmessage.RCode {
 	return dnsmessage.RCode(binary.BigEndian.Uint16(answer[2:]) & rcodeMask)
+}
+
+// settles reports whether answer is one that asking another server would not improve on.
+func settles(answer []byte) bool {
+	code := rcode(answer)
+	return code == dnsmessage.RCodeSuccess || code == dnsmessage.RCodeNameError
 }
 
 // udpLimit is the largest UDP answer the sender of query takes, and whether it speaks EDNS.

@@ -12,25 +12,14 @@ import (
 )
 
 // openLocalIPv6: the user lets IPv6 use the local network, and the home LAN has none.
-func (s *session) openLocalIPv6() bool { return !s.blockLocalIPv6() && !s.v6.routes }
+func (s *session) openLocalIPv6() bool { return !s.blockLocalIPv6() && !s.v6.full.Offered() }
 
-// sessionRules keep traffic in the tunnel whatever the routes say. Names go first.
-func (s *session) sessionRules(ifs []localInterface) string {
-	var names []string
-	for _, p := range plan.NamePorts {
-		if p != plan.DNSPort || !s.localDNS {
-			names = append(names, strconv.Itoa(int(p)))
-		}
-	}
-	var b strings.Builder
-	b.WriteString(alwaysOpen)
-	ep := s.cfg.Endpoint
-	fmt.Fprintf(&b, "pass out quick proto udp from any to %s port %d no state\n", ep.Addr().Unmap().WithZone(""), ep.Port())
-	// AirDrop's own radio link to nearby Apple devices, which no router can use.
-	b.WriteString("pass out quick on { awdl0 llw0 } from any to { fe80::/10 ff02::/16 } no state\n")
-	fmt.Fprintf(&b, "block drop out quick proto { udp tcp } from any to any port { %s }\n", strings.Join(names, " "))
-	if s.localDNS {
-		fmt.Fprintf(&b, "pass out quick proto { udp tcp } from any to any port %d no state\n", plan.DNSPort)
+// sessionRules keep traffic in the tunnel whatever the routes say. Names may go only to this computer's own virtual
+// machines, to nameservers and over AirDrop's radio link.
+func (s *session) sessionRules(ifs []localInterface, nameservers []netip.AddrPort) string {
+	names := make([]string, len(plan.NamePorts))
+	for i, p := range plan.NamePorts {
+		names[i] = strconv.Itoa(int(p))
 	}
 	blocked := s.spec.BlockLocalLAN
 	var vpns, guests []string
@@ -40,19 +29,31 @@ func (s *session) sessionRules(ifs []localInterface) string {
 		case isVPN(i.name):
 			vpns = append(vpns, i.name)
 		case i.name == hostIface, i.name == "lo0":
-		case blocked && i.isVMOnlyBridge():
+		case i.isVMOnlyBridge():
 			guests, virtual = append(guests, i.name), append(virtual, i.subnets...)
 		default:
 			visited = append(append(visited, i.subnets...), i.ipv6...)
 		}
 	}
+	var b strings.Builder
+	b.WriteString(alwaysOpen)
+	ep := s.cfg.Endpoint
+	fmt.Fprintf(&b, "pass out quick proto udp from any to %s port %d no state\n", ep.Addr().Unmap().WithZone(""), ep.Port())
+	// AirDrop's own radio link to nearby Apple devices, which no router can use.
+	b.WriteString("pass out quick on { awdl0 llw0 } from any to { fe80::/10 ff02::/16 } no state\n")
+	if len(guests) > 0 {
+		on := strings.Join(guests, " ")
+		fmt.Fprintf(&b, "block drop out quick on { %s } from any to %s\n", on, s.lease.Subnet)
+		fmt.Fprintf(&b, "pass out quick on { %s } from any to { %s } no state\n", on, list(plan.OpenLocal(false, virtual)))
+	}
+	for _, n := range nameservers {
+		fmt.Fprintf(&b, "pass out quick proto { udp tcp } from any to %s port %d no state\n", n.Addr().Unmap().WithZone(""), n.Port())
+	}
+	fmt.Fprintf(&b, "block drop out quick proto { udp tcp } from any to any port { %s }\n", strings.Join(names, " "))
 	if len(vpns) > 0 {
 		fmt.Fprintf(&b, "pass out quick on { %s } no state\n", strings.Join(vpns, " "))
 	}
 	fmt.Fprintf(&b, "block drop out quick from any to %s\n", s.lease.Subnet)
-	if len(guests) > 0 {
-		fmt.Fprintf(&b, "pass out quick on { %s } from any to { %s } no state\n", strings.Join(guests, " "), list(plan.OpenLocal(false, virtual)))
-	}
 	if open := plan.OpenLocal(blocked, visited); len(open) > 0 {
 		fmt.Fprintf(&b, "pass out quick from any to { %s } no state\n", list(open))
 	}
@@ -93,10 +94,14 @@ func (s *session) applyFilter(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.b.filtering.Store(true)
-	if err := s.b.loadRules(ctx, sessionAnchor, s.sessionRules(parseInterfaces(out)), &s.pf, s.spec.Journal, s.spec.Network); err != nil {
+	var nameservers []netip.AddrPort
+	if s.localDNS {
+		nameservers = s.b.Nameservers(ctx)
+	}
+	if err := s.b.loadRules(ctx, sessionAnchor, s.sessionRules(parseInterfaces(out), nameservers), &s.pf, s.spec.Journal, s.spec.Network); err != nil {
 		return fmt.Errorf("keep traffic in the tunnel: %w", err)
 	}
+	s.b.filtering.Store(true)
 	return nil
 }
 

@@ -234,3 +234,20 @@ func TestRecordFailsWhenTheJournalCannotBeReopened(t *testing.T) {
 		t.Fatalf("pending = %v", got)
 	}
 }
+
+func TestRenameAfterCloseFailsAndLeavesTheFileClosed(t *testing.T) {
+	j := open(t, filepath.Join(t.TempDir(), "journal"))
+	_, _ = j.Record(Op{Kind: "a", Network: "n1"})
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Rename("n1", "net_x"); !errors.Is(err, errNotOpen) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := j.Record(Op{Kind: "b"}); !errors.Is(err, errNotOpen) {
+		t.Fatalf("the rename opened the journal again: %v", err)
+	}
+	if got := kinds(reopen(t, j).PendingFor("n1")); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("pending = %v", got)
+	}
+}

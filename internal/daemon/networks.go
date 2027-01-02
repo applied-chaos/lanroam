@@ -37,8 +37,11 @@ func mergeProfile(cur state.Profile, p admin.Profile) state.Profile {
 }
 
 func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
-	live := d.isLive(r.NetworkID)
-	reconnecting := d.isReconnecting(r.NetworkID)
+	var view liveView
+	if v := d.live.Load(); v != nil && v.network == r.NetworkID {
+		view = *v
+	}
+	live, reconnecting := view.network != "", view.reconnecting
 	rt := routingOf(r)
 	n := ipc.NetworkInfo{
 		NetworkID: r.NetworkID, Network: r.NetworkName, Account: r.Profile.AccountName, AccountID: r.Profile.AccountID, DeviceID: r.DeviceID, Address: r.Profile.DeviceAddress,
@@ -55,7 +58,7 @@ func (d *Daemon) info(r state.Device) ipc.NetworkInfo {
 			n.NextAttempt = e.next.UTC().Format(time.RFC3339)
 		}
 	}
-	if v := d.sess.Load(); n.Connected && v != nil && v.network == r.NetworkID {
+	if v := view.sess; n.Connected && v != nil {
 		n.RefusedDomain, n.LocalLANBlocked = v.h.RefusedDomain, v.lanBlocked
 		n.LANIPv4, n.LANIPv6, n.MACAddress = v.h.Lease, v.h.IPv6, vxlan.MAC(r.MACSeed).String()
 		n.LocalDNS, n.DNSContested = v.h.LocalDNS, v.h.DNSContested
@@ -113,13 +116,8 @@ func (d *Daemon) connecting(network string) bool {
 }
 
 func (d *Daemon) isLive(network string) bool {
-	id := d.live.Load()
-	return id != nil && *id == network
-}
-
-func (d *Daemon) isReconnecting(network string) bool {
-	id := d.reconnecting.Load()
-	return id != nil && *id == network
+	v := d.live.Load()
+	return v != nil && v.network == network
 }
 
 func (d *Daemon) networks() ([]ipc.NetworkInfo, error) {
@@ -216,15 +214,13 @@ func (d *Daemon) accessLocked(ctx context.Context, r *state.Device) (string, err
 	if t, ok := d.unsaved[r.NetworkID]; ok {
 		rt = t
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
-	defer cancel()
 	// The network may have changed since the last call, leaving pooled connections with a dead source address.
 	d.adm().CloseIdle()
 	mid, err := d.machineID()
 	if err != nil {
 		return "", err
 	}
-	tok, err := d.adm().Refresh(rctx, rt, mid)
+	tok, err := d.rotate(ctx, *r, rt, mid)
 	if err != nil {
 		if refused(r, err) != nil {
 			if r.Revoked {
@@ -242,6 +238,63 @@ func (d *Daemon) accessLocked(ctx context.Context, r *state.Device) (string, err
 		return "", err
 	}
 	return tok.AccessToken, nil
+}
+
+// rotate exchanges the refresh token rt. Once the daemon is stopping it gives the caller, and so d.mu, back after
+// lateGrace; a token that still arrives is then saved here.
+func (d *Daemon) rotate(ctx context.Context, r state.Device, rt, machine string) (admin.Token, error) {
+	done, err := d.beginLate()
+	if err != nil {
+		return admin.Token{}, err
+	}
+	type answer struct {
+		tok admin.Token
+		err error
+	}
+	answered, abandoned := make(chan answer), make(chan struct{})
+	a := d.adm()
+	go func() {
+		defer done()
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
+		defer cancel()
+		tok, err := a.Refresh(rctx, rt, machine)
+		select {
+		case answered <- answer{tok, err}:
+		case <-abandoned:
+			if err == nil {
+				d.saveLate(r, tok.RefreshToken)
+			}
+		}
+	}()
+	select {
+	case got := <-answered:
+		return got.tok, got.err
+	case <-d.life.Done():
+	}
+	select {
+	case got := <-answered:
+		return got.tok, got.err
+	case <-time.After(lateGrace):
+		close(abandoned)
+		return admin.Token{}, errStopping()
+	}
+}
+
+// saveLate saves a token that arrived after its caller gave up, unless another Device took the Network's place.
+func (d *Daemon) saveLate(r state.Device, token string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cur, ok, err := d.store.Get(r.NetworkID)
+	if err == nil && (!ok || cur.DeviceID != r.DeviceID) {
+		return
+	}
+	if err == nil {
+		cur.RefreshToken = token
+		err = d.saveRotated(cur)
+	}
+	if err != nil {
+		d.log().Error("lost the new sign-in token while stopping", "network", r.NetworkName, "err", err)
+	}
 }
 
 func (d *Daemon) saveRotated(r state.Device) error {
@@ -357,12 +410,15 @@ func (d *Daemon) status() (ipc.Status, error) {
 func (d *Daemon) checkUpdate(ctx context.Context) (ipc.Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	defer cancel()
-	rec, err := d.adm().RecommendedVersion(ctx)
+	a := d.adm()
+	rec, err := a.RecommendedVersion(ctx)
 	if err != nil {
 		return ipc.Status{}, fmt.Errorf("could not check for updates: %w", err)
 	}
 	d.vmu.Lock()
-	d.seenRec = rec
+	if d.adm() == a { // else the server changed meanwhile
+		d.seenRec = rec
+	}
 	d.vmu.Unlock()
 	return d.status()
 }

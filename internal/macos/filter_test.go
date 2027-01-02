@@ -58,13 +58,20 @@ func TestAHomeLANWithoutDNSLeavesLocalDNSOpenUntilItOffersSome(t *testing.T) {
 	r := newRig(t)
 	r.sys.lease = strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
 	s := r.connect(plan.Full)
-	want := strings.Replace(blockNames, "53 ", "", 1) + "pass out quick proto { udp tcp } from any to any port 53 no state\n"
-	if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, want) {
-		t.Fatalf("rules:\n%s\nwant among them:\n%s", got, want)
+	if got := r.pf.anchors[sessionAnchor]; strings.Contains(got, "port 53 ") || !strings.Contains(got, blockNames) {
+		t.Fatalf("lookups open with no local DNS server:\n%s", got)
+	}
+	for _, server := range []string{"172.20.10.1", "fe80::1"} {
+		r.sys.dns = systemDNS(server, "127.0.0.1")
+		s.Health(t.Context())
+		want := "pass out quick proto { udp tcp } from any to " + server + " port 53 no state\n" + blockNames
+		if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, want) || strings.Count(got, "port 53 ") != 1 {
+			t.Fatalf("rules:\n%s\nwant among them, and no other lookups:\n%s", got, want)
+		}
 	}
 	r.sys.lease = getpacket
 	s.Health(t.Context())
-	if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, blockNames) || strings.Contains(got, "any port 53 no") {
+	if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, blockNames) || strings.Contains(got, "port 53 ") {
 		t.Fatalf("DNS still open:\n%s", got)
 	}
 }
@@ -143,6 +150,22 @@ func TestHealthRestoresTheRulesOrReportsTheSessionLost(t *testing.T) {
 	if h := s.Health(t.Context()); h.State != daemon.SessionLost {
 		t.Fatalf("%s while pf ignores the rules", h.State)
 	}
+	if r.pf.anchors[sessionAnchor] == "" {
+		t.Fatal("losing the session opened it before the block while reconnecting could start")
+	}
+}
+
+func TestRulesAFailedConnectCouldNotRemoveGoWithTheBlock(t *testing.T) {
+	r := newRig(t)
+	r.sys.fail["/sbin/pfctl -E"] = "pfctl: failed"
+	r.sys.fail["/sbin/pfctl -a "+sessionAnchor+" -F"] = "pfctl: failed"
+	if _, err := r.b.Connect(t.Context(), r.spec(plan.Full)); err == nil || r.pf.anchors[sessionAnchor] == "" {
+		t.Fatalf("setup: %v, rules %v", err, r.pf.anchors)
+	}
+	clear(r.sys.fail)
+	if err := r.b.Release(t.Context()); err != nil || len(r.pf.anchors) != 0 {
+		t.Fatalf("still blocked: %v, %v", r.pf.anchors, err)
+	}
 }
 
 func TestOnlyPrivateLocalSubnetsStayReachable(t *testing.T) {
@@ -191,13 +214,30 @@ func (r *rig) connectWithoutLocalLAN(local plan.LocalIPv6) daemon.Session {
 	return s
 }
 
+// openToGuests goes before the name ports, so that a virtual machine can be a DNS server.
+const openToGuests = `block drop out quick on { bridge100 } from any to 192.168.160.0/22
+pass out quick on { bridge100 } from any to { 169.254.0.0/16 fe80::/10 192.168.64.0/24 } no state
+`
+
+func TestVirtualMachinesKeepTheirNamesWhateverTheLocalLANSetting(t *testing.T) {
+	r := newRig(t)
+	r.sys.all = visitedInterfaces
+	r.connect(plan.Full)
+	got := r.pf.anchors[sessionAnchor]
+	if !strings.Contains(got, openToGuests+blockNames) {
+		t.Fatalf("rules:\n%s\nwant among them:\n%s", got, openToGuests+blockNames)
+	}
+	if want := "pass out quick from any to { 169.254.0.0/16 fe80::/10 172.20.10.0/28 192.168.65.0/24 } no state\n"; !strings.Contains(got, want) {
+		t.Fatalf("rules:\n%s\nwant among them:\n%s", got, want)
+	}
+}
+
 func TestLocalLANAccessOffLeavesNoVisitedAddressOpen(t *testing.T) {
 	r := newRig(t)
 	s := r.connectWithoutLocalLAN(plan.BlockIPv6)
 	want := openToAll + "pass out quick proto udp from any to 203.0.113.9 port 51820 no state\n" +
-		"pass out quick on { awdl0 llw0 } from any to { fe80::/10 ff02::/16 } no state\n" + blockNames + `pass out quick on { utun4 } no state
+		"pass out quick on { awdl0 llw0 } from any to { fe80::/10 ff02::/16 } no state\n" + openToGuests + blockNames + `pass out quick on { utun4 } no state
 block drop out quick from any to 192.168.160.0/22
-pass out quick on { bridge100 } from any to { 169.254.0.0/16 fe80::/10 192.168.64.0/24 } no state
 block drop out quick all
 `
 	if got := r.pf.anchors[sessionAnchor]; got != want {
@@ -258,6 +298,61 @@ func TestLocalIPv6IsOpenOnlyWhileAllowedAndTheHomeLANHasNone(t *testing.T) {
 	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
 	s.Health(t.Context())
 	if got := r.pf.anchors[sessionAnchor]; strings.Contains(got, open) {
+		t.Fatalf("local IPv6 open beside the home LAN's:\n%s", got)
+	}
+}
+
+func TestLocalIPv6IsClosedWhenTheHomeLANsCannotBeRouted(t *testing.T) {
+	const open = "pass out quick inet6 all no state\n"
+	for name, tc := range map[string]struct{ endpoint, refuse string }{
+		"first default refused":  {"", "/sbin/route -n add -inet6 ::/1 " + lanRouter6},
+		"second default refused": {"", "/sbin/route -n add -inet6 8000::/1 " + lanRouter6},
+		"bridge not pinned":      {"[2001:db8:113::1]:51820", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			if tc.endpoint != "" {
+				r.endpoint = tc.endpoint
+			}
+			spec := r.spec(plan.Full)
+			spec.LocalIPv6 = plan.AllowIPv6
+			s, err := r.b.Connect(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.sys.ifconfig = v6Addr
+			r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+			if tc.refuse != "" {
+				r.sys.fail[tc.refuse] = "not permitted"
+			}
+			for range 2 {
+				if h := s.Health(t.Context()); h.State != daemon.SessionConnected {
+					t.Fatalf("health: %+v", h)
+				}
+				if got := r.pf.anchors[sessionAnchor]; strings.Contains(got, open) {
+					t.Fatalf("local IPv6 open beside the home LAN's:\n%s", got)
+				}
+			}
+			r.sys.ifconfig, r.sys.ndpR, r.sys.ndpP = "", "", ""
+			s.Health(t.Context())
+			if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, open) {
+				t.Fatalf("local IPv6 still blocked once the home LAN has none:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestAConnectWhoseBridgeCannotBePinnedKeepsLocalIPv6Closed(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2001:db8:113::1]:51820"
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	spec := r.spec(plan.Full)
+	spec.LocalIPv6 = plan.AllowIPv6
+	if _, err := r.b.Connect(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.pf.anchors[sessionAnchor]; strings.Contains(got, "pass out quick inet6 all") {
 		t.Fatalf("local IPv6 open beside the home LAN's:\n%s", got)
 	}
 }

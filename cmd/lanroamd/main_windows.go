@@ -52,26 +52,37 @@ func osMain(args []string) (handled bool, err error) {
 	if len(args) == 0 {
 		return false, nil
 	}
-	if len(args) == 2 && args[0] == "check-folder" {
-		return true, checkFolder(args[1])
+	run, err := command(args[0], args[1:])
+	if err != nil {
+		return true, err
 	}
-	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	return true, run()
+}
+
+// command parses a subcommand. Each takes only its own flags, so that "stop --purge" is a mistake and not a stop.
+func command(name string, args []string) (run func() error, err error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	member := fs.String("user", "", "")
-	session := fs.Bool("session-user", false, "")
-	purge := fs.Bool("purge", false, "")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
-		return true, errors.New(usage)
-	}
-	switch args[0] {
+	operands := 0
+	switch name {
 	case "install":
-		return true, install(*member, *session)
+		member, session := fs.String("user", "", ""), fs.Bool("session-user", false, "")
+		run = func() error { return install(*member, *session) }
 	case "stop":
-		return true, stop()
+		run = stop
+	case "check-folder":
+		operands = 1
+		run = func() error { return checkFolder(fs.Arg(0)) }
 	case "uninstall":
-		return true, uninstall(*purge)
+		purge := fs.Bool("purge", false, "")
+		run = func() error { return uninstall(*purge) }
+	default:
+		return nil, errors.New(usage)
 	}
-	return true, errors.New(usage)
+	if err := fs.Parse(args); err != nil || fs.NArg() != operands {
+		return nil, errors.New(usage)
+	}
+	return run, nil
 }
 
 func removeSocket(string) {}
@@ -142,13 +153,13 @@ func (s *winService) Execute(_ []string, requests <-chan svc.ChangeRequest, stat
 		case <-ready:
 			ready = nil
 			if tick == nil {
-				status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+				status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptPreShutdown | svc.AcceptShutdown}
 			}
 		case r := <-requests:
 			switch r.Cmd {
 			case svc.Interrogate:
 				status <- r.CurrentStatus
-			case svc.Stop, svc.Shutdown:
+			case svc.Stop, svc.PreShutdown, svc.Shutdown:
 				if tick == nil {
 					t := time.NewTicker(stopWait / 4)
 					defer t.Stop()
@@ -156,6 +167,7 @@ func (s *winService) Execute(_ []string, requests <-chan svc.ChangeRequest, stat
 					status <- stopping
 					cancel()
 				}
+			default: // Windows sends only the controls accepted above
 			}
 		case <-tick:
 			// Undoing routes can take a while; a changing checkpoint tells Windows it is not stuck.

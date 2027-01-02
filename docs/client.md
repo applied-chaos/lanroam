@@ -7,7 +7,7 @@ The client is a background service, `lanroamd`, controlled by the `lanroam` comm
 Root and members of the `lanroam` group may use `lanroam`.
 
 - Group membership is read from `/etc/group`. Groups that exist only in NSS or LDAP are not seen.
-- Group members can choose the Admin server, so only add people you trust. The Admin server cannot change while a device is enrolled or a sign-in is in progress.
+- Group members can choose the Admin server, so only add people you trust. The Admin server cannot change while a device is enrolled or a sign-in is in progress. A sign-in cut short by a crash counts as in progress for up to an hour.
 
 On Windows, elevated administrators and members of the local `lanroam` group have access.
 
@@ -73,7 +73,7 @@ An organisation can fix the route mode (with its extra routes), the local IPv6 s
 An organisation can also turn off local LAN access. While connected in full mode, nothing on the network you are visiting can be reached by address, printers and its router included, and devices there cannot connect to your computer. `lanroam status` shows it as off and managed (`local_lan_blocked` in `--json`). It has no effect in subnet mode.
 
 - Your home LAN still works through the tunnel, even when the visited network uses the same addresses.
-- The bridge, DHCP and neighbour discovery stay open. So does port 53 when the home LAN offers no DNS server, as names would not resolve otherwise.
+- The bridge, DHCP and neighbour discovery stay open. So does port 53 on the local network's own DNS servers when the home LAN offers none, as names would not resolve otherwise.
 - Other VPNs, and containers and virtual machines on this computer, are not the visited network and stay reachable.
 - If local IPv6 is allowed and the home LAN has none, the IPv6 internet still works. The visited network's own IPv6 addresses do not.
 - A change reaches a connected computer at once and reconnects it.
@@ -122,12 +122,13 @@ Full mode needs `nf_tables` in the kernel. Subnet mode does not.
 
 The nftables table `inet lanroam_session` drops anything that would leave outside the tunnel, name lookups included, whatever routes and DNS settings the local network sends.
 
-- **DNS.** If the home LAN offers no DNS server, name lookups use the local network's instead. `lanroam status` and the app say so.
+- **DNS.** If the home LAN offers no DNS server, name lookups use the local network's instead. `lanroam status` and the app say so. Port 53 is then open only to the servers in `/etc/resolv.conf` and those systemd-resolved or NetworkManager has from the local network.
 - **Local subnet.** It stays reachable by address if it is private or link-local, unless your organisation turned off local LAN access.
 - **Changes by other software.** Extra routes from the local network are removed. `/etc/resolv.conf`, or the DNS servers systemd-resolved has for the local network, are replaced again when other software changes them. If it keeps doing so, `lanroam status` and the app warn you. `lanroam down` restores the latest ones.
 - **Containers and virtual machines.** Those on a bridge of their own work and use the tunnel. A container started before connecting may keep the local network's DNS server, which is blocked, until you restart it. Set-ups that route to each container without a bridge, or over an overlay between hosts, need subnet mode.
 - **Other VPNs.** They keep their routes but not their DNS servers. Their own connection must be able to go through the tunnel.
 - **IPv6.** A second table, `ip6 lanroam_client`, drops global, NAT64 and unique-local destinations on every interface except the tunnel and loopback, containers and other VPNs included. If the home LAN has no IPv6, `lanroam set local-ipv6 NETWORK allow` lets IPv6 use the local network.
+- **Repairs.** The client checks both tables every few seconds and loads them again if anything changed them. If it cannot, it treats the session as lost and reconnects.
 
 ## Steam Deck
 
@@ -166,6 +167,11 @@ The client runs on 64-bit Intel and AMD, and is tested on Windows 11.
 
 The installer adds whoever is signed in to the `lanroam` group. `/S` installs silently, `/LANROAMUSER=NAME` names the person to add, and exit code 3010 asks for a restart. `uninstall.exe /S` keeps this PC's sign-ins on disk unless you add `/DELETEAPPDATA`.
 
+### Full mode on Windows
+
+- **DNS.** Name lookups outside the tunnel are blocked. If the home LAN offers no DNS server, port 53 stays open to the local network's own DNS servers only. Lookups by multicast DNS, LLMNR and NetBIOS stay blocked.
+- **IPv6.** Global, NAT64 and unique-local destinations outside the tunnel are blocked, virtual machines and other VPNs included. If the home LAN has no IPv6, `lanroam set local-ipv6 NETWORK allow` lets IPv6 use the local network. If the block cannot be put in place, the client treats the session as lost and reconnects.
+
 ### Known limits on Windows
 
 In full mode:
@@ -185,7 +191,7 @@ See [Offline after a crash](../README.md#offline-after-a-crash) in the README.
 
 ### Full mode fails on macOS with an error about `/etc/pf.conf`
 
-The Mac's packet filter no longer runs the rules that keep traffic in the tunnel. Put the stock line `anchor "com.apple/*"` back in `/etc/pf.conf`, before any `quick` rule. Then run `sudo pfctl -f /etc/pf.conf` or restart. Subnet mode works without it.
+The Mac's packet filter no longer runs the rules that keep traffic in the tunnel. Put the stock line `anchor "com.apple/*"` back in `/etc/pf.conf`, before any `quick` rule that is not for `lo0` alone. Then run `sudo pfctl -f /etc/pf.conf` or restart. Subnet mode works without it.
 
 ### Collect diagnostics
 

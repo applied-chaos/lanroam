@@ -4,6 +4,7 @@
 # REQUIRE: NETWORKING pf
 # KEYWORD: shutdown
 
+# shellcheck disable=SC1091,SC2034 # rc.subr is a FreeBSD file, and reads the variables
 . /etc/rc.subr
 
 name=lanroam
@@ -15,12 +16,12 @@ start_postcmd=lanroam_poststart
 
 load_rc_config $name
 
-: ${lanroam_enable:=NO}
-: ${lanroam_admin_url:=https://admin.lanroam.com}
-: ${lanroam_host_bridge:=bridge0}
-: ${lanroam_listen_port:=51820}
-: ${lanroam_block_dhcp:=false}
-: ${lanroam_data_dir:=/usr/local/etc/lanroam}
+: "${lanroam_enable:=NO}"
+: "${lanroam_admin_url:=https://admin.lanroam.com}"
+: "${lanroam_host_bridge:=bridge0}"
+: "${lanroam_listen_port:=51820}"
+: "${lanroam_block_dhcp:=false}"
+: "${lanroam_data_dir:=/usr/local/etc/lanroam}"
 
 pidfile=/var/run/${name}.pid
 procname=/usr/sbin/daemon
@@ -66,8 +67,8 @@ lanroam_poststart()
 
 lanroam_health()
 {
-	LANROAM_DATA_DIR=${lanroam_data_dir} LANROAM_HOST_BRIDGE=${lanroam_host_bridge} \
-		LANROAM_WG_LISTEN_PORT=${lanroam_listen_port} LANROAM_BLOCK_DHCP=${lanroam_block_dhcp} \
+	LANROAM_DATA_DIR="${lanroam_data_dir}" LANROAM_HOST_BRIDGE="${lanroam_host_bridge}" \
+		LANROAM_WG_LISTEN_PORT="${lanroam_listen_port}" LANROAM_BLOCK_DHCP="${lanroam_block_dhcp}" \
 		/usr/local/bin/lanroam-bridge health
 }
 

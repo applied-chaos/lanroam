@@ -1,5 +1,6 @@
 use crate::{blocking, now, open, AppState};
 use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
@@ -109,7 +110,25 @@ async fn find_update(app: &AppHandle, st: &AppState) -> Result<Option<tauri_plug
     updater.check().await.map_err(|e| e.to_string())
 }
 
+struct Updating<'a>(&'a AtomicBool);
+
+impl<'a> Updating<'a> {
+    fn begin(flag: &'a AtomicBool) -> Option<Self> {
+        (!flag.swap(true, Ordering::AcqRel)).then(|| Self(flag))
+    }
+}
+
+impl Drop for Updating<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Does nothing while an update is already being installed.
 pub(crate) async fn install_app_update(app: &AppHandle, st: &AppState) -> Result<(), String> {
+    let Some(_updating) = Updating::begin(&st.updating) else {
+        return Ok(());
+    };
     if INSTALLS_UPDATES {
         if let Some(u) = find_update(app, st).await? {
             // On Windows this ends the app: the installer asks for an administrator, then opens the new version.
@@ -117,7 +136,7 @@ pub(crate) async fn install_app_update(app: &AppHandle, st: &AppState) -> Result
             app.restart();
         }
     } else {
-        open(app, RELEASES_URL);
+        open(app, RELEASES_URL)?;
     }
     Ok(())
 }
@@ -166,6 +185,16 @@ mod tests {
             url("v1.2.0")
         );
         assert_eq!(newest_manifest_url(&[]), None);
+    }
+
+    #[test]
+    fn one_app_update_installs_at_a_time() {
+        let st = test_state(FakeDaemon::with_networks(vec![]));
+        let first = Updating::begin(&st.updating).unwrap();
+        assert!(Updating::begin(&st.updating).is_none());
+        assert!(Updating::begin(&st.updating).is_none(), "a refused install released the lock");
+        drop(first);
+        assert!(Updating::begin(&st.updating).is_some());
     }
 
     #[test]

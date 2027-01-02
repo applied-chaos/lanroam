@@ -17,10 +17,8 @@ func TestEveryClientCallCarriesTheBareVersion(t *testing.T) {
 	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
 		t.Fatal(err)
 	}
-	e.admin.Lock()
-	defer e.admin.Unlock()
-	if len(e.admin.Versions) < 3 || slices.ContainsFunc(e.admin.Versions, func(v string) bool { return v != "1.2.3" }) {
-		t.Fatalf("versions %v", e.admin.Versions)
+	if vs := e.admin.Calls().Versions; len(vs) < 3 || slices.ContainsFunc(vs, func(v string) bool { return v != "1.2.3" }) {
+		t.Fatalf("versions %v", vs)
 	}
 }
 
@@ -84,10 +82,8 @@ func TestDevBuildsSendNoVersionAndAreNeverGated(t *testing.T) {
 	if err != nil || st.UpdateRequired || st.UpdateAvailable {
 		t.Fatalf("%+v %v", st, err)
 	}
-	e.admin.Lock()
-	defer e.admin.Unlock()
-	if slices.ContainsFunc(e.admin.Versions, func(v string) bool { return v != "" }) {
-		t.Fatalf("dev build sent a version: %v", e.admin.Versions)
+	if vs := e.admin.Calls().Versions; slices.ContainsFunc(vs, func(v string) bool { return v != "" }) {
+		t.Fatalf("dev build sent a version: %v", vs)
 	}
 }
 

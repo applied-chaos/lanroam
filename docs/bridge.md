@@ -92,6 +92,10 @@ uci commit lanroam
 
 The plugin needs `net.link.bridge.pfil_member=1` and `net.link.bridge.pfil_onlyip=0`. These are OPNsense's defaults, and the plugin pins both as tunables.
 
+`pf` must be on, for a remote bridge too. With **Disable all packet filtering** set in the OPNsense firewall settings, no tunnel carries traffic, and `status`, `health` and the log say that `pf` is disabled. The plugin does not turn it on for you. Keep packet reassembly (OPNsense's default interface scrub) on as well: full-size frames arrive as fragments, which the anchor cannot redirect or block by port until `pf` has put them together.
+
+The `pf` anchor `lanroam` sends each peer's VXLAN traffic to a UDP port of its own, from 40000 to 44095. It blocks all other traffic to those ports and to port 4789 on the bridge's tunnel address.
+
 `configctl lanroam health` runs the health check. Data is in `/usr/local/etc/lanroam`.
 
 On FreeBSD, **Block DHCP** drops untagged DHCP server traffic only. `pf` cannot see inside a VLAN tag, so single-tagged and double-tagged DHCP passes. If you run VLANs over a remote bridge into an OPNsense bridge, block DHCP on your own VLAN interfaces.

@@ -3,6 +3,7 @@ package state
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -148,7 +149,7 @@ func (s *Store) remove(p string) error {
 var validID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // Open creates dir (and its devices and pending subdirectories) as a private folder, tightening it if it already exists looser,
-// and pins the MAC seed of any Device stored without one.
+// pins the MAC seed of any Device stored without one, and removes expired enrolments.
 func Open(dir string) (*Store, error) {
 	for _, d := range []string{dir, filepath.Join(dir, "devices"), filepath.Join(dir, "pending")} {
 		if err := private.Dir(d); err != nil {
@@ -156,7 +157,11 @@ func Open(dir string) (*Store, error) {
 		}
 	}
 	s := &Store{dir: dir}
-	return s, s.pinSeeds()
+	if err := s.pinSeeds(); err != nil {
+		return nil, err
+	}
+	_, _ = s.HasPending() // a leftover that cannot be removed is no reason not to start
+	return s, nil
 }
 
 func (s *Store) pinSeeds() error {
@@ -279,7 +284,7 @@ func (s *Store) Save(d Device) error {
 func (s *Store) Get(networkID string) (Device, bool, error) {
 	p, err := s.path(networkID)
 	if err != nil {
-		return Device{}, false, nil
+		return Device{}, false, nil //nolint:nilerr // no Device can have an invalid Network ID
 	}
 	b, err := s.read(p)
 	if errors.Is(err, os.ErrNotExist) {
@@ -292,7 +297,7 @@ func (s *Store) Get(networkID string) (Device, bool, error) {
 	return d, true, json.Unmarshal(b, &d)
 }
 
-// List returns all Devices ordered by network name.
+// List returns all Devices ordered by network name, then ID.
 func (s *Store) List() ([]Device, error) {
 	ents, err := os.ReadDir(filepath.Join(s.dir, "devices"))
 	if err != nil {
@@ -311,7 +316,9 @@ func (s *Store) List() ([]Device, error) {
 			out = append(out, d)
 		}
 	}
-	slices.SortFunc(out, func(a, b Device) int { return strings.Compare(a.NetworkName+a.NetworkID, b.NetworkName+b.NetworkID) })
+	slices.SortFunc(out, func(a, b Device) int {
+		return cmp.Or(strings.Compare(a.NetworkName, b.NetworkName), strings.Compare(a.NetworkID, b.NetworkID))
+	})
 	return out, nil
 }
 
@@ -378,13 +385,59 @@ func (s *Store) GetPending(key string) (Pending, bool, error) {
 	return p, true, json.Unmarshal(b, &p)
 }
 
-// HasPending reports whether any enrolment is in flight.
+// PendingTTL outlasts any sign-in still in progress. An older record was left by a crash or an abandoned attempt.
+const PendingTTL = time.Hour
+
+// HasPending reports whether any enrolment is in flight, removing the records of those that have expired. No sign-in
+// may be resuming one meanwhile.
 func (s *Store) HasPending() (bool, error) {
-	ents, err := os.ReadDir(filepath.Join(s.dir, "pending"))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	dir := filepath.Join(s.dir, "pending")
+	ents, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
 	}
-	return len(ents) > 0, err
+	now, found := time.Now(), false
+	for _, e := range ents {
+		// Half-written files hold keys too, and carry .json within their name.
+		if !e.Type().IsRegular() || !strings.Contains(e.Name(), ".json") {
+			continue
+		}
+		created, valid, err := s.pendingCreated(e)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		// Either way round: a clock set back leaves records from the future.
+		if now.Sub(created).Abs() < PendingTTL {
+			found = found || valid
+			continue
+		}
+		if err := s.remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return found, nil
+}
+
+// pendingCreated returns when the enrolment record in a file was made, or for a file that is not one, when it was written.
+func (s *Store) pendingCreated(e os.DirEntry) (created time.Time, valid bool, err error) {
+	if key, ok := strings.CutSuffix(e.Name(), ".json"); ok && validID.MatchString(key) {
+		b, err := s.read(filepath.Join(s.dir, "pending", e.Name()))
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		var p Pending
+		if json.Unmarshal(b, &p) == nil && p.Key == key {
+			return p.Created, true, nil
+		}
+	}
+	fi, err := e.Info()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return fi.ModTime(), false, nil
 }
 
 // DeletePending removes the enrolment record; absent is not an error.

@@ -10,3 +10,11 @@ func SetPortForwarding(name string, forwarding bool) error {
 	}
 	return routeSockets(nil).setBridgePortState(l.Attrs().Index, forwarding)
 }
+
+func HostBridgePorts(h *netlink.Handle, hostBridge string) (lan map[int]bool, lanUp, tunnels []int, err error) {
+	m, err := hostBridgeMembers(h, hostBridge)
+	for _, t := range m.tunnels {
+		tunnels = append(tunnels, t.index)
+	}
+	return m.lan, m.up, tunnels, err
+}

@@ -21,9 +21,11 @@ type bsdHost struct {
 	pf     *string
 	pfil   [2]string
 	pfErr  error
+	pfOff  bool
 	failOn string
 	clones int
 	calls  [][]string
+	killed [][2]string
 }
 
 type bsdIf struct {
@@ -46,6 +48,7 @@ type bsdWG struct {
 type bsdPeer struct {
 	psk      wgtypes.Key
 	endpoint string
+	shaken   int64
 	allowed  string
 	ka       int
 }
@@ -245,7 +248,7 @@ func (h *bsdHost) wgCmd(stdin []byte, a []string) ([]byte, error) {
 			if p.ka != 0 {
 				ka = strconv.Itoa(p.ka)
 			}
-			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t0\t0\t0\t%s\n", k, psk, p.endpoint, p.allowed, ka)
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%d\t0\t0\t%s\n", k, psk, p.endpoint, p.allowed, p.shaken, ka)
 		}
 		return []byte(b.String()), nil
 	}
@@ -260,7 +263,7 @@ func (h *bsdHost) wgCmd(stdin []byte, a []string) ([]byte, error) {
 			k++
 			pk, err := key()
 			if err != nil || a[k] != "/dev/stdin" {
-				return nil, fmt.Errorf("wg: private key: %v", err)
+				return nil, fmt.Errorf("wg: private key: %w", err)
 			}
 			h.wg.priv = pk
 		case "listen-port":
@@ -284,7 +287,7 @@ func (h *bsdHost) wgCmd(stdin []byte, a []string) ([]byte, error) {
 			k++
 			psk, err := key()
 			if err != nil || a[k] != "/dev/stdin" {
-				return nil, fmt.Errorf("wg: psk: %v", err)
+				return nil, fmt.Errorf("wg: psk: %w", err)
 			}
 			peer.psk = psk
 		case "allowed-ips":
@@ -307,11 +310,21 @@ func (h *bsdHost) pfctl(stdin []byte, a []string) ([]byte, error) {
 	if h.pfErr != nil {
 		return nil, h.pfErr
 	}
+	if slices.Equal(a, []string{"-si"}) {
+		if h.pfOff {
+			return []byte("Status: Disabled for 0 days 00:00:09           Debug: Urgent\n\n"), nil
+		}
+		return []byte("Status: Enabled for 3 days 21:45:54           Debug: Urgent\n\n"), nil
+	}
 	if slices.Equal(a, []string{"-sA"}) {
 		if h.pf == nil {
 			return nil, nil
 		}
 		return []byte("  lanroam\n"), nil
+	}
+	if len(a) == 4 && a[0] == "-k" && a[2] == "-k" {
+		h.killed = append(h.killed, [2]string{a[1], a[3]})
+		return nil, nil
 	}
 	if len(a) < 3 || a[0] != "-a" || a[1] != "lanroam" {
 		return nil, fmt.Errorf("pfctl: unexpected %v", a)
@@ -327,7 +340,7 @@ func (h *bsdHost) pfctl(stdin []byte, a []string) ([]byte, error) {
 	var out []string
 	for _, l := range strings.Split(strings.TrimSpace(*h.pf), "\n") {
 		isRdr := strings.HasPrefix(l, "rdr ")
-		l = strings.NewReplacer("port 67 ", "port = bootps ", "port 547 ", "port = dhcpv6-server ", "port 4789 ->", "port = 4789 ->").Replace(l)
+		l = strings.NewReplacer("port 547 ", "port = dhcpv6-server ", "port 67 ", "port = bootps ", "port 4789 ", "port = vxlan ").Replace(l)
 		if (a[2] == "-sn") == isRdr {
 			out = append(out, l)
 		}
@@ -368,7 +381,7 @@ func TestFreeBSDBridgeConvergesAfterARestart(t *testing.T) {
 	if len(c.LAN) != 2 || c.LAN[0] != netip.MustParsePrefix("192.168.1.1/24") || c.LAN[1] != netip.MustParsePrefix("fe80::1/64") {
 		t.Fatalf("lan %v", c.LAN)
 	}
-	if !strings.Contains(*h.pf, "block drop in quick on lrb1001 inet proto udp from any port 67 label \"lanroam from 1001\"") ||
+	if !strings.Contains(*h.pf, "block drop in quick on lrb1001 inet proto udp from any port 67 to any label \"lanroam from 1001\"") ||
 		!strings.Contains(*h.pf, "rdr pass on wg0 inet proto udp from 100.96.0.2 to 100.96.0.1 port 4789 -> 100.96.0.1 port 40000") {
 		t.Fatalf("pf anchor:\n%s", *h.pf)
 	}
@@ -410,6 +423,26 @@ func TestFreeBSDNeedsPfOnBridgeMembersAndNonIPFramesPassed(t *testing.T) {
 	}
 }
 
+func TestFreeBSDSaysWhenPfIsDisabled(t *testing.T) {
+	h, cfg, d := newBSDHost(t, "br0"), bsdConfig(), bridgeWithRemote(t)
+	h.pfOff = true
+	if _, err := bridge.Reconcile(h.kernel("br0"), cfg, d); !errors.Is(err, bridge.ErrPFDisabled) {
+		t.Errorf("reconcile: err = %v", err)
+	}
+	if err := bridge.Health(h.kernel("br0"), cfg, d); !errors.Is(err, bridge.ErrPFDisabled) {
+		t.Errorf("health: err = %v", err)
+	}
+	for _, c := range h.calls {
+		if slices.Contains(c, "-e") {
+			t.Errorf("turned pf on: %v", c)
+		}
+	}
+	h.pfOff = false
+	if acts := reconcileBSD(t, h, cfg, d); len(acts) != 0 {
+		t.Errorf("work was left undone while pf was disabled: %#v", acts)
+	}
+}
+
 func TestFreeBSDLeavesNoHalfBuiltPort(t *testing.T) {
 	for _, step := range []string{"name", "group", "addm", "up"} {
 		h := newBSDHost(t, "br0")
@@ -437,5 +470,212 @@ func TestFreeBSDSurfacesPfctlFailures(t *testing.T) {
 	h.pfErr = errors.New("pfctl: /dev/pf: Permission denied")
 	if _, err := h.kernel("br0").Current(); err == nil || !strings.Contains(err.Error(), "Permission denied") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// deliver sends VXLAN through the loaded anchor as pf and if_vxlan would: a redirect skips the filter rules, the first
+// quick match decides the rest, and the socket on the final port takes only its own VNI.
+func (h *bsdHost) deliver(iface, from string, port uint16, vni int) string {
+	h.t.Helper()
+	to := h.ifs["wg0"].inet[0].Addr()
+	redirected := false
+	var filter []string
+	for _, l := range strings.Split(strings.TrimSpace(*h.pf), "\n") {
+		var on, src, dst, local string
+		var dport, lport uint16
+		if n, _ := fmt.Sscanf(l, "rdr pass on %s inet proto udp from %s to %s port %d -> %s port %d", &on, &src, &dst, &dport, &local, &lport); n != 6 {
+			filter = append(filter, l)
+		} else if !redirected && on == iface && src == from && dst == to.String() && dport == port {
+			port, redirected = lport, true
+		}
+	}
+	for _, l := range filter {
+		if redirected {
+			break
+		}
+		if strings.HasPrefix(l, "pass in quick on "+iface+" ") && strings.Contains(l, fmt.Sprintf(" port %d ", port)) {
+			break
+		}
+		lo, hi := 0, 0
+		if n, _ := fmt.Sscanf(l, "block drop in quick inet proto udp from any to (wg0) port %d:%d", &lo, &hi); n == 1 {
+			hi = lo
+		}
+		if int(port) >= lo && int(port) <= hi {
+			return ""
+		}
+	}
+	for name, i := range h.ifs {
+		if i.vni == vni && i.local == netip.AddrPortFrom(to, port) {
+			return name
+		}
+	}
+	return ""
+}
+
+func reconcileBSD(t *testing.T, h *bsdHost, cfg bridge.Config, d bridge.Desired) []bridge.Action {
+	t.Helper()
+	acts, err := bridge.Reconcile(h.kernel("br0"), cfg, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.Health(h.kernel("br0"), cfg, d); err != nil {
+		t.Fatalf("a fresh process finds it unhealthy: %v", err)
+	}
+	return acts
+}
+
+func bsdConfig() bridge.Config {
+	return bridge.Config{PrivateKey: wgtypes.Key{1}, ListenPort: 51820, HostBridge: "br0"}
+}
+
+func twoRemotesAndADevice(t *testing.T) bridge.Desired {
+	d := bridgeWithRemote(t)
+	d.Peers = append(d.Peers, bridge.Peer{Key: wgtypes.Key{5}, Address: netip.MustParseAddr("100.96.0.8"), Link: bridge.RemoteBridgeLink{VNI: 1002, BlockDHCP: true}})
+	return d
+}
+
+func TestFreeBSDBridgeWithNoDevicesIsHealthy(t *testing.T) {
+	h := newBSDHost(t, "br0")
+	d := loadFixture(t)
+	d.Peers = nil
+	reconcileBSD(t, h, bsdConfig(), d)
+	if acts := reconcileBSD(t, h, bsdConfig(), d); len(acts) != 0 {
+		t.Fatalf("after a restart: %#v", acts)
+	}
+	d.Peers = loadFixture(t).Peers
+	reconcileBSD(t, h, bsdConfig(), d)
+	d.Peers = nil
+	reconcileBSD(t, h, bsdConfig(), d)
+}
+
+func TestFreeBSDInstallsItsAnchorWithoutDHCPBlocks(t *testing.T) {
+	h := newBSDHost(t, "br0")
+	d := loadFixture(t)
+	d.Peers = nil
+	reconcileBSD(t, h, bsdConfig(), d)
+	if h.pf == nil || !strings.Contains(*h.pf, "pass quick on lanroam all no state") {
+		t.Fatalf("anchor: %v", h.pf)
+	}
+}
+
+func TestFreeBSDRepairsADamagedAnchor(t *testing.T) {
+	h := newBSDHost(t, "br0")
+	d := twoRemotesAndADevice(t)
+	reconcileBSD(t, h, bsdConfig(), d)
+	good := *h.pf
+	lines := strings.Split(strings.TrimSpace(good), "\n")
+	damage := map[string]string{"emptied": "", "a rule of another release": good + "pass in quick on wg0 inet proto udp from any to any label \"lanroam old\"\n"}
+	for i, l := range lines {
+		damage["without "+l] = strings.Join(slices.Delete(slices.Clone(lines), i, i+1), "\n") + "\n"
+	}
+	for name, rules := range damage {
+		h.pf = &rules
+		c, err := h.kernel("br0").Current()
+		if err != nil || !c.RulesDamaged {
+			t.Errorf("%s: damaged %v, %v", name, c.RulesDamaged, err)
+		}
+		reconcileBSD(t, h, bsdConfig(), d)
+		if *h.pf != good {
+			t.Errorf("%s: repaired to\n%s\nwant\n%s", name, *h.pf, good)
+		}
+	}
+	h.pf = nil
+	reconcileBSD(t, h, bsdConfig(), d)
+	if h.pf == nil || *h.pf != good {
+		t.Error("an anchor pf no longer has was not loaded again")
+	}
+}
+
+func TestFreeBSDTunnelsTakeOnlyTheirOwnPeersTraffic(t *testing.T) {
+	h := newBSDHost(t, "br0")
+	d := twoRemotesAndADevice(t)
+	reconcileBSD(t, h, bsdConfig(), d)
+	dev, a, b := d.Peers[0].Address.String(), d.Peers[1].Address.String(), d.Peers[2].Address.String()
+	// every release sends to 4789, whatever port the far end listens on
+	for _, tc := range []struct {
+		from string
+		vni  int
+		want string
+	}{{dev, 10, "lrd0"}, {a, 1001, "lrb1001"}, {b, 1002, "lrb1002"}} {
+		if got := h.deliver("wg0", tc.from, 4789, tc.vni); got != tc.want {
+			t.Errorf("%s on VNI %d reached %q, want %s", tc.from, tc.vni, got, tc.want)
+		}
+		if r := h.ifs[tc.want].remote; r != netip.AddrPortFrom(netip.MustParseAddr(tc.from), 4789) {
+			t.Errorf("%s sends to %s, want port 4789 as every release listens there", tc.want, r)
+		}
+	}
+	for _, from := range []string{dev, a, b, "100.96.0.77"} {
+		for name, i := range h.ifs {
+			if i.vni == 0 || i.remote.Addr().String() == from {
+				continue
+			}
+			for _, port := range []uint16{4789, i.local.Port()} {
+				if got := h.deliver("wg0", from, port, i.vni); got != "" {
+					t.Errorf("%s reached %s on port %d", from, got, port)
+				}
+			}
+			if got := h.deliver("br0", i.remote.Addr().String(), i.local.Port(), i.vni); got != "" {
+				t.Errorf("a LAN host posing as %s reached %s", i.remote, name)
+			}
+		}
+	}
+	// A reply to a state made by our own VXLAN would pass pf's filter unseen.
+	if !strings.Contains(*h.pf, "pass out quick on wg0 inet proto udp from (wg0) to any port 4789 no state") {
+		t.Errorf("outgoing VXLAN makes states:\n%s", *h.pf)
+	}
+}
+
+func TestFreeBSDMovesAnEarlierReleasesRemoteBridgePort(t *testing.T) {
+	h := newBSDHost(t, "br0")
+	d := bridgeWithRemote(t)
+	reconcileBSD(t, h, bsdConfig(), d)
+	old := "pass quick on lanroam all no state label \"lanroam ports\"\npass in quick on wg0 inet proto udp to port 4789 label \"lanroam vxlan\"\n"
+	h.pf = &old
+	h.ifs["lrb1001"].local = netip.MustParseAddrPort("100.96.0.1:4789")
+	h.killed = nil
+	reconcileBSD(t, h, bsdConfig(), d)
+	peer := d.Peers[1].Address.String()
+	if got := h.deliver("wg0", peer, 4789, 1001); got != "lrb1001" {
+		t.Errorf("the Remote bridge reached %q", got)
+	}
+	for _, k := range [][2]string{{peer, "100.96.0.1"}, {"100.96.0.1", peer}} {
+		if !slices.Contains(h.killed, k) {
+			t.Errorf("states from %s to %s outlive the old rules: killed %v", k[0], k[1], h.killed)
+		}
+	}
+	h.killed = nil
+	if acts := reconcileBSD(t, h, bsdConfig(), d); len(acts) != 0 || len(h.killed) != 0 {
+		t.Errorf("not idempotent: %#v, killed %v", acts, h.killed)
+	}
+}
+
+func TestFreeBSDTunnelsNeverShareALocalPort(t *testing.T) {
+	h := newBSDHost(t, "br0")
+	d := twoRemotesAndADevice(t)
+	for i := range 40 {
+		p := bridge.Peer{Key: wgtypes.Key{9, byte(i)}, Address: netip.AddrFrom4([4]byte{100, 96, 1, byte(i + 1)})}
+		if i%2 == 0 {
+			p.Link = bridge.RemoteBridgeLink{VNI: 2000 + i}
+		}
+		d.Peers = append(d.Peers, p)
+	}
+	reconcileBSD(t, h, bsdConfig(), d)
+	d.Peers = slices.Delete(d.Peers, 5, 15)
+	reconcileBSD(t, h, bsdConfig(), d)
+	d.Peers = append(d.Peers, bridge.Peer{Key: wgtypes.Key{8}, Address: netip.MustParseAddr("100.96.2.1")},
+		bridge.Peer{Key: wgtypes.Key{7}, Address: netip.MustParseAddr("100.96.2.2"), Link: bridge.RemoteBridgeLink{VNI: 3000}})
+	reconcileBSD(t, h, bsdConfig(), d)
+	seen := map[netip.AddrPort]string{}
+	for name, i := range h.ifs {
+		if i.vni == 0 {
+			continue
+		}
+		if p := i.local.Port(); seen[i.local] != "" || p < 40000 || p > 44095 {
+			t.Errorf("%s on %s, also used by %q", name, i.local, seen[i.local])
+		}
+		seen[i.local] = name
+	}
+	if len(seen) != len(d.Peers) {
+		t.Errorf("%d tunnels for %d peers", len(seen), len(d.Peers))
 	}
 }

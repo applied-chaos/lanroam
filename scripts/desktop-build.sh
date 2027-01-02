@@ -11,6 +11,13 @@
 set -euo pipefail
 os=$1 arch=$2 tag=$3
 ver=${tag#v}
+case $os-$arch in
+  linux-amd64) target=x86_64-unknown-linux-gnu rpmarch=x86_64 ;;
+  linux-arm64) target=aarch64-unknown-linux-gnu rpmarch=aarch64 ;;
+  darwin-*) target=universal-apple-darwin ;;
+  windows-amd64) ;;
+  *) echo "the desktop app is not built for $os $arch" >&2; exit 2 ;;
+esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 bin=$root/dist/desktop-bin
 # The version releases are built with, even where a newer Go is installed, so that what is tested is what ships.
@@ -73,14 +80,12 @@ if [ "$os" = windows ]; then
   cp "$setup" "$out"
   if [ -f "$setup.sig" ]; then cp "$setup.sig" "$out.sig"; fi
 elif [ "$os" = linux ]; then
-  npx tauri build --ci --bundles deb,rpm --config "$cfg"
-  rpmarch=x86_64
-  [ "$arch" = arm64 ] && rpmarch=aarch64
-  b=target/release/bundle
+  b=target/$target/release/bundle
+  rm -f "$b"/deb/*.deb "$b"/rpm/*.rpm # Tauri names them by version, so an older build's would stay
+  npx tauri build --ci --bundles deb,rpm --target "$target" --config "$cfg"
   cp "$b"/deb/*.deb "$root/dist/lanroam-desktop_${ver}_${arch}.deb"
   cp "$b"/rpm/*.rpm "$root/dist/lanroam-desktop-${ver}-1.${rpmarch}.rpm"
 else
-  target=universal-apple-darwin
   arch=universal
   npx tauri build --ci --bundles app,dmg --target "$target" --config "$cfg"
   b=target/$target/release/bundle/macos

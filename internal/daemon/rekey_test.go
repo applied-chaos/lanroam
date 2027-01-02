@@ -199,3 +199,32 @@ func TestRekeyNeverOverwritesAnotherDevice(t *testing.T) {
 		t.Fatalf("%+v", devs)
 	}
 }
+
+func TestRekeyAfterAFailedDisconnectStaysDisconnected(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = time.Hour })
+	e.login()
+	ctx := context.Background()
+	if _, err := e.client.Up(ctx, "Home"); err != nil {
+		t.Fatal(err)
+	}
+	setFail := func(fail bool) {
+		e.os.mu.Lock()
+		e.os.fail = fail
+		e.os.mu.Unlock()
+	}
+	setFail(true)
+	defer setFail(false)
+	if err := e.client.Down(ctx); err == nil {
+		t.Fatal("the disconnect did not fail")
+	}
+	e.renameInAdmin()
+	n, err := e.client.Refresh(ctx, "Home")
+	if err != nil || n.NetworkID != newNet || n.Connected || !n.Degraded {
+		t.Fatalf("%+v %v", n, err)
+	}
+	setFail(false)
+	if n, err = e.client.Up(ctx, "Home"); err != nil || !n.Connected {
+		t.Fatalf("%+v %v", n, err)
+	}
+}

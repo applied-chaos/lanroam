@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/netip"
 	"runtime"
-	"slices"
 	"unsafe"
 
 	sys "golang.org/x/sys/windows"
@@ -189,23 +188,12 @@ func toward(p netip.Prefix, pin *runtime.Pinner) fwpCondition {
 	return fwpCondition{field: fieldRemote, match: fwpEqual, value: fwpValue{fwpAddr6, uintptr(unsafe.Pointer(m))}}
 }
 
-// OnlyDNS blocks plan.NamePorts on every interface but the adapter and loopback. Windows asks for a name on all adapters at once,
-// so routes alone would leak names to the physical network. Any server reached through the adapter still works.
-func (winSystem) OnlyDNS(guid string) (func(), error) {
-	var pin runtime.Pinner
-	defer pin.Unpin()
-	ours, err := through(guid, &pin)
-	if err != nil {
-		return nil, err
-	}
-	var names []fwpCondition
-	for _, p := range plan.NamePorts {
-		names = append(names, fwpCondition{field: fieldPort, match: fwpEqual, value: fwpValue{fwpUint16, uintptr(p)}})
-	}
-	loopback := fwpCondition{field: fieldFlags, match: fwpFlagsAllSet, value: fwpValue{fwpUint32, fwpIsLoopback}}
-	release, err := addFilters("DNS stays on the connected network", []sys.GUID{layerConnect4, layerConnect6}, []filterRule{
-		{fwpPermit, append(slices.Clone(names), ours)}, {fwpPermit, append(slices.Clone(names), loopback)}, {fwpBlock, names},
-	}, &pin)
+// OnlyDNS blocks plan.NamePorts. Windows asks for a name on all adapters at once, so routes alone would leak names to the
+// physical network.
+func (winSystem) OnlyDNS(allow []Pass) (func(), error) {
+	release, err := blockLayers("DNS stays on the connected network", []layerBlock{
+		{layer: layerConnect4, family: V4, except: allow, onlyPorts: plan.NamePorts}, {layer: layerConnect6, family: V6, except: allow, onlyPorts: plan.NamePorts},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +212,8 @@ func (winSystem) BlockIPv6(guid string, endpoint netip.Addr) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	rules := []filterRule{{fwpPermit, []fwpCondition{ours}}}
+	loopback := fwpCondition{field: fieldFlags, match: fwpFlagsAllSet, value: fwpValue{fwpUint32, fwpIsLoopback}}
+	rules := []filterRule{{fwpPermit, []fwpCondition{loopback}}, {fwpPermit, []fwpCondition{ours}}}
 	if endpoint.Is6() {
 		rules = append(rules, filterRule{fwpPermit, []fwpCondition{toward(netip.PrefixFrom(endpoint, 128), &pin)}})
 	}

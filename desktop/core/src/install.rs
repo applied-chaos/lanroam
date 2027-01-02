@@ -33,6 +33,9 @@ pub const SIGNATURE_CHECK: SignatureCheck = match option_env!("LANROAM_UNSIGNED_
     }),
 };
 
+/// Seconds to wait for the old service to stop: longer than the property list lets launchd give it.
+const MAC_STOP_WAIT: u32 = 70;
+
 /// Built in because a plist in the app carries no signature of its own.
 const MAC_PLIST: &str = include_str!("../../../packaging/macos/com.lanroam.lanroamd.plist");
 
@@ -102,6 +105,11 @@ pub fn script(plan: &Plan, user: &str) -> Result<String, InstallError> {
                  base='/Library/Application Support/LANRoam'\n\
                  daemon_dir='/Library/Application Support/LANRoam/bin'\n\
                  daemon=\"$daemon_dir/lanroamd\"\n\
+                 for f in lanroam lanroamd; do\n\
+                 if [ -L \"$src/$f\" ] || [ ! -f \"$src/$f\" ]; then echo \"$f in the app is not a regular file; download the app again\" >&2; exit 1; fi\n\
+                 done\n\
+                 cli=/usr/local/bin/lanroam\n\
+                 if [ -d \"$cli\" ]; then echo \"$cli is a folder; move it away and try again\" >&2; exit 1; fi\n\
                  mkdir -p /usr/local/bin /Library/LaunchDaemons\n\
                  if [ -L \"$base\" ] || [ -L \"$daemon_dir\" ]; then echo \"$base is a symlink\" >&2; exit 1; fi\n\
                  mkdir -p \"$daemon_dir\"\n\
@@ -119,8 +127,9 @@ pub fn script(plan: &Plan, user: &str) -> Result<String, InstallError> {
                  {check}\
                  launchctl bootout system/com.lanroam.lanroamd 2>/dev/null || true\n\
                  i=0\n\
-                 while launchctl print system/com.lanroam.lanroamd >/dev/null 2>&1 && [ \"$i\" -lt 25 ]; do sleep 0.2; i=$((i+1)); done\n\
-                 mv -f \"$stage/lanroam\" /usr/local/bin/lanroam\n\
+                 while launchctl print system/com.lanroam.lanroamd >/dev/null 2>&1 && [ \"$i\" -lt {MAC_STOP_WAIT} ]; do sleep 1; i=$((i+1)); done\n\
+                 if [ \"$i\" -ge {MAC_STOP_WAIT} ]; then echo 'the old service is still stopping; try again in a minute' >&2; exit 1; fi\n\
+                 mv -f \"$stage/lanroam\" \"$cli\"\n\
                  mv -f \"$stage/lanroamd\" \"$daemon\"\n\
                  rm -f /usr/local/bin/lanroamd\n\
                  mv -f \"$stage/plist\" \"$plist\"\n\
@@ -131,7 +140,8 @@ pub fn script(plan: &Plan, user: &str) -> Result<String, InstallError> {
         }
         Plan::Linux => {
             s += &format!(
-                "systemctl cat lanroamd >/dev/null 2>&1 || {{ echo 'install the LANRoam .deb or .rpm package' >&2; exit 1; }}\n\
+                "PATH=/usr/sbin:/usr/bin:/sbin:/bin\numask 022\n\
+                 systemctl cat lanroamd >/dev/null 2>&1 || {{ echo 'install the LANRoam .deb or .rpm package' >&2; exit 1; }}\n\
                  getent group lanroam >/dev/null || groupadd --system lanroam\n\
                  usermod -aG lanroam {user}\n\
                  systemctl daemon-reload\n\
@@ -345,6 +355,9 @@ mod tests {
     #[cfg(unix)]
     fn run_linux(packaged: bool) -> (String, InstallOutcome) {
         let s = script(&Plan::Linux, "jess").unwrap();
+        let path = "PATH=/usr/sbin:/usr/bin:/sbin:/bin\n";
+        assert!(s.starts_with(&format!("set -eu\n{path}umask 022\n")), "{s}");
+        let s = s.replace(path, "");
         assert!(!s.replace("/dev/null", "").contains('/'), "runs or touches a file by path");
         let stubs = format!("systemctl() {{ [ \"$1\" != cat ] || {packaged} && echo \"systemctl $*\"; }}; getent() {{ :; }}; usermod() {{ echo \"usermod $*\"; }}\n");
         let o = std::process::Command::new("/bin/sh")
@@ -500,7 +513,8 @@ mod tests {
         assert_eq!(i.0, InstallView::Idle);
     }
 
-    #[cfg(target_os = "macos")]
+    /// Runs on Linux too, where `xattr` is a stub.
+    #[cfg(unix)]
     mod mac_run {
         use super::*;
         use std::os::unix::fs::PermissionsExt;
@@ -522,6 +536,9 @@ mod tests {
                 let sb = Self { dir };
                 for c in ["chown", "dseditgroup"] {
                     sb.stub(c, "exit 0");
+                }
+                if cfg!(not(target_os = "macos")) {
+                    sb.stub("xattr", "exit 0");
                 }
                 sb.stub(
                     "launchctl",
@@ -578,10 +595,11 @@ mod tests {
 
             fn assert_no_leftovers(&self) {
                 let left: Vec<_> = std::fs::read_dir(self.dir.join("root/Library/Application Support/LANRoam"))
-                    .unwrap()
+                    .into_iter()
+                    .flatten()
                     .map(|e| e.unwrap().file_name())
                     .collect();
-                assert_eq!(left, ["bin"]);
+                assert!(left.iter().all(|f| f == "bin"), "{left:?}");
             }
         }
 
@@ -613,6 +631,42 @@ mod tests {
         }
 
         #[test]
+        fn starts_the_new_service_only_once_the_old_one_has_gone() {
+            let sb = Sandbox::new("slow-stop");
+            sb.stub("sleep", "exit 0");
+            let calls = sb.dir.join("launchctl");
+            // Still listed for the whole time launchd may give it.
+            sb.stub(
+                "launchctl",
+                &format!(
+                    "echo \"$1\" >> '{0}'; [ \"$1\" != print ] || [ \"$(grep -c print '{0}')\" -le {1} ]",
+                    calls.display(),
+                    exit_time_out()
+                ),
+            );
+            sb.run(SignatureCheck::Skipped).unwrap();
+            let calls = std::fs::read_to_string(calls).unwrap();
+            assert_eq!(calls.matches("print").count(), exit_time_out() + 1);
+            assert!(calls.ends_with("print\nbootstrap\n"), "{calls}");
+        }
+
+        #[test]
+        fn replaces_nothing_while_the_old_service_will_not_stop() {
+            let sb = Sandbox::new("never-stops");
+            sb.stub("sleep", "exit 0");
+            sb.stub("launchctl", "exit 0");
+            assert!(sb.run(SignatureCheck::Skipped).unwrap_err().contains("still stopping"));
+            assert_eq!(sb.installed(DAEMON), None);
+            sb.assert_no_leftovers();
+        }
+
+        fn exit_time_out() -> usize {
+            let (_, after) = MAC_PLIST.split_once("<key>ExitTimeOut</key>").unwrap();
+            let (_, after) = after.split_once("<integer>").unwrap();
+            after.split_once('<').unwrap().0.parse().unwrap()
+        }
+
+        #[test]
         fn refuses_a_file_lanroam_did_not_sign() {
             for f in ["lanroam", "lanroamd"] {
                 let sb = Sandbox::new(&format!("refuse-{f}"));
@@ -625,6 +679,7 @@ mod tests {
             }
         }
 
+        #[cfg(target_os = "macos")]
         #[test]
         fn refuses_another_developers_signature() {
             let sb = Sandbox::new("other");
@@ -652,6 +707,49 @@ mod tests {
                     sb.run(SignatureCheck::Required(GENUINE)).unwrap_err(),
                     format!("{f} is not from this version of LANRoam; download the app again\n")
                 );
+                sb.assert_untouched();
+            }
+        }
+
+        #[test]
+        fn refuses_a_bundled_file_that_is_not_a_regular_file() {
+            for f in ["lanroam", "lanroamd"] {
+                for kind in ["symlink", "folder", "missing"] {
+                    let sb = Sandbox::new(&format!("odd-{f}-{kind}"));
+                    sb.stub("codesign", "exit 0");
+                    std::fs::rename(sb.src(f), sb.dir.join("elsewhere")).unwrap();
+                    match kind {
+                        "symlink" => std::os::unix::fs::symlink(sb.dir.join("elsewhere"), sb.src(f)).unwrap(),
+                        "folder" => std::fs::create_dir(sb.src(f)).unwrap(),
+                        _ => {}
+                    }
+                    assert_eq!(
+                        sb.run(SignatureCheck::Skipped).unwrap_err(),
+                        format!("{f} in the app is not a regular file; download the app again\n"),
+                        "{kind}"
+                    );
+                    sb.assert_untouched();
+                }
+            }
+        }
+
+        #[test]
+        fn refuses_to_install_the_command_into_a_folder_of_its_name() {
+            for link in [false, true] {
+                let sb = Sandbox::new(&format!("folder-{link}"));
+                sb.stub("codesign", "exit 0");
+                let cli = sb.dir.join("root").join(CLI);
+                let folder = if link { sb.dir.join("elsewhere") } else { cli.clone() };
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+                if link {
+                    std::os::unix::fs::symlink(&folder, &cli).unwrap();
+                }
+                assert_eq!(
+                    sb.run(SignatureCheck::Required(GENUINE)).unwrap_err(),
+                    format!("{} is a folder; move it away and try again\n", cli.display())
+                );
+                assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
                 sb.assert_untouched();
             }
         }

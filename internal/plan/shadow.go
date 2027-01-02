@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"maps"
 	"net/netip"
 	"slices"
 	"time"
@@ -53,8 +54,11 @@ func HomeHalves(lan netip.Prefix, ownInterface string, existing []SystemRoute) [
 	return slices.Compact(out)
 }
 
-// Halves splits an IPv4 subnet in two.
+// Halves splits an IPv4 subnet in two. A single address has no halves, and neither does anything but IPv4.
 func Halves(p netip.Prefix) []netip.Prefix {
+	if !p.IsValid() || !p.Addr().Is4() || p.IsSingleIP() {
+		return nil
+	}
 	b := p.Masked().Addr().As4()
 	low := netip.PrefixFrom(netip.AddrFrom4(b), p.Bits()+1)
 	b[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
@@ -66,7 +70,8 @@ const (
 	contestWindow = time.Minute
 )
 
-// Contest counts removals of each route, to notice another program that keeps putting one back. The zero value is ready.
+// Contest counts recent removals of each route, to notice another program that keeps putting one back. The zero value is
+// ready.
 type Contest struct{ removals map[SystemRoute]*Repairs }
 
 // Removable counts a removal of r at now, or reports false when r has come back too often lately to fight over.
@@ -74,6 +79,7 @@ func (c *Contest) Removable(r SystemRoute, now time.Time) bool {
 	if c.removals == nil {
 		c.removals = map[SystemRoute]*Repairs{}
 	}
+	maps.DeleteFunc(c.removals, func(_ SystemRoute, rs *Repairs) bool { return rs.forget(now) == 0 })
 	if c.removals[r] == nil {
 		c.removals[r] = &Repairs{}
 	}
@@ -85,12 +91,17 @@ type Repairs struct{ recent []time.Time }
 
 // Allow counts a repair at now, or reports false when there were too many lately.
 func (r *Repairs) Allow(now time.Time) bool {
-	r.recent = slices.DeleteFunc(r.recent, func(t time.Time) bool { return now.Sub(t) >= contestWindow })
-	if len(r.recent) >= contestLimit {
+	if r.forget(now) >= contestLimit {
 		return false
 	}
 	r.recent = append(r.recent, now)
 	return true
+}
+
+// forget drops repairs too old to count, and returns how many are left.
+func (r *Repairs) forget(now time.Time) int {
+	r.recent = slices.DeleteFunc(r.recent, func(t time.Time) bool { return now.Sub(t) >= contestWindow })
+	return len(r.recent)
 }
 
 // PhysicalPath is the route ep would take if the tunnel were down: the longest match among routes that are not ours,

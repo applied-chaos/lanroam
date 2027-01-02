@@ -49,7 +49,11 @@ pub fn owner_of(h: &impl AsRawHandle, kind: SE_OBJECT_TYPE) -> io::Result<String
         if e != 0 {
             return Err(io::Error::from_raw_os_error(e as i32));
         }
-        let s = sid_string(owner);
+        let s = if owner.is_null() {
+            Err(io::Error::other("The object has no owner."))
+        } else {
+            sid_string(owner)
+        };
         LocalFree(sd);
         s
     }
@@ -91,6 +95,10 @@ pub fn run_elevated(exe: &str, args: &str) -> io::Result<u32> {
         info.nShow = SW_HIDE;
         if ShellExecuteExW(&mut info) == 0 {
             return Err(io::Error::last_os_error());
+        }
+        // Windows may hand the request to a running program and return no process to wait for.
+        if info.hProcess.is_null() {
+            return Err(io::Error::other("Windows did not say which program it started."));
         }
         let mut code = 1;
         WaitForSingleObject(info.hProcess, INFINITE);

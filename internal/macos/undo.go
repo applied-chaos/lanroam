@@ -109,8 +109,9 @@ func (u undoOp) command() command {
 		return command{name: cmdPfctl, args: []string{"-X", u.name}}
 	case opDHCP:
 		return command{name: cmdIpconfig, args: []string{"set", u.name, "NONE"}}
+	default:
+		panic("unreachable: Undo handles the rest")
 	}
-	panic("unreachable: Undo handles the rest")
 }
 
 // route prints "bad address" when the interface or zone it names has been destroyed.

@@ -14,7 +14,7 @@ import (
 
 func TestNetlinkCurrentUnderlay(t *testing.T) {
 	h := netnsHandle(t)
-	if got := CurrentUnderlay(); got != (daemon.Underlay{}) {
+	if got := CurrentUnderlay(t.Context()); got != (daemon.Underlay{}) {
 		t.Fatalf("offline: %+v", got)
 	}
 	add := func(name, addr, gateway string, metric int) {
@@ -38,12 +38,12 @@ func TestNetlinkCurrentUnderlay(t *testing.T) {
 	}
 	want := func(iface, gateway, source string) {
 		t.Helper()
-		if got := CurrentUnderlay(); got != (daemon.Underlay{Interface: iface, Gateway: netip.MustParseAddr(gateway), Source: netip.MustParseAddr(source)}) {
+		if got := CurrentUnderlay(t.Context()); got != (daemon.Underlay{Interface: iface, Gateway: netip.MustParseAddr(gateway), Source: netip.MustParseAddr(source)}) {
 			t.Fatalf("got %+v, want %s via %s from %s", got, iface, gateway, source)
 		}
 	}
 	add(VXLANInterface, "192.168.160.50/22", "192.168.160.1", 10)
-	if got := CurrentUnderlay(); got != (daemon.Underlay{}) {
+	if got := CurrentUnderlay(t.Context()); got != (daemon.Underlay{}) {
 		t.Fatalf("counted our own interface: %+v", got)
 	}
 	add("wifi", "192.168.1.23/24", "192.168.1.1", 600)

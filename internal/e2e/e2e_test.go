@@ -30,15 +30,39 @@ const (
 	localIPv6Host             = "2001:db8:113::1" // on the Client's physical network
 )
 
+var builtBinDir string
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }
+
+func run(m *testing.M) int {
+	if os.Getenv("LANROAM_E2E") == "" {
+		return m.Run()
+	}
+	dir, err := os.MkdirTemp("", "lanroam-e2e-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	build := exec.Command("go", "build", "-o", dir+"/", "github.com/applied-chaos/lanroam/cmd/lanroam",
+		"github.com/applied-chaos/lanroam/cmd/lanroamd", "github.com/applied-chaos/lanroam/cmd/lanroam-bridge")
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "%v: %v\n%s", build, err, out)
+		return 1
+	}
+	builtBinDir = dir
+	return m.Run()
+}
+
 type rig struct {
-	t         *testing.T
-	dir, bins string
-	admin     *testadmin.Admin
-	state     string
-	sock      string
-	resolv    string // default a file only lanroamd uses
-	conf      string // what resolv holds before connecting; default originalResolv
-	daemon    *proc
+	t      *testing.T
+	dir    string
+	admin  *testadmin.Admin
+	state  string
+	sock   string
+	resolv string // default a file only lanroamd uses
+	conf   string // what resolv holds before connecting; default originalResolv
+	daemon *proc
 }
 
 type proc struct {
@@ -113,10 +137,7 @@ func newRig(t *testing.T) *rig {
 	if os.Getenv("LANROAM_E2E") == "" {
 		t.Skip("set LANROAM_E2E=1 (root, iproute2, dnsmasq, ping, tcpdump and nft needed)")
 	}
-	r := &rig{t: t, dir: t.TempDir(), bins: filepath.Join(t.TempDir(), "bin")}
-	for _, c := range []string{"lanroam", "lanroamd", "lanroam-bridge"} {
-		sh(t, "go", "build", "-o", filepath.Join(r.bins, c), "github.com/applied-chaos/lanroam/cmd/"+c)
-	}
+	r := &rig{t: t, dir: t.TempDir()}
 	r.topology()
 	return r
 }
@@ -173,7 +194,12 @@ func (r *rig) adminInClient(bridgeKey, bridgeKEM string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = orig.Close(); _ = netns.Set(orig) }()
+	defer func() {
+		if err := netns.Set(orig); err != nil {
+			t.Errorf("leave the namespace: %v", err)
+		}
+		_ = orig.Close()
+	}()
 	ns, err := netns.GetFromName(nsClient)
 	if err != nil {
 		t.Fatal(err)
@@ -198,12 +224,12 @@ func (r *rig) daemonEnv() []string {
 }
 
 func (r *rig) startDaemon() {
-	r.daemon = start(r.t, nsClient, r.daemonEnv(), filepath.Join(r.bins, "lanroamd"))
+	r.daemon = start(r.t, nsClient, r.daemonEnv(), filepath.Join(builtBinDir, "lanroamd"))
 	eventually(r.t, "lanroamd to answer", func() bool { _, err := r.cli("status"); return err == nil })
 }
 
 func (r *rig) cli(args ...string) (string, error) {
-	cmd := exec.Command(filepath.Join(r.bins, "lanroam"), args...)
+	cmd := exec.Command(filepath.Join(builtBinDir, "lanroam"), args...)
 	cmd.Env = append(os.Environ(), "LANROAM_SOCKET="+r.sock)
 	cmd.Stdin = strings.NewReader("y\n") // confirms a device code sign-in
 	out, err := cmd.CombinedOutput()
@@ -279,7 +305,7 @@ func (r *rig) enrol() {
 		t.Fatal(err)
 	}
 	start(t, nsBridge, []string{"LANROAM_DATA_DIR=" + bridgeData, "LANROAM_HOST_BRIDGE=br0", "LANROAM_DESIRED_STATE_FILE=" + desired,
-		"LANROAM_WG_LISTEN_PORT=51820"}, filepath.Join(r.bins, "lanroam-bridge"))
+		"LANROAM_WG_LISTEN_PORT=51820"}, filepath.Join(builtBinDir, "lanroam-bridge"))
 	eventually(t, "the Bridge's vxlan device", func() bool {
 		_, err := try("ip", "-n", nsBridge, "link", "show", "vxlan10")
 		return err == nil

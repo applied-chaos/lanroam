@@ -73,7 +73,19 @@ func holdPasses(guid string, h daemon.Hold) []Pass {
 		to(TCP, a)
 	}
 	for _, n := range h.Nameservers {
-		to(AnyProtocol, n)
+		to(UDP, n)
+		to(TCP, n)
+	}
+	return ps
+}
+
+func lookupPasses(servers []netip.AddrPort) []Pass {
+	var ps []Pass
+	for _, n := range servers {
+		a := n.Addr().Unmap().WithZone("")
+		for _, proto := range []Protocol{UDP, TCP} {
+			ps = append(ps, Pass{Family: familyOf(a), Protocol: proto, Remote: a, RemotePort: n.Port()})
+		}
 	}
 	return ps
 }
@@ -110,7 +122,9 @@ func (b *Backend) unhold() {
 var unsetNameservers = netip.MustParsePrefix("fec0::/10")
 
 // Nameservers implements daemon.OS: those of each interface with a default route.
-func (b *Backend) Nameservers(context.Context) []netip.AddrPort {
+func (b *Backend) Nameservers(context.Context) []netip.AddrPort { return b.nameservers() }
+
+func (b *Backend) nameservers() []netip.AddrPort {
 	table, err := b.System.Routes()
 	if err != nil {
 		return nil

@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+
+	"github.com/applied-chaos/lanroam/internal/packet"
 )
 
 const (
@@ -21,21 +23,6 @@ const (
 	ethernetLen = 14
 )
 
-func checksum(b []byte) uint16 {
-	var s uint32
-	for i := 0; i < len(b); i += 2 {
-		w := uint32(b[i]) << 8
-		if i+1 < len(b) {
-			w |= uint32(b[i+1])
-		}
-		s += w
-	}
-	for s > 0xffff {
-		s = s&0xffff + s>>16
-	}
-	return ^uint16(s)
-}
-
 // WriteInnerHeaders writes InnerHeaderLen bytes of IPv4/UDP/VXLAN in front of a frame of frameLen bytes.
 // The UDP checksum is zero, which RFC 7348 allows over IPv4.
 func WriteInnerHeaders(p []byte, src, dst netip.Addr, frameLen int) {
@@ -49,7 +36,7 @@ func WriteInnerHeaders(p []byte, src, dst netip.Addr, frameLen int) {
 	s, d := src.As4(), dst.As4()
 	copy(p[12:], s[:])
 	copy(p[16:], d[:])
-	binary.BigEndian.PutUint16(p[10:], checksum(p[:ipv4Len]))
+	binary.BigEndian.PutUint16(p[10:], packet.Checksum(p[:ipv4Len]))
 	binary.BigEndian.PutUint16(p[20:], Port)
 	binary.BigEndian.PutUint16(p[22:], Port)
 	binary.BigEndian.PutUint16(p[24:], uint16(udp))
@@ -66,18 +53,22 @@ func InnerFrame(p []byte, src netip.Addr, self net.HardwareAddr) ([]byte, bool) 
 	ihl := int(p[0]&0x0f) * 4
 	total := int(binary.BigEndian.Uint16(p[2:]))
 	// Fragments are dropped; the home VTEP would have to send inner packets over the WireGuard MTU to produce one.
-	if ihl < ipv4Len || total > len(p) || total < ihl+udpLen+HeaderLen+1 || p[9] != 17 || p[6]&0x3f != 0 || p[7] != 0 {
+	if ihl < ipv4Len || total > len(p) || total < ihl+udpLen || p[9] != 17 || p[6]&0x3f != 0 || p[7] != 0 {
 		return nil, false
 	}
 	if s := src.As4(); [4]byte(p[12:16]) != s || binary.BigEndian.Uint16(p[ihl+2:]) != Port {
 		return nil, false
 	}
-	v := p[ihl+udpLen : total]
+	end := ihl + int(binary.BigEndian.Uint16(p[ihl+4:]))
+	if end > total || end < ihl+udpLen+HeaderLen+ethernetLen {
+		return nil, false
+	}
+	v := p[ihl+udpLen : end]
 	if v[0]&0x08 == 0 || uint32(v[4])<<16|uint32(v[5])<<8|uint32(v[6]) != VNI {
 		return nil, false
 	}
 	f := v[HeaderLen:]
-	if len(f) < ethernetLen || bytes.Equal(f[6:12], self) {
+	if bytes.Equal(f[6:12], self) {
 		return nil, false
 	}
 	return f, true
@@ -98,13 +89,13 @@ func EchoReply(p []byte, bridge, local netip.Addr) []byte {
 	r := make([]byte, ipv4Len+total-ihl)
 	copy(r[ipv4Len:], p[ihl:total])
 	r[ipv4Len], r[ipv4Len+2], r[ipv4Len+3] = 0, 0, 0
-	binary.BigEndian.PutUint16(r[ipv4Len+2:], checksum(r[ipv4Len:]))
+	binary.BigEndian.PutUint16(r[ipv4Len+2:], packet.Checksum(r[ipv4Len:]))
 	r[0] = 0x45
 	binary.BigEndian.PutUint16(r[2:], uint16(len(r)))
 	r[6], r[8], r[9] = 0x40, 64, 1
 	copy(r[12:], l[:])
 	copy(r[16:], b[:])
-	binary.BigEndian.PutUint16(r[10:], checksum(r[:ipv4Len]))
+	binary.BigEndian.PutUint16(r[10:], packet.Checksum(r[:ipv4Len]))
 	return r
 }
 
@@ -117,11 +108,11 @@ func EchoRequest(src, dst netip.Addr, id, seq uint16) []byte {
 	s, d := src.As4(), dst.As4()
 	copy(p[12:], s[:])
 	copy(p[16:], d[:])
-	binary.BigEndian.PutUint16(p[10:], checksum(p[:ipv4Len]))
+	binary.BigEndian.PutUint16(p[10:], packet.Checksum(p[:ipv4Len]))
 	p[ipv4Len] = 8
 	binary.BigEndian.PutUint16(p[ipv4Len+4:], id)
 	binary.BigEndian.PutUint16(p[ipv4Len+6:], seq)
-	binary.BigEndian.PutUint16(p[ipv4Len+2:], checksum(p[ipv4Len:]))
+	binary.BigEndian.PutUint16(p[ipv4Len+2:], packet.Checksum(p[ipv4Len:]))
 	return p
 }
 

@@ -15,18 +15,21 @@ const parts = ["roof", "walls", "net"];
 const sized = svg.replace("<svg ", '<svg width="44" height="44" style="display:block" ');
 const layer = (cls, { color, alpha }) => `<div class="${cls}" style="position:absolute;inset:0;color:${color};opacity:${alpha}">${sized}</div>`;
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 44, height: 44 } });
-// The dim layer fades as one group, so overlapping strokes do not darken where they cross.
-const render = async (file, layers, part) => {
-  const css = part ? parts.filter((p) => p !== part).map((p) => `.lit #${p}{display:none}`).join("") : "";
-  await page.setContent(`<style>${css}</style><body style="margin:0;background:transparent">${layers}`);
-  await page.screenshot({ path: new URL(file, dir).pathname, omitBackground: true });
-};
-for (const { suffix, lit, dim } of variants) {
-  await render(`tray${suffix}.png`, layer("lit", lit));
-  await render(`tray${suffix}-off.png`, layer("dim", dim));
-  for (const [i, part] of parts.entries()) {
-    await render(`tray${suffix}-connecting-${i + 1}.png`, layer("dim", dim) + layer("lit", lit), part);
+try {
+  const page = await browser.newPage({ viewport: { width: 44, height: 44 } });
+  // The dim layer fades as one group, so overlapping strokes do not darken where they cross.
+  const render = async (file, layers, part) => {
+    const css = part ? parts.filter((p) => p !== part).map((p) => `.lit #${p}{display:none}`).join("") : "";
+    await page.setContent(`<style>${css}</style><body style="margin:0;background:transparent">${layers}`);
+    await page.screenshot({ path: new URL(file, dir).pathname, omitBackground: true });
+  };
+  for (const { suffix, lit, dim } of variants) {
+    await render(`tray${suffix}.png`, layer("lit", lit));
+    await render(`tray${suffix}-off.png`, layer("dim", dim));
+    for (const [i, part] of parts.entries()) {
+      await render(`tray${suffix}-connecting-${i + 1}.png`, layer("dim", dim) + layer("lit", lit), part);
+    }
   }
+} finally {
+  await browser.close();
 }
-await browser.close();

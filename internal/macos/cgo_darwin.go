@@ -26,6 +26,8 @@ struct msghdr_x {
 ssize_t recvmsg_x(int s, const struct msghdr_x *msgp, unsigned int cnt, int flags);
 ssize_t sendmsg_x(int s, const struct msghdr_x *msgp, unsigned int cnt, int flags);
 
+_Static_assert(WRITE_TO_NETWORK == 1 && WIREGUARD_ERROR == 2, "link.go repeats these values");
+
 static int ioctl_ptr(int fd, unsigned long req, void *arg) { return ioctl(fd, req, arg); }
 */
 import "C"
@@ -34,6 +36,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"unsafe"
 )
 
@@ -45,24 +48,22 @@ const (
 	udpNoChecksum = int(C.UDP_NOCKSUM)
 
 	opDone      = C.WIREGUARD_DONE
-	opNetwork   = C.WRITE_TO_NETWORK
-	opError     = C.WIREGUARD_ERROR
 	opTunnelV4  = C.WRITE_TO_TUNNEL_IPV4
 	opTunnelV6  = C.WRITE_TO_TUNNEL_IPV6
-	errExpired  = 15
 	maxWGPacket = int(C.MAX_WIREGUARD_PACKET_SIZE)
 )
 
 // wgTunnel is one boringtun peer session; boringtun locks internally, so calls may come from any goroutine.
+// It aborts the process on a null handle, so each call checks for one.
 type wgTunnel struct{ t *C.struct_wireguard_tunnel }
 
-type wgResult struct{ op, size int }
+var errNoTunnel = wgResult{op: opError}
 
 func newWGTunnel(privateKey, peerPublicKey, presharedKey string, keepalive uint16) (*wgTunnel, error) {
 	sk, pk, psk := C.CString(privateKey), C.CString(peerPublicKey), C.CString(presharedKey)
-	defer C.free(unsafe.Pointer(sk))
+	defer freeSecret(sk, len(privateKey))
 	defer C.free(unsafe.Pointer(pk))
-	defer C.free(unsafe.Pointer(psk))
+	defer freeSecret(psk, len(presharedKey))
 	var idx [4]byte
 	_, _ = rand.Read(idx[1:])
 	t := C.new_tunnel(sk, pk, psk, C.uint16_t(keepalive), C.uint32_t(binary.BigEndian.Uint32(idx[:])))
@@ -72,7 +73,18 @@ func newWGTunnel(privateKey, peerPublicKey, presharedKey string, keepalive uint1
 	return &wgTunnel{t}, nil
 }
 
-func (w *wgTunnel) free() { C.tunnel_free(w.t) }
+func freeSecret(s *C.char, n int) {
+	clear(unsafe.Slice((*byte)(unsafe.Pointer(s)), n))
+	C.free(unsafe.Pointer(s))
+}
+
+// free must not overlap any other call.
+func (w *wgTunnel) free() {
+	if w.t != nil {
+		C.tunnel_free(w.t)
+		w.t = nil
+	}
+}
 
 func ptr(b []byte) *C.uint8_t {
 	if len(b) == 0 {
@@ -84,24 +96,39 @@ func ptr(b []byte) *C.uint8_t {
 func res(r C.struct_wireguard_result) wgResult { return wgResult{int(r.op), int(r.size)} }
 
 func (w *wgTunnel) encrypt(src, dst []byte) wgResult {
+	if w.t == nil {
+		return errNoTunnel
+	}
 	return res(C.wireguard_write(w.t, ptr(src), C.uint32_t(len(src)), ptr(dst), C.uint32_t(len(dst))))
 }
 
 // decrypt: after opNetwork, call again with an empty datagram until opDone to flush queued packets.
 func (w *wgTunnel) decrypt(src, dst []byte) wgResult {
+	if w.t == nil {
+		return errNoTunnel
+	}
 	return res(C.wireguard_read(w.t, ptr(src), C.uint32_t(len(src)), ptr(dst), C.uint32_t(len(dst))))
 }
 
 func (w *wgTunnel) tick(dst []byte) wgResult {
+	if w.t == nil {
+		return errNoTunnel
+	}
 	return res(C.wireguard_tick(w.t, ptr(dst), C.uint32_t(len(dst))))
 }
 
 func (w *wgTunnel) forceHandshake(dst []byte) wgResult {
+	if w.t == nil {
+		return errNoTunnel
+	}
 	return res(C.wireguard_force_handshake(w.t, ptr(dst), C.uint32_t(len(dst))))
 }
 
 // secondsSinceHandshake is -1 before the first handshake completes.
 func (w *wgTunnel) secondsSinceHandshake() int64 {
+	if w.t == nil {
+		return -1
+	}
 	return int64(C.wireguard_stats(w.t).time_since_last_handshake)
 }
 
@@ -115,17 +142,23 @@ type batch struct {
 	lengths []int
 }
 
-func newBatch(n, size int) *batch {
-	b := &batch{n: n, size: size, lengths: make([]int, n)}
-	b.storage = C.malloc(C.size_t(n * size))
-	b.iov = unsafe.Slice((*C.struct_iovec)(C.calloc(C.size_t(n), C.size_t(unsafe.Sizeof(C.struct_iovec{})))), n)
-	b.hdr = unsafe.Slice((*C.struct_msghdr_x)(C.calloc(C.size_t(n), C.size_t(unsafe.Sizeof(C.struct_msghdr_x{})))), n)
+func newBatch(n, size int) (*batch, error) {
+	storage := C.malloc(C.size_t(n * size))
+	iov := (*C.struct_iovec)(C.calloc(C.size_t(n), C.size_t(unsafe.Sizeof(C.struct_iovec{}))))
+	hdr := (*C.struct_msghdr_x)(C.calloc(C.size_t(n), C.size_t(unsafe.Sizeof(C.struct_msghdr_x{}))))
+	if storage == nil || iov == nil || hdr == nil {
+		C.free(storage)
+		C.free(unsafe.Pointer(iov))
+		C.free(unsafe.Pointer(hdr))
+		return nil, fmt.Errorf("no memory for %d packet buffers", n)
+	}
+	b := &batch{n: n, size: size, storage: storage, iov: unsafe.Slice(iov, n), hdr: unsafe.Slice(hdr, n), lengths: make([]int, n)}
 	for i := range n {
 		b.iov[i].iov_base = unsafe.Add(b.storage, i*size)
 		b.hdr[i].msg_iov = &b.iov[i]
 		b.hdr[i].msg_iovlen = 1
 	}
-	return b
+	return b, nil
 }
 
 func (b *batch) free() {
@@ -146,7 +179,7 @@ func (b *batch) receive(fd int) (int, error) {
 	}
 	n, err := C.recvmsg_x(C.int(fd), &b.hdr[0], C.uint(b.n), 0)
 	for i := range max(int(n), 0) {
-		b.lengths[i] = int(b.hdr[i].msg_datalen)
+		b.lengths[i] = int(min(b.hdr[i].msg_datalen, C.size_t(b.size)))
 	}
 	if n < 0 {
 		return -1, err
@@ -170,7 +203,7 @@ func (b *batch) send(fd, n int) (int, error) {
 }
 
 func ioctl(fd int, req uint, arg unsafe.Pointer) error {
-	if _, err := C.ioctl_ptr(C.int(fd), C.ulong(req), arg); err != nil {
+	if r, err := C.ioctl_ptr(C.int(fd), C.ulong(req), arg); r < 0 {
 		return err
 	}
 	return nil

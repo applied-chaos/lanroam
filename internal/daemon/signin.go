@@ -14,7 +14,7 @@ import (
 // signInErr is set once Admin says the sign-in is overdue. The local clock never decides that.
 func (d *Daemon) signInErr(r state.Device) error {
 	if s := r.Profile.SignIn; s == nil || !s.Blocked || standing(r) != nil {
-		return nil
+		return nil //nolint:nilerr // that error is reported instead
 	}
 	org := cmp.Or(r.Profile.AccountName, r.NetworkName)
 	login, up := ipc.Command("login", r.NetworkName, r.NetworkID), ipc.Command("up", r.NetworkName, r.NetworkID)
@@ -70,6 +70,7 @@ func (d *Daemon) warnOncePerDeadline(ctx context.Context) {
 			warned[r.NetworkID] = s.DueAt
 			d.log().Warn("sign in again to stay connected", "network", r.NetworkName, "due", s.DueAt.Local().Format(time.RFC3339), "run", ipc.Command("login", r.NetworkName, r.NetworkID))
 		}
+		go d.dropStaleConfirms(ctx) // not spawned: Admin may be slow, and the teardown must not wait for it
 		select {
 		case <-ctx.Done():
 			return

@@ -3,6 +3,7 @@ package dnsforward
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -230,6 +231,17 @@ func (l Link) sent(a netip.Addr) bool {
 	return l.contains(a)
 }
 
+// supported excludes types such as NSEC and HTTPS, whose data may not parse or may point into the reply it came in.
+func supported(t dnsmessage.Type) bool {
+	switch t {
+	case dnsmessage.TypeA, dnsmessage.TypeAAAA, dnsmessage.TypeCNAME, dnsmessage.TypePTR, dnsmessage.TypeSRV,
+		dnsmessage.TypeTXT, dnsmessage.TypeNS, dnsmessage.TypeMX, dnsmessage.TypeSOA:
+		return true
+	default:
+		return false
+	}
+}
+
 // parseLocal returns the records in an mDNS response that answer q. exists means it has any address or record of q's name.
 func parseLocal(msg []byte, ids map[uint16]bool, q question) (found []dnsmessage.Resource, exists bool, err error) {
 	name, ok := q.name()
@@ -249,7 +261,7 @@ func parseLocal(msg []byte, ids map[uint16]bool, q question) (found []dnsmessage
 	}
 	for range maxRecords {
 		rh, err := p.AnswerHeader()
-		if err == dnsmessage.ErrSectionDone {
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
 			break
 		}
 		if err != nil {
@@ -263,7 +275,7 @@ func parseLocal(msg []byte, ids map[uint16]bool, q question) (found []dnsmessage
 			continue
 		}
 		exists = true
-		if !wanted {
+		if !wanted || !supported(rh.Type) {
 			if err := p.SkipAnswer(); err != nil {
 				return nil, false, err
 			}

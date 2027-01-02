@@ -16,6 +16,9 @@ check() { # want(flagged|clean) text [hostfile]
 n=999
 check flagged "see #$n"
 check flagged "ticket-$n"
+check flagged "work/$n-slug"
+check clean "homework/$n"
+check clean "work/some-slug"
 check flagged "see adr $n"
 check flagged "ADR$n"
 check flagged "/Users/someone/src"
@@ -36,6 +39,14 @@ check clean "see #$n private-refs:allow"
 check flagged "host secrethost.example" "$hostfile"
 check clean "host secrethost.example"
 check clean "host other.example" "$hostfile"
+
+temps=$(mktemp -d)
+printf '# nothing\n' >"$temps.comments"
+for f in "$hostfile" "$temps.comments"; do
+	printf 'x\tplain\n' | TMPDIR=$temps LANROAM_PRIVATE_HOSTS=$f ./private-refs.sh -f
+done
+[ -z "$(ls -A "$temps")" ] || { echo "FAIL: temporary files left: $(ls -A "$temps")"; fail=1; }
+rm -rf "$temps" "$temps.comments"
 
 repo=$(mktemp -d)
 trap 'rm -f "$hostfile"; rm -rf "$repo"' EXIT
@@ -59,6 +70,8 @@ merge_scan() { # want(flagged|clean) merge message
 merge_scan clean "Merge pull request #12 from someone/topic"
 merge_scan clean "Merge branch 'side'"
 merge_scan clean "Merge branch 'side' into develop"
+merge_scan flagged "Merge branch 'develop' into work/$n-thing"
+merge_scan flagged "Merge pull request #12 from someone/work/$n-thing"
 merge_scan flagged "Merge ticket/$n: thing"
 merge_scan flagged "Merge branch 'ticket/$n'"
 merge_scan flagged "Merge pull request #12 from someone/topic for ADR-00$n"

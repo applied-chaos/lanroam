@@ -2,6 +2,7 @@ package macos
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -15,67 +16,108 @@ func (s *session) blockLocalIPv6() bool {
 	return s.spec.Mode == plan.Full && s.spec.LocalIPv6 != plan.AllowIPv6
 }
 
-func (s *session) installBlock6(ctx context.Context) error {
-	if !s.blockLocalIPv6() || len(s.v6.blockIDs) == len(plan.IPv6BlockPrefixes) {
+// unpinnedError leaves IPv6 routes alone: without a route of its own, the Bridge would lose its way to us.
+type unpinnedError struct{ cause error }
+
+func (e unpinnedError) Error() string {
+	return "the bridge has no IPv6 route of its own: " + e.cause.Error()
+}
+func (e unpinnedError) Unwrap() error { return e.cause }
+
+// ipv6Ops are Full mode's IPv6 changes. The packet filter follows openLocalIPv6, so there is no filter just for IPv6.
+type ipv6Ops struct {
+	ctx context.Context
+	s   *session
+}
+
+func (o ipv6Ops) pinBridge() error {
+	s := o.s
+	if !s.cfg.Endpoint.Addr().Is6() || s.v6.pinnedRouter != "" {
 		return nil
 	}
-	if s.cfg.Endpoint.Addr().Is6() && s.v6.pinnedRouter == "" {
-		rs, _ := s.tool(ctx, cmdNdp, "-rn")
-		if err := s.pinEndpoint6(ctx, rs); err != nil {
-			s.b.log().Warn("cannot pin IPv6 bridge endpoint; skipping local IPv6 block", "err", err)
-			return nil
-		}
-	}
-	if s.v6.blockIDs == nil {
-		s.v6.blockIDs = make(map[netip.Prefix]uint64, len(plan.IPv6BlockPrefixes))
-	}
-	for _, p := range plan.IPv6BlockPrefixes {
-		if _, ok := s.v6.blockIDs[p]; ok {
-			continue
-		}
-		op := journal.Op{Kind: string(opBlock6), Args: map[string]string{"dest": p.String()}}
-		id, out, err := s.applyID(ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", p.String(), "::1", "-reject"}})
-		if err != nil && !strings.Contains(out, "File exists") {
-			return err
-		}
-		s.v6.blockIDs[p] = id
+	rs, _ := s.tool(o.ctx, cmdNdp, "-rn")
+	if err := s.pinEndpoint6(o.ctx, rs); err != nil {
+		return unpinnedError{err}
 	}
 	return nil
 }
 
-func (s *session) removeBlock6(ctx context.Context) {
-	for _, p := range plan.IPv6BlockPrefixes {
-		id, ok := s.v6.blockIDs[p]
-		if !ok {
-			continue
-		}
-		out, err := s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", p.String(), "::1")
-		if err == nil || slices.ContainsFunc(alreadyUndoneOutput[opBlock6], func(g string) bool { return strings.Contains(out, g) }) {
-			_ = s.spec.Journal.Complete(id)
-			delete(s.v6.blockIDs, p)
-		}
+func (o ipv6Ops) ReplaceDefault(dst netip.Prefix, old, router netip.Addr) (uint64, error) {
+	if err := o.pinBridge(); err != nil {
+		return 0, err
 	}
+	if old.IsValid() {
+		_ = o.DeleteDefault(dst, old)
+	}
+	id, err := o.s.addRoute6(o.ctx, dst, router.String(), probeIn(dst), "interface: "+hostIface)
+	if err != nil {
+		return 0, err // any entry stays: the route may be there
+	}
+	return id, nil
 }
 
-func (s *session) removeDefault6(ctx context.Context) {
-	if !s.v6.routes {
-		return
-	}
+func probeIn(dst netip.Prefix) string {
 	for _, r := range plan.IPv6Default {
-		_, _ = s.tool(ctx, cmdRoute, "-n", "delete", "-inet6", r.Dest, s.v6.defaultRouter)
+		if r.Dest == dst.String() {
+			return r.Probe
+		}
 	}
-	for _, id := range s.v6.routeIDs {
-		_ = s.spec.Journal.Complete(id)
+	return dst.Addr().String()
+}
+
+func (o ipv6Ops) DeleteDefault(dst netip.Prefix, router netip.Addr) error {
+	_, _ = o.s.tool(o.ctx, cmdRoute, "-n", "delete", "-inet6", dst.String(), router.String())
+	return nil // a route that is left goes with the tunnel interface
+}
+
+func (o ipv6Ops) AddBlock(dst netip.Prefix) (uint64, error) {
+	if err := o.pinBridge(); err != nil {
+		return 0, err
 	}
-	s.v6.routes, s.v6.defaultRouter, s.v6.routeIDs = false, "", nil
+	op := journal.Op{Kind: string(opBlock6), Args: map[string]string{"dest": dst.String()}}
+	id, out, err := o.s.applyID(o.ctx, op, command{name: cmdRoute, args: []string{"-n", "add", "-inet6", dst.String(), "::1", "-reject"}})
+	if err != nil && !strings.Contains(out, "File exists") {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (o ipv6Ops) RemoveBlock(dst netip.Prefix) error {
+	out, err := o.s.tool(o.ctx, cmdRoute, "-n", "delete", "-inet6", dst.String(), "::1")
+	if slices.ContainsFunc(alreadyUndoneOutput[opBlock6], func(g string) bool { return strings.Contains(out, g) }) {
+		return nil
+	}
+	return err
+}
+
+func (ipv6Ops) KeepFilter(uint64) (uint64, error) { return 0, nil }
+func (ipv6Ops) RemoveFilter() error               { return nil }
+
+func (o ipv6Ops) Complete(id uint64) error { return o.s.spec.Journal.Complete(id) }
+
+// unlessUnpinned is err, except that a Bridge without its own route only costs home IPv6.
+func (s *session) unlessUnpinned(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok { //nolint:errorlint // another error may be beside it
+		var rest []error
+		for _, e := range joined.Unwrap() {
+			rest = append(rest, s.unlessUnpinned(e))
+		}
+		return errors.Join(rest...)
+	}
+	if errors.As(err, new(unpinnedError)) {
+		s.b.log().Warn("IPv6 routes left as they are", "err", err)
+		return nil
+	}
+	return err
 }
 
 func (s *session) establishIPv6(ctx context.Context) error {
 	s.spec.Report("waiting for IPv6")
-	if err := s.installBlock6(ctx); err != nil {
-		return err
-	}
-	if s.spec.Mode != plan.Full {
+	if s.spec.Mode == plan.Full {
+		if _, err := s.v6.full.Hold(ipv6Ops{ctx, s}); s.unlessUnpinned(err) != nil {
+			return err
+		}
+	} else {
 		rs, _ := s.tool(ctx, cmdNdp, "-rn")
 		if err := s.pinEndpoint6(ctx, rs); err != nil {
 			s.b.log().Warn("cannot pin IPv6 bridge endpoint", "err", err)
@@ -86,36 +128,70 @@ func (s *session) establishIPv6(ctx context.Context) error {
 	}
 	var routeErr error
 	err := s.waitFor(ctx, 10, func() bool {
-		var done bool
-		done, routeErr = s.routeGlobalIPv6(ctx)
-		return done || routeErr != nil
+		routeErr = s.unlessUnpinned(s.followIPv6(ctx))
+		return GlobalIPv6("inet6 "+s.v6.addr) != "" || routeErr != nil
 	})
-	if routeErr != nil {
+	switch {
+	case routeErr != nil:
 		return routeErr
-	}
-	if err != nil {
-		if s.blockLocalIPv6() {
-			s.b.log().Info("no public IPv6 on LAN yet; blocking local IPv6")
-		} else {
-			s.b.log().Info("no public IPv6 on LAN yet; IPv6 internet stays on local network")
-		}
-		out, _ := s.tool(ctx, cmdIfconfig, hostIface)
-		s.v6.addr = ULAIPv6(out)
+	case err == nil && s.spec.Mode == plan.Full && !s.v6.full.Router().IsValid():
+		s.b.log().Info("no IPv6 route home yet; home IPv6 is LAN-only", "address", s.v6.addr)
+	case err != nil && s.blockLocalIPv6():
+		s.b.log().Info("no public IPv6 on LAN yet; blocking local IPv6")
+	case err != nil:
+		s.b.log().Info("no public IPv6 on LAN yet; IPv6 internet stays on local network")
 	}
 	return s.routeSubnet6(ctx)
 }
 
+func (s *session) followIPv6(ctx context.Context) error {
+	router, err := s.homeIPv6(ctx)
+	if s.spec.Mode != plan.Full {
+		return nil
+	}
+	if err != nil {
+		s.b.log().Warn("cannot tell whether the home LAN has IPv6; leaving IPv6 as it is", "err", err)
+		_, err = s.v6.full.Hold(ipv6Ops{ctx, s})
+		return err
+	}
+	_, err = s.v6.full.Follow(ipv6Ops{ctx, s}, router)
+	return err
+}
+
+// homeIPv6 reads the tunnel's IPv6 address, and returns the router for it if it is public and there is one.
+func (s *session) homeIPv6(ctx context.Context) (router netip.Addr, err error) {
+	out, err := s.tool(ctx, cmdIfconfig, hostIface)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	if s.v6.addr = GlobalIPv6(out); s.v6.addr == "" {
+		s.v6.addr = ULAIPv6(out)
+		return netip.Addr{}, nil
+	}
+	found, _, err := s.lanRouter6(ctx, s.v6.addr)
+	if err != nil || found == "" {
+		return netip.Addr{}, err
+	}
+	return netip.ParseAddr(found)
+}
+
 // Thread border routers also send RAs; only the router that owns our prefix is a real gateway.
-func (s *session) lanRouter6(ctx context.Context, addr string) (router, ndpRouters string) {
-	rs, _ := s.tool(ctx, cmdNdp, "-rn")
-	ps, _ := s.tool(ctx, cmdNdp, "-pn")
+func (s *session) lanRouter6(ctx context.Context, addr string) (router, ndpRouters string, err error) {
+	rs, err := s.tool(ctx, cmdNdp, "-rn")
+	if err != nil {
+		return "", "", err
+	}
+	ps, err := s.tool(ctx, cmdNdp, "-pn")
+	if err != nil {
+		return "", "", err
+	}
 	defaults := strings.Join(NDPRouters(rs, hostIface), " ")
 	for _, a := range NDPAdvertisers(ps, addr, hostIface) {
 		if strings.Contains(defaults, a) {
-			return a, rs
+			return a, rs, nil
 		}
 	}
-	return "", rs
+	return "", rs, nil
 }
 
 func (s *session) routeSubnet6(ctx context.Context) error {
@@ -129,7 +205,11 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 	}
 	var router, rs string
 	if addr != "" {
-		router, rs = s.lanRouter6(ctx, addr)
+		var err error
+		if router, rs, err = s.lanRouter6(ctx, addr); err != nil {
+			s.b.log().Warn("cannot read the home LAN's IPv6 routers; leaving IPv6 routes as they are", "err", err)
+			return nil
+		}
 	}
 	if router == s.v6.subnetRouter {
 		return nil
@@ -160,65 +240,13 @@ func (s *session) routeSubnet6(ctx context.Context) error {
 	return nil
 }
 
-func (s *session) routeGlobalIPv6(ctx context.Context) (bool, error) {
-	out, _ := s.tool(ctx, cmdIfconfig, hostIface)
-	addr := GlobalIPv6(out)
-	if addr == "" {
-		return false, nil
-	}
-	s.v6.addr = addr
-	router, rs := s.lanRouter6(ctx, addr)
-	if router == "" {
-		s.b.log().Info("IPv6 address has no default router; home IPv6 is LAN-only", "address", addr)
-		return true, nil
-	}
-	if s.spec.Mode == plan.Full {
-		if !s.v6.routes || s.v6.defaultRouter != router {
-			if s.v6.pinnedRouter == "" {
-				if err := s.pinEndpoint6(ctx, rs); err != nil {
-					s.b.log().Warn("IPv6 internet stays on local network", "err", err)
-					return true, nil
-				}
-			}
-			if s.v6.routes {
-				s.removeDefault6(ctx)
-			}
-			var ids []uint64
-			for _, r := range plan.IPv6Default {
-				id, err := s.addRoute6(ctx, netip.MustParsePrefix(r.Dest), router, r.Probe, "interface: "+hostIface)
-				if err != nil {
-					return false, err
-				}
-				ids = append(ids, id)
-			}
-			s.v6.routes, s.v6.defaultRouter, s.v6.routeIDs = true, router, ids
-		}
-		s.removeBlock6(ctx)
-	}
-	return true, nil
-}
-
 func (s *session) syncIPv6(ctx context.Context) {
-	if s.spec.Mode != plan.Full {
-		if GlobalIPv6("inet6 "+s.v6.addr) == "" {
-			_, _ = s.routeGlobalIPv6(ctx)
-		}
+	if s.spec.Mode != plan.Full && GlobalIPv6("inet6 "+s.v6.addr) != "" {
 		return
 	}
-	out, _ := s.tool(ctx, cmdIfconfig, hostIface)
-	addr := GlobalIPv6(out)
-	if addr != "" {
-		if router, _ := s.lanRouter6(ctx, addr); router != "" {
-			_, _ = s.routeGlobalIPv6(ctx)
-			return
-		}
-		s.v6.addr = addr
-	} else {
-		s.v6.addr = ULAIPv6(out)
+	if err := s.followIPv6(ctx); err != nil {
+		s.b.log().Warn("cannot update IPv6 routes", "err", err)
 	}
-	// Block before removing stale home defaults so local IPv6 cannot leak in between.
-	_ = s.installBlock6(ctx)
-	s.removeDefault6(ctx)
 }
 
 // addRoute6 accepts a route that already exists if `route get` of probe prints expect.

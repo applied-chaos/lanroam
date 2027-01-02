@@ -30,13 +30,13 @@ func (c *Client) Follow(ctx context.Context, access string, changed func()) erro
 		req.Header.Set("X-Client-Version", c.version)
 	}
 	// The usual client's timeout covers the whole reply, which here never ends.
-	resp, err := (&http.Client{Transport: c.http.Transport}).Do(req)
+	resp, err := (&http.Client{Transport: c.http.Transport, CheckRedirect: keepRedirect}).Do(req)
 	if err != nil {
 		return causeOf(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return &Error{Status: resp.StatusCode}
+		return causeOf(ctx, answerError(resp))
 	}
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {

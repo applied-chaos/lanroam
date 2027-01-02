@@ -175,6 +175,21 @@ func TestLoginAddsNothingUnlessConfirmed(t *testing.T) {
 	}
 }
 
+func TestLoginThatCannotBeStoredLeavesNoDeviceInAdmin(t *testing.T) {
+	r := newRig(t)
+	r.run("login")
+	if code, _, errs := r.run("up", "Home"); code != 0 {
+		t.Fatal(errs)
+	}
+	code, _, errs := r.run("login")
+	if code == 0 || !strings.Contains(errs, "is connected") {
+		t.Fatalf("login %d %q", code, errs)
+	}
+	if _, revoked, _ := r.admin.Snapshot(); len(revoked) != 1 {
+		t.Fatalf("revoked %v, want the Device that could not be stored", revoked)
+	}
+}
+
 func TestDiagWritesRedactedBundleToFile(t *testing.T) {
 	r := newRig(t)
 	r.run("login")
@@ -254,7 +269,7 @@ func TestStatusShowsTheLiveAddressesAndRoutes(t *testing.T) {
 }
 
 func TestUpAndStatusWarnWhenTheHomeGivesNoDNS(t *testing.T) {
-	const warning = "No home DNS server: lookups use the local network's DNS."
+	const warning = "No home DNS server: lookups use this computer's usual DNS."
 	r := newRig(t)
 	r.run("login")
 	r.os.localDNS = true
@@ -284,7 +299,7 @@ func TestStatusSaysThatTrafficIsBlockedAndHowToDisconnect(t *testing.T) {
 	r.run("login")
 	r.run("up")
 	r.os.connErr = errors.New("no route")
-	r.run("set", "mode", "Home", "full")
+	r.run("set", "local-ipv6", "Home", "allow")
 	if _, out, _ := r.run("status"); !strings.Contains(out, "reconnecting") || !strings.Contains(out, warning) {
 		t.Errorf("status:\n%s", out)
 	}

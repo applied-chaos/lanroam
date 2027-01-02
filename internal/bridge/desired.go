@@ -34,7 +34,7 @@ type BridgeLink struct {
 	VNI          int
 	Endpoint     Dial
 	KEMPublicKey string
-	// BlockDHCP drops DHCP server traffic from the LAN toward the Bridge, as Admin sets it; Config.BlockDHCP can only add to it.
+	// BlockDHCP drops DHCP server traffic from the LAN towards the Bridge, as Admin sets it; Config.BlockDHCP can only add to it.
 	BlockDHCP bool
 }
 
@@ -101,6 +101,9 @@ func (d Desired) Address() netip.Prefix {
 
 func bridgeAddr(subnet netip.Prefix) netip.Addr { return subnet.Addr().Next() }
 
+// minSubnetBits is the widest private range, 10.0.0.0/8; anything wider would route the internet into the tunnel.
+const minSubnetBits = 8
+
 const maxVNI = 1<<24 - 1
 
 func validPortVNI(vni int) bool { return vni > 0 && vni <= maxVNI && vni != vxlan.VNI }
@@ -137,7 +140,7 @@ func ParseDesired(data []byte) (Desired, error) {
 	if err := json.Unmarshal(data, &j); err != nil {
 		return Desired{}, fmt.Errorf("desired state: %w", err)
 	}
-	if !j.Subnet.IsValid() || !j.Subnet.Addr().Is4() || j.Subnet.Bits() > 30 {
+	if !j.Subnet.IsValid() || !j.Subnet.Addr().Is4() || j.Subnet.Bits() < minSubnetBits || j.Subnet.Bits() > 30 {
 		return Desired{}, fmt.Errorf("desired state: invalid IPv4 subnet %q", j.Subnet)
 	}
 	if j.MTU < syncproto.MinMTU || j.MTU > syncproto.MaxMTU {
@@ -198,7 +201,7 @@ func ParseDesired(data []byte) (Desired, error) {
 func blockDHCPDefaultOn(v *bool) bool { return v == nil || *v }
 
 func usableHost(subnet netip.Prefix, a netip.Addr) bool {
-	return subnet.Contains(a) && a != bridgeAddr(subnet) && a != subnet.Addr()
+	return subnet.Contains(a) && a != bridgeAddr(subnet) && a != subnet.Addr() && subnet.Contains(a.Next())
 }
 
 func parseRemote(j desiredJSON, d Desired) (Desired, error) {
@@ -229,9 +232,12 @@ func parseRemote(j desiredJSON, d Desired) (Desired, error) {
 
 // ResolveEndpoint looks up a Remote bridge's Bridge endpoint as a Device does; on failure the tunnel keeps its last address.
 func (d Desired) ResolveEndpoint(ctx context.Context) (Desired, error) {
+	if d.Remote == nil {
+		return d, nil
+	}
 	b, l, err := remoteBridgePeer(d)
 	if err != nil {
-		return d, nil
+		return d, err
 	}
 	ep, err := d.Remote.Bridge.Resolve(ctx)
 	if err != nil {
@@ -256,7 +262,7 @@ func LoadDesired(dir string, read func() ([]byte, error)) (Desired, error) {
 	if err != nil {
 		d, cerr := LoadCachedDesired(dir)
 		if cerr != nil {
-			return Desired{}, fmt.Errorf("desired state unavailable (%w) and %v", err, cerr)
+			return Desired{}, fmt.Errorf("desired state unavailable (%w) and %w", err, cerr)
 		}
 		return d, nil
 	}
