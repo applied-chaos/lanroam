@@ -107,7 +107,9 @@ func (s *Server) forwardUDP(ctx context.Context, n *Network, query []byte, q que
 		case r := <-results:
 			pending--
 			if r.err != nil {
-				s.stats.serverFailures.Add(1)
+				if ctx.Err() == nil { // else it was cut short
+					s.stats.serverFailures.Add(1)
+				}
 				try()
 				continue
 			}

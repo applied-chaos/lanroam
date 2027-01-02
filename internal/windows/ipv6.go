@@ -38,7 +38,15 @@ func (s *session) holdIPv6() error {
 
 // followIPv6 sends IPv6 to the home LAN's router. filter is why a block that is needed is not in place.
 func (s *session) followIPv6() (filter, rest error) {
-	s.v6.addr = s.address6()
+	ours, err := s.address6()
+	if err != nil {
+		s.b.log().Warn("cannot tell whether the home LAN has IPv6; leaving IPv6 as it is", "err", err)
+		if s.spec.Mode != plan.Full {
+			return nil, nil
+		}
+		return s.v6.full.Hold(ipv6Ops{s})
+	}
+	s.v6.addr = ours
 	router := s.desiredRouter6()
 	if s.spec.Mode != plan.Full {
 		return nil, s.route6(router)
@@ -108,8 +116,11 @@ func (s *session) releaseIPv6() {
 }
 
 // address6 is our stable IPv6 address on the LAN, public before unique-local, or "".
-func (s *session) address6() string {
-	as, _ := s.b.System.Addresses(s.adapter.GUID)
+func (s *session) address6() (string, error) {
+	as, err := s.b.System.Addresses(s.adapter.GUID)
+	if err != nil {
+		return "", err
+	}
 	var local string
 	for _, a := range as {
 		ip := a.Prefix.Addr()
@@ -117,11 +128,11 @@ func (s *session) address6() string {
 			continue
 		}
 		if !ip.IsPrivate() {
-			return ip.String()
+			return ip.String(), nil
 		}
 		local = ip.String()
 	}
-	return local
+	return local, nil
 }
 
 func (s *session) desiredRouter6() netip.Addr {

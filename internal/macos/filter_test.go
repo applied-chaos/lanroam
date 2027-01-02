@@ -302,6 +302,61 @@ func TestLocalIPv6IsOpenOnlyWhileAllowedAndTheHomeLANHasNone(t *testing.T) {
 	}
 }
 
+func TestLocalIPv6IsClosedWhenTheHomeLANsCannotBeRouted(t *testing.T) {
+	const open = "pass out quick inet6 all no state\n"
+	for name, tc := range map[string]struct{ endpoint, refuse string }{
+		"first default refused":  {"", "/sbin/route -n add -inet6 ::/1 " + lanRouter6},
+		"second default refused": {"", "/sbin/route -n add -inet6 8000::/1 " + lanRouter6},
+		"bridge not pinned":      {"[2001:db8:113::1]:51820", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			if tc.endpoint != "" {
+				r.endpoint = tc.endpoint
+			}
+			spec := r.spec(plan.Full)
+			spec.LocalIPv6 = plan.AllowIPv6
+			s, err := r.b.Connect(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.sys.ifconfig = v6Addr
+			r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+			if tc.refuse != "" {
+				r.sys.fail[tc.refuse] = "not permitted"
+			}
+			for range 2 {
+				if h := s.Health(t.Context()); h.State != daemon.SessionConnected {
+					t.Fatalf("health: %+v", h)
+				}
+				if got := r.pf.anchors[sessionAnchor]; strings.Contains(got, open) {
+					t.Fatalf("local IPv6 open beside the home LAN's:\n%s", got)
+				}
+			}
+			r.sys.ifconfig, r.sys.ndpR, r.sys.ndpP = "", "", ""
+			s.Health(t.Context())
+			if got := r.pf.anchors[sessionAnchor]; !strings.Contains(got, open) {
+				t.Fatalf("local IPv6 still blocked once the home LAN has none:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestAConnectWhoseBridgeCannotBePinnedKeepsLocalIPv6Closed(t *testing.T) {
+	r := newRig(t)
+	r.endpoint = "[2001:db8:113::1]:51820"
+	r.sys.ifconfig = v6Addr
+	r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+	spec := r.spec(plan.Full)
+	spec.LocalIPv6 = plan.AllowIPv6
+	if _, err := r.b.Connect(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.pf.anchors[sessionAnchor]; strings.Contains(got, "pass out quick inet6 all") {
+		t.Fatalf("local IPv6 open beside the home LAN's:\n%s", got)
+	}
+}
+
 const (
 	visitedRoutes = "198.51.100 172.20.10.1 UGSc en0\n192.168.160.1 172.20.10.1 UGHS en0\n64/2 172.20.10.1 UGSc en0\n10.99/16 link#15 UCS en0\n"
 	keptRoutes    = "169.254 link#15 UCS en0\n172.20.10.1/32 link#15 UCS en0\n203.0.113 link#15 UCS en0\n224.0.0/4 link#15 UmCS en0\n10.8/16 10.8.0.1 UGSc utun4\n"
