@@ -109,7 +109,7 @@ func (s *session) establish(ctx context.Context) error {
 		return err
 	}
 	mac := vxlan.MAC(s.spec.MACSeed)
-	if err := s.b.System.Prepare(AdapterConfig{
+	if err := s.b.System.Prepare(ctx, AdapterConfig{
 		GUID: s.adapter.GUID, MAC: mac, MTU: c.MTU - vxlan.Overhead, NoGeneralDNS: s.spec.Mode != plan.Full,
 	}); err != nil {
 		return fmt.Errorf("prepare the network adapter: %w", err)

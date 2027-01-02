@@ -85,7 +85,7 @@ func (s *system) Adapter() (windows.Adapter, error) {
 	return s.adapter, nil
 }
 
-func (s *system) Prepare(c windows.AdapterConfig) error {
+func (s *system) Prepare(_ context.Context, c windows.AdapterConfig) error {
 	s.mu.Lock()
 	s.config = c
 	s.mu.Unlock()

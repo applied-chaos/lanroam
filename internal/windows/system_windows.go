@@ -1,13 +1,14 @@
 package windows
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
-	"time"
+	"sync"
 	"unsafe"
 
 	sys "golang.org/x/sys/windows"
@@ -59,7 +60,7 @@ func (winSystem) Adapter() (Adapter, error) {
 	return a, nil
 }
 
-func (w winSystem) Prepare(c AdapterConfig) error {
+func (w winSystem) Prepare(ctx context.Context, c AdapterConfig) error {
 	l, err := luidOf(c.GUID)
 	if err != nil {
 		return err
@@ -68,7 +69,14 @@ func (w winSystem) Prepare(c AdapterConfig) error {
 		if err := setMAC(hex.EncodeToString(c.MAC)); err != nil {
 			return fmt.Errorf("set the MAC address: %w", err)
 		}
-		if err := waitForMAC(l, string(c.MAC)); err != nil {
+		if err := waitForMAC(ctx, func() bool {
+			row, err := l.Interface()
+			if err != nil || string(row.PhysicalAddress()) != string(c.MAC) {
+				return false
+			}
+			_, err = l.IPInterface(sys.AF_INET)
+			return err == nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -95,18 +103,6 @@ func (w winSystem) Prepare(c AdapterConfig) error {
 		}
 	}
 	return constrainDNS(l, c.NoGeneralDNS)
-}
-
-func waitForMAC(l winipcfg.LUID, mac string) error {
-	for range 50 {
-		if row, err := l.Interface(); err == nil && string(row.PhysicalAddress()) == mac {
-			if _, err := l.IPInterface(sys.AF_INET); err == nil {
-				return nil
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return errors.New("the network adapter did not come back with its new MAC address")
 }
 
 // dnsSettings2 is DNS_INTERFACE_SETTINGS_EX.
@@ -423,17 +419,29 @@ var (
 	unregisterResume = powrprof.NewProc("PowerUnregisterSuspendResumeNotification")
 )
 
+var (
+	resumed        listeners
+	resumeCallback = sync.OnceValue(func() uintptr {
+		return sys.NewCallback(func(id uintptr, event uint32, _ uintptr) uintptr {
+			if event == eventResume {
+				resumed.call(id)
+			}
+			return 0
+		})
+	})
+)
+
 // onResume calls fn after the PC wakes.
 func onResume(fn func()) (stop func(), err error) {
-	params := &struct{ callback, context uintptr }{callback: sys.NewCallback(func(_ uintptr, event uint32, _ uintptr) uintptr {
-		if event == eventResume {
-			fn()
-		}
-		return 0
-	})}
+	id, remove := resumed.add(fn)
+	params := &struct{ callback, context uintptr }{resumeCallback(), id}
 	var h uintptr
 	if r, _, _ := registerSuspend.Call(deviceNotifyCall, uintptr(unsafe.Pointer(params)), uintptr(unsafe.Pointer(&h))); r != 0 {
+		remove()
 		return nil, sys.Errno(r)
 	}
-	return func() { _, _, _ = unregisterResume.Call(h) }, nil
+	return func() {
+		_, _, _ = unregisterResume.Call(h)
+		remove()
+	}, nil
 }
