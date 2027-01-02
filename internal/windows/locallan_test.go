@@ -127,14 +127,17 @@ func TestLocalLANAccessOffKeepsAllowedIPv6InternetOnly(t *testing.T) {
 func TestLocalLANAccessOffLeavesLookupsOpenWithoutAHomeDNSServer(t *testing.T) {
 	r := newRig(t)
 	r.sys.lease.DNS = nil
+	r.sys.servers = map[string][]netip.Addr{ethGUID: {addr("172.20.10.1")}}
 	s := r.connect(r.specWithoutLocalLAN(plan.Full))
-	lookup := windows.Pass{RemotePort: 53}
-	if b := r.lanBlock(); !slices.Contains(b.AllowOut, lookup) || slices.Contains(b.AllowIn, lookup) {
-		t.Fatalf("lookups want to be open outwards only: %+v", b)
+	open := func(ps []windows.Pass) []windows.Pass {
+		return slices.DeleteFunc(slices.Clone(ps), func(p windows.Pass) bool { return p.RemotePort != 53 })
+	}
+	if b := r.lanBlock(); !slices.Equal(open(b.AllowOut), lookups("172.20.10.1")) || len(open(b.AllowIn)) != 0 {
+		t.Fatalf("lookups want to be open outwards only, to the local server: %+v", b)
 	}
 	r.sys.edit(func() { r.sys.lease.DNS = []netip.Addr{addr("192.168.160.1")} })
 	s.Health(t.Context())
-	if slices.Contains(r.lanBlock().AllowOut, lookup) {
+	if len(open(r.lanBlock().AllowOut)) != 0 {
 		t.Fatal("lookups stayed open beside the home DNS server")
 	}
 }

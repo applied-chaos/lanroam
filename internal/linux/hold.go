@@ -23,6 +23,8 @@ import (
 const (
 	// resolvedUplinks lists the real servers behind systemd-resolved's local stub.
 	resolvedUplinks = "/run/systemd/resolve/resolv.conf"
+	// networkManagerUplinks lists those behind a stub that NetworkManager runs.
+	networkManagerUplinks = "/run/NetworkManager/no-stub-resolv.conf"
 )
 
 func isMeta(key expr.MetaKey, data ...byte) []expr.Any {
@@ -110,6 +112,23 @@ func (b *Backend) Nameservers(context.Context) []netip.AddrPort {
 		return ns
 	}
 	return nameserversIn(resolvedUplinks)
+}
+
+// localDNSServers are every server a program may ask while the home LAN has none of its own, whether or not it uses a stub.
+func (b *Backend) localDNSServers() []netip.AddrPort {
+	return nameserversInAny(b.resolvConfPath(), resolvedUplinks, networkManagerUplinks)
+}
+
+func nameserversInAny(paths ...string) []netip.AddrPort {
+	var out []netip.AddrPort
+	for _, p := range paths {
+		for _, n := range nameserversIn(p) {
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 func nameserversIn(path string) []netip.AddrPort {

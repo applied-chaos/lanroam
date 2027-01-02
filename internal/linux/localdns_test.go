@@ -4,6 +4,7 @@ package linux
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -37,6 +38,43 @@ func TestLocalDNSLastsUntilALeaseBringsAServer(t *testing.T) {
 	b, err := os.ReadFile(conf)
 	if s.localDNS || err != nil || !strings.Contains(string(b), "nameserver 192.168.160.1") {
 		t.Fatalf("local %v, resolv.conf %q, %v", s.localDNS, b, err)
+	}
+}
+
+func TestAFilterCountsAsActiveOnlyOnceLoaded(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root could load the filter")
+	}
+	j, err := journal.Open(filepath.Join(t.TempDir(), "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	s := &session{b: &Backend{}, spec: daemon.Spec{Mode: plan.Full, Journal: j}}
+	s.p.Endpoint = netip.MustParseAddrPort("203.0.113.9:51820")
+	if err := s.keepFilter(nil, netip.MustParsePrefix("192.168.160.0/24")); err == nil {
+		t.Fatal("setup: the filter was loaded without the right to")
+	}
+	if s.b.filtering.Load() {
+		t.Fatal("a filter that failed to load counts as active")
+	}
+}
+
+func TestLocalDNSServersAreFoundBehindALocalStub(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, servers string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(servers), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stub := write("stub", "nameserver 127.0.0.1\n")
+	behind := write("behind", "nameserver 10.20.0.1\nnameserver 8.8.8.8\n")
+	other := write("other", "nameserver 8.8.8.8\nnameserver fe80::1%eth0\n")
+	got := fmt.Sprint(nameserversInAny(stub, behind, filepath.Join(dir, "missing"), other))
+	if want := "[10.20.0.1:53 8.8.8.8:53 [fe80::1%eth0]:53]"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
 	}
 }
 

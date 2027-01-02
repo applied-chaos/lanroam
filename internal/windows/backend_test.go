@@ -45,8 +45,11 @@ type system struct {
 	addrs     map[string][]windows.Address
 	lease     *plan.Lease
 	onlyDNS   bool             // DNS is held to the adapter
-	routed    []string         // "domain -> servers"
-	held6     netip.Addr       // the one IPv6 address still allowed while the rest is blocked
+	names     [][]windows.Pass // what each of those blocks now in place lets through
+	dnsErr    error
+	routed    []string   // "domain -> servers"
+	held6     netip.Addr // the one IPv6 address still allowed while the rest is blocked
+	block6Err error
 	blocks    [][]windows.Pass // blocks of all traffic now in place
 	lanBlocks []windows.LANBlock
 	lanErr    error
@@ -169,11 +172,20 @@ func (s *system) Lease(string) (plan.Lease, bool) {
 	return *s.lease, true
 }
 
-func (s *system) OnlyDNS(string) (func(), error) {
-	s.edit(func() { s.onlyDNS = true })
+func (s *system) OnlyDNS(allow []windows.Pass) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dnsErr != nil {
+		return nil, s.dnsErr
+	}
+	s.onlyDNS, s.names = true, append(s.names, allow)
 	return func() {
 		s.edit(func() {
+			if s.names = s.names[1:]; len(s.names) > 0 {
+				return
+			}
 			s.onlyDNS = false
+			s.log = append(s.log, "unblock names")
 			if len(s.addrs[tapGUID]) > 0 && s.lease != nil && len(s.lease.DNS) > 0 {
 				s.t.Error("DNS was released with the LAN's lease still on the adapter")
 			}
@@ -217,6 +229,9 @@ func (s *system) BlockLocalLAN(b windows.LANBlock) (func(), error) {
 func (s *system) Nameservers(guid string) []netip.Addr { return s.servers[guid] }
 
 func (s *system) BlockIPv6(_ string, endpoint netip.Addr) (func(), error) {
+	if s.block6Err != nil {
+		return nil, s.block6Err
+	}
 	s.edit(func() {
 		s.held6 = endpoint
 		s.log = append(s.log, "block6 "+endpoint.String())
@@ -588,7 +603,7 @@ func TestUndoAfterACrashAtAnyChange(t *testing.T) {
 				break
 			}
 			r.sys.crashIn = 0
-			r.sys.onlyDNS = false // Windows ends the block with the process
+			r.sys.onlyDNS, r.sys.names = false, nil // Windows ends the block with the process
 			r.undoAll()
 			if got := r.sys.routes(); !slices.Equal(got, before) || r.sys.routed != nil {
 				t.Errorf("%s, crash after change %d: table %v, want %v; DNS rules %v", mode, n, got, before, r.sys.routed)
@@ -908,19 +923,58 @@ func TestFailedConnectReleasesDNS(t *testing.T) {
 	}
 }
 
+func lookups(server string) []windows.Pass {
+	f := windows.V4
+	if addr(server).Is6() {
+		f = windows.V6
+	}
+	return []windows.Pass{
+		{Family: f, Protocol: windows.UDP, Remote: addr(server), RemotePort: 53},
+		{Family: f, Protocol: windows.TCP, Remote: addr(server), RemotePort: 53},
+	}
+}
+
 func TestFullModeWithoutLANDNSKeepsLocalDNS(t *testing.T) {
 	r := newRig(t)
 	r.sys.lease.DNS = nil
+	r.sys.servers = map[string][]netip.Addr{ethGUID: {addr("172.20.10.1"), addr("fe80::1")}}
 	s := r.connect(r.spec(plan.Full))
-	if r.sys.onlyDNS || r.sys.routed != nil {
-		t.Errorf("DNS blocked %v, rules %v, with no LAN DNS server to use", r.sys.onlyDNS, r.sys.routed)
+	wantOpen := func(servers ...string) {
+		t.Helper()
+		want := []windows.Pass{{Loopback: true}, {Adapter: tapGUID}}
+		for _, sv := range servers {
+			want = append(want, lookups(sv)...)
+		}
+		if len(r.sys.names) != 1 || !slices.Equal(r.sys.names[0], want) || r.sys.routed != nil {
+			t.Fatalf("names open to %+v, want %+v; rules %v", r.sys.names, want, r.sys.routed)
+		}
 	}
+	wantOpen("172.20.10.1", "fe80::1")
+	r.sys.edit(func() { r.sys.servers[ethGUID] = []netip.Addr{addr("10.1.1.1")} })
 	if h := s.Health(context.Background()); !h.LocalDNS {
 		t.Error("local DNS not reported")
 	}
+	wantOpen("10.1.1.1")
+	r.sys.edit(func() {
+		r.sys.servers[ethGUID] = []netip.Addr{addr("10.2.2.2")}
+		r.sys.dnsErr = errors.New("firewall service stopped")
+	})
+	if h := s.Health(context.Background()); h.State != daemon.SessionConnected {
+		t.Errorf("%s %s", h.State, h.Reason)
+	}
+	wantOpen("10.1.1.1")
+	r.sys.edit(func() { r.sys.dnsErr = nil })
+	s.Health(context.Background())
+	wantOpen("10.2.2.2")
 	r.sys.edit(func() { l := *r.sys.lease; l.DNS = []netip.Addr{addr("192.168.160.2")}; r.sys.lease = &l })
 	if h := s.Health(context.Background()); h.LocalDNS || !r.sys.onlyDNS || !slices.Equal(r.sys.rules(), []string{"[.] -> [127.83.0.1]"}) {
 		t.Errorf("after a DNS server arrived: local %v, blocked %v, rules %v", h.LocalDNS, r.sys.onlyDNS, r.sys.rules())
+	}
+	if want := []windows.Pass{{Loopback: true}, {Adapter: tapGUID}}; len(r.sys.names) != 1 || !slices.Equal(r.sys.names[0], want) {
+		t.Errorf("names still open to %+v", r.sys.names)
+	}
+	if slices.Contains(r.sys.log, "unblock names") {
+		t.Error("names were open while the block was replaced")
 	}
 }
 
@@ -1142,8 +1196,15 @@ func TestFullModeHoldsIPv6UntilTheRouterAppears(t *testing.T) {
 				r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("2001:db8::9/64"), Preferred: true})
 			})
 			s.Health(context.Background())
-			if r.sys.held6.IsValid() || !r.has("::/1 {TAP} fe80::1") {
+			r.now = r.now.Add(time.Minute)
+			s.Health(context.Background())
+			if !r.sys.held6.IsValid() || !r.has("::/1 {TAP} fe80::1") {
 				t.Errorf("held %v, routes %v", r.sys.held6, r.sys.routes())
+			}
+			r.plane.router = netip.Addr{}
+			s.Health(context.Background())
+			if r.sys.held6.IsValid() || r.has("::/1 {TAP} fe80::1") {
+				t.Errorf("after the router left: held %v, routes %v", r.sys.held6, r.sys.routes())
 			}
 		})
 	}
@@ -1185,18 +1246,18 @@ func TestFullModeBlockLocalIPv6SteadyStateAndTransitions(t *testing.T) {
 		r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("2001:db8::9/64"), Preferred: true})
 	})
 	s.Health(context.Background())
-	if r.sys.held6.IsValid() || !r.has("::/1 {TAP} fe80::1") || !r.has("8000::/1 {TAP} fe80::1") {
-		t.Fatalf("home LAN IPv6 did not replace block: held=%v routes=%v", r.sys.held6, r.sys.routes())
+	if r.sys.held6 != addr("2001:db8:113::1") || !r.has("::/1 {TAP} fe80::1") || !r.has("8000::/1 {TAP} fe80::1") {
+		t.Fatalf("want home LAN IPv6 beside the block: held=%v routes=%v", r.sys.held6, r.sys.routes())
 	}
 
 	r.plane.router = netip.Addr{}
 	r.sys.edit(func() { r.sys.log = nil })
 	s.Health(context.Background())
 	if r.sys.held6 != addr("2001:db8:113::1") || r.has("::/1 {TAP} fe80::1") {
-		t.Fatalf("block did not re-engage when home LAN IPv6 disappeared: held=%v routes=%v", r.sys.held6, r.sys.routes())
+		t.Fatalf("home LAN IPv6 disappeared: held=%v routes=%v", r.sys.held6, r.sys.routes())
 	}
-	if bi, di := slices.Index(r.sys.log, "block6 2001:db8:113::1"), slices.Index(r.sys.log, "delete ::/1 {TAP} fe80::1"); bi < 0 || di < 0 || bi > di {
-		t.Fatalf("block must engage before removing home routes: %v", r.sys.log)
+	if slices.Contains(r.sys.log, "unblock6") {
+		t.Fatalf("local IPv6 was open meanwhile: %v", r.sys.log)
 	}
 
 	s.Close()
@@ -1222,6 +1283,39 @@ func TestFullModeBlockLocalIPv6SteadyStateAndTransitions(t *testing.T) {
 		t.Fatal("subnet mode blocked local IPv6")
 	}
 	s.Close()
+}
+
+func TestHealthIsLostWhenLocalIPv6CannotBeBlocked(t *testing.T) {
+	r := newRig(t)
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.AllowIPv6
+	s := r.connect(sp)
+	if r.sys.held6.IsValid() {
+		t.Fatal("setup: local IPv6 is allowed, yet blocked")
+	}
+	r.sys.block6Err = errors.New("firewall service stopped")
+	r.plane.router = addr("fe80::1")
+	r.sys.edit(func() {
+		r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("2001:db8::9/64"), Preferred: true})
+	})
+	if h := s.Health(t.Context()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "local IPv6") {
+		t.Fatalf("%s %q with local IPv6 open beside the home LAN's", h.State, h.Reason)
+	}
+}
+
+func TestAnIPv6RouteThatFailsKeepsTheBlockAndTheSession(t *testing.T) {
+	r := newRig(t)
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.AllowIPv6
+	s := r.connect(sp)
+	r.sys.onAdd = func(windows.Route) error { return errors.New("refused") }
+	r.plane.router = addr("fe80::1")
+	r.sys.edit(func() {
+		r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("2001:db8::9/64"), Preferred: true})
+	})
+	if h := s.Health(t.Context()); h.State != daemon.SessionConnected || !r.sys.held6.IsValid() {
+		t.Fatalf("%s %q, held %v", h.State, h.Reason, r.sys.held6)
+	}
 }
 
 func TestSubnetIPv6RoutesWaitForARouter(t *testing.T) {

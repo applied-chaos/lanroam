@@ -19,6 +19,7 @@ type fakeIPv6Table struct {
 	failBlock  bool
 	failRouter bool
 	filtered   bool
+	failFilter bool // neither put in place nor removed
 }
 
 func newFakeIPv6Table(t *testing.T) *fakeIPv6Table {
@@ -89,11 +90,17 @@ func (f *fakeIPv6Table) KeepFilter(id filterJournalID) (filterJournalID, error) 
 		}
 		id = filterJournalID(recorded)
 	}
+	if f.failFilter {
+		return id, errFake
+	}
 	f.filtered = true
 	return id, nil
 }
 
 func (f *fakeIPv6Table) RemoveFilter(id filterJournalID) error {
+	if f.failFilter {
+		return errFake
+	}
 	f.filtered = false
 	return f.j.Complete(uint64(id))
 }
@@ -195,6 +202,42 @@ func TestFullIPv6AllowRemovesStaleHomeDefaultsWithoutBlocking(t *testing.T) {
 	}
 	if len(f.defaults) != 0 || len(f.blocks) != 0 || c.router.IsValid() || f.filtered || len(f.j.Pending()) != 0 {
 		t.Fatalf("after disappear in allow mode: defaults=%v blocks=%v router=%v filtered=%v pending=%v", f.defaults, f.blocks, c.router, f.filtered, f.j.Pending())
+	}
+}
+
+func TestFullIPv6FailsOnlyWithoutAFilterItNeeds(t *testing.T) {
+	router := netip.MustParseAddr("fe80::1")
+	for name, tc := range map[string]struct {
+		local  plan.LocalIPv6
+		router netip.Addr
+		needed bool
+	}{
+		"block":                {plan.BlockIPv6, netip.Addr{}, true},
+		"block with home IPv6": {plan.BlockIPv6, router, true},
+		"allow with home IPv6": {plan.AllowIPv6, router, true},
+		"allow":                {plan.AllowIPv6, netip.Addr{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeIPv6Table(t)
+			f.lanRouter, f.failFilter = tc.router, true
+			if err := newFullIPv6(plan.Full, tc.local).sync(f); (err != nil) != tc.needed {
+				t.Fatalf("got %v, want an error %v", err, tc.needed)
+			}
+		})
+	}
+	f := newFakeIPv6Table(t)
+	f.lanRouter = router
+	c := newFullIPv6(plan.Full, plan.AllowIPv6)
+	if err := c.sync(f); err != nil {
+		t.Fatal(err)
+	}
+	f.lanRouter, f.failFilter = netip.Addr{}, true
+	if err := c.sync(f); err != nil || !f.filtered {
+		t.Fatalf("a filter that stays too long lost the session: %v", err)
+	}
+	f.failFilter = false
+	if err := c.sync(f); err != nil || f.filtered {
+		t.Fatalf("the filter was not removed at the next check: %v", err)
 	}
 }
 
