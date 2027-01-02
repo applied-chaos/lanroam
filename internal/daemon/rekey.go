@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"time"
+
 	"github.com/applied-chaos/lanroam/internal/admin"
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/state"
@@ -26,8 +28,10 @@ func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 			return err
 		}
 		*r = moved
-		d.log().Info("Admin renamed network ID", "network", r.NetworkName, "from", from, "to", to)
+		d.closeRekeyed(from)
+		_ = d.journal.Rename(from, to) // finishRekey repeats it and reports the error
 		d.followRekey(from, to)
+		d.log().Info("Admin renamed network ID", "network", r.NetworkName, "from", from, "to", to)
 	}
 	if r.PreviousNetworkID != "" {
 		if err := finishRekey(d.store, d.journal, r); err != nil {
@@ -37,15 +41,23 @@ func (d *Daemon) rekeyLocked(r *state.Device, prof admin.Profile) error {
 	return nil
 }
 
-// followRekey stops a connected session so nothing more is journalled under the old ID; supervise rebuilds it.
-func (d *Daemon) followRekey(from, to string) {
+// closeRekeyed stops a connected session so nothing more is journalled under the old ID.
+func (d *Daemon) closeRekeyed(from string) {
 	if a := d.active; a != nil && a.network == from {
 		d.sess.Store(nil)
 		if a.sess != nil {
 			a.sess.Close()
 			a.sess = nil
 		}
+	}
+}
+
+// followRekey moves what is held in memory to the new ID, and has supervise rebuild the session closeRekeyed stopped.
+func (d *Daemon) followRekey(from, to string) {
+	if a := d.active; a != nil && a.network == from {
 		a.network = to
+		a.failures, a.retryAt = 0, time.Time{}
+		a.checkNow()
 		d.live.Store(&to)
 		if d.isReconnecting(from) {
 			d.reconnecting.Store(&to)

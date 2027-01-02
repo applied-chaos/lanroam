@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/admin"
@@ -34,7 +35,7 @@ func (d *Daemon) followAdmin(ctx context.Context) {
 				if running[r.NetworkID] == nil {
 					fctx, cancel := context.WithCancel(ctx)
 					running[r.NetworkID] = cancel
-					go d.followNetwork(fctx, r.NetworkID)
+					d.spawn(func(context.Context) { d.followNetwork(fctx, r.NetworkID) })
 				}
 			}
 			for id, cancel := range running {
@@ -55,20 +56,21 @@ func (d *Daemon) followAdmin(ctx context.Context) {
 func (d *Daemon) followNetwork(ctx context.Context, network string) {
 	// Applying a change can take a while, and the stream must be read meanwhile.
 	changed := make(chan struct{}, 1)
-	go func() {
+	var unblocked atomic.Bool
+	d.spawn(func(context.Context) {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-changed:
-				d.adminChanged(ctx, network)
+				d.adminChanged(ctx, network, &unblocked)
 			}
 		}
-	}()
+	})
 	wait := d.cfg.FollowRetry
 	for ctx.Err() == nil {
 		opened := time.Now()
-		err := d.followOnce(ctx, network, func() {
+		err := d.followOnce(ctx, network, &unblocked, func() {
 			// An earlier change may still be waiting for the attempt to end.
 			d.abortReconnect(network)
 			select {
@@ -94,14 +96,19 @@ func (d *Daemon) followNetwork(ctx context.Context, network string) {
 	}
 }
 
-func (d *Daemon) followOnce(ctx context.Context, network string, changed func()) error {
+// followOnce sets unblocked when getting an access token shows that Admin allows a Device it had turned away.
+func (d *Daemon) followOnce(ctx context.Context, network string, unblocked *atomic.Bool, changed func()) error {
 	d.mu.Lock()
 	r, ok, err := d.store.Get(network)
 	if err != nil || !ok || r.Revoked {
 		d.mu.Unlock()
 		return err
 	}
+	wasBlocked := standing(r) != nil
 	at, err := d.accessLocked(ctx, &r)
+	if err == nil && wasBlocked {
+		unblocked.Store(true)
+	}
 	d.mu.Unlock()
 	if err != nil {
 		return err
@@ -109,8 +116,9 @@ func (d *Daemon) followOnce(ctx context.Context, network string, changed func())
 	return d.adm().Follow(ctx, at, changed)
 }
 
-// adminChanged applies what changed in Admin to a Network.
-func (d *Daemon) adminChanged(ctx context.Context, network string) {
+// adminChanged applies what changed in Admin to a Network. unblocked, which it clears, says the Device was turned away
+// until now although its record no longer does.
+func (d *Daemon) adminChanged(ctx context.Context, network string, unblocked *atomic.Bool) {
 	// The change may turn blocking off, which cannot wait for a reconnect attempt to end.
 	if d.isLive(network) {
 		d.lockInterruptingRebuild()
@@ -124,18 +132,20 @@ func (d *Daemon) adminChanged(ctx context.Context, network string) {
 	if a := d.active; a != nil && a.network == network {
 		a.lastProfile, a.failures, a.retryAt = time.Time{}, 0, time.Time{}
 		a.checkNow()
+		unblocked.Store(false) // supervise reconnects it
 		return
 	}
 	r, ok, err := d.store.Get(network)
 	if err != nil || !ok || r.Revoked {
 		return
 	}
-	wasBlocked := standing(r) != nil
+	wasBlocked := standing(r) != nil || unblocked.Load()
 	if _, err := d.refreshProfile(ctx, r); err != nil {
 		d.log().Info("Admin refused this device", "network", r.NetworkName, "err", err)
 		return
 	}
+	unblocked.Store(false)
 	if wasBlocked {
-		go d.restore() // does nothing unless this Network was connected when it was blocked
+		d.spawn(d.restore) // does nothing unless this Network was connected when it was blocked
 	}
 }

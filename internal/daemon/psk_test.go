@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -149,5 +150,45 @@ func TestNoHandshakeWithoutAFallbackKeyJustFails(t *testing.T) {
 	e.os.failOnce = fmt.Errorf("x: %w", daemon.ErrNoHandshake)
 	if _, err := e.client.Up(context.Background(), "Home"); err == nil || len(e.os.specs) != 1 {
 		t.Fatalf("err %v, connects %d", err, len(e.os.specs))
+	}
+}
+
+func TestANewBridgeWireGuardKeyMakesANewEncapsulationWithNoFallback(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	e.admin.Lock()
+	e.admin.BridgeKey = "AwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	e.admin.Unlock()
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	d := e.device()
+	if len(e.admin.PSKSubmissions) != 2 || d.PSK.Previous != "" || d.PSK.Current != e.bridgeKey(d).String() {
+		t.Fatalf("%d submissions, %+v", len(e.admin.PSKSubmissions), d.PSK)
+	}
+}
+
+func TestFallingBackKeepsTheBridgesNameOnDisk(t *testing.T) {
+	t.Parallel()
+	const name = "bridge.example.com:51820"
+	e := newEnv(t, nil)
+	e.d.SetSystemLookup(func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.9")}, nil
+	})
+	e.admin.Lock()
+	e.admin.Endpoint = name
+	e.admin.Unlock()
+	e.login()
+	e.agePSK(31 * 24 * time.Hour)
+	e.os.failOnce = fmt.Errorf("bridge slow: %w", daemon.ErrNoHandshake)
+	if _, err := e.client.Up(context.Background(), "Home"); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.device(); d.PSK.FellBackAt.IsZero() || d.Profile.Endpoint != name {
+		t.Fatalf("endpoint %q, %+v", d.Profile.Endpoint, d.PSK)
+	}
+	if got := e.os.specs[1].Conn.Endpoint.String(); got != "203.0.113.9:51820" {
+		t.Fatalf("connected to %s", got)
 	}
 }

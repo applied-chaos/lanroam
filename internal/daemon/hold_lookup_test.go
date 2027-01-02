@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 
@@ -104,4 +106,114 @@ func TestLastKnownAddressIsUsedWhenNoDNSServerAnswers(t *testing.T) {
 	if _, err := h.lookup(t.Context(), "other.example.com"); err == nil {
 		t.Fatal("made up an address")
 	}
+}
+
+func TestATrailingDotNamesTheSameHost(t *testing.T) {
+	t.Parallel()
+	want := netip.MustParseAddr("203.0.113.77")
+	at, asked := nameserver(t, want)
+	o := &heldOS{nameservers: []netip.AddrPort{at}}
+	h := &hold{os: o, log: slog.New(slog.DiscardHandler)}
+	h.start(t.Context())
+	if got, err := h.lookup(t.Context(), "admin.example.com."); err != nil || !slices.Equal(got, []netip.Addr{want}) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	for _, n := range asked() {
+		if n != "admin.example.com." {
+			t.Errorf("asked for %q", n)
+		}
+	}
+	o.nameservers = nil
+	if got, err := h.lookup(t.Context(), "admin.example.com"); err != nil || !slices.Equal(got, []netip.Addr{want}) {
+		t.Fatalf("not remembered without the dot: %v, %v", got, err)
+	}
+}
+
+func TestSilentDNSServersLeaveTimeForTheLastKnownAddress(t *testing.T) {
+	t.Parallel()
+	var silent []netip.AddrPort
+	for range maxNameservers {
+		pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		silent = append(silent, netip.MustParseAddrPort(pc.LocalAddr().String()))
+	}
+	want := []netip.Addr{netip.MustParseAddr("203.0.113.77")}
+	h := &hold{os: &heldOS{nameservers: silent}, log: slog.New(slog.DiscardHandler)}
+	h.known.Store("admin.example.com", want)
+	h.start(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if got, err := h.lookup(ctx, "admin.example.com"); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+// bothFamilies listens on one port of each loopback address in listen.
+func bothFamilies(t *testing.T, listen ...string) (port string) {
+	t.Helper()
+	port = "0"
+	for _, a := range listen {
+		ln, err := net.Listen("tcp", net.JoinHostPort(a, port))
+		if err != nil {
+			t.Skipf("cannot listen on %s: %v", a, err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		_, port, _ = net.SplitHostPort(ln.Addr().String())
+	}
+	return port
+}
+
+func TestAdminIsDialledOverIPv4FirstWhileBlocked(t *testing.T) {
+	t.Parallel()
+	v6, v4 := netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.1")
+	for name, tc := range map[string]struct {
+		listen []string
+		want   netip.Addr
+	}{
+		"both answer":    {[]string{"::1", "127.0.0.1"}, v4},
+		"only IPv6 does": {[]string{"::1"}, v6},
+		"only IPv4 does": {[]string{"127.0.0.1"}, v4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port := bothFamilies(t, tc.listen...)
+			h := &hold{os: &heldOS{}, log: slog.New(slog.DiscardHandler)}
+			known := []netip.Addr{v6, netip.AddrFrom16(v4.As16())} // IPv4-mapped, as the system's resolver may answer
+			h.known.Store("admin.example.com", known)
+			h.start(t.Context())
+			c, err := h.dial(t.Context(), "tcp", "admin.example.com:"+port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			if got := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap(); got != tc.want {
+				t.Fatalf("dialled %v", got)
+			}
+			if known[0] != v6 {
+				t.Fatal("changed the remembered addresses")
+			}
+		})
+	}
+}
+
+func TestAHungAddressLeavesTimeForTheNext(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		if got := dialBudget(t.Context(), 1); got != dialTimeout {
+			t.Errorf("the only address gets %v", got)
+		}
+		if got := dialBudget(t.Context(), 2); got != nextAddressAfter {
+			t.Errorf("the first of two gets %v", got)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		defer cancel()
+		if got := dialBudget(ctx, 2); got != 2*time.Second {
+			t.Errorf("the first of two gets %v of 4s", got)
+		}
+		if got := dialBudget(ctx, 1); got != 4*time.Second {
+			t.Errorf("the last gets %v of 4s", got)
+		}
+	})
 }
