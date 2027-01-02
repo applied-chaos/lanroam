@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,6 +16,8 @@ type bpfLoopIO struct {
 	tap        *bpfTap
 	out        map[string]int
 	paused     map[string]bool
+	log        *slog.Logger
+	failures   rateLimit
 }
 
 // Run sends beacons and guards the tunnel until ctx ends.
@@ -22,7 +26,8 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("loop guard filter: %w", err)
 	}
-	io := &bpfLoopIO{hostBridge: g.hostBridge, k: NewFreeBSD(g.hostBridge, ExecRunner), tap: tap, out: map[string]int{}}
+	io := &bpfLoopIO{hostBridge: g.hostBridge, k: NewFreeBSD(g.hostBridge, ExecRunner), tap: tap, out: map[string]int{},
+		log: g.log, failures: rateLimit{every: time.Minute}}
 	defer io.close()
 	return g.run(ctx, io)
 }
@@ -51,7 +56,13 @@ func (b *bpfLoopIO) view() (loopView, error) {
 			delete(b.out, name)
 		}
 	}
-	return v, b.tap.watch(m.lan)
+	// The view is still good without one port's tap, so this is not an error that keeps the old one.
+	if err := b.tap.watch(m.lan); err != nil {
+		if ok, skipped := b.failures.allow(time.Now()); ok {
+			b.log.Warn("loop guard: cannot listen on every LAN port", "err", err, "also_failed", skipped)
+		}
+	}
+	return v, nil
 }
 
 func containsTunnel(ts []tunnelPort, name string) bool {

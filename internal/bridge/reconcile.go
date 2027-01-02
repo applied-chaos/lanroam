@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/private"
 	"github.com/applied-chaos/lanroam/internal/psk"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
@@ -541,11 +543,25 @@ func loadSecret(dir, name string) (string, error) {
 	return string(bytes.TrimSpace(b)), err
 }
 
+// secretTries covers another run making the file between this run's read and its link.
+const secretTries = 3
+
 func loadOrCreateSecret(dir, name string, generate func() (string, error)) (string, error) {
-	if s, err := loadSecret(dir, name); err == nil || !os.IsNotExist(err) {
-		return s, err
+	var err error
+	for range secretTries {
+		var s string
+		if s, err = loadSecret(dir, name); !errors.Is(err, os.ErrNotExist) {
+			return s, err
+		}
+		if s, err = createSecret(dir, name, generate); !errors.Is(err, os.ErrExist) {
+			return s, err
+		}
 	}
-	path := filepath.Join(dir, name)
+	return "", fmt.Errorf("%s can be neither read nor created: %w", filepath.Join(dir, name), err)
+}
+
+// createSecret links a finished file into place, so no run reads half a key or overwrites one another run just made.
+func createSecret(dir, name string, generate func() (string, error)) (string, error) {
 	secret, err := generate()
 	if err != nil {
 		return "", err
@@ -553,18 +569,21 @@ func loadOrCreateSecret(dir, name string, generate func() (string, error)) (stri
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	// O_EXCL: never overwrite a key another run just created
-	f, err := private.Create(path)
-	if os.IsExist(err) {
-		return loadOrCreateSecret(dir, name, generate)
-	}
+	tmp := filepath.Join(dir, "."+name+".tmp-"+rand.Text())
+	f, err := private.Create(tmp)
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.WriteString(secret + "\n"); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
+	_, err = f.WriteString(secret + "\n")
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Link(tmp, filepath.Join(dir, name))
+	}
+	// Remove also syncs the folder, which puts the link on disk.
+	if err = errors.Join(err, atomicfile.Remove(tmp)); err != nil {
 		return "", err
 	}
-	return secret, f.Close()
+	return secret, nil
 }

@@ -323,13 +323,18 @@ type loopCheck struct {
 	until    time.Time    // end of listening, or of waiting for beacons on a tunnel that carries traffic
 	farEnd   time.Time    // last beacon from the far end; zero if it never sent one
 	ports    map[int]bool // tunnel ports and LAN ports with a link
+	spare    map[int]bool // the last but one ports, kept for its memory
 	received uint64
 }
 
 func (c *loopCheck) restart() { c.phase, c.until = awaitingFarEnd, time.Time{} }
 
 func (c *loopCheck) tick(v loopView, now time.Time) {
-	ports := map[int]bool{}
+	ports := c.spare
+	if ports == nil {
+		ports = map[int]bool{}
+	}
+	clear(ports)
 	for _, t := range v.tunnels {
 		ports[t.index] = true
 	}
@@ -342,7 +347,7 @@ func (c *loopCheck) tick(v loopView, now time.Time) {
 			c.restart()
 		}
 	}
-	c.ports, c.received = ports, v.received
+	c.ports, c.spare, c.received = ports, c.ports, v.received
 
 	switch c.phase {
 	case awaitingFarEnd:
@@ -420,21 +425,23 @@ func (g *LoopGuard) run(ctx context.Context, io loopIO) error {
 	tunnelLoops := map[int]*loopState{}
 	var view loopView
 	var next time.Time
-	var err error
 	fwd := forwardedSincePause{}
 	var check loopCheck
 	rejects := rateLimit{every: beaconRejectLog}
 	for ctx.Err() == nil {
 		if now := time.Now(); !now.Before(next) {
 			next = now.Add(BeaconInterval)
-			view, err = io.view()
+			v, err := io.view()
+			if err == nil {
+				view = v
+			}
 			view.remote = g.remote.Load()
 			if st.tick(now) {
 				g.log.Info("loop cleared")
 				check.loopEnded(now)
 			}
 			switch {
-			case err != nil: // an empty view would look as if every port had gone
+			case err != nil: // an old view cannot show that a new LAN port needs checking, so the check waits
 				g.log.Warn("loop guard: reading the host bridge failed", "err", err)
 			case view.checksFirst():
 				check.tick(view, now)
@@ -509,13 +516,17 @@ func (g *LoopGuard) run(ctx context.Context, io loopIO) error {
 }
 
 func (g *LoopGuard) tickTunnelLoops(loops map[int]*loopState, now time.Time) {
+	ended := false
 	for vni, s := range loops {
 		if s.tick(now) {
 			delete(loops, vni)
+			ended = true
 			g.log.Info("loop cleared through a Remote bridge's tunnel", "port", PortName(vni))
 		}
 	}
-	g.publishTunnelLoops(loops)
+	if ended {
+		g.publishTunnelLoops(loops)
+	}
 }
 
 func (g *LoopGuard) publishTunnelLoops(loops map[int]*loopState) {

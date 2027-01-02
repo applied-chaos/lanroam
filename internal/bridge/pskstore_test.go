@@ -191,3 +191,43 @@ func TestPeekDerivesTheKeyWithoutSaving(t *testing.T) {
 		t.Fatal("peek changed the saved keys")
 	}
 }
+
+type countingKernel struct {
+	bridge.Kernel
+	reads int
+}
+
+func (k *countingKernel) Current() (bridge.Current, error) {
+	k.reads++
+	return k.Kernel.Current()
+}
+
+func TestTickReadsTheKernelOnlyWhileARotationIsPending(t *testing.T) {
+	r := newPSKRig(t)
+	s := r.open()
+	k := &countingKernel{Kernel: bridge.NewFake()}
+	tick := func() {
+		t.Helper()
+		if swapped, err := s.TickKernel(k); err != nil || swapped {
+			t.Fatalf("swapped %t, err %v", swapped, err)
+		}
+	}
+	resolve := func() {
+		t.Helper()
+		ct, _ := r.encapsulate()
+		if _, err := s.Resolve(r.desired(ct)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick()
+	resolve()
+	tick()
+	if k.reads != 0 {
+		t.Fatalf("read the kernel %d times with no rotation pending", k.reads)
+	}
+	resolve()
+	tick()
+	if k.reads != 1 {
+		t.Fatalf("read the kernel %d times with a rotation pending, want 1", k.reads)
+	}
+}
