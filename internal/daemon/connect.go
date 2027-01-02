@@ -303,8 +303,10 @@ func (d *Daemon) connectOnce(ctx context.Context, r state.Device) (Session, stat
 	if err != nil {
 		return nil, state.Connection{}, err
 	}
-	r.Profile.Endpoint = ep
-	conn, err := r.Connection()
+	// r may be saved below, and the disk keeps the Bridge's name.
+	dialled := r
+	dialled.Profile.Endpoint = ep
+	conn, err := dialled.Connection()
 	if err != nil {
 		return nil, conn, fmt.Errorf("invalid profile from Admin: %w", err)
 	}
@@ -324,7 +326,7 @@ func (d *Daemon) connectOnce(ctx context.Context, r state.Device) (Session, stat
 			if serr := d.store.Save(r); serr != nil {
 				d.log().Warn("cannot save preshared key fallback", "network", r.NetworkName, "err", serr)
 			}
-			if conn, err = r.Connection(); err == nil {
+			if conn, err = dialled.Connection(); err == nil {
 				sess, err = connect(conn)
 			}
 		}
