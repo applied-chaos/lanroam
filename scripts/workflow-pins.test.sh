@@ -34,7 +34,6 @@ FNR == 1 { checkout_done(); job_done(); file = FILENAME }
 END { checkout_done(); job_done(); exit bad }
 ' .github/workflows/*.yml || fail=1
 
-# Third-party actions are pinned by commit.
 if grep -nE '^ *(- )?uses: ' .github/workflows/*.yml .github/actions/*/action.yml | grep -vE 'uses: \./|@[0-9a-f]{40} # v'; then
 	echo "FAIL: actions above are not pinned by commit"
 	fail=1

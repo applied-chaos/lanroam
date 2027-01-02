@@ -37,8 +37,7 @@ for s in $secrets; do
   case $out in *"$s"*) echo "FAIL leaked: $s"; bad=1 ;; esac
 done
 
-# Each block: the input on stdin, then strings that must go and strings that must stay.
-redacts() { # NAME "GONE..." "KEPT..."
+redacts() { # NAME "GONE..." "KEPT..." < INPUT
   out=$(sh "$here/diagnose.sh" --redact)
   for s in $2; do case $out in *"$s"*) printf "FAIL %s leaked %s: %s\n" "$1" "$s" "$out"; bad=1 ;; esac; done
   for s in $3; do case $out in *"$s"*) ;; *) printf "FAIL %s lost %s: %s\n" "$1" "$s" "$out"; bad=1 ;; esac; done

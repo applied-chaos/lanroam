@@ -37,7 +37,7 @@ type Calls struct {
 }
 
 // Admin records what the Client did and lets tests decide when a code is approved.
-// Its exported fields are settings. Once a Client is running, change them with Change or Quietly.
+// Its exported fields are settings, and PSKCiphertext what the Client last submitted. Once a Client is running, change them with Change or Quietly.
 type Admin struct {
 	*httptest.Server
 	mu               sync.Mutex
@@ -564,7 +564,7 @@ func (a *Admin) Calls() Calls {
 	return c
 }
 
-// Snapshot returns copies of the calls most tests look at.
+// Snapshot returns three of the lists in Calls.
 func (a *Admin) Snapshot() (registers, revoked, refreshes []string) {
 	c := a.Calls()
 	return c.Registers, c.Revoked, c.Refreshes
@@ -582,7 +582,7 @@ func (a *Admin) SwitchNetwork(id, name string) {
 	a.NetworkID, a.NetworkName = id, name
 }
 
-// Lock and Unlock guard the exported settings and records while a test changes or reads them.
+// Lock and Unlock guard the exported fields while a test changes or reads them.
 func (a *Admin) Lock()   { a.mu.Lock() }
 func (a *Admin) Unlock() { a.mu.Unlock() }
 

@@ -69,7 +69,7 @@ func TestACrashThatCannotRestartLeavesTheComputerOnline(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r.mustCLI("up", "Home")
 			unblock := func() (string, error) {
-				cmd := inNS(nsClient, append([]string{filepath.Join(bins, command[0])}, command[1:]...)...)
+				cmd := inNS(nsClient, append([]string{filepath.Join(builtBinDir, command[0])}, command[1:]...)...)
 				cmd.Env = append(os.Environ(), r.daemonEnv()...)
 				out, err := cmd.CombinedOutput()
 				return string(out), err

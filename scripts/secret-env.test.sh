@@ -1,5 +1,4 @@
 #!/bin/bash
-# Runs secret-env.sh as a workflow step would and reads back what it wrote, as the runner does.
 set -euo pipefail
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)

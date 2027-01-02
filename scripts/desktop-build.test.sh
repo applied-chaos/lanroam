@@ -1,5 +1,4 @@
 #!/bin/bash
-# Runs desktop-build.sh for Linux in a copy of the tree, with the compilers stubbed.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -35,9 +34,10 @@ check() { # ARCH TRIPLE RPMARCH
 check amd64 x86_64-unknown-linux-gnu x86_64
 check arm64 aarch64-unknown-linux-gnu aarch64
 
-for bad in "linux riscv64" "windows arm64"; do
-  # shellcheck disable=SC2086
-  if build $bad v1.2.3; then fail "built for $bad"; fi
-  [ ! -s "$CALLS" ] || fail "started building for $bad"
-done
+refuses() { # OS ARCH
+  if build "$1" "$2" v1.2.3; then fail "built for $1 $2"; fi
+  [ ! -s "$CALLS" ] || fail "started building for $1 $2"
+}
+refuses linux riscv64
+refuses windows arm64
 echo "ok   desktop build"

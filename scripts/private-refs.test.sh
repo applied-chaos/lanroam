@@ -37,7 +37,6 @@ check flagged "host secrethost.example" "$hostfile"
 check clean "host secrethost.example"
 check clean "host other.example" "$hostfile"
 
-# A host file with nothing but comments and one with hosts leave no temporary file behind.
 temps=$(mktemp -d)
 printf '# nothing\n' >"$temps.comments"
 for f in "$hostfile" "$temps.comments"; do

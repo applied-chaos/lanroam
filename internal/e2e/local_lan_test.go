@@ -95,7 +95,7 @@ func TestLocalLANAccessOffKeepsTheVisitedNetworkOut(t *testing.T) {
 		t.Error("setup: a crash left nothing to clean up")
 	}
 	// What the service manager runs when the service stops for any reason.
-	if out, err := r.client(filepath.Join(bins, "lanroamd"), "unblock"); err != nil {
+	if out, err := r.client(filepath.Join(builtBinDir, "lanroamd"), "unblock"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	wantOpen("after a crash")
