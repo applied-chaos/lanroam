@@ -11,6 +11,47 @@ import (
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
+func set(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
+	if len(args) < 3 {
+		return errUsage
+	}
+	switch setting, rest := args[0], args[1:]; {
+	case setting == "mode":
+		return setMode(ctx, c, rest, out)
+	case setting == "local-ipv6" && len(rest) == 2:
+		return setLocalIPv6(ctx, c, rest[0], rest[1], out)
+	case setting == "block-reconnecting" && len(rest) == 2:
+		return setBlockReconnecting(ctx, c, rest[0], rest[1], out)
+	}
+	return errUsage
+}
+
+func setLocalIPv6(ctx context.Context, c *ipc.Client, network, value string, out io.Writer) error {
+	n, err := c.SetLocalIPv6(ctx, network, plan.LocalIPv6(value))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%s local IPv6 is set to %s\n", clean(n.Network), clean(n.LocalIPv6))
+	return nil
+}
+
+func setBlockReconnecting(ctx context.Context, c *ipc.Client, network, value string, out io.Writer) error {
+	on, err := onOff(value)
+	if err != nil {
+		return err
+	}
+	n, err := c.SetBlockReconnecting(ctx, network, on)
+	if err != nil {
+		return err
+	}
+	note := ""
+	if n.Mode == plan.Subnet {
+		note = ", but only applies in full mode"
+	}
+	fmt.Fprintf(out, "%s blocking while reconnecting is %s%s\n", clean(n.Network), onOffText(n.BlockReconnecting), note)
+	return nil
+}
+
 func onOff(v string) (bool, error) {
 	switch v {
 	case "on":

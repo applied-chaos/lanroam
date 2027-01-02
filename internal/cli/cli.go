@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/ipc"
-	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/private"
 	"github.com/applied-chaos/lanroam/internal/version"
 )
@@ -88,33 +87,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			fmt.Fprintf(stdout, "Logged out of %s\n", args[1])
 		}
 	case "up":
-		if len(args) > 2 {
-			fmt.Fprint(stderr, usage)
-			return 2
-		}
-		var n ipc.NetworkInfo
-		if n, err = c.Up(ctx, argAt(args, 1)); err == nil {
-			if n.LANIPv4 != "" {
-				fmt.Fprintf(stdout, "Connected to %s (%s, %s mode)\n", clean(n.Network), clean(n.LANIPv4), clean(n.Mode))
-			} else {
-				fmt.Fprintf(stdout, "Connected to %s (%s mode)\n", clean(n.Network), clean(n.Mode))
-			}
-			if n.RefusedDomain != "" {
-				fmt.Fprintf(stdout, "Warning: %s\n", refusedDomainWarning(n))
-			}
-			if n.LocalDNS {
-				fmt.Fprintf(stdout, "Warning: %s\n", localDNSWarning)
-			}
-			if n.DNSContested {
-				fmt.Fprintf(stdout, "Warning: %s\n", contestedDNSWarning)
-			}
-			if u := n.UpdateRequired; u != nil {
-				fmt.Fprintf(stdout, "Warning: %s %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
-			}
-			if signInDueSoon(n) {
-				fmt.Fprintf(stdout, "Warning: %s\n", signInWarning(n))
-			}
-		}
+		err = up(ctx, c, args[1:], stdout)
 	case "down":
 		if len(args) != 1 {
 			err = errUsage
@@ -122,43 +95,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 			fmt.Fprintln(stdout, "Disconnected")
 		}
 	case "set":
-		if len(args) < 4 {
-			fmt.Fprint(stderr, usage)
-			return 2
-		}
-		switch args[1] {
-		case "mode":
-			err = setMode(ctx, c, args[2:], stdout)
-		case "local-ipv6":
-			if len(args) != 4 {
-				fmt.Fprint(stderr, usage)
-				return 2
-			}
-			var n ipc.NetworkInfo
-			if n, err = c.SetLocalIPv6(ctx, args[2], plan.LocalIPv6(args[3])); err == nil {
-				fmt.Fprintf(stdout, "%s local IPv6 is set to %s\n", clean(n.Network), clean(n.LocalIPv6))
-			}
-		case "block-reconnecting":
-			if len(args) != 4 {
-				fmt.Fprint(stderr, usage)
-				return 2
-			}
-			var on bool
-			if on, err = onOff(args[3]); err != nil {
-				break
-			}
-			var n ipc.NetworkInfo
-			if n, err = c.SetBlockReconnecting(ctx, args[2], on); err == nil {
-				note := ""
-				if n.Mode == plan.Subnet {
-					note = ", but only applies in full mode"
-				}
-				fmt.Fprintf(stdout, "%s blocking while reconnecting is %s%s\n", clean(n.Network), onOffText(n.BlockReconnecting), note)
-			}
-		default:
-			fmt.Fprint(stderr, usage)
-			return 2
-		}
+		err = set(ctx, c, args[1:], stdout)
 	case "diag":
 		err = diag(ctx, c, args[1:], stdout)
 	case "update":
@@ -196,13 +133,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, env Env) 
 	return 0
 }
 
-func argAt(args []string, i int) string {
-	if i < len(args) {
-		return args[i]
-	}
-	return ""
-}
-
 // flags returns the flags of a command, and a parser that refuses anything else among args.
 func flags(name string, args []string) (*flag.FlagSet, func() error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -232,5 +162,40 @@ func diag(ctx context.Context, c *ipc.Client, args []string, out io.Writer) erro
 		return err
 	}
 	fmt.Fprintf(out, "Wrote %s\n", *path)
+	return nil
+}
+
+func up(ctx context.Context, c *ipc.Client, args []string, out io.Writer) error {
+	if len(args) > 1 {
+		return errUsage
+	}
+	ref := ""
+	if len(args) == 1 {
+		ref = args[0]
+	}
+	n, err := c.Up(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if n.LANIPv4 != "" {
+		fmt.Fprintf(out, "Connected to %s (%s, %s mode)\n", clean(n.Network), clean(n.LANIPv4), clean(n.Mode))
+	} else {
+		fmt.Fprintf(out, "Connected to %s (%s mode)\n", clean(n.Network), clean(n.Mode))
+	}
+	if n.RefusedDomain != "" {
+		fmt.Fprintf(out, "Warning: %s\n", refusedDomainWarning(n))
+	}
+	if n.LocalDNS {
+		fmt.Fprintf(out, "Warning: %s\n", localDNSWarning)
+	}
+	if n.DNSContested {
+		fmt.Fprintf(out, "Warning: %s\n", contestedDNSWarning)
+	}
+	if u := n.UpdateRequired; u != nil {
+		fmt.Fprintf(out, "Warning: %s %s\n", requiredUpdateWarning(u), ipc.HowToUpdate)
+	}
+	if signInDueSoon(n) {
+		fmt.Fprintf(out, "Warning: %s\n", signInWarning(n))
+	}
 	return nil
 }
