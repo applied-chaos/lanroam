@@ -63,7 +63,7 @@ type DHCPDirection string
 const (
 	// DHCPFromPort drops what arrives on the port: the Bridge dropping a Remote bridge's LAN.
 	DHCPFromPort DHCPDirection = "from"
-	// DHCPToPort drops what is about to leave through the port: a Remote bridge dropping its own LAN toward the Bridge.
+	// DHCPToPort drops what is about to leave through the port: a Remote bridge dropping its own LAN towards the Bridge.
 	DHCPToPort DHCPDirection = "to"
 )
 

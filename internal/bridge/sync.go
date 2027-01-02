@@ -389,10 +389,10 @@ func (s *Syncer) wsLoop(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		s.log.Warn("admin WebSocket down; polling until it returns", "err", err, "retry_in", backoff)
 		if time.Since(start) > s.cfg.RetryMax {
 			backoff = s.cfg.Retry
 		}
+		s.log.Warn("admin WebSocket down; polling until it returns", "err", err, "retry_in", backoff)
 		if clock.Sleep(ctx, backoff) != nil {
 			return nil
 		}
@@ -419,7 +419,10 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(4 << 20)
 
-	hello, _ := syncproto.Frame(syncproto.TypeHello, s.hello())
+	hello, err := syncproto.Frame(syncproto.TypeHello, s.hello())
+	if err != nil {
+		return fmt.Errorf("hello: %w", err)
+	}
 	if err := writeTimeout(ctx, conn, hello); err != nil {
 		return fmt.Errorf("hello: %w", err)
 	}
@@ -458,7 +461,10 @@ func (s *Syncer) wsSession(ctx context.Context) error {
 				return fmt.Errorf("ping: %w", err)
 			}
 		}
-		b, _ := syncproto.Frame(syncproto.TypeStatus, s.status())
+		b, err := syncproto.Frame(syncproto.TypeStatus, s.status())
+		if err != nil {
+			return fmt.Errorf("status: %w", err)
+		}
 		if err := writeTimeout(ctx, conn, b); err != nil {
 			return fmt.Errorf("status: %w", err)
 		}
@@ -526,7 +532,10 @@ func (s *Syncer) pollOnce(ctx context.Context, session uint64) error {
 		return err
 	}
 	s.applyStateFrom(raw, session)
-	body, _ := json.Marshal(s.status())
+	body, err := json.Marshal(s.status())
+	if err != nil {
+		return fmt.Errorf("status: %w", err)
+	}
 	_, err = s.adminDo(ctx, http.MethodPost, "/bridge/status", body)
 	return err
 }

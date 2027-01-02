@@ -34,7 +34,7 @@ type BridgeLink struct {
 	VNI          int
 	Endpoint     Dial
 	KEMPublicKey string
-	// BlockDHCP drops DHCP server traffic from the LAN toward the Bridge, as Admin sets it; Config.BlockDHCP can only add to it.
+	// BlockDHCP drops DHCP server traffic from the LAN towards the Bridge, as Admin sets it; Config.BlockDHCP can only add to it.
 	BlockDHCP bool
 }
 
