@@ -1,5 +1,6 @@
 use crate::{blocking, daemon_err, install, now, open, os_name, sign_in, updater, AppState};
 use lanroam_core::daemon::{LocalIPv6, LogLine, RouteMode, RoutingUpdate};
+use lanroam_core::files::save_diagnostics;
 use lanroam_core::model::{Page, ViewState};
 use serde::Serialize;
 use std::sync::Arc;
@@ -143,28 +144,38 @@ pub(crate) async fn set_admin_server(url: String, st: State<'_, Arc<AppState>>) 
 }
 
 #[tauri::command]
-pub(crate) fn get_settings(app: AppHandle, st: State<'_, Arc<AppState>>) -> SettingsView {
-    let launch_at_login = app.autolaunch().is_enabled().unwrap_or(false);
-    let s = st.settings.lock().unwrap().clone();
-    SettingsView {
-        launch_at_login,
-        auto_update_check: s.auto_update_check,
-        release_candidates: updater::INSTALLS_UPDATES.then_some(s.release_candidates),
-        last_checked: s.last_checked,
-        version: app.package_info().version.to_string(),
-        app_update: st.shared.lock().unwrap().app_update.clone(),
-    }
+pub(crate) async fn get_settings(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<SettingsView, String> {
+    let st = st.inner().clone();
+    Ok(blocking(move || {
+        let launch_at_login = app.autolaunch().is_enabled().unwrap_or(false);
+        let s = st.settings.lock().unwrap().clone();
+        let app_update = st.shared.lock().unwrap().app_update.clone();
+        SettingsView {
+            launch_at_login,
+            auto_update_check: s.auto_update_check,
+            release_candidates: updater::INSTALLS_UPDATES.then_some(s.release_candidates),
+            last_checked: s.last_checked,
+            version: app.package_info().version.to_string(),
+            app_update,
+        }
+    })
+    .await)
 }
 
 #[tauri::command]
-pub(crate) fn set_launch_at_login(enabled: bool, app: AppHandle) -> Result<(), String> {
-    let l = app.autolaunch();
-    (if enabled { l.enable() } else { l.disable() }).map_err(|e| e.to_string())
+pub(crate) async fn set_launch_at_login(enabled: bool, app: AppHandle) -> Result<(), String> {
+    blocking(move || {
+        let l = app.autolaunch();
+        (if enabled { l.enable() } else { l.disable() }).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn set_auto_update(enabled: bool, st: State<'_, Arc<AppState>>) -> Result<(), String> {
-    st.save_settings(|s| s.auto_update_check = enabled)?;
+pub(crate) async fn set_auto_update(enabled: bool, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let st = st.inner().clone();
+    let saving = st.clone();
+    blocking(move || saving.save_settings(|s| s.auto_update_check = enabled)).await?;
     if enabled {
         let _ = st.update_wake.send(());
     }
@@ -172,15 +183,20 @@ pub(crate) fn set_auto_update(enabled: bool, st: State<'_, Arc<AppState>>) -> Re
 }
 
 #[tauri::command]
-pub(crate) fn set_release_candidates(enabled: bool, st: State<'_, Arc<AppState>>) -> Result<(), String> {
-    updater::choose_release_candidates(st.inner(), enabled)
+pub(crate) async fn set_release_candidates(enabled: bool, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let st = st.inner().clone();
+    blocking(move || updater::choose_release_candidates(&st, enabled)).await
 }
 
 #[tauri::command]
 pub(crate) async fn check_update(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<Option<String>, String> {
     let found = updater::check_for_update(&app, st.inner()).await?;
-    updater::record_update_check(st.inner(), found.clone(), now());
-    Ok(found)
+    let st = st.inner().clone();
+    Ok(blocking(move || {
+        updater::record_update_check(&st, found.clone(), now());
+        found
+    })
+    .await)
 }
 
 #[tauri::command]
@@ -197,17 +213,19 @@ pub(crate) async fn get_logs(st: State<'_, Arc<AppState>>) -> Result<Vec<LogLine
 #[tauri::command]
 pub(crate) async fn export_diag(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<String, String> {
     let st = st.inner().clone();
-    let (diag, logs) = blocking(move || (st.daemon.diag(), st.daemon.logs())).await;
-    let bundle = serde_json::json!({
-        "app_version": app.package_info().version.to_string(),
-        "os": os_name(),
-        "daemon": serde_json::from_str::<serde_json::Value>(&diag.map_err(daemon_err)?).map_err(|e| e.to_string())?,
-        "logs": logs.map_err(daemon_err)?,
-    });
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    let path = dir.join(format!("lanroam-diagnostics-{}.json", now()));
-    std::fs::write(&path, serde_json::to_string_pretty(&bundle).unwrap()).map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().into_owned())
+    blocking(move || {
+        let diag = st.daemon.diag().map_err(daemon_err)?;
+        let bundle = serde_json::json!({
+            "app_version": app.package_info().version.to_string(),
+            "os": os_name(),
+            "daemon": serde_json::from_str::<serde_json::Value>(&diag).map_err(|e| e.to_string())?,
+            "logs": st.daemon.logs().map_err(daemon_err)?,
+        });
+        let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+        let path = save_diagnostics(&dir, now(), &serde_json::to_string_pretty(&bundle).unwrap()).map_err(|e| e.to_string())?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
 }
 
 #[tauri::command]

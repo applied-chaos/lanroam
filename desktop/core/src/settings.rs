@@ -56,7 +56,7 @@ impl Settings {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self).unwrap())
+        crate::files::replace(path, &serde_json::to_string_pretty(self).unwrap())
     }
 
     /// True when automatic update checks are enabled and none ran within the last 24 hours.
@@ -105,6 +105,35 @@ mod tests {
         assert_eq!(Settings::load(&path), Settings::default());
         std::fs::write(&path, "{}").unwrap();
         assert!(Settings::load(&path).auto_update_check);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_replaces_the_file_whole_and_keeps_it_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lrs{}", crate::pkce::random_token(6).replace(['-', '_'], "x")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let earlier = dir.join("earlier");
+        std::fs::hard_link(&path, &earlier).unwrap();
+
+        Settings::default().save(&path).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&earlier).unwrap(),
+            "old",
+            "the old file was written over in place"
+        );
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "a temporary file was left");
+
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("full")).unwrap();
+        assert!(Settings::default().save(&blocked).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "a failed save left a temporary file");
         let _ = std::fs::remove_dir_all(dir);
     }
 
