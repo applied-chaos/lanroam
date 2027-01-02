@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
@@ -19,17 +21,32 @@ import (
 // Runner runs a command with stdin and returns its stdout. Secrets only ever travel on stdin.
 type Runner func(stdin []byte, name string, args ...string) ([]byte, error)
 
-// ExecRunner runs real commands; a failure carries the command's stderr, never its stdin.
+// commandTimeout is far longer than any of these commands takes on a busy router.
+const commandTimeout = 10 * time.Second
+
+// ExecRunner runs real commands and kills one that hangs; a failure carries the command's stderr, never its stdin.
 func ExecRunner(stdin []byte, name string, args ...string) ([]byte, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Stdin = bytes.NewReader(stdin)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	return runnerWithin(commandTimeout)(stdin, name, args...)
+}
+
+func runnerWithin(timeout time.Duration) Runner {
+	return func(stdin []byte, name string, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.WaitDelay = time.Second // a child that outlives the kill can hold the output open
+		cmd.Stdin = bytes.NewReader(stdin)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil && ctx.Err() != nil {
+			err = fmt.Errorf("gave no answer within %s: %w", timeout, err)
+		}
+		if err != nil {
+			return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		}
+		return out, nil
 	}
-	return out, nil
 }
 
 const (
