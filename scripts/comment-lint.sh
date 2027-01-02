@@ -61,7 +61,7 @@ status=0
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
 { git diff --name-only --diff-filter=AMR "$base"; git ls-files --others --exclude-standard; } |
-	grep -E '\.(go|ts|tsx|vue)$' | grep -Ev '(^|/)(vendor|node_modules)/|\.gen\.go$' | sort -u >"$list" || true
+	grep -E '\.(go|rs|js|mjs|ts|tsx|vue)$' | grep -Ev '(^|/)(vendor|node_modules)/|\.gen\.go$' | sort -u >"$list" || true
 
 while IFS= read -r f; do
 	[ -f "$f" ] || continue
