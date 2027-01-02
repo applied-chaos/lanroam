@@ -67,3 +67,16 @@ func TestRouters6RemembersABoundedNumber(t *testing.T) {
 		t.Fatalf("got %v with %d remembered: expired routers still take up room", got, len(rs.seen))
 	}
 }
+
+func TestTheFirstOfTwoRoutersInOneClockTickIsKept(t *testing.T) {
+	one, two := netip.MustParseAddr("fe80::1"), netip.MustParseAddr("fe80::2")
+	home := []plan.HomePrefix{{Prefix: netip.MustParsePrefix("2001:db8:5:1::/64"), Valid: 1800}}
+	now := time.Now()
+	var rs routers6
+	rs.saw(two, time.Hour, nil, now)
+	rs.saw(one, time.Hour, home, now)
+	rs.saw(two, time.Hour, home, now)
+	if r, ok := rs.routerFor(netip.MustParseAddr("2001:db8:5:1::20"), now); !ok || r != one {
+		t.Errorf("router %v, want %v, which advertised the prefix first", r, one)
+	}
+}

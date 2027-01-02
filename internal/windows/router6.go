@@ -20,8 +20,9 @@ const (
 // routers6 are the home LAN's IPv6 routers, from their advertisements. Our adapter ignores the default routes in them, so
 // Windows does not keep the routers anywhere we could read them. The zero value is ready.
 type routers6 struct {
-	mu   sync.Mutex
-	seen []router6
+	mu       sync.Mutex
+	seen     []router6
+	arrivals int
 }
 
 type router6 struct {
@@ -30,7 +31,11 @@ type router6 struct {
 	prefixes map[netip.Prefix]validity
 }
 
-type validity struct{ since, until time.Time }
+// validity is when a prefix ends. Arrivals are counted, not timed, as two can share a tick of the Windows clock.
+type validity struct {
+	arrival int
+	until   time.Time
+}
 
 // saw notes an advertisement. One may leave out prefixes that an earlier one gave, which stay.
 func (rs *routers6) saw(from netip.Addr, life time.Duration, prefixes []plan.HomePrefix, now time.Time) {
@@ -60,7 +65,8 @@ func (rs *routers6) saw(from netip.Addr, life time.Duration, prefixes []plan.Hom
 		case !known && len(r.prefixes) == maxPrefixes6:
 			continue
 		case !known:
-			v.since = now
+			rs.arrivals++
+			v.arrival = rs.arrivals
 		}
 		v.until = now.Add(time.Duration(p.Valid) * time.Second)
 		r.prefixes[p.Prefix] = v
@@ -72,14 +78,14 @@ func (rs *routers6) saw(from netip.Addr, life time.Duration, prefixes []plan.Hom
 func (rs *routers6) routerFor(a netip.Addr, now time.Time) (router netip.Addr, ok bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	var since time.Time
+	var first int
 	for _, r := range rs.seen {
 		if now.After(r.expires) {
 			continue
 		}
 		for p, v := range r.prefixes {
-			if p.Contains(a) && !now.After(v.until) && (!ok || v.since.Before(since)) {
-				router, since, ok = r.addr, v.since, true
+			if p.Contains(a) && !now.After(v.until) && (!ok || v.arrival < first) {
+				router, first, ok = r.addr, v.arrival, true
 			}
 		}
 	}

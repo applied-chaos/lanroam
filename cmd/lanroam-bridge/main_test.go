@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -262,6 +263,9 @@ func TestStatusAndHealthCreateNoKeys(t *testing.T) {
 }
 
 func TestOnOpenWRTAPlainShellUsesTheServicesSettings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runs a shell script, and the Bridge does not run on Windows")
+	}
 	script := filepath.Join(t.TempDir(), "lanroam")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"init $*\"\nexit 3\n"), 0o700); err != nil {
 		t.Fatal(err)
