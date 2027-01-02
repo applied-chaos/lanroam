@@ -67,11 +67,11 @@ func ParseLease(out string) (plan.Lease, bool) {
 // ParseRoutes reads `netstat -rn -f inet`, skipping cloned, ARP and broadcast entries. Of the interface-scoped ones it keeps
 // the physical defaults, last: macOS scopes those while the tunnel is primary.
 func ParseRoutes(out string) []plan.SystemRoute {
-	rs, scoped := parseRoutes(out)
+	rs, scoped := parseRoutes(out, parseDest)
 	return append(rs, scoped...)
 }
 
-func parseRoutes(out string) (rs, scopedDefaults []plan.SystemRoute) {
+func parseRoutes(out string, parseDest func(string) (netip.Prefix, bool)) (rs, scopedDefaults []plan.SystemRoute) {
 	for _, line := range strings.Split(out, "\n") {
 		cols := strings.Fields(line)
 		if len(cols) < 4 || strings.ContainsAny(cols[2], "WLb") {
@@ -158,25 +158,22 @@ func parseInet6(cols []string) (netip.Prefix, bool) {
 	return p, err == nil
 }
 
-// ParseRoutes6 is ParseRoutes for `netstat -rn -f inet6`. It also skips link-local routes, which carry a zone.
+// ParseRoutes6 reads the unscoped routes of `netstat -rn -f inet6`, skipping what ParseRoutes does and link-local ones, which
+// carry a zone.
 func ParseRoutes6(out string) []plan.SystemRoute {
-	var rs []plan.SystemRoute
-	for _, line := range strings.Split(out, "\n") {
-		cols := strings.Fields(line)
-		if len(cols) < 4 || strings.ContainsAny(cols[2], "WLIb") {
-			continue
-		}
-		dest, err := netip.ParsePrefix(cols[0])
-		if a, aerr := netip.ParseAddr(cols[0]); aerr == nil && a.Zone() == "" {
-			dest, err = netip.PrefixFrom(a, a.BitLen()), nil
-		}
-		if err != nil {
-			continue
-		}
-		gw, _ := netip.ParseAddr(cols[1])
-		rs = append(rs, plan.SystemRoute{Dest: dest, Interface: cols[3], Gateway: gw, Host: strings.Contains(cols[2], "H")})
-	}
+	rs, _ := parseRoutes(out, parseDest6)
 	return rs
+}
+
+func parseDest6(s string) (netip.Prefix, bool) {
+	if s == "default" {
+		return netip.PrefixFrom(netip.IPv6Unspecified(), 0), true
+	}
+	if a, err := netip.ParseAddr(s); err == nil {
+		return netip.PrefixFrom(a, a.BitLen()), a.Is6() && a.Zone() == ""
+	}
+	p, err := netip.ParsePrefix(s)
+	return p, err == nil && p.Addr().Is6()
 }
 
 func parseDest(s string) (netip.Prefix, bool) {

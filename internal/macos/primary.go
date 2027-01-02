@@ -78,7 +78,11 @@ func readRoutes(ctx context.Context, r Runner, family string) ([]plan.SystemRout
 	if err != nil {
 		return nil, err
 	}
-	routes, scoped := parseRoutes(out)
+	parse := parseDest
+	if family == "inet6" {
+		parse = parseDest6
+	}
+	routes, scoped := parseRoutes(out, parse)
 	if len(scoped) > 1 {
 		nwi, _ := r.Run(ctx, "", cmdScutil, "--nwi")
 		ranked := rankedInterfaces(nwi)
