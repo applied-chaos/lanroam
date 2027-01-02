@@ -66,18 +66,18 @@ func (p *port) SetLink(up bool) error {
 }
 func (p *port) Close() error { p.once.Do(func() { close(p.closed) }); return nil }
 
-// bridge is a WireGuard peer on loopback that sees the inner packets.
+// bridge is a WireGuard peer that sees the inner packets.
 type bridge struct {
 	tun *tuntest.ChannelTUN
 	key state.Key
 	at  netip.AddrPort
 }
 
-func newBridge(t *testing.T, peer, psk state.Key) *bridge {
+func newBridge(t *testing.T, peer, psk state.Key, bind conn.Bind) *bridge {
 	t.Helper()
 	priv := state.Key{9: 7}
 	b := &bridge{tun: tuntest.NewChannelTUN(), key: public(t, priv)}
-	dev := device.NewDevice(b.tun.TUN(), conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	dev := device.NewDevice(b.tun.TUN(), bind, device.NewLogger(device.LogLevelSilent, ""))
 	t.Cleanup(dev.Close)
 	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=0\npublic_key=%s\npreshared_key=%s\nallowed_ip=100.96.0.2/32\n",
 		hex.EncodeToString(priv[:]), hex.EncodeToString(peer[:]), hex.EncodeToString(psk[:]))); err != nil {
@@ -129,12 +129,17 @@ func encap(f []byte) []byte {
 
 func startPlane(t *testing.T) (windows.Plane, *port, *bridge) {
 	t.Helper()
+	return startPlaneOver(t, conn.NewDefaultBind(), conn.NewDefaultBind())
+}
+
+func startPlaneOver(t *testing.T, ours, bridges conn.Bind) (windows.Plane, *port, *bridge) {
+	t.Helper()
 	priv, psk := state.Key{5: 5}, state.Key{3}
-	br := newBridge(t, public(t, priv), psk)
+	br := newBridge(t, public(t, priv), psk, bridges)
 	pt := newPort()
 	pl, err := windows.NewPlaneOn(windows.PlaneConfig{
 		Endpoint: br.at, Local: local, Remote: remote, PrivateKey: priv, PeerPublicKey: br.key, PresharedKey: psk, Keepalive: 25, MTU: 1420, MAC: ourMAC,
-	}, pt, conn.NewDefaultBind(), slog.New(slog.DiscardHandler))
+	}, pt, ours, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,71 +195,59 @@ func numbered(dst, src net.HardwareAddr, i int) []byte {
 	return frame(dst, src, 0x0800, bytes.Repeat([]byte{byte(i), byte(i >> 8)}, 600))
 }
 
-// checkBurst reads total numbered frames. Some may be lost or overtaken on the way, but none damaged or repeated.
-func checkBurst(total int, next func() ([]byte, bool)) (overtaken int, err error) {
-	seen := map[int]bool{}
-	last := -1
-	for len(seen) < total {
-		f, ok := next()
-		if !ok {
-			break
+// checkBurst reads numbered frames until it has all of them, in order and undamaged.
+func checkBurst(total int, next func() ([]byte, error)) error {
+	for want := range total {
+		f, err := next()
+		if err != nil {
+			return fmt.Errorf("frame %d of %d: %w", want, total, err)
 		}
 		if len(f) != 14+1200 || !bytes.Equal(f[14:], bytes.Repeat(f[14:16], 600)) {
-			return overtaken, fmt.Errorf("a frame after %d arrived damaged", last)
+			return fmt.Errorf("frame %d arrived damaged", want)
 		}
-		i := int(f[14]) | int(f[15])<<8
-		if seen[i] {
-			return overtaken, fmt.Errorf("frame %d arrived twice, the second time after frame %d", i, last)
+		if i := int(f[14]) | int(f[15])<<8; i != want {
+			return fmt.Errorf("frame %d arrived in place of frame %d", i, want)
 		}
-		seen[i] = true
-		if i < last {
-			overtaken++
-		}
-		last = i
 	}
-	if len(seen) < total/2 {
-		return overtaken, fmt.Errorf("only %d of %d frames arrived", len(seen), total)
-	}
-	return overtaken, nil
+	return nil
 }
 
 func TestPlaneKeepsBurstsIntactBothWays(t *testing.T) {
-	_, pt, br := startPlane(t)
+	ours, bridges := newWires()
+	_, pt, br := startPlaneOver(t, ours, bridges)
+	// The Bridge can only send once it has heard from us with the new keys. Until then WireGuard keeps just a few packets.
+	pt.in <- numbered(lanMAC, ourMAC, 0)
+	recv(t, br.tun.Inbound)
+
 	const total = 5000
-	take := func(ch <-chan []byte) ([]byte, bool) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // only a hang takes this long
+	defer cancel()
+	take := func(ch <-chan []byte) ([]byte, error) {
 		select {
 		case b := <-ch:
-			return b, true
-		case <-time.After(2 * time.Second): // lost frames never come; a shorter wait mistakes a busy machine for loss
-			return nil, false
+			return b, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
-	go func() {
+	send := func(ch chan<- []byte, packet func(i int) []byte) {
 		for i := range total {
-			pt.in <- numbered(lanMAC, ourMAC, i)
+			select {
+			case ch <- packet(i):
+			case <-ctx.Done():
+				return
+			}
 		}
-	}()
-	go func() {
-		for i := range total {
-			br.tun.Outbound <- encap(numbered(ourMAC, lanMAC, i))
-		}
-	}()
+	}
+	go send(pt.in, func(i int) []byte { return numbered(lanMAC, ourMAC, i) })
+	go send(br.tun.Outbound, func(i int) []byte { return encap(numbered(ourMAC, lanMAC, i)) })
 	down := make(chan error, 1)
-	go func() {
-		n, err := checkBurst(total, func() ([]byte, bool) { return take(pt.out) })
-		t.Logf("from the Bridge: %d overtaken", n)
-		down <- err
-	}()
-	n, err := checkBurst(total, func() ([]byte, bool) {
-		p, ok := take(br.tun.Inbound)
-		if !ok {
-			return nil, false
-		}
+	go func() { down <- checkBurst(total, func() ([]byte, error) { return take(pt.out) }) }()
+	if err := checkBurst(total, func() ([]byte, error) {
+		p, err := take(br.tun.Inbound)
 		f, _ := vxlan.InnerFrame(p, local, lanMAC)
-		return f, true
-	})
-	t.Logf("to the Bridge: %d overtaken", n)
-	if err != nil {
+		return f, err
+	}); err != nil {
 		t.Errorf("to the Bridge: %v", err)
 	}
 	if err := <-down; err != nil {
@@ -293,39 +286,48 @@ func TestPlanePingsTheBridge(t *testing.T) {
 	}
 }
 
-func advert(from netip.Addr, lifetime uint16) []byte {
-	ip := make([]byte, 40, 56)
-	ip[0], ip[5], ip[6], ip[7] = 0x60, 16, 58, 255
-	copy(ip[8:], from.AsSlice())
-	copy(ip[24:], netip.MustParseAddr("ff02::1").AsSlice())
+// advert is a router advertisement for prefix, a /64.
+func advert(from netip.Addr, lifetime uint16, prefix string) []byte {
+	option := []byte{3, 4, 64, 0xc0, 0, 0, 0x1c, 0x20, 0, 0, 7, 8, 0, 0, 0, 0}
+	option = append(option, netip.MustParseAddr(prefix).AsSlice()...)
 	ra := make([]byte, 16)
 	ra[0] = 134
 	binary.BigEndian.PutUint16(ra[6:], lifetime)
+	ra = append(ra, option...)
+	ip := make([]byte, 40)
+	ip[0], ip[5], ip[6], ip[7] = 0x60, byte(len(ra)), 58, 255
+	copy(ip[8:], from.AsSlice())
+	copy(ip[24:], netip.MustParseAddr("ff02::1").AsSlice())
 	return encap(frame(allNodes, lanMAC, 0x86dd, append(ip, ra...)))
 }
 
 func TestPlaneFollowsRouterAdvertisements(t *testing.T) {
 	pl, pt, br := startPlane(t)
+	const homePrefix = "2001:db8:5:1::"
+	ours := netip.MustParseAddr("2001:db8:5:1::20")
 	is := func(want string) func() bool {
 		return func() bool {
-			r, ok := pl.Router6()
+			r, ok := pl.Router6(ours)
 			return ok == (want != "") && (want == "" || r == netip.MustParseAddr(want))
 		}
 	}
 	one, two := netip.MustParseAddr("fe80::1"), netip.MustParseAddr("fe80::2")
 	send := func(b []byte) { br.tun.Outbound <- b; recv(t, pt.out) }
-	send(advert(netip.MustParseAddr("2001:db8::1"), 1800))
-	send(advert(two, 0))
+	send(advert(netip.MustParseAddr("2001:db8::1"), 1800, homePrefix))
+	send(advert(two, 0, homePrefix))
+	send(advert(two, 1800, "fd00:7::"))
 	if !is("")() {
-		t.Fatal("took a router that is not one")
+		t.Fatal("took a router that is not one, or not ours")
 	}
-	send(advert(one, 1800))
+	send(advert(one, 1800, homePrefix))
 	eventually(t, "router", is("fe80::1"))
-	send(advert(two, 1800))
+	send(advert(two, 1800, homePrefix))
 	if !is("fe80::1")() {
 		t.Error("a second router displaced the first")
 	}
-	send(advert(one, 0))
+	send(advert(one, 0, homePrefix))
+	eventually(t, "the router that is left", is("fe80::2"))
+	send(advert(two, 0, homePrefix))
 	eventually(t, "withdrawal", is(""))
 }
 

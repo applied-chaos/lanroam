@@ -1436,6 +1436,33 @@ func TestAllowLocalIPv6DoesNotBlockWhenHomeIPv6Disappears(t *testing.T) {
 	}
 }
 
+func TestIPv6StaysInTheTunnelWhileTheHomeRouterCannotBeRead(t *testing.T) {
+	for _, tool := range []string{"/sbin/ifconfig feth100", "/usr/sbin/ndp -rn", "/usr/sbin/ndp -pn"} {
+		t.Run(tool, func(t *testing.T) {
+			r := newRig(t)
+			r.sys.ifconfig = v6Addr
+			r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+			sp := r.spec(plan.Full)
+			sp.LocalIPv6 = plan.AllowIPv6
+			s, err := r.b.Connect(context.Background(), sp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.sys.mu.Lock()
+			r.sys.cmds = nil
+			r.sys.fail[tool] = "interrupted"
+			r.sys.mu.Unlock()
+			h := s.Health(context.Background())
+			if h.State != daemon.SessionConnected || !slices.ContainsFunc(h.Routes, func(r plan.Route) bool { return r.Dest.String() == "::/1" }) {
+				t.Fatalf("health: %+v", h)
+			}
+			if r.sys.saw("/sbin/route -n delete -inet6 ::/1 " + lanRouter6) {
+				t.Fatal("a failed reading removed the routes home")
+			}
+		})
+	}
+}
+
 func TestOversizedLeasesAreRefusedAtConnectAndOnRenewal(t *testing.T) {
 	huge := strings.Replace(getpacket, "255.255.252.0", "128.0.0.0", 1)
 	r := newRig(t)

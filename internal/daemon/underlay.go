@@ -30,7 +30,7 @@ const (
 
 // Debounce reports current once at the start, then after each burst of raw signals: when they pause for settleTime, or
 // every maxSettleTime while they don't. A slow reader gets only the latest. It stops when ctx ends, or when raw closes,
-// after reporting a burst still settling.
+// after reporting a burst still settling. A nil raw never signals, for a system whose changes cannot be watched.
 func Debounce(ctx context.Context, raw <-chan struct{}, current func() Underlay) <-chan Underlay {
 	out := make(chan Underlay, 1)
 	go func() {

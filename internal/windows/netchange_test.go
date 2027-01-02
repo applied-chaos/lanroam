@@ -41,7 +41,7 @@ func TestUnrelatedNetworkChangesKeepTheSession(t *testing.T) {
 			r := newRig(t)
 			s := r.connect(r.spec(mode))
 			before := s.Health(context.Background())
-			underlay := windows.CurrentUnderlay(r.sys)
+			underlay := windows.UnderlayOf(r.sys)
 			if before.State != daemon.SessionConnected || underlay.Interface != ethGUID {
 				t.Fatalf("setup: health %+v, underlay %+v", before, underlay)
 			}
@@ -52,7 +52,7 @@ func TestUnrelatedNetworkChangesKeepTheSession(t *testing.T) {
 				if h.State != daemon.SessionConnected || h.Lease != before.Lease || !slices.Equal(h.Routes, before.Routes) {
 					t.Fatalf("%s: health %+v", c.name, h)
 				}
-				if got := windows.CurrentUnderlay(r.sys); got != underlay {
+				if got := windows.UnderlayOf(r.sys); got != underlay {
 					t.Fatalf("%s: underlay moved from %+v to %+v", c.name, underlay, got)
 				}
 				if !slices.Equal(r.plane.bound, bound) || !r.plane.link {

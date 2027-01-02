@@ -76,3 +76,25 @@ func TestHomePrefixValidForIgnoresSuddenExpiry(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvertisedPrefixesAreThoseAnAddressCanComeFrom(t *testing.T) {
+	got := plan.AdvertisedPrefixes(advert(
+		prefixOption("2001:db8:5:1::/64", 0x80|0x40, 7200, 1800),
+		prefixOption("2001:db8:5:2::/64", 0x80, 7200, 1800), // addresses by DHCPv6
+		prefixOption("fd00:160::/64", 0x40, 0, 0),           // withdrawn
+		prefixOption("2001:db8:5:3::/64", 0, 7200, 1800),    // neither on-link nor for addresses
+		prefixOption("2000::/3", 0x80, 7200, 1800),
+		prefixOption("fe80::/64", 0x80, 7200, 1800),
+	))
+	want := []plan.HomePrefix{
+		{Prefix: pfx("2001:db8:5:1::/64"), OnLink: true, Valid: 7200, Preferred: 1800},
+		{Prefix: pfx("2001:db8:5:2::/64"), OnLink: true, Valid: 7200, Preferred: 1800},
+		{Prefix: pfx("fd00:160::/64")},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	if got := plan.AdvertisedPrefixes(advert([]byte{3, 0})); got != nil {
+		t.Errorf("malformed: %+v", got)
+	}
+}

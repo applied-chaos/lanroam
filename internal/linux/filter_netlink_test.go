@@ -65,7 +65,7 @@ func newVisitor(t *testing.T, local plan.LocalIPv6) *fullIPv6Host {
 	if err := f.s.installPin(netlink.Route{LinkIndex: f.phys.Attrs().Index, Gw: visitedRouter.AsSlice()}); err != nil {
 		t.Fatal(err)
 	}
-	f.s.setLease(dhcp.Lease{Address: netipAddr(a.IP), Subnet: netip.MustParsePrefix("192.168.160.0/24"),
+	f.s.setLease(dhcp.Lease{Address: netipAddr(a.IP), Subnet: netip.MustParsePrefix("192.168.160.0/24"), Router: netip.MustParseAddr("192.168.160.1"),
 		DNS: []netip.Addr{homeRouter}, Domain: "home.lan", Duration: time.Hour})
 	return f
 }
@@ -254,7 +254,7 @@ func TestNetlinkASessionWithoutItsIPv6FilterIsLost(t *testing.T) {
 	f := newVisitor(t, plan.AllowIPv6)
 	f.healthy(t)
 	sendRA(t, f.homeLAN, 1800)
-	waitFor(t, "the home LAN router", func() bool { return (&netlinkIPv6Ops{s: f.s, vx: f.vx}).LANRouter() == f.homeRouter })
+	waitFor(t, "the home LAN router", func() bool { router, err := f.s.lanRouter6(f.vx); return err == nil && router == f.homeRouter })
 	if err := f.s.spec.Journal.Close(); err != nil {
 		t.Fatal(err)
 	}

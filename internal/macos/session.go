@@ -43,14 +43,11 @@ type session struct {
 		script    string
 	}
 	v6 struct {
-		addr          string
-		routes        bool
-		routeIDs      []uint64
-		pinnedRouter  string
-		defaultRouter string
-		prefixes      []netip.Prefix
-		subnetRouter  string
-		blockIDs      map[netip.Prefix]uint64
+		addr         string
+		full         plan.FullIPv6
+		pinnedRouter string
+		prefixes     []netip.Prefix // Subnet mode's
+		subnetRouter string
 	}
 }
 
@@ -62,11 +59,13 @@ type endpointPin struct {
 
 func newSession(b *Backend, spec daemon.Spec) *session {
 	c := spec.Conn
-	return &session{b: b, spec: spec, mtu: c.MTU - vxlan.Overhead, cfg: PlaneConfig{
+	s := &session{b: b, spec: spec, mtu: c.MTU - vxlan.Overhead, cfg: PlaneConfig{
 		FrameInterface: peerIface, Endpoint: c.Endpoint, Local: c.Device, Remote: c.Bridge,
 		PrivateKey: c.PrivateKey.String(), PeerPublicKey: c.BridgeKey.String(), PresharedKey: c.PSK.String(), Keepalive: c.Keepalive,
 		MAC: vxlan.MAC(spec.MACSeed),
 	}}
+	s.v6.full.Local = spec.LocalIPv6
+	return s
 }
 
 func (s *session) Health(ctx context.Context) daemon.Health {
@@ -182,11 +181,9 @@ func (s *session) ourRoutes() []plan.Route {
 
 func (s *session) installedRoutes() []plan.Route {
 	rs := s.ourRoutes()
-	if s.v6.routes {
-		if gw, err := netip.ParseAddr(s.v6.defaultRouter); err == nil {
-			for _, r := range plan.IPv6Default {
-				rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(r.Dest), Via: plan.NextHop{Gateway: gw}})
-			}
+	if gw := s.v6.full.Router(); gw.IsValid() {
+		for _, r := range plan.IPv6Default {
+			rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(r.Dest), Via: plan.NextHop{Gateway: gw}})
 		}
 	}
 	if gw, err := netip.ParseAddr(s.v6.subnetRouter); err == nil {
@@ -214,7 +211,7 @@ func (s *session) missingRoutes(table []plan.SystemRoute) []string {
 }
 
 func (s *session) v6Intact(ctx context.Context) bool {
-	if !s.v6.routes {
+	if !s.v6.full.Router().IsValid() {
 		return true
 	}
 	for _, r := range plan.IPv6Default {

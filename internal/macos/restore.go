@@ -173,8 +173,7 @@ func (s *session) restoreIPv6(ctx context.Context) error {
 	}
 	if s.blockLocalIPv6() {
 		// Local IPv6 stays blocked, so the health check can bring the routes back whenever the home LAN's IPv6 returns.
-		_ = s.installBlock6(ctx)
-		s.removeDefault6(ctx)
+		_, _ = s.v6.full.Follow(ipv6Ops{ctx, s}, netip.Addr{})
 		return nil
 	}
 	// Without these routes the filter would open local IPv6, so wait for them.
@@ -191,21 +190,16 @@ func (s *session) forgetSubnetRoutes6() { s.v6.subnetRouter = "" }
 func (s *session) forgetPrimary() { s.primary.script = "" }
 
 func (s *session) restoreDefault6(ctx context.Context) bool {
-	out, _ := s.tool(ctx, cmdIfconfig, hostIface)
-	addr := GlobalIPv6(out)
-	if addr == "" {
+	router, err := s.homeIPv6(ctx)
+	if err != nil || !router.IsValid() {
 		return false
 	}
-	router, _ := s.lanRouter6(ctx, addr)
-	if router == "" {
-		return false
-	}
-	if router != s.v6.defaultRouter {
-		_, err := s.routeGlobalIPv6(ctx)
+	if router != s.v6.full.Router() {
+		_, err := s.v6.full.Follow(ipv6Ops{ctx, s}, router)
 		return err == nil && s.v6Intact(ctx)
 	}
 	for _, r := range plan.IPv6Default { // journalled when first added
-		_, _ = s.tool(ctx, cmdRoute, "-n", "add", "-inet6", r.Dest, router)
+		_, _ = s.tool(ctx, cmdRoute, "-n", "add", "-inet6", r.Dest, router.String())
 	}
 	return s.v6Intact(ctx)
 }

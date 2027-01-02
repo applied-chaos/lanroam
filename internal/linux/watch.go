@@ -58,11 +58,11 @@ func (b *Backend) Watch(ctx context.Context) <-chan daemon.Underlay {
 			}
 		}
 	}()
-	return daemon.Debounce(ctx, raw, CurrentUnderlay)
+	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return CurrentUnderlay(ctx) })
 }
 
 // CurrentUnderlay is the physical network with the preferred default route, IPv4 before IPv6, or zero while offline.
-func CurrentUnderlay() daemon.Underlay {
+func CurrentUnderlay(context.Context) daemon.Underlay {
 	for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
 		rs, err := netlink.RouteList(nil, family)
 		if err != nil {

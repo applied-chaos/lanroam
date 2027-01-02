@@ -12,7 +12,7 @@ import (
 )
 
 // openLocalIPv6: the user lets IPv6 use the local network, and the home LAN has none.
-func (s *session) openLocalIPv6() bool { return !s.blockLocalIPv6() && !s.v6.routes }
+func (s *session) openLocalIPv6() bool { return !s.blockLocalIPv6() && !s.v6.full.Router().IsValid() }
 
 // sessionRules keep traffic in the tunnel whatever the routes say. Names may go only to this computer's own virtual
 // machines, to nameservers and over AirDrop's radio link.
