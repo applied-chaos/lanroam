@@ -48,6 +48,7 @@ type bsdWG struct {
 type bsdPeer struct {
 	psk      wgtypes.Key
 	endpoint string
+	shaken   int64
 	allowed  string
 	ka       int
 }
@@ -247,7 +248,7 @@ func (h *bsdHost) wgCmd(stdin []byte, a []string) ([]byte, error) {
 			if p.ka != 0 {
 				ka = strconv.Itoa(p.ka)
 			}
-			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t0\t0\t0\t%s\n", k, psk, p.endpoint, p.allowed, ka)
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%d\t0\t0\t%s\n", k, psk, p.endpoint, p.allowed, p.shaken, ka)
 		}
 		return []byte(b.String()), nil
 	}

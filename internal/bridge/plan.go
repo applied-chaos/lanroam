@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"net/netip"
 	"slices"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/applied-chaos/lanroam/internal/syncproto"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
 
@@ -32,7 +34,9 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 		want[p.Key] = true
 		got, ok := cur.Peers[p.Key]
 		ep := dialAddr(p)
-		moved := ep.IsValid() && got.Endpoint != ep && (cur.Dialled != ep || !got.Endpoint.IsValid())
+		// Left where the Bridge last answered from only while it still does: behind NAT, that port may have gone for good.
+		roamed := cur.Dialled == ep && got.Endpoint.IsValid() && time.Since(got.LastHandshake) <= syncproto.ConnectedWithin
+		moved := ep.IsValid() && got.Endpoint != ep && !roamed
 		if !moved {
 			ep = netip.AddrPort{}
 		}

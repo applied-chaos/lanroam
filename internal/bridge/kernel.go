@@ -111,7 +111,7 @@ type PeerState struct {
 	Keepalive int
 	PSK       wgtypes.Key // zero if none
 
-	// Counters for status reports; the reconciler ignores them.
+	// For status reports; of these the reconciler reads only LastHandshake and Endpoint.
 	LastHandshake time.Time // zero if never
 	Rx, Tx        uint64
 	Endpoint      netip.AddrPort // invalid if unknown
@@ -142,7 +142,7 @@ type Current struct {
 	// PFDisabled is a kernel whose tunnels need pf while it is turned off.
 	PFDisabled bool
 	// Dialled is the Bridge endpoint last applied, invalid if unknown. WireGuard moves the live one to wherever the
-	// Bridge last answered from, so a difference from that one is no reason to reset it.
+	// Bridge last answered from, so a difference from that one alone is no reason to reset it.
 	Dialled netip.AddrPort
 }
 
