@@ -254,7 +254,7 @@ func TestStatusShowsTheLiveAddressesAndRoutes(t *testing.T) {
 }
 
 func TestUpAndStatusWarnWhenTheHomeGivesNoDNS(t *testing.T) {
-	const warning = "No home DNS server: lookups use the local network's DNS."
+	const warning = "No home DNS server: lookups use this computer's usual DNS."
 	r := newRig(t)
 	r.run("login")
 	r.os.localDNS = true
