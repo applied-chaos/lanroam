@@ -54,7 +54,7 @@ record() { summary="$summary$(printf '%-16s %s' "$1" "$2")"$'\n'; }
 for os in "${OSES[@]}"; do
   vm=lanroam-matrix-$os
   echo "== $os"
-  if ! limactl list -q 2>/dev/null | grep -qx "$vm"; then
+  if ! grep -qx "$vm" < <(limactl list -q 2>/dev/null); then
     limactl create --name "$vm" --tty=false --mount-none --cpus 2 --memory 2 "template:$os" >/dev/null 2>&1 || { record "$os" "FAIL create"; fail=1; continue; }
   fi
   limactl start --tty=false "$vm" >/dev/null 2>&1 || { record "$os" "FAIL start"; fail=1; continue; }

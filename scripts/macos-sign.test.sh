@@ -1,5 +1,6 @@
 #!/bin/sh
 # Runs macos-sign.sh against stubbed Apple tools.
+# shellcheck disable=SC2016 # the stubs expand their own variables, and the password is literal
 set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
