@@ -3,10 +3,8 @@ package windows
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"sync"
-	"time"
 	"unsafe"
 
 	sys "golang.org/x/sys/windows"
@@ -44,9 +42,7 @@ type tapDevice struct {
 	pending sync.WaitGroup
 	loop    sync.WaitGroup
 
-	link   sync.Mutex // guards the fields below, and allows one control request at a time
-	up     bool
-	parked []*tapRequest // reads waiting for the link; the driver refuses them while it is down
+	link tapLink[*tapRequest]
 }
 
 func openTAP(guid string) (*tapDevice, error) {
@@ -73,12 +69,14 @@ func openTAP(guid string) (*tapDevice, error) {
 		ready: make(chan *tapRequest, tapInFlight), idle: make(chan *tapRequest, tapInFlight), ctl: make(chan *tapRequest, 1),
 	}
 	t.control = &tapRequest{done: t.ctl}
+	t.link.setMedia, t.link.start = t.setMedia, t.startRead
+	t.link.paused = func(err error) bool { return errors.Is(err, sys.ERROR_OPERATION_ABORTED) }
 	t.loop.Go(t.complete)
 	for range tapInFlight {
 		r, w := &tapRequest{done: t.ready}, &tapRequest{done: t.idle}
 		t.all = append(t.all, r, w)
 		t.idle <- w
-		t.parked = append(t.parked, r)
+		t.link.parked = append(t.link.parked, r)
 	}
 	return t, nil
 }
@@ -120,28 +118,6 @@ func (t *tapDevice) startRead(r *tapRequest) error {
 	return t.begin(r, func() error { return sys.ReadFile(t.h, r.buf[:], nil, &r.o) })
 }
 
-// read starts r, or parks it while the link is down. With the link up, the driver still refuses reads while Windows has
-// the adapter paused, and takes them again afterwards.
-func (t *tapDevice) read(r *tapRequest) error {
-	for first := true; ; first = false {
-		t.link.Lock()
-		if !t.up {
-			t.parked = append(t.parked, r)
-			t.link.Unlock()
-			return nil
-		}
-		err := t.startRead(r)
-		t.link.Unlock()
-		if !errors.Is(err, sys.ERROR_OPERATION_ABORTED) {
-			return err
-		}
-		if first {
-			slog.Info("network adapter is paused; waiting for it")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 func (t *tapDevice) Read(b []byte) (int, error) {
 	for {
 		var r *tapRequest
@@ -154,7 +130,7 @@ func (t *tapDevice) Read(b []byte) (int, error) {
 		if err != nil && !errors.Is(err, sys.ERROR_OPERATION_ABORTED) {
 			return 0, err
 		}
-		if rerr := t.read(r); rerr != nil {
+		if rerr := t.link.read(r); rerr != nil {
 			return 0, rerr
 		}
 		if err == nil {
@@ -179,32 +155,20 @@ func (t *tapDevice) Write(b []byte) (int, error) {
 	return n, nil
 }
 
-func (t *tapDevice) SetLink(up bool) error {
-	t.link.Lock()
-	defer t.link.Unlock()
-	t.up = false // parks reads the driver hands back meanwhile
+func (t *tapDevice) SetLink(up bool) error { return t.link.set(up) }
+
+func (t *tapDevice) setMedia(up bool) error {
 	c := t.control
 	clear(c.buf[:4])
 	if up {
 		c.buf[0] = 1
 	}
-	err := t.begin(c, func() error {
+	if err := t.begin(c, func() error {
 		return sys.DeviceIoControl(t.h, tapSetMediaStatus, &c.buf[0], 4, &c.buf[0], 4, nil, &c.o)
-	})
-	if err == nil {
-		err = (<-t.ctl).err
+	}); err != nil {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("set the network adapter's link: %w", err)
-	}
-	t.up = up
-	for up && len(t.parked) > 0 {
-		if err := t.startRead(t.parked[0]); err != nil {
-			return fmt.Errorf("read the network adapter: %w", err)
-		}
-		t.parked = t.parked[1:]
-	}
-	return nil
+	return (<-t.ctl).err
 }
 
 // Close waits for the driver to let go of every request before their memory can be reused.

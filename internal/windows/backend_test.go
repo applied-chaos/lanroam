@@ -85,7 +85,7 @@ func (s *system) Adapter() (windows.Adapter, error) {
 	return s.adapter, nil
 }
 
-func (s *system) Prepare(c windows.AdapterConfig) error {
+func (s *system) Prepare(_ context.Context, c windows.AdapterConfig) error {
 	s.mu.Lock()
 	s.config = c
 	s.mu.Unlock()
@@ -318,8 +318,8 @@ func (p *fakePlane) Rebind(i uint32) error { p.bound = append(p.bound, i); retur
 func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
 	return p.age, !p.noShake
 }
-func (p *fakePlane) Router6() (netip.Addr, bool) { return p.router, p.router.IsValid() }
-func (p *fakePlane) Stats() (uint64, uint64)     { return 7, 9 }
+func (p *fakePlane) Router6(netip.Addr) (netip.Addr, bool) { return p.router, p.router.IsValid() }
+func (p *fakePlane) Stats() (uint64, uint64)               { return 7, 9 }
 func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
 	if p.pingErr != nil {
 		return 0, p.pingErr
@@ -1147,10 +1147,24 @@ func TestFullModeIPv6FollowsTheRouter(t *testing.T) {
 	if r.has("::/1 {TAP} fe80::1") || !r.has("::/1 {TAP} fe80::2") {
 		t.Errorf("routes %v", r.sys.routes())
 	}
+	journalled := func() (gateways []string) {
+		for _, op := range r.j.Pending() {
+			if strings.HasSuffix(op.Args["dest"], "::/1") {
+				gateways = append(gateways, op.Args["gateway"])
+			}
+		}
+		return gateways
+	}
+	if got := journalled(); !slices.Equal(got, []string{"fe80::2", "fe80::2"}) {
+		t.Errorf("the journal has IPv6 defaults through %v", got)
+	}
 	r.plane.router = netip.Addr{}
 	s.Health(context.Background())
 	if r.has("::/1 {TAP} fe80::2") {
 		t.Error("the IPv6 default outlived its router")
+	}
+	if got := journalled(); len(got) != 0 {
+		t.Errorf("the journal still has IPv6 defaults through %v", got)
 	}
 }
 
@@ -1356,11 +1370,11 @@ func TestUnderlayIgnoresTheTunnel(t *testing.T) {
 		windows.Route{Dest: pfx("0.0.0.0/0"), Iface: wifiGUID, Gateway: addr("10.1.1.1"), Metric: 10, IfaceMetric: 25})
 	s.addrs[tapGUID] = []windows.Address{{Prefix: pfx("192.168.161.50/22"), Preferred: true}}
 	s.addrs[wifiGUID] = []windows.Address{{Prefix: pfx("10.1.1.5/24"), Preferred: true}}
-	if u := windows.CurrentUnderlay(s); u.Interface != ethGUID || u.Gateway != addr("172.20.10.1") || u.Source != addr("172.20.10.4") {
+	if u := windows.UnderlayOf(s); u.Interface != ethGUID || u.Gateway != addr("172.20.10.1") || u.Source != addr("172.20.10.4") {
 		t.Errorf("underlay %+v", u)
 	}
 	s.table = nil
-	if u := windows.CurrentUnderlay(s); u != (daemon.Underlay{}) {
+	if u := windows.UnderlayOf(s); u != (daemon.Underlay{}) {
 		t.Errorf("offline underlay %+v", u)
 	}
 }

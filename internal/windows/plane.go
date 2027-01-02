@@ -19,7 +19,6 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
 
-	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
@@ -49,8 +48,8 @@ type Plane interface {
 	Rebind(ifIndex uint32) error
 	// HandshakeAge is the time since the last WireGuard handshake; false if none has completed.
 	HandshakeAge() (time.Duration, bool)
-	// Router6 is the LAN's IPv6 default router, from its router advertisements.
-	Router6() (netip.Addr, bool)
+	// Router6 is the LAN's IPv6 default router for our address addr: the one that advertised the prefix it is in.
+	Router6(addr netip.Addr) (netip.Addr, bool)
 	// Stats are frame bytes delivered to the adapter (rx) and sent to the Bridge (tx).
 	Stats() (rx, tx uint64)
 	// Ping sends one ICMP echo to the Bridge's VTEP address through WireGuard and returns the round-trip time.
@@ -71,7 +70,6 @@ const (
 	frameRoom  = 2048
 	queueDepth = 256
 	batchSize  = 32
-	pingID     = 0x4c52
 )
 
 type packet struct {
@@ -96,16 +94,9 @@ type plane struct {
 
 	rx, tx  atomic.Uint64
 	failure atomic.Pointer[error]
-	router  atomic.Pointer[router6]
+	routers routers6
 
-	pingMu  sync.Mutex
-	pingSeq uint16
-	pings   map[uint16]chan struct{}
-}
-
-type router6 struct {
-	addr    netip.Addr
-	expires time.Time
+	pings *vxlan.Pings
 }
 
 // NewPlaneOn returns a Plane over an open adapter and a UDP bind. It owns port from here on.
@@ -121,7 +112,7 @@ func NewPlaneOn(cfg PlaneConfig, port FramePort, bind conn.Bind, log *slog.Logge
 		cfg: cfg, port: port, bind: bind, log: log,
 		events: make(chan tun.Event, 1), out: make(chan packet, queueDepth), done: make(chan struct{}),
 		free:  sync.Pool{New: func() any { b := make([]byte, frameRoom); return &b }},
-		pings: map[uint16]chan struct{}{},
+		pings: vxlan.NewPings(cfg.Local, cfg.Remote),
 	}, nil
 }
 
@@ -195,50 +186,26 @@ func (p *plane) HandshakeAge() (time.Duration, bool) {
 	return 0, false
 }
 
-func (p *plane) Router6() (netip.Addr, bool) {
-	r := p.router.Load()
-	if r == nil || time.Now().After(r.expires) {
-		return netip.Addr{}, false
-	}
-	return r.addr, true
+func (p *plane) Router6(addr netip.Addr) (netip.Addr, bool) {
+	return p.routers.routerFor(addr, time.Now())
 }
 
 func (p *plane) Stats() (rx, tx uint64) { return p.rx.Load(), p.tx.Load() }
 
 func (p *plane) Ping(ctx context.Context) (time.Duration, error) {
-	p.pingMu.Lock()
-	p.pingSeq++
-	seq := p.pingSeq
-	ch := make(chan struct{})
-	p.pings[seq] = ch
-	p.pingMu.Unlock()
-	defer func() {
-		p.pingMu.Lock()
-		delete(p.pings, seq)
-		p.pingMu.Unlock()
-	}()
-
-	req := vxlan.EchoRequest(p.cfg.Local, p.cfg.Remote, pingID, seq)
-	buf := *p.free.Get().(*[]byte)
-	n := copy(buf, req)
-	start := time.Now()
-	select {
-	case p.out <- packet{buf, n}:
-	case <-ctx.Done():
-		p.free.Put(&buf)
-		return 0, ctx.Err()
-	case <-p.done:
-		p.free.Put(&buf)
-		return 0, os.ErrClosed
-	}
-	select {
-	case <-ch:
-		return time.Since(start), nil
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	case <-p.done:
-		return 0, os.ErrClosed
-	}
+	return p.pings.Ping(ctx, p.done, func(request []byte) error {
+		buf := *p.free.Get().(*[]byte)
+		select {
+		case p.out <- packet{buf, copy(buf, request)}:
+			return nil
+		case <-ctx.Done():
+			p.free.Put(&buf)
+			return ctx.Err()
+		case <-p.done:
+			p.free.Put(&buf)
+			return os.ErrClosed
+		}
+	})
 }
 
 func (p *plane) Err() error {
@@ -280,14 +247,10 @@ func (p *plane) readFrames() {
 func (p *plane) deliver(inner []byte) {
 	frame, ok := vxlan.InnerFrame(inner, p.cfg.Remote, p.cfg.MAC)
 	if !ok {
-		if seq, ok := vxlan.EchoReplySeq(inner, p.cfg.Remote, p.cfg.Local, pingID); ok {
-			p.pingMu.Lock()
-			if ch := p.pings[seq]; ch != nil {
-				delete(p.pings, seq)
-				close(ch)
-			}
-			p.pingMu.Unlock()
-		} else if reply := vxlan.EchoReply(inner, p.cfg.Remote, p.cfg.Local); reply != nil && len(reply) <= frameRoom {
+		if p.pings.Take(inner) {
+			return
+		}
+		if reply := vxlan.EchoReply(inner, p.cfg.Remote, p.cfg.Local); reply != nil && len(reply) <= frameRoom {
 			select {
 			case p.out <- packet{append(make([]byte, 0, frameRoom), reply...)[:frameRoom], len(reply)}:
 			default:
@@ -295,34 +258,9 @@ func (p *plane) deliver(inner []byte) {
 		}
 		return
 	}
-	p.noteRouter(frame)
+	p.routers.noteFrame(frame, time.Now())
 	if n, err := p.port.Write(frame); err == nil {
 		p.rx.Add(uint64(n))
-	}
-}
-
-// noteRouter follows the LAN's IPv6 router advertisements. Our adapter ignores the default routes in them, so Windows
-// does not keep the router anywhere we could read it.
-func (p *plane) noteRouter(f []byte) {
-	const ethIPv6 = 14 + 40
-	if len(f) < ethIPv6+16 || f[12] != 0x86 || f[13] != 0xdd || f[14+6] != 58 {
-		return
-	}
-	life, ok := plan.RouterAdvertLifetime(f[ethIPv6:], int(f[14+7]))
-	src := netip.AddrFrom16([16]byte(f[14+8:]))
-	if !ok || !src.IsLinkLocalUnicast() {
-		return
-	}
-	cur := p.router.Load()
-	if life == 0 {
-		if cur != nil && cur.addr == src {
-			p.router.CompareAndSwap(cur, nil)
-		}
-		return
-	}
-	// A second router does not displace one that still advertises.
-	if cur == nil || cur.addr == src || time.Now().After(cur.expires) {
-		p.router.Store(&router6{src, time.Now().Add(life)})
 	}
 }
 

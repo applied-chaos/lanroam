@@ -75,7 +75,7 @@ func (s *session) localLANBlock() (LANBlock, error) {
 	if s.localDNS {
 		b.AllowOut = append(b.AllowOut, lookupPasses(s.b.nameservers())...)
 	}
-	if s.blockLocalIPv6() || s.v6.router.IsValid() {
+	if s.blockLocalIPv6() || s.v6.full.Router().IsValid() {
 		return b, nil
 	}
 	var subnets []netip.Prefix

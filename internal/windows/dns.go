@@ -270,3 +270,10 @@ func (s *session) stopDNS() {
 		f.Close()
 	}
 }
+
+func (s *session) releaseDNS() {
+	if s.unblock != nil {
+		s.unblock()
+		s.unblock = nil
+	}
+}

@@ -24,10 +24,10 @@ import (
 type opKind string
 
 const (
-	opLink       opKind = "link"   // name, type
-	opRoute      opKind = "route"  // an added route to delete
-	opShadow     opKind = "shadow" // a removed route to restore
-	opBlock6     opKind = kindBlock6
+	opLink       opKind = "link"       // name, type
+	opRoute      opKind = "route"      // an added route to delete
+	opShadow     opKind = "shadow"     // a removed route to restore
+	opBlock6     opKind = "block6"     // dst
 	opFilter6    opKind = "filter6"    // the IPv6 firewall table; no args
 	opFilter     opKind = "filter"     // the session's firewall table; no args
 	opResolvConf opKind = "resolvconf" // path, backup, existed
@@ -132,6 +132,14 @@ func (b *Backend) Undo(ctx context.Context, op journal.Op) error {
 		return b.undoLinkDNS(ctx, op.Args)
 	}
 	return fmt.Errorf("unknown journal op %q", op.Kind)
+}
+
+func decodeBlock6(a map[string]string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(a["dst"])
+	if err != nil || !p.Addr().Is6() {
+		return netip.Prefix{}, fmt.Errorf("journal block6 dst %q: must be an IPv6 prefix", a["dst"])
+	}
+	return p, nil
 }
 
 func undoBlock6(a map[string]string) error {

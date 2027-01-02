@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +35,7 @@ const defaultResolvConf = "/etc/resolv.conf"
 
 // sessionDNS is what a session set, and in Full mode what it takes to notice when other software changes it.
 type sessionDNS struct {
-	set       bool
+	applied   *plan.DNS // the last settings that were put in place whole
 	want      *plan.DNS // nil until the home LAN gives a DNS server
 	inFile    bool      // resolv.conf is ours
 	fileFixes plan.Repairs
@@ -74,7 +75,7 @@ func (s *session) applyDNS(ctx context.Context, d plan.DNS) error {
 			return err
 		}
 	}
-	s.dns.set = true
+	s.dns.applied = &d
 	return nil
 }
 
@@ -101,10 +102,10 @@ func (s *session) keepDNS(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// followDNS takes up a DNS server or home domain the LAN first offers after connect.
+// followDNS takes up a DNS server or home domain that the LAN first offers, or changes, after connect.
 func (s *session) followDNS(ctx context.Context, l dhcp.Lease) {
 	d := plan.DNSFor(s.spec.Mode, toPlanLease(l))
-	if s.dns.set || d == nil {
+	if d == nil || s.dns.applied != nil && reflect.DeepEqual(d, s.dns.applied) {
 		return
 	}
 	if err := s.applyDNS(ctx, *d); err != nil {
