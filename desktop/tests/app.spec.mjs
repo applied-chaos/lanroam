@@ -769,6 +769,14 @@ test("names from the daemon are escaped", async ({ page }) => {
   await expect(page.locator(".ae-sidebar__user-meta")).toHaveText("<script>alert(1)</script>@example.net");
 });
 
+test("the About window's band and rule span the window", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 400 });
+  await open(page, base, "light", { get_about: { version: "1.0.2" } }, "/about.html");
+  const widths = () => page.locator(".lr-about__band, .ae-spectrum-rule").evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => [r.x, r.width]));
+  await expect.poll(widths).toEqual([[0, 320], [0, 320]]);
+  expect(await page.locator(".lr-about__band").evaluate((el) => el.getBoundingClientRect().y)).toBe(0);
+});
+
 test("about brand mark inherits the light foreground on the ink band in light mode", async ({ page }) => {
   await open(page, base, "light", { get_about: { version: "1.0.2" } }, "/about.html");
   const colors = await page.evaluate(() => ({
