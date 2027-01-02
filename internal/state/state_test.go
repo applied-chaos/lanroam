@@ -186,3 +186,19 @@ func TestDevicesCanBeSavedAndDeletedWhileListed(t *testing.T) {
 		t.Errorf("list: %v", err)
 	}
 }
+
+func TestListOrdersByNameThenID(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []Device{{NetworkID: "a", NetworkName: "Home1"}, {NetworkID: "z", NetworkName: "Home"}, {NetworkID: "b", NetworkName: "Home"}} {
+		if err := s.Save(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds, err := s.List()
+	if err != nil || len(ds) != 3 || ds[0].NetworkID != "b" || ds[1].NetworkID != "z" || ds[2].NetworkID != "a" {
+		t.Fatalf("%v %+v", err, ds)
+	}
+}

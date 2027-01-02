@@ -3,6 +3,7 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -25,10 +26,16 @@ func Parse(s string) (HostPort, error) {
 		return HostPort{}, fmt.Errorf("bridge endpoint %q: %w", s, err)
 	}
 	p, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || p == 0 || strconv.FormatUint(p, 10) != port {
+	if err != nil {
+		return HostPort{}, fmt.Errorf("bridge endpoint %q: invalid port: %w", s, err)
+	}
+	if p == 0 || strconv.FormatUint(p, 10) != port {
 		return HostPort{}, fmt.Errorf("bridge endpoint %q: invalid port", s)
 	}
 	if a, err := netip.ParseAddr(host); err == nil {
+		if a.Zone() != "" {
+			return HostPort{}, fmt.Errorf("bridge endpoint %q: an address with a zone only means something on one computer", s)
+		}
 		return HostPort{a.String(), uint16(p)}, nil
 	}
 	if !ValidDNSName(host) {
@@ -71,8 +78,11 @@ func (h HostPort) ResolveWith(ctx context.Context, lookup Lookup) (netip.AddrPor
 		return netip.AddrPortFrom(a, h.port), nil
 	}
 	addrs, err := lookup(ctx, h.host)
-	if err != nil || len(addrs) == 0 {
-		return netip.AddrPort{}, fmt.Errorf("cannot resolve the Bridge endpoint %q: %v", h.host, err)
+	if err == nil && len(addrs) == 0 {
+		err = errors.New("it has no addresses")
+	}
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("cannot resolve the Bridge endpoint %q: %w", h.host, err)
 	}
 	return netip.AddrPortFrom(pick(addrs), h.port), nil
 }

@@ -3,6 +3,7 @@ package state
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -296,7 +297,7 @@ func (s *Store) Get(networkID string) (Device, bool, error) {
 	return d, true, json.Unmarshal(b, &d)
 }
 
-// List returns all Devices ordered by network name.
+// List returns all Devices ordered by network name, then ID.
 func (s *Store) List() ([]Device, error) {
 	ents, err := os.ReadDir(filepath.Join(s.dir, "devices"))
 	if err != nil {
@@ -315,7 +316,9 @@ func (s *Store) List() ([]Device, error) {
 			out = append(out, d)
 		}
 	}
-	slices.SortFunc(out, func(a, b Device) int { return strings.Compare(a.NetworkName+a.NetworkID, b.NetworkName+b.NetworkID) })
+	slices.SortFunc(out, func(a, b Device) int {
+		return cmp.Or(strings.Compare(a.NetworkName, b.NetworkName), strings.Compare(a.NetworkID, b.NetworkID))
+	})
 	return out, nil
 }
 

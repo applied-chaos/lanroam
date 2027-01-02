@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -512,7 +513,7 @@ func TestDowngradeNeedsTheVersionNamed(t *testing.T) {
 func TestRpmDowngradeAllowsTheOlderPackage(t *testing.T) {
 	f := setup(t, "1.4.0", release{tag: "v1.3.0", assets: map[string][]byte{"lanroam-1.3.0-1.x86_64.rpm": []byte("pkg")}}, "linux", "")
 	f.opts.PackageDir, f.opts.Version = f.dir, "1.3.0"
-	f.opts.Has = func(string) bool { return false }
+	f.opts.Has = func(n string) bool { return n == "rpm" }
 	if err := update.Run(context.Background(), f.opts, f.out); err != nil || len(*f.ran) != 1 || !strings.HasPrefix((*f.ran)[0], "rpm -U --oldpackage ") {
 		t.Fatalf("err=%v ran=%v", err, *f.ran)
 	}
@@ -525,5 +526,114 @@ func TestBadAskedVersionRejected(t *testing.T) {
 		if err := update.Run(context.Background(), f.opts, f.out); err == nil || !strings.Contains(err.Error(), v) {
 			t.Fatalf("%s: err=%v", v, err)
 		}
+	}
+}
+
+func TestPackageUpdateNeedsAToolAndAnArchitectureItCanUse(t *testing.T) {
+	for name, tc := range map[string]struct{ tool, arch, want string }{
+		"no package tool":        {"", "amd64", "neither dpkg nor rpm"},
+		"unsupported by our rpm": {"rpm", "riscv64", "riscv64"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+			f.opts.PackageDir, f.opts.GOARCH = f.dir, tc.arch
+			f.opts.Has = func(n string) bool { return n == tc.tool }
+			err := update.Run(context.Background(), f.opts, f.out)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err=%v", err)
+			}
+			if *f.assetFetched || len(*f.ran) != 0 || f.read(t, "lanroam") != "old-lanroam" {
+				t.Fatalf("fetched=%v ran=%v", *f.assetFetched, *f.ran)
+			}
+		})
+	}
+}
+
+// link makes a command that is a link to the installed one, and returns its path.
+func link(t *testing.T, f fixture) string {
+	t.Helper()
+	l := filepath.Join(t.TempDir(), "lanroam")
+	if err := os.Symlink(filepath.Join(f.dir, "lanroam"), l); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	return l
+}
+
+func TestALinkedCommandUpdatesTheInstallItPointsTo(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	f.opts.Exe = link(t, f)
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+		t.Fatal(err)
+	}
+	if f.read(t, "lanroam") != "new-lanroam" || f.read(t, "lanroamd") != "new-lanroamd" {
+		t.Error("the installed binaries were not replaced")
+	}
+	if fi, err := os.Lstat(f.opts.Exe); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link was replaced: %v %v", fi, err)
+	}
+}
+
+func TestALinkedCommandFromAPackageUsesThePackageManager(t *testing.T) {
+	f := debSetup(t, "1.2.3", "")
+	f.opts.Exe = link(t, f)
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil || len(*f.ran) != 1 {
+		t.Fatalf("err=%v ran=%v", err, *f.ran)
+	}
+}
+
+func TestAMissingExecutableIsAnError(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	f.opts.Exe = filepath.Join(f.dir, "gone")
+	if err := update.Run(context.Background(), f.opts, f.out); !errors.Is(err, os.ErrNotExist) || *f.assetFetched {
+		t.Fatalf("err=%v fetched=%v", err, *f.assetFetched)
+	}
+}
+
+func TestUpdateAfterAnInterruptedOneLeavesOnlyTheNewBinaries(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	if err := os.WriteFile(filepath.Join(f.dir, "lanroamd.old"), []byte("older"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(f.dir)
+	if len(ents) != 2 || f.read(t, "lanroam") != "new-lanroam" || f.read(t, "lanroamd") != "new-lanroamd" {
+		t.Fatalf("left %v", ents)
+	}
+}
+
+func TestUpdateRepairsABinaryThatOnlyHasItsBackup(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	daemon := filepath.Join(f.dir, "lanroamd")
+	if err := os.Rename(daemon, daemon+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+		t.Fatal(err)
+	}
+	if ents, _ := os.ReadDir(f.dir); len(ents) != 2 || f.read(t, "lanroamd") != "new-lanroamd" {
+		t.Fatalf("left %v", ents)
+	}
+}
+
+func TestAFailedSecondSwapRestoresTheFirst(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	f.opts.DaemonDir = t.TempDir()
+	if err := os.Rename(filepath.Join(f.dir, "lanroamd"), filepath.Join(f.opts.DaemonDir, "lanroamd")); err != nil {
+		t.Fatal(err)
+	}
+	// A folder in the way of the backup makes the second swap fail.
+	if err := os.MkdirAll(filepath.Join(f.dir, "lanroam.old", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := update.Run(context.Background(), f.opts, f.out); err == nil {
+		t.Fatal("want error")
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.opts.DaemonDir, "lanroamd")); string(b) != "old-lanroamd" || f.read(t, "lanroam") != "old-lanroam" {
+		t.Fatalf("lanroamd %q", b)
+	}
+	if ents, _ := os.ReadDir(f.opts.DaemonDir); len(ents) != 1 || len(*f.ran) != 0 {
+		t.Fatalf("left %v, ran %v", ents, *f.ran)
 	}
 }
