@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"time"
 
 	"github.com/applied-chaos/lanroam/internal/plan"
@@ -15,7 +16,7 @@ import (
 
 // Conn carries DHCP payloads for one link. Send broadcasts to the server port from 0.0.0.0, which is how a
 // client without an address (or one renewing) reaches any server; ReadFrom returns the next payload sent to
-// the client port, or an error at the deadline.
+// the client port, or os.ErrDeadlineExceeded at the deadline. Any other error ends the exchange.
 type Conn interface {
 	Send(p []byte) error
 	ReadFrom(p []byte, deadline time.Time) (int, error)
@@ -30,12 +31,12 @@ type Lease struct {
 	Domain   string
 	Server   netip.Addr
 	Duration time.Duration
-	Renew    time.Duration // server's T1; zero means half the lease
+	Renew    time.Duration // server's T1, as sent; zero if it gave none
 }
 
-// RenewAfter is when to start renewing.
+// RenewAfter is when to start renewing, always before the lease expires.
 func (l Lease) RenewAfter() time.Duration {
-	if l.Renew > 0 {
+	if l.Renew > 0 && l.Renew < l.Duration {
 		return l.Renew
 	}
 	return l.Duration / 2
@@ -159,17 +160,28 @@ func ipOpt(code byte, a netip.Addr) []byte {
 	return append([]byte{code, 4}, b[:]...)
 }
 
+// cancelCheck is how often a wait for a reply looks at its context.
+const cancelCheck = 200 * time.Millisecond
+
 // wait reads until a reply with our xid and one of want arrives, or the attempt times out.
 func (c *Client) wait(ctx context.Context, xid [4]byte, want ...byte) (msg, bool, error) {
 	deadline := time.Now().Add(c.timeout())
 	buf := make([]byte, 1500)
 	for ctx.Err() == nil {
-		n, err := c.Conn.ReadFrom(buf, deadline)
-		if err != nil {
-			if time.Now().Before(deadline) {
-				continue
-			}
+		now := time.Now()
+		if !now.Before(deadline) {
 			return msg{}, false, nil
+		}
+		until := now.Add(cancelCheck)
+		if deadline.Before(until) {
+			until = deadline
+		}
+		n, err := c.Conn.ReadFrom(buf, until)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
+		if err != nil {
+			return msg{}, false, fmt.Errorf("read DHCP reply: %w", err)
 		}
 		m, ok := parse(buf[:n])
 		if !ok || m.xid != xid {
