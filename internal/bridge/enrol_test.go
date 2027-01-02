@@ -1,12 +1,14 @@
 package bridge
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -17,8 +19,8 @@ import (
 type fakeAdmin struct {
 	enrols   int
 	lastBody map[string]any
-	status   int // enrol status; 0 = 201
-	revoked  bool
+	status   int    // enrol status; 0 = 201
+	reply    string // enrol answer; empty gives a credential
 }
 
 func (f *fakeAdmin) server(t *testing.T) *httptest.Server {
@@ -31,16 +33,7 @@ func (f *fakeAdmin) server(t *testing.T) *httptest.Server {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"credential":"lrb_secret","network_id":"00000000-0000-0000-0000-000000000001"}`))
-	})
-	mux.HandleFunc("GET /api/v1/bridge/me", func(w http.ResponseWriter, r *http.Request) {
-		if f.revoked || r.Header.Get("Authorization") != "Bearer lrb_secret" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"code":"unauthorized","message":"sign in required"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"network_id":"00000000-0000-0000-0000-000000000001"}`))
+		_, _ = w.Write([]byte(cmp.Or(f.reply, `{"credential":"lrb_secret","network_id":"00000000-0000-0000-0000-000000000001"}`)))
 	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)
@@ -114,14 +107,48 @@ func TestEnrolMapsRefusals(t *testing.T) {
 	}
 }
 
-func TestCheckInReportsRevocation(t *testing.T) {
+func TestEnsureCredentialRefusesAnEmptyStoredOne(t *testing.T) {
 	f := &fakeAdmin{}
 	s := f.server(t)
-	if err := CheckIn(t.Context(), s.Client(), s.URL, "lrb_secret"); err != nil {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "credential"), []byte(" \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.revoked = true
-	if err := CheckIn(t.Context(), s.Client(), s.URL, "lrb_secret"); !errors.Is(err, ErrRevoked) {
-		t.Fatalf("got %v, want ErrRevoked", err)
+	cred, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "jointok", newKey(t).PublicKey(), 1)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "credential")) || f.enrols != 0 {
+		t.Fatalf("cred %q, err %v, enrols %d: want an error naming the file, and the join token unspent", cred, err, f.enrols)
+	}
+}
+
+func TestEnrolRefusesUnusableAnswers(t *testing.T) {
+	for name, reply := range map[string]string{
+		"blank credential": `{"credential":" "}`,
+		"endless answer":   strings.Repeat(" ", 1<<20) + `{"credential":"lrb_secret"}`,
+	} {
+		f := &fakeAdmin{reply: reply}
+		s := f.server(t)
+		dir := t.TempDir()
+		if cred, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "tok", newKey(t).PublicKey(), 1); err == nil {
+			t.Errorf("%s: accepted as %q", name, cred)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "credential")); err == nil {
+			t.Errorf("%s: credential stored", name)
+		}
+	}
+}
+
+func TestEnrolMakesTheDataFolderBeforeItSpendsTheToken(t *testing.T) {
+	f := &fakeAdmin{}
+	s := f.server(t)
+	dir := filepath.Join(t.TempDir(), "var", "data")
+	if cred, err := EnsureCredential(t.Context(), s.Client(), s.URL, dir, "tok", newKey(t).PublicKey(), 1); err != nil || cred != "lrb_secret" {
+		t.Fatalf("cred %q, err %v", cred, err)
+	}
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureCredential(t.Context(), s.Client(), s.URL, filepath.Join(blocked, "data"), "tok", newKey(t).PublicKey(), 1); err == nil || f.enrols != 1 {
+		t.Fatalf("err %v, enrols %d: want the token unspent", err, f.enrols)
 	}
 }

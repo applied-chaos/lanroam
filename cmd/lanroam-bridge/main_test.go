@@ -79,7 +79,7 @@ func TestStartRemovesARevokedBridgesPeersWhateverElseFails(t *testing.T) {
 			if err := errors.Join(k.Apply(bridge.CreateLink{}), k.Apply(bridge.SetPeer{Key: wgtypes.Key{1}}), damage(dir, k)); err != nil {
 				t.Fatal(err)
 			}
-			if err := serve(k, settings{dataDir: dir, hostBridge: "br0", adminURL: "http://127.0.0.1:0", port: 51820}); err == nil {
+			if err := serve(t.Context(), k, settings{dataDir: dir, hostBridge: "br0", adminURL: "http://127.0.0.1:0", port: 51820}); err == nil {
 				t.Fatal("started")
 			}
 			if peers, err := k.Peers(); err != nil || len(peers) != 0 {

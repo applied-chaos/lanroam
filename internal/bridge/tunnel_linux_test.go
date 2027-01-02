@@ -160,7 +160,7 @@ func TestNetlinkRepairsMissingFirewallRules(t *testing.T) {
 			must(t, err)
 			nft.DelSet(set)
 		}},
-		{"DHCP blocking toward the Bridge computer", func() { deleteRule(br, "input", false) }},
+		{"DHCP blocking towards the Bridge computer", func() { deleteRule(br, "input", false) }},
 		{"DHCP blocking of forwarded traffic", func() { deleteRule(br, "forward", true) }},
 		{"one DHCP match", func() { deleteRule(br, "dhcp", true) }},
 		{"all but an older version's rules", func() {
