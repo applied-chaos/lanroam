@@ -37,6 +37,15 @@ check flagged "host secrethost.example" "$hostfile"
 check clean "host secrethost.example"
 check clean "host other.example" "$hostfile"
 
+# A host file with nothing but comments and one with hosts leave no temporary file behind.
+temps=$(mktemp -d)
+printf '# nothing\n' >"$temps.comments"
+for f in "$hostfile" "$temps.comments"; do
+	printf 'x\tplain\n' | TMPDIR=$temps LANROAM_PRIVATE_HOSTS=$f ./private-refs.sh -f
+done
+[ -z "$(ls -A "$temps")" ] || { echo "FAIL: temporary files left: $(ls -A "$temps")"; fail=1; }
+rm -rf "$temps" "$temps.comments"
+
 repo=$(mktemp -d)
 trap 'rm -f "$hostfile"; rm -rf "$repo"' EXIT
 script=$(pwd)/private-refs.sh

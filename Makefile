@@ -50,6 +50,8 @@ test-scripts:
 	sh scripts/opnsense-plugin.test.sh
 	sh scripts/macos-sign.test.sh
 	sh scripts/workflow-pins.test.sh
+	scripts/secret-env.test.sh
+	scripts/desktop-build.test.sh
 	sh scripts/checksums.test.sh
 	scripts/updater-manifest.test.sh
 	bash scripts/rerun-stalled-macos.test.sh

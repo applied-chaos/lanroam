@@ -17,6 +17,7 @@ jobs:
   private-refs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,6 +27,7 @@ jobs:
       - run: make private-refs PRIVATE_REFS_ARGS=-g BASE=${{ github.event.pull_request.base.sha }}
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,8 +36,11 @@ jobs:
       - uses: ./.github/actions/go
         with:
           cache: lint
-      - name: Jinja2 for the OPNsense template test
-        run: python3 -c 'import jinja2' 2>/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-jinja2; }
+      - name: Jinja2 for the OPNsense template test, expect for the notarisation test
+        run: |
+          if ! python3 -c 'import jinja2' 2> /dev/null || ! command -v expect; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-jinja2 expect
+          fi
       - run: make tidy-check lint comment-lint test-scripts
   test:
     strategy:
@@ -43,6 +48,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,12 +59,23 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.os == 'macOS'
         with:
-          workspaces: wg
+          workspaces: |
+            wg
+            desktop
           key: boringtun-aarch64-apple-darwin
           save-if: ${{ github.ref == 'refs/heads/develop' }}
       - name: Build boringtun
         if: runner.os == 'macOS'
         run: make boringtun
+      # The tests of the script that installs the service as root are compiled only on macOS.
+      - name: Desktop core tests
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: cargo test --locked -p lanroam-core
+      # Reports are made with the system's own sed and awk, which differ from Linux's.
+      - name: Diagnostics redaction with the macOS tools
+        if: runner.os == 'macOS'
+        run: sh scripts/diagnose-test.sh
       - run: make vet test ${{ runner.os == 'macOS' && 'VET_CROSS=' || '' }}
         if: runner.os != 'Windows'
       # Hosted Windows runners are elevated, so tests that need an ordinary user skip themselves here.
@@ -76,6 +93,7 @@ jobs:
   # Needs root for netns, WireGuard and VXLAN, which hosted runners allow through sudo.
   netlink:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +115,7 @@ jobs:
   e2e-shard:
     name: e2e (${{ matrix.name }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -131,11 +150,13 @@ jobs:
     if: always()
     needs: e2e-shard
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: test "${{ needs.e2e-shard.result }}" = success
   # Tauri desktop app: Rust logic tests, then the UI against mocked IPC.
   desktop:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: desktop
@@ -157,6 +178,7 @@ jobs:
       - run: npx playwright test
   desktop-windows:
     runs-on: windows-latest
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: desktop
@@ -176,6 +198,7 @@ jobs:
   windows-installer-changed:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       changed: ${{ steps.diff.outputs.changed }}
     steps:
@@ -188,7 +211,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          files=$(git diff --name-only "$BASE...HEAD" -- desktop packaging/windows internal/windows internal/private internal/atomicfile cmd/lanroamd \
+          files=$(git diff --name-only "$BASE...HEAD" -- desktop packaging/windows internal/windows internal/private internal/atomicfile cmd/lanroam cmd/lanroamd \
             scripts/desktop-build.sh scripts/fetch-tap.sh 'scripts/windows-*' .github/workflows)
           echo "$files"
           echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
@@ -196,6 +219,7 @@ jobs:
     needs: windows-installer-changed
     if: ${{ !cancelled() && (needs.windows-installer-changed.outputs.changed == 'true' || github.event_name == 'schedule') }}
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -12,10 +12,14 @@ permissions:
 
 jobs:
   cla:
+    # Comments on issues trigger issue_comment too; only those on a pull request count.
+    if: >-
+      github.event_name == 'pull_request' || (github.event.issue.pull_request &&
+      (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: CLA Assistant
-        if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request'
         uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

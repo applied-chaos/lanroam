@@ -16,9 +16,37 @@ case $cmd in
     ;;
   notarise)
     [ -n "${APPLE_ID:-}${APPLE_PASSWORD:-}${APPLE_TEAM_ID:-}" ] || { echo "APPLE_ID is not set; notarisation skipped" >&2; exit 0; }
-    auth=(--apple-id "${APPLE_ID:?}" --password "${APPLE_PASSWORD:?}" --team-id "${APPLE_TEAM_ID:?}")
+    : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
+    export KEYCHAIN=$tmp/notary.keychain-db
+    trap 'security delete-keychain "$KEYCHAIN" 2> /dev/null || true; rm -rf "$tmp"' EXIT
+    pw=$(uuidgen)
+    security create-keychain -p "$pw" "$KEYCHAIN"
+    security set-keychain-settings "$KEYCHAIN" # never locks by itself
+    security unlock-keychain -p "$pw" "$KEYCHAIN"
+    # Any process can read arguments, so the password is typed at notarytool's prompt, which needs a terminal.
+    expect -c '
+      log_user 0
+      set timeout 60
+      proc failed {why} {
+        puts stderr "saving the notarisation credentials: $why"
+        exit 1
+      }
+      spawn xcrun notarytool store-credentials lanroam --apple-id $env(APPLE_ID) --team-id $env(APPLE_TEAM_ID) --keychain $env(KEYCHAIN) --no-validate
+      expect {
+        -re {[Pp]assword[^\n]*: *$} {}
+        timeout { failed "no password prompt" }
+        eof { failed $expect_out(buffer) }
+      }
+      after 500
+      send -- "$env(APPLE_PASSWORD)\r"
+      expect {
+        timeout { failed "no answer" }
+        eof {}
+      }
+      if {[lindex [wait] 3] != 0} { failed [string map [list $env(APPLE_PASSWORD) ***] $expect_out(buffer)] }
+    '
+    auth=(--keychain-profile lanroam --keychain "$KEYCHAIN")
     file=$1
     if [ -d "$file" ]; then
       ditto -c -k "$file" "$tmp/upload.zip"
