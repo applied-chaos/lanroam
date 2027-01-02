@@ -171,10 +171,11 @@ func (s *session) routeSubnet6() {
 			if err := s.nl.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) {
 				return
 			}
+			s.forgetRoute(p)
 			continue
 		}
 		r := netlink.Route{Dst: prefixNet(p), Gw: gw.AsSlice(), LinkIndex: vx.Attrs().Index}
-		if s.recordRoute(opRoute, r, VXLANInterface) != nil || s.nl.RouteReplace(&r) != nil {
+		if s.replaceJournalledRoute(r, VXLANInterface) != nil {
 			return
 		}
 	}
