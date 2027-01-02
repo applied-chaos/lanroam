@@ -1,25 +1,27 @@
 package linux
 
 import (
+	"errors"
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/applied-chaos/lanroam/internal/journal"
 	"github.com/applied-chaos/lanroam/internal/plan"
 )
 
+// fakeIPv6Table plays an operating system over a real journal. failing holds the changes it refuses, and what it logs.
 type fakeIPv6Table struct {
-	j          *journal.Journal
-	lanRouter  netip.Addr
-	defaults   map[netip.Prefix]netip.Addr
-	blocks     map[netip.Prefix]bool
-	opsLog     []string
-	failBlock  bool
-	failRouter bool
-	filtered   bool
-	failFilter bool // neither put in place nor removed
+	t        *testing.T
+	j        *journal.Journal
+	defaults map[netip.Prefix]netip.Addr
+	blocks   map[netip.Prefix]bool
+	filtered bool
+	log      []string
+	failing  map[string]bool
 }
 
 func newFakeIPv6Table(t *testing.T) *fakeIPv6Table {
@@ -29,225 +31,310 @@ func newFakeIPv6Table(t *testing.T) *fakeIPv6Table {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = j.Close() })
-	return &fakeIPv6Table{
-		j:        j,
-		defaults: map[netip.Prefix]netip.Addr{},
-		blocks:   map[netip.Prefix]bool{},
-	}
+	return &fakeIPv6Table{t: t, j: j, defaults: map[netip.Prefix]netip.Addr{}, blocks: map[netip.Prefix]bool{}, failing: map[string]bool{}}
 }
 
-func (f *fakeIPv6Table) LANRouter() netip.Addr { return f.lanRouter }
+var errRefused = errors.New("refused")
 
-func (f *fakeIPv6Table) ReplaceDefault(dst netip.Prefix, router netip.Addr) (uint64, error) {
-	if f.failRouter {
-		return 0, errFake
+func (f *fakeIPv6Table) do(change string) error {
+	if f.failing[change] {
+		return errRefused
 	}
-	id, err := f.j.Record(journal.Op{Kind: "route", Network: "n1", Args: map[string]string{"dst": dst.String(), "gw": router.String()}})
+	f.log = append(f.log, change)
+	return nil
+}
+
+func (f *fakeIPv6Table) record(kind, detail string) uint64 {
+	f.t.Helper()
+	id, err := f.j.Record(journal.Op{Kind: kind, Network: "n1", Args: map[string]string{"detail": detail}})
 	if err != nil {
-		return 0, err
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *fakeIPv6Table) ReplaceDefault(dst netip.Prefix, old, router netip.Addr) (uint64, error) {
+	if old != f.defaults[dst] {
+		f.t.Errorf("replacing %s via %v, which goes via %v", dst, old, f.defaults[dst])
+	}
+	id := f.record("route", dst.String()+" "+router.String())
+	if err := f.do("default+ " + dst.String() + " " + router.String()); err != nil {
+		return id, err
 	}
 	f.defaults[dst] = router
-	f.opsLog = append(f.opsLog, "default+ "+dst.String()+" "+router.String())
 	return id, nil
 }
 
-func (f *fakeIPv6Table) DeleteDefault(dst netip.Prefix, router netip.Addr, id uint64) error {
-	delete(f.defaults, dst)
-	f.opsLog = append(f.opsLog, "default- "+dst.String()+" "+router.String())
-	if id != 0 {
-		return f.j.Complete(id)
+func (f *fakeIPv6Table) DeleteDefault(dst netip.Prefix, router netip.Addr) error {
+	if f.defaults[dst] != router {
+		f.t.Errorf("deleting %s via %s, which goes via %s", dst, router, f.defaults[dst])
 	}
+	if err := f.do("default- " + dst.String()); err != nil {
+		return err
+	}
+	delete(f.defaults, dst)
 	return nil
 }
 
 func (f *fakeIPv6Table) AddBlock(dst netip.Prefix) (uint64, error) {
-	id, err := f.j.Record(journal.Op{Kind: kindBlock6, Network: "n1", Args: map[string]string{"dst": dst.String()}})
-	if err != nil {
-		return 0, err
-	}
-	if f.failBlock {
-		return 0, errFake
+	id := f.record("block", dst.String())
+	if err := f.do("block+ " + dst.String()); err != nil {
+		return id, err
 	}
 	f.blocks[dst] = true
-	f.opsLog = append(f.opsLog, "block+ "+dst.String())
 	return id, nil
 }
 
-func (f *fakeIPv6Table) RemoveBlock(dst netip.Prefix, id uint64) error {
-	delete(f.blocks, dst)
-	f.opsLog = append(f.opsLog, "block- "+dst.String())
-	if id != 0 {
-		return f.j.Complete(id)
+func (f *fakeIPv6Table) RemoveBlock(dst netip.Prefix) error {
+	if err := f.do("block- " + dst.String()); err != nil {
+		return err
 	}
+	delete(f.blocks, dst)
 	return nil
 }
 
-func (f *fakeIPv6Table) KeepFilter(id filterJournalID) (filterJournalID, error) {
-	if id == filterNotRecorded {
-		recorded, err := f.j.Record(journal.Op{Kind: "filter6", Network: "n1"})
-		if err != nil {
-			return filterNotRecorded, err
-		}
-		id = filterJournalID(recorded)
+func (f *fakeIPv6Table) KeepFilter(id uint64) (uint64, error) {
+	if id == 0 {
+		id = f.record("filter", "")
 	}
-	if f.failFilter {
-		return id, errFake
+	if err := f.do("filter+"); err != nil {
+		return id, err
 	}
 	f.filtered = true
 	return id, nil
 }
 
-func (f *fakeIPv6Table) RemoveFilter(id filterJournalID) error {
-	if f.failFilter {
-		return errFake
+func (f *fakeIPv6Table) RemoveFilter() error {
+	if err := f.do("filter-"); err != nil {
+		return err
 	}
 	f.filtered = false
-	return f.j.Complete(uint64(id))
+	return nil
 }
 
-var errFake = &fakeErr{}
+func (f *fakeIPv6Table) Complete(id uint64) error { return f.j.Complete(id) }
 
-type fakeErr struct{}
-
-func (*fakeErr) Error() string { return "fake netlink error" }
-
-func TestFullIPv6BlockVsAllowAndSubnet(t *testing.T) {
-	t.Run("full block without home IPv6 installs every block and the filter", func(t *testing.T) {
-		f := newFakeIPv6Table(t)
-		c := newFullIPv6(plan.Full, plan.BlockIPv6)
-		if err := c.sync(f); err != nil {
-			t.Fatal(err)
-		}
-
-		if len(f.blocks) != len(plan.IPv6BlockPrefixes) || !f.filtered {
-			t.Fatalf("blocks=%v filtered=%v", f.blocks, f.filtered)
-		}
-	})
-
-	t.Run("full allow and subnet mode install no blocks", func(t *testing.T) {
-		for name, tc := range map[string]struct {
-			mode   plan.Mode
-			policy plan.LocalIPv6
-		}{
-			"subnet block": {plan.Subnet, plan.BlockIPv6},
-		} {
-			t.Run(name, func(t *testing.T) {
-				f := newFakeIPv6Table(t)
-				c := newFullIPv6(tc.mode, tc.policy)
-				if err := c.sync(f); err != nil {
-					t.Fatal(err)
-				}
-				if len(f.blocks) != 0 || f.filtered || len(f.j.Pending()) != 0 {
-					t.Fatalf("unexpected blocks=%v filtered=%v pending=%v", f.blocks, f.filtered, f.j.Pending())
-				}
-			})
-		}
-	})
+// follow calls Follow and checks that the journal holds one entry for each change in place, and no other.
+func (f *fakeIPv6Table) follow(c *fullIPv6, router netip.Addr) (filter, rest error) {
+	f.t.Helper()
+	filter, rest = c.Follow(f, router)
+	f.checkJournal()
+	return filter, rest
 }
 
-func TestFullIPv6TransitionsWhenHomeIPv6AppearsAndDisappears(t *testing.T) {
-	f := newFakeIPv6Table(t)
-	c := newFullIPv6(plan.Full, plan.BlockIPv6)
-
-	if err := c.sync(f); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.blocks) != len(plan.IPv6BlockPrefixes) {
-		t.Fatalf("initial blocks=%v", f.blocks)
-	}
-
-	f.opsLog = nil
-	f.lanRouter = netip.MustParseAddr("fe80::1")
-	if err := c.sync(f); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.blocks) != 0 || len(f.defaults) != 2 || c.router != f.lanRouter || !f.filtered {
-		t.Fatalf("after appear: blocks=%v defaults=%v router=%v filtered=%v", f.blocks, f.defaults, c.router, f.filtered)
-	}
-	if di, bi := slices.Index(f.opsLog, "default+ ::/1 fe80::1"), slices.Index(f.opsLog, "block- 2000::/3"); di < 0 || bi < 0 || di > bi {
-		t.Fatalf("home defaults must install before block removal: %v", f.opsLog)
-	}
+func (f *fakeIPv6Table) checkJournal() {
+	f.t.Helper()
+	var got, want []string
 	for _, op := range f.j.Pending() {
-		if op.Kind == kindBlock6 {
-			t.Fatalf("stale block6 op left in journal: %+v", op)
-		}
+		got = append(got, op.Kind+" "+op.Args["detail"])
 	}
-
-	f.opsLog = nil
-	f.lanRouter = netip.Addr{}
-	if err := c.sync(f); err != nil {
-		t.Fatal(err)
+	for dst, router := range f.defaults {
+		want = append(want, "route "+dst.String()+" "+router.String())
 	}
-	if len(f.blocks) != len(plan.IPv6BlockPrefixes) || len(f.defaults) != 0 || c.router.IsValid() {
-		t.Fatalf("after disappear: blocks=%v defaults=%v router=%v", f.blocks, f.defaults, c.router)
+	for dst := range f.blocks {
+		want = append(want, "block "+dst.String())
 	}
-	if bi, di := slices.Index(f.opsLog, "block+ 2000::/3"), slices.Index(f.opsLog, "default- ::/1 fe80::1"); bi < 0 || di < 0 || bi > di {
-		t.Fatalf("block must install before removing home defaults: %v", f.opsLog)
+	if f.filtered {
+		want = append(want, "filter ")
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		f.t.Fatalf("the journal holds %q, but %q is in place", got, want)
 	}
 }
 
-func TestFullIPv6AllowRemovesStaleHomeDefaultsWithoutBlocking(t *testing.T) {
-	f := newFakeIPv6Table(t)
-	f.lanRouter = netip.MustParseAddr("fe80::1")
-	c := newFullIPv6(plan.Full, plan.AllowIPv6)
-	if err := c.sync(f); err != nil {
-		t.Fatal(err)
+func (f *fakeIPv6Table) is(want string) {
+	f.t.Helper()
+	var got []string
+	for dst, router := range f.defaults {
+		got = append(got, dst.String()+">"+router.String())
 	}
-	if len(f.defaults) != 2 || len(f.blocks) != 0 || !f.filtered {
-		t.Fatalf("defaults=%v blocks=%v filtered=%v", f.defaults, f.blocks, f.filtered)
+	slices.Sort(got)
+	if len(f.blocks) == len(plan.IPv6BlockPrefixes) {
+		got = append(got, "blocked")
+	} else if len(f.blocks) > 0 {
+		got = append(got, fmt.Sprintf("%d blocks", len(f.blocks)))
 	}
-	f.lanRouter = netip.Addr{}
-	if err := c.sync(f); err != nil {
-		t.Fatal(err)
+	if f.filtered {
+		got = append(got, "filtered")
 	}
-	if len(f.defaults) != 0 || len(f.blocks) != 0 || c.router.IsValid() || f.filtered || len(f.j.Pending()) != 0 {
-		t.Fatalf("after disappear in allow mode: defaults=%v blocks=%v router=%v filtered=%v pending=%v", f.defaults, f.blocks, c.router, f.filtered, f.j.Pending())
+	if s := strings.Join(got, " "); s != want {
+		f.t.Fatalf("IPv6 is %q, want %q", s, want)
 	}
+}
+
+func (f *fakeIPv6Table) before(first, second string) {
+	f.t.Helper()
+	if i, j := slices.Index(f.log, first), slices.Index(f.log, second); i < 0 || j < 0 || i > j {
+		f.t.Fatalf("%q must come before %q: %v", first, second, f.log)
+	}
+}
+
+var (
+	routerA, routerB, noRouter = netip.MustParseAddr("fe80::a"), netip.MustParseAddr("fe80::b"), netip.Addr{}
+)
+
+func mustFollow(t *testing.T, f *fakeIPv6Table, c *fullIPv6, router netip.Addr) {
+	t.Helper()
+	if filter, rest := f.follow(c, router); filter != nil || rest != nil {
+		t.Fatalf("filter %v, rest %v", filter, rest)
+	}
+}
+
+func TestFullIPv6FollowsTheHomeRouter(t *testing.T) {
+	for local, without := range map[plan.LocalIPv6]string{plan.BlockIPv6: "blocked filtered", "": "blocked filtered", plan.AllowIPv6: ""} {
+		t.Run("local "+string(local), func(t *testing.T) {
+			f, c := newFakeIPv6Table(t), &fullIPv6{Local: local}
+			mustFollow(t, f, c, noRouter)
+			f.is(without)
+			f.log = nil
+			mustFollow(t, f, c, routerA)
+			f.is("8000::/1>fe80::a ::/1>fe80::a filtered")
+			f.before("filter+", "default+ ::/1 fe80::a")
+			if local != plan.AllowIPv6 {
+				f.before("default+ 8000::/1 fe80::a", "block- 2000::/3")
+			}
+			mustFollow(t, f, c, routerB)
+			f.is("8000::/1>fe80::b ::/1>fe80::b filtered")
+			if c.Router() != routerB {
+				t.Fatalf("router %v", c.Router())
+			}
+			f.log = nil
+			mustFollow(t, f, c, noRouter)
+			f.is(without)
+			if local == plan.AllowIPv6 {
+				f.before("default- 8000::/1", "filter-")
+			} else {
+				f.before("block+ 2000::/3", "default- ::/1")
+			}
+			if c.Router().IsValid() {
+				t.Fatalf("router %v", c.Router())
+			}
+		})
+	}
+}
+
+func TestFullIPv6RecoversFromAHalfDoneChangeOfRouter(t *testing.T) {
+	half := "8000::/1>fe80::a ::/1>fe80::b filtered"
+	for next, want := range map[netip.Addr]string{
+		routerB:  "8000::/1>fe80::b ::/1>fe80::b filtered",
+		routerA:  "8000::/1>fe80::a ::/1>fe80::a filtered",
+		noRouter: "blocked filtered",
+	} {
+		t.Run("then "+next.String(), func(t *testing.T) {
+			f, c := newFakeIPv6Table(t), &fullIPv6{Local: plan.BlockIPv6}
+			mustFollow(t, f, c, routerA)
+			f.failing["default+ 8000::/1 fe80::b"] = true
+			for range 3 {
+				if filter, rest := f.follow(c, routerB); filter != nil || !errors.Is(rest, errRefused) {
+					t.Fatalf("filter %v, rest %v", filter, rest)
+				}
+				f.is(half)
+			}
+			clear(f.failing)
+			mustFollow(t, f, c, next)
+			f.is(want)
+		})
+	}
+}
+
+func TestFullIPv6StaysBlockedUntilEveryRouteHomeIsIn(t *testing.T) {
+	f, c := newFakeIPv6Table(t), &fullIPv6{}
+	mustFollow(t, f, c, noRouter)
+	f.failing["default+ 8000::/1 fe80::a"] = true
+	if _, rest := f.follow(c, routerA); rest == nil || c.Router().IsValid() {
+		t.Fatalf("rest %v, router %v", rest, c.Router())
+	}
+	f.is("::/1>fe80::a blocked filtered")
+	mustFollow(t, f, c, noRouter) // the router left before the other route went in
+	f.is("blocked filtered")
+}
+
+func TestFullIPv6RetriesWhatTheSystemRefused(t *testing.T) {
+	f, c := newFakeIPv6Table(t), &fullIPv6{}
+	f.failing["block+ 64:ff9b::/96"] = true
+	for range 3 {
+		if filter, rest := f.follow(c, noRouter); filter != nil || rest == nil {
+			t.Fatalf("filter %v, rest %v", filter, rest)
+		}
+		f.is("2 blocks filtered")
+	}
+	clear(f.failing)
+	mustFollow(t, f, c, noRouter)
+	f.is("blocked filtered")
+
+	f.failing["block- fc00::/7"] = true
+	if _, rest := f.follow(c, routerA); rest == nil {
+		t.Fatal("a block that stays is not reported")
+	}
+	f.is("8000::/1>fe80::a ::/1>fe80::a 1 blocks filtered")
+	clear(f.failing)
+	mustFollow(t, f, c, routerA)
+
+	f.failing["default- ::/1"] = true
+	if _, rest := f.follow(c, noRouter); rest == nil || c.Router() != routerA {
+		t.Fatalf("rest %v, router %v", rest, c.Router())
+	}
+	f.is("::/1>fe80::a blocked filtered")
+	clear(f.failing)
+	mustFollow(t, f, c, noRouter)
+	f.is("blocked filtered")
 }
 
 func TestFullIPv6FailsOnlyWithoutAFilterItNeeds(t *testing.T) {
-	router := netip.MustParseAddr("fe80::1")
 	for name, tc := range map[string]struct {
 		local  plan.LocalIPv6
 		router netip.Addr
 		needed bool
 	}{
-		"block":                {plan.BlockIPv6, netip.Addr{}, true},
-		"block with home IPv6": {plan.BlockIPv6, router, true},
-		"allow with home IPv6": {plan.AllowIPv6, router, true},
-		"allow":                {plan.AllowIPv6, netip.Addr{}, false},
+		"block":                {plan.BlockIPv6, noRouter, true},
+		"block with home IPv6": {plan.BlockIPv6, routerA, true},
+		"allow with home IPv6": {plan.AllowIPv6, routerA, true},
+		"allow":                {plan.AllowIPv6, noRouter, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeIPv6Table(t)
-			f.lanRouter, f.failFilter = tc.router, true
-			if err := newFullIPv6(plan.Full, tc.local).sync(f); (err != nil) != tc.needed {
-				t.Fatalf("got %v, want an error %v", err, tc.needed)
+			f.failing["filter+"] = true
+			if filter, _ := (&fullIPv6{Local: tc.local}).Follow(f, tc.router); (filter != nil) != tc.needed {
+				t.Fatalf("got %v, want an error %v", filter, tc.needed)
 			}
 		})
 	}
-	f := newFakeIPv6Table(t)
-	f.lanRouter = router
-	c := newFullIPv6(plan.Full, plan.AllowIPv6)
-	if err := c.sync(f); err != nil {
-		t.Fatal(err)
+	f, c := newFakeIPv6Table(t), &fullIPv6{Local: plan.AllowIPv6}
+	mustFollow(t, f, c, routerA)
+	f.failing["filter-"] = true
+	if filter, rest := f.follow(c, noRouter); filter != nil || rest == nil || !f.filtered {
+		t.Fatalf("a filter that stays too long: filter %v, rest %v", filter, rest)
 	}
-	f.lanRouter, f.failFilter = netip.Addr{}, true
-	if err := c.sync(f); err != nil || !f.filtered {
-		t.Fatalf("a filter that stays too long lost the session: %v", err)
-	}
-	f.failFilter = false
-	if err := c.sync(f); err != nil || f.filtered {
-		t.Fatalf("the filter was not removed at the next check: %v", err)
-	}
+	clear(f.failing)
+	mustFollow(t, f, c, noRouter)
+	f.is("")
 }
 
-func TestDecodeBlock6RejectsMalformedArgs(t *testing.T) {
-	for _, args := range []map[string]string{nil, {"dst": ""}, {"dst": "not-a-prefix"}, {"dst": "10.0.0.0/8"}} {
-		if _, err := decodeBlock6(args); err == nil {
-			t.Errorf("accepted %v", args)
+func TestFullIPv6HoldsWhileTheRouterIsUnknown(t *testing.T) {
+	hold := func(f *fakeIPv6Table, c *fullIPv6) {
+		t.Helper()
+		if filter, rest := c.Hold(f); filter != nil || rest != nil {
+			t.Fatalf("filter %v, rest %v", filter, rest)
 		}
+		f.checkJournal()
 	}
-	if p, err := decodeBlock6(map[string]string{"dst": "2000::/3"}); err != nil || p != netip.MustParsePrefix("2000::/3") {
-		t.Fatalf("got %v %v", p, err)
+	for local, before := range map[plan.LocalIPv6]string{plan.BlockIPv6: "blocked filtered", plan.AllowIPv6: "filtered"} {
+		f, c := newFakeIPv6Table(t), &fullIPv6{Local: local}
+		hold(f, c)
+		f.is(before)
+		mustFollow(t, f, c, routerA)
+		hold(f, c)
+		f.is("8000::/1>fe80::a ::/1>fe80::a filtered")
+		if f.filtered = false; c.Router() != routerA {
+			t.Fatalf("router %v", c.Router())
+		}
+		hold(f, c) // repairs a filter that went missing
+		f.is("8000::/1>fe80::a ::/1>fe80::a filtered")
 	}
+	f, c := newFakeIPv6Table(t), &fullIPv6{Local: plan.AllowIPv6}
+	mustFollow(t, f, c, noRouter)
+	hold(f, c)
+	f.is("") // the user's choice, and the home LAN was last seen without IPv6
 }

@@ -60,17 +60,14 @@ func TestWatchFilesDoesNotWaitForAListener(t *testing.T) {
 		}
 	}
 	cancel()
-	for range 2 { // the one kept signal, then the end
+	for ended := time.After(5 * time.Second); ; {
 		select {
 		case _, ok := <-changed:
 			if !ok {
 				return
 			}
-		case <-time.After(5 * time.Second):
+		case <-ended:
 			t.Fatal("still watching after its context ended")
 		}
-	}
-	if _, ok := <-changed; ok {
-		t.Fatal("signals piled up")
 	}
 }

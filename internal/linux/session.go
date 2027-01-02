@@ -42,7 +42,7 @@ type session struct {
 	closeConn func() error
 	physGW    netip.Addr
 	endpoint  netip.Addr
-	v6        *fullIPv6
+	v6        fullIPv6
 	routes    []plan.Route
 	contest   plan.Contest
 	shadowed  map[routeOp]uint64 // journal entry of each route shadowRoute removed
@@ -202,9 +202,9 @@ func (s *session) installedRoutes() []plan.Route {
 		rs = append(rs, plan.Route{Dest: netip.PrefixFrom(s.endpoint, s.endpoint.BitLen()), Via: plan.NextHop{Gateway: s.physGW}})
 	}
 	rs = append(append(rs, s.routes...), s.claimed...)
-	if s.v6 != nil && s.v6.router.IsValid() {
+	if router := s.v6.Router(); router.IsValid() {
 		for _, d := range plan.IPv6Default {
-			rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(d.Dest), Via: plan.NextHop{Gateway: s.v6.router}})
+			rs = append(rs, plan.Route{Dest: netip.MustParsePrefix(d.Dest), Via: plan.NextHop{Gateway: router}})
 		}
 	}
 	if s.subnetGW.IsValid() {

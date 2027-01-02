@@ -58,7 +58,7 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 	if pinger == nil {
 		pinger = &bridge.ICMPPinger{}
 	}
-	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg, pinger: pinger, v6: newFullIPv6(spec.Mode, spec.LocalIPv6)}
+	s := &session{b: b, spec: spec, p: spec.Conn, nl: nl, wg: wg, pinger: pinger, v6: fullIPv6{Local: spec.LocalIPv6}}
 	if err := s.setup(ctx); err != nil {
 		s.Close()
 		return nil, err
