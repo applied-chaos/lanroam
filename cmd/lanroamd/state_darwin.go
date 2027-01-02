@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/applied-chaos/lanroam/internal/atomicfile"
 	"github.com/applied-chaos/lanroam/internal/private"
@@ -62,11 +64,25 @@ func migrateStateDir(oldDir, newDir string, requireOwner int) error {
 	if err := migrateTree(oldDir, newDir); err != nil {
 		return err
 	}
-	if err := removeIfEmpty(oldDir); err != nil {
+	if err := retire(oldDir); err != nil {
 		return err
 	}
 	slog.Info("migrated state directory", "from", oldDir, "to", newDir)
 	return nil
+}
+
+// retire removes the legacy directory, or renames it when it still holds files that newDir already had. Left in place,
+// those would come back at a later start once the newer ones were deleted, such as by signing out of a Network.
+func retire(dir string) error {
+	if err := removeIfEmpty(dir); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return os.Rename(dir, dir+".replaced-"+strconv.FormatInt(time.Now().UnixNano(), 36))
 }
 
 func migrateTree(src, dst string) error {
@@ -118,8 +134,12 @@ func movePrivateFile(src, dst string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	// First, as a crash after the move would leave the mode as it was.
+	if err := os.Chmod(src, 0o600); err != nil {
+		return err
+	}
 	if err := os.Rename(src, dst); err == nil {
-		return os.Chmod(dst, 0o600)
+		return nil
 	} else if !errors.Is(err, syscall.EXDEV) {
 		return err
 	}

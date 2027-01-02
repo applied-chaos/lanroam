@@ -249,3 +249,34 @@ func TestMigrateStateDirSkipsMissingAndRejectsUntrustedPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestMigratedStateDoesNotComeBackAtALaterStart(t *testing.T) {
+	base := t.TempDir()
+	oldDir, newDir := filepath.Join(base, "legacy"), filepath.Join(base, "new")
+	for _, dir := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(filepath.Join(dir, "devices"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "devices", "net1.json"), []byte(dir), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uid := os.Geteuid()
+	if err := migrateStateDir(oldDir, newDir, uid); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := filepath.Glob(oldDir + ".replaced-*/devices/net1.json")
+	if len(kept) != 1 {
+		t.Errorf("the older file was not kept: %v", kept)
+	}
+	device := filepath.Join(newDir, "devices", "net1.json")
+	if err := os.Remove(device); err != nil { // as signing out does
+		t.Fatal(err)
+	}
+	if err := migrateStateDir(oldDir, newDir, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(device); !os.IsNotExist(err) {
+		t.Errorf("the deleted sign-in came back: %v", err)
+	}
+}
