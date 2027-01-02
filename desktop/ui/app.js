@@ -237,14 +237,13 @@ const isBlocked = (s) => s.networks.some((n) => n.traffic_blocked);
 
 const updateRequired = (s) => {
   if (s.update !== "required") return "";
-  const who = s.networks[0]?.name ?? "LANRoam";
   const again = s.networks.some((n) => n.state === "connected");
   const blocked = isBlocked(s);
   return alertBanner(
     "warning",
     icon("alert-triangle", "ae-alert__icon"),
     "alert",
-    `<strong>Update required to ${again ? "reconnect" : "connect"}</strong><p>${esc(who)} needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.${blocked ? " Disconnect before you update." : ""}</p>`,
+    `<strong>Update required to ${again ? "reconnect" : "connect"}</strong><p>LANRoam needs ${esc(s.min_version)} or later. You have ${esc(s.version)}.${blocked ? " Disconnect before you update." : ""}</p>`,
     `<button class="ae-btn ae-btn--ghost ae-btn--sm" type="button"${blocked ? " disabled" : ""} data-act="install-update">Update LANRoam…</button>`,
   );
 };
@@ -287,7 +286,7 @@ const refusedDomain = (s) => {
 
 const noHomeDNS = (s) =>
   s.networks.some((n) => n.state === "connected" && n.local_dns)
-    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>No home DNS server</strong><p>Lookups use the local network's DNS.</p>`)
+    ? alertBanner("warning", icon("alert-triangle", "ae-alert__icon"), "status", `<strong>No home DNS server</strong><p>Lookups use this computer's usual DNS.</p>`)
     : "";
 
 const contestedDNS = (s) =>

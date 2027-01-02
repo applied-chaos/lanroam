@@ -691,7 +691,7 @@ test("warns while another program keeps changing the DNS settings", async ({ pag
 test("warns while the home network gives no DNS server", async ({ page }) => {
   await open(page, { ...base, networks: [{ ...home, local_dns: true }] });
   const warning = page.locator(".ae-alert").filter({ hasText: "No home DNS server" });
-  await expect(warning).toContainText("Lookups use the local network's DNS.");
+  await expect(warning).toContainText("Lookups use this computer's usual DNS.");
   await page.evaluate((s) => (window.__state = s), { ...base, networks: [home] });
   await expect(warning).toHaveCount(0);
 });
@@ -735,7 +735,7 @@ test("a connected network can be disconnected when an update is required", async
 
 test("update required shows what to do and offers the update", async ({ page }) => {
   await open(page, { ...base, update: "required", networks: [{ ...home, state: "offline" }] });
-  await expect(page.getByRole("alert")).toContainText("Home LAN needs 1.1.0 or later. You have 1.0.2.");
+  await expect(page.getByRole("alert")).toContainText("LANRoam needs 1.1.0 or later. You have 1.0.2.");
   await page.getByRole("button", { name: "Update LANRoam…" }).click();
   expect(await calls(page)).toEqual([["install_update", {}]]);
 });

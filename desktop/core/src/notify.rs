@@ -53,10 +53,9 @@ pub fn changes(prev: &ViewState, next: &ViewState, user_disconnect: bool) -> Vec
             _ => {}
         }
         if prev.update != Update::Required && next.update == Update::Required {
-            let who = next.networks.first().map_or("LANRoam", |n| n.name.as_str());
             out.push(note(
                 "Update required to connect".into(),
-                Some(format!("{who} needs {} or later. You have {}.", next.min_version, next.version)),
+                Some(format!("LANRoam needs {} or later. You have {}.", next.min_version, next.version)),
             ));
         }
     }
@@ -261,7 +260,7 @@ mod tests {
         let req = view(false, Update::Required);
         let n = changes(&ok, &req, false);
         assert_eq!(titles(n.clone()), ["Update required to connect"]);
-        assert_eq!(n[0].body.as_deref(), Some("Home LAN needs 1.1.0 or later. You have 1.0.2."));
+        assert_eq!(n[0].body.as_deref(), Some("LANRoam needs 1.1.0 or later. You have 1.0.2."));
         assert!(changes(&req, &req, false).is_empty());
     }
 
