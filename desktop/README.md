@@ -11,7 +11,7 @@ Tauri v2 tray and window app. It is unprivileged and talks to `lanroamd` over it
 
 Settings, Diagnostics (logs and diagnostics export) and About are windows of the same UI. Notifications and the tray come from `core/src/notify.rs` and `core/src/model.rs`; `core/src/org.rs` derives what an Account asks for (an update or a sign-in). What has been notified is kept in `settings.json`, so a restart does not repeat it. Releases and signing: `docs/desktop-release.md`.
 
-Browser sign-in: the app creates a PKCE verifier, state and nonce, binds `127.0.0.1:PORT`, asks the daemon for the Admin authorize URL, and opens it. When the browser redirects to `/callback` with a matching state, the app hands the code, verifier and nonce to the daemon, which exchanges them and enrols the Device.
+Browser sign-in: the app creates a PKCE verifier, state and nonce, binds `127.0.0.1:PORT`, asks the daemon for the Admin authorize URL, and opens it. When the browser redirects to `/callback` with a matching state, the app hands the code, verifier and nonce to the daemon, which exchanges them and enrols the Device. `core/src/attempt.rs` holds where the sign-in has got to, and ignores what an attempt reports after it was cancelled or replaced.
 
 ```
 cargo test             # core logic

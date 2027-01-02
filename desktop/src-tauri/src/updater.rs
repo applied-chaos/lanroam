@@ -117,7 +117,7 @@ pub(crate) async fn install_app_update(app: &AppHandle, st: &AppState) -> Result
             app.restart();
         }
     } else {
-        open(app, RELEASES_URL);
+        open(app, RELEASES_URL)?;
     }
     Ok(())
 }
