@@ -524,13 +524,28 @@ func LoadOrCreateKEMKey(dir string) (string, error) {
 	})
 }
 
-func loadOrCreateSecret(dir, name string, generate func() (string, error)) (string, error) {
-	path := filepath.Join(dir, name)
-	if b, err := os.ReadFile(path); err == nil {
-		return string(bytes.TrimSpace(b)), nil
-	} else if !os.IsNotExist(err) {
-		return "", err
+// LoadKey returns the Bridge's WireGuard key, and an error if there is none yet.
+func LoadKey(dir string) (wgtypes.Key, error) {
+	s, err := loadSecret(dir, "wg.key")
+	if err != nil {
+		return wgtypes.Key{}, err
 	}
+	return wgtypes.ParseKey(s)
+}
+
+// LoadKEMKey returns the Bridge's base64 ML-KEM-768 private key, and an error if there is none yet.
+func LoadKEMKey(dir string) (string, error) { return loadSecret(dir, "kem.key") }
+
+func loadSecret(dir, name string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	return string(bytes.TrimSpace(b)), err
+}
+
+func loadOrCreateSecret(dir, name string, generate func() (string, error)) (string, error) {
+	if s, err := loadSecret(dir, name); err == nil || !os.IsNotExist(err) {
+		return s, err
+	}
+	path := filepath.Join(dir, name)
 	secret, err := generate()
 	if err != nil {
 		return "", err
