@@ -381,6 +381,7 @@ pub(crate) mod tests {
         pub(crate) logged_out: Mutex<Vec<String>>,
         /// Fails the next logout.
         pub(crate) logout_err: Mutex<Option<DaemonError>>,
+        pub(crate) confirm_err: Mutex<Option<DaemonError>>,
         during: Mutex<Option<(&'static str, Hook)>>,
     }
 
@@ -494,6 +495,9 @@ pub(crate) mod tests {
         fn login_confirm(&self, confirm_id: &str) -> Result<NetworkInfo, DaemonError> {
             self.confirmed.lock().unwrap().push(confirm_id.into());
             self.called("login_confirm");
+            if let Some(e) = self.confirm_err.lock().unwrap().take() {
+                return Err(e);
+            }
             Ok(net_info("joined", "Joined", false, ""))
         }
         fn login_cancel(&self, nonce: &str) -> Result<(), DaemonError> {

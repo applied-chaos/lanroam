@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/applied-chaos/lanroam/internal/daemon"
 	"github.com/applied-chaos/lanroam/internal/ipc"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/testadmin"
@@ -378,4 +379,15 @@ func TestAProxyPageDoesNotSuspendTheDevice(t *testing.T) {
 	if n := e.home(); n.Suspended || n.Revoked || n.Disabled {
 		t.Fatalf("%+v", n)
 	}
+}
+
+func TestAnUnansweredSignInIsDeclinedOnceItExpires(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, func(c *daemon.Config) { c.HealthInterval = 20 * time.Millisecond })
+	e.preview("no")
+	e.d.ExpireSignIns()
+	e.eventually("the Device to be revoked", func() bool {
+		_, revoked, _ := e.admin.Snapshot()
+		return len(revoked) == 1
+	})
 }

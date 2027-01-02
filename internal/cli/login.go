@@ -93,12 +93,21 @@ func confirmLogin(ctx context.Context, c *ipc.Client, pv ipc.SignInPreview, out 
 	case <-ctx.Done():
 	}
 	fmt.Fprintln(out)
+	var failed error
 	if yes {
-		return c.LoginConfirm(ctx, pv.ConfirmID)
+		n, err := c.LoginConfirm(ctx, pv.ConfirmID)
+		if err == nil {
+			return n, nil
+		}
+		failed = err // nothing here can try it again, so lanroamd must not keep the Device waiting
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), declineTimeout)
 	defer cancel()
-	if err := c.LoginDecline(ctx, pv.ConfirmID); err != nil {
+	err := c.LoginDecline(ctx, pv.ConfirmID)
+	if failed != nil {
+		return ipc.NetworkInfo{}, failed
+	}
+	if err != nil {
 		return ipc.NetworkInfo{}, err
 	}
 	return ipc.NetworkInfo{}, errors.New("sign-in not confirmed, nothing was added; to confirm in a script run 'echo y | lanroam login', or use --token")

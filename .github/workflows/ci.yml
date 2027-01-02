@@ -76,6 +76,10 @@ jobs:
       - name: Diagnostics redaction with the macOS tools
         if: runner.os == 'macOS'
         run: sh scripts/diagnose-test.sh
+      # A release signs on this image, and expect drives Apple's prompt there.
+      - name: Signing script with the macOS tools
+        if: runner.os == 'macOS'
+        run: sh scripts/macos-sign.test.sh
       - run: make vet test ${{ runner.os == 'macOS' && 'VET_CROSS=' || '' }}
         if: runner.os != 'Windows'
       # Hosted Windows runners are elevated, so tests that need an ordinary user skip themselves here.

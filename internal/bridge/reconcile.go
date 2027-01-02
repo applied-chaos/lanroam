@@ -10,28 +10,37 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-// Check returns the actions still needed, refusing if the host bridge is missing.
-func Check(k Kernel, cfg Config, d Desired) ([]Action, error) {
+// ErrPFDisabled means the links are set up but pf, which hands them their traffic on FreeBSD, is turned off.
+var ErrPFDisabled = errors.New(`pf is disabled, so the tunnels carry no traffic: clear "Disable all packet filtering" in the OPNsense firewall settings, or run pfctl -e`)
+
+// check returns the actions still needed, refusing if the host bridge is missing.
+func check(k Kernel, cfg Config, d Desired) (acts []Action, blocked error, err error) {
 	cur, err := k.Current()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !cur.HostBridge {
-		return nil, fmt.Errorf("host bridge %q does not exist: create it and add the LAN NIC before starting the Bridge", cfg.HostBridge)
+		return nil, nil, fmt.Errorf("host bridge %q does not exist: create it and add the LAN NIC before starting the Bridge", cfg.HostBridge)
 	}
-	return Plan(cfg, d, cur), nil
+	if cur.Dialled, err = loadDialled(cfg.DataDir); err != nil {
+		return nil, nil, err
+	}
+	if cur.PFDisabled {
+		blocked = ErrPFDisabled
+	}
+	return Plan(cfg, d, cur), blocked, nil
 }
 
 // Health errors unless the kernel already matches the desired state.
 func Health(k Kernel, cfg Config, d Desired) error {
-	acts, err := Check(k, cfg, d)
+	acts, blocked, err := check(k, cfg, d)
 	if err != nil {
 		return err
 	}
 	if len(acts) > 0 {
-		return fmt.Errorf("kernel state differs from desired: %d pending actions, first %T", len(acts), acts[0])
+		return errors.Join(blocked, fmt.Errorf("kernel state differs from desired: %d pending actions, first %T", len(acts), acts[0]))
 	}
-	return nil
+	return blocked
 }
 
 // RemoveStalePeers removes the peers d does not list and returns how many went. Run it before any step that can fail
@@ -73,14 +82,15 @@ func RemoveUnsavedPeers(k Kernel, dir string) error {
 	return err
 }
 
-// Reconcile applies Plan and returns the actions taken (none when converged).
+// Reconcile applies Plan and returns the actions taken (none when converged). It applies them with pf disabled too, so
+// the links work once it is on, but then returns ErrPFDisabled.
 func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
 	for _, p := range d.Peers {
 		if _, dials := p.Link.(BridgeLink); dials && p.PSK == (wgtypes.Key{}) {
 			return nil, errors.New("refusing to connect to the Bridge without a preshared key")
 		}
 	}
-	acts, err := Check(k, cfg, d)
+	acts, blocked, err := check(k, cfg, d)
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +98,11 @@ func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
 		if err := k.Apply(a); err != nil {
 			return acts, fmt.Errorf("apply %T: %w", a, err)
 		}
+		if p, ok := a.(SetPeer); ok && p.Endpoint.IsValid() {
+			if err := saveDialled(cfg.DataDir, p.Endpoint); err != nil {
+				return acts, err
+			}
+		}
 	}
-	return acts, nil
+	return acts, blocked
 }

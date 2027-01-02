@@ -49,6 +49,8 @@ type Config struct {
 	HostBridge string
 	// BlockDHCP is this node's own config turning DHCP blocking on at a Remote bridge; it can only tighten Admin's setting.
 	BlockDHCP bool
+	// DataDir keeps the Bridge endpoint last applied. Without one, any other live endpoint is replaced.
+	DataDir string
 }
 
 // DHCPDirection is which way a DHCPBlock drops DHCP server traffic on a Remote bridge link.
@@ -109,7 +111,7 @@ type PeerState struct {
 	Keepalive int
 	PSK       wgtypes.Key // zero if none
 
-	// Counters for status reports; the reconciler ignores them.
+	// For status reports; of these the reconciler reads only LastHandshake and Endpoint.
 	LastHandshake time.Time // zero if never
 	Rx, Tx        uint64
 	Endpoint      netip.AddrPort // invalid if unknown
@@ -137,6 +139,11 @@ type Current struct {
 	NoTunnelFilter bool
 	// PortPerDevice is a kernel with no shared vxlan device, so without Devices there is none to report.
 	PortPerDevice bool
+	// PFDisabled is a kernel whose tunnels need pf while it is turned off.
+	PFDisabled bool
+	// Dialled is the Bridge endpoint last applied, invalid if unknown. WireGuard moves the live one to wherever the
+	// Bridge last answered from, so a difference from that one alone is no reason to reset it.
+	Dialled netip.AddrPort
 }
 
 // TunnelPeer is the one source address allowed to send on a tunnel number.

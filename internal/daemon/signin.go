@@ -70,6 +70,7 @@ func (d *Daemon) warnOncePerDeadline(ctx context.Context) {
 			warned[r.NetworkID] = s.DueAt
 			d.log().Warn("sign in again to stay connected", "network", r.NetworkName, "due", s.DueAt.Local().Format(time.RFC3339), "run", ipc.Command("login", r.NetworkName, r.NetworkID))
 		}
+		go d.dropStaleConfirms(ctx) // not spawned: Admin may be slow, and the teardown must not wait for it
 		select {
 		case <-ctx.Done():
 			return

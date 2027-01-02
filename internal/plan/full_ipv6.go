@@ -26,6 +26,7 @@ type FullIPv6 struct {
 	Local LocalIPv6
 
 	followed bool
+	offered  bool // the home LAN had a router at the last Follow
 	router   netip.Addr
 	defaults map[netip.Prefix]homeDefault
 	blocks   map[netip.Prefix]uint64
@@ -44,6 +45,9 @@ type homeDefault struct {
 // Router is the last router that both IPv6 defaults went through, until both are gone; else invalid.
 func (f *FullIPv6) Router() netip.Addr { return f.router }
 
+// Offered reports whether the home LAN has IPv6, as far as is known, even if the routes to it could not be added.
+func (f *FullIPv6) Offered() bool { return f.offered || f.router.IsValid() }
+
 // Hold leaves IPv6 as it is while the home LAN's router is not known. Before the first Follow it blocks whatever the setting,
 // where the system has a filter for that. filter is why a filter that is needed is not in place.
 func (f *FullIPv6) Hold(ops FullIPv6Ops) (filter, rest error) {
@@ -60,7 +64,7 @@ func (f *FullIPv6) Hold(ops FullIPv6Ops) (filter, rest error) {
 // Follow sends IPv6 to router, or blocks or opens it when the home LAN has none. filter is why a filter that is needed is
 // not in place. What failed otherwise is tried again at the next call.
 func (f *FullIPv6) Follow(ops FullIPv6Ops, router netip.Addr) (filter, rest error) {
-	f.followed = true
+	f.followed, f.offered = true, router.IsValid()
 	retried := f.retryCompleting(ops)
 	open := !router.IsValid() && f.Local == AllowIPv6
 	if !open {

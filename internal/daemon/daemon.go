@@ -115,6 +115,8 @@ type Daemon struct {
 	endLife context.CancelFunc
 	bgMu    sync.Mutex // keeps spawn from adding to bg once life has ended; may be taken while holding mu
 	bg      sync.WaitGroup
+	// late counts exchanges with Admin that must end by themselves, as their answer replaces a token that no longer works.
+	late sync.WaitGroup
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
@@ -277,6 +279,23 @@ func (d *Daemon) spawn(f func(ctx context.Context)) {
 	d.bg.Go(func() { f(d.life) })
 }
 
+// lateGrace is how long the teardown waits at shutdown for a token on its way, as it may cut the connection bringing it.
+// Well under the 10s Windows gives a service when it shuts down.
+const lateGrace = 5 * time.Second
+
+func errStopping() error { return fail(http.StatusServiceUnavailable, "lanroamd is stopping") }
+
+// beginLate registers an exchange that Serve waits for after the teardown, or refuses it once the daemon is stopping.
+func (d *Daemon) beginLate() (done func(), err error) {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	if d.life.Err() != nil {
+		return nil, errStopping()
+	}
+	d.late.Add(1)
+	return d.late.Done, nil
+}
+
 func (d *Daemon) beginStop() {
 	d.bgMu.Lock()
 	defer d.bgMu.Unlock()
@@ -325,6 +344,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	if cerr := d.journal.Close(); cerr != nil {
 		d.log().Error("cannot close the journal", "err", cerr)
 	}
+	d.late.Wait() // last, so that being killed here leaves nothing to undo
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

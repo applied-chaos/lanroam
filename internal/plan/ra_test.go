@@ -83,6 +83,9 @@ func TestAdvertisedPrefixesAreThoseAnAddressCanComeFrom(t *testing.T) {
 		prefixOption("2001:db8:5:2::/64", 0x80, 7200, 1800), // addresses by DHCPv6
 		prefixOption("fd00:160::/64", 0x40, 0, 0),           // withdrawn
 		prefixOption("2001:db8:5:3::/64", 0, 7200, 1800),    // neither on-link nor for addresses
+		prefixOption("2001:db8:6::/56", 0x80, 7200, 1800),
+		prefixOption("2001:db8:7::/112", 0x80, 7200, 1800),
+		prefixOption("2001:db8::/32", 0x80, 7200, 1800),
 		prefixOption("2000::/3", 0x80, 7200, 1800),
 		prefixOption("fe80::/64", 0x80, 7200, 1800),
 	))
@@ -90,6 +93,8 @@ func TestAdvertisedPrefixesAreThoseAnAddressCanComeFrom(t *testing.T) {
 		{Prefix: pfx("2001:db8:5:1::/64"), OnLink: true, Valid: 7200, Preferred: 1800},
 		{Prefix: pfx("2001:db8:5:2::/64"), OnLink: true, Valid: 7200, Preferred: 1800},
 		{Prefix: pfx("fd00:160::/64")},
+		{Prefix: pfx("2001:db8:6::/56"), OnLink: true, Valid: 7200, Preferred: 1800},
+		{Prefix: pfx("2001:db8:7::/112"), OnLink: true, Valid: 7200, Preferred: 1800},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)

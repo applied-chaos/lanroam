@@ -64,6 +64,11 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 	}
 	order := version.Compare(o.Current, tag)
 	if order == 0 || order > 0 && o.Version == "" {
+		if o.resolveLinks() == nil && o.unfinished() {
+			if err := o.restart(); err != nil {
+				return err
+			}
+		}
 		fmt.Fprintf(out, "lanroam %s is up to date\n", version.Bare(o.Current))
 		return nil
 	}
@@ -164,11 +169,30 @@ func (o Options) pick(ver string, downgrade bool) (string, func(asset string, bo
 		if err := replaceBinaries(map[string]string{"lanroam": dir, "lanroamd": cmp.Or(o.DaemonDir, dir)}, body); err != nil {
 			return err
 		}
-		if o.GOOS == "darwin" {
-			return o.Exec("launchctl", "kickstart", "-k", "system/com.lanroam.lanroamd")
-		}
-		return o.Exec("systemctl", "restart", "lanroamd")
+		return o.restart()
 	}, nil
+}
+
+// daemonBackup stays until lanroamd has restarted, so the next run can tell that it has not.
+func (o Options) daemonBackup() string {
+	return filepath.Join(cmp.Or(o.DaemonDir, filepath.Dir(o.Exe)), "lanroamd.old")
+}
+
+func (o Options) unfinished() bool {
+	_, err := os.Lstat(o.daemonBackup())
+	return err == nil
+}
+
+func (o Options) restart() error {
+	name, args := "systemctl", []string{"restart", "lanroamd"}
+	if o.GOOS == "darwin" {
+		name, args = "launchctl", []string{"kickstart", "-k", "system/com.lanroam.lanroamd"}
+	}
+	if err := o.Exec(name, args...); err != nil {
+		return err
+	}
+	_ = os.Remove(o.daemonBackup())
+	return nil
 }
 
 var rpmArch = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
@@ -263,7 +287,8 @@ func verify(sums []byte, name string, body []byte) error {
 	return fmt.Errorf("checksum mismatch for %s: not listed in SHA256SUMS; nothing installed", name)
 }
 
-// replaceBinaries stages lanroam and lanroamd next to their targets (dirs by name), then renames both into place.
+// replaceBinaries stages lanroam and lanroamd next to their targets (dirs by name), then renames both into place. It leaves
+// the daemon's backup for restart to remove.
 func replaceBinaries(dirs map[string]string, tgz []byte) error {
 	gz, err := gzip.NewReader(bytes.NewReader(tgz))
 	if err != nil {
@@ -330,9 +355,7 @@ func replaceBinaries(dirs map[string]string, tgz []byte) error {
 			return needRoot(err)
 		}
 	}
-	for _, n := range swapped {
-		_ = os.Remove(filepath.Join(dirs[n], n+".old"))
-	}
+	_ = os.Remove(filepath.Join(dirs["lanroam"], "lanroam.old"))
 	return nil
 }
 

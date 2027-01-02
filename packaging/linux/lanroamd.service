@@ -8,6 +8,8 @@ ExecStart=/usr/bin/lanroamd
 # Also runs after a crash, so a stopped service never leaves traffic blocked.
 ExecStopPost=/usr/bin/lanroamd unblock
 Restart=on-failure
+# A stop can wait up to 30 seconds for a sign-in token from Admin; some distributions lower the default.
+TimeoutStopSec=60
 StateDirectory=lanroam
 StateDirectoryMode=0700
 NoNewPrivileges=true

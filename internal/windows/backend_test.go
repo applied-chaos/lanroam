@@ -43,6 +43,7 @@ type system struct {
 	config    windows.AdapterConfig
 	table     []windows.Route
 	addrs     map[string][]windows.Address
+	addrsErr  error
 	lease     *plan.Lease
 	onlyDNS   bool             // DNS is held to the adapter
 	names     [][]windows.Pass // what each of those blocks now in place lets through
@@ -156,7 +157,7 @@ func (s *system) DeleteRoute(r windows.Route) (bool, error) {
 func (s *system) Addresses(guid string) ([]windows.Address, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.addrs[guid]), nil
+	return slices.Clone(s.addrs[guid]), s.addrsErr
 }
 
 func (s *system) Index(guid string) (uint32, error) {
@@ -1314,6 +1315,23 @@ func TestHealthIsLostWhenLocalIPv6CannotBeBlocked(t *testing.T) {
 	})
 	if h := s.Health(t.Context()); h.State != daemon.SessionLost || !strings.Contains(h.Reason, "local IPv6") {
 		t.Fatalf("%s %q with local IPv6 open beside the home LAN's", h.State, h.Reason)
+	}
+}
+
+func TestIPv6StaysInTheTunnelWhileOurAddressCannotBeRead(t *testing.T) {
+	r := newRig(t)
+	sp := r.spec(plan.Full)
+	sp.LocalIPv6 = plan.AllowIPv6
+	s := r.connect(sp)
+	r.plane.router = addr("fe80::1")
+	r.sys.edit(func() {
+		r.sys.addrs[tapGUID] = append(r.sys.addrs[tapGUID], windows.Address{Prefix: pfx("2001:db8::9/64"), Preferred: true})
+	})
+	s.Health(t.Context())
+	r.sys.edit(func() { r.sys.addrsErr = errors.New("busy") })
+	h := s.Health(t.Context())
+	if h.State != daemon.SessionConnected || !r.sys.held6.IsValid() || !r.has("::/1 {TAP} fe80::1") || h.IPv6 != "2001:db8::9" {
+		t.Fatalf("%+v, held %v, routes %v", h, r.sys.held6, r.sys.routes())
 	}
 }
 

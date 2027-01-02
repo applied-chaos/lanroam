@@ -56,3 +56,14 @@ func (d *Daemon) SignInWaiting() bool {
 }
 
 func (d *Daemon) LoginDecline(ctx context.Context, id string) error { return d.loginDecline(ctx, id) }
+
+// RestoreWhileDisconnecting starts a restore that has to wait for a disconnect which is already under way.
+func (d *Daemon) RestoreWhileDisconnecting(ctx context.Context) {
+	d.mu.Lock()
+	d.spawn(d.restore)
+	time.Sleep(50 * time.Millisecond) // for restore to reach the lock
+	_ = d.store.ClearLast()
+	_ = d.downLocked(ctx)
+	d.mu.Unlock()
+	time.Sleep(50 * time.Millisecond) // for it to connect
+}

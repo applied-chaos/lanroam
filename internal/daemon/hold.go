@@ -22,7 +22,9 @@ import (
 const (
 	nameserverTimeout = 2 * time.Second
 	maxNameservers    = 3
-	dialTimeout       = 10 * time.Second
+	// lookupTimeout is for all of them together, and like nextAddressAfter leaves time for the rest of a request.
+	lookupTimeout = 3 * time.Second
+	dialTimeout   = 10 * time.Second
 	// nextAddressAfter is how long one of several addresses may take. An HTTP request's deadline does not reach the
 	// dialler, so it leaves time for the next address within profileTimeout.
 	nextAddressAfter = 3 * time.Second
@@ -198,7 +200,9 @@ func (h *hold) dial(ctx context.Context, network, addr string) (net.Conn, error)
 	if err != nil {
 		return nil, fmt.Errorf("port %q: %w", port, err)
 	}
-	addrs, err := h.lookup(ctx, host)
+	lctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	addrs, err := h.lookup(lctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("look up %s: %w", host, err)
 	}

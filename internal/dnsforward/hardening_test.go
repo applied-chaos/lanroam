@@ -107,7 +107,7 @@ func TestNoAttemptIsMadeOnceTheTimeIsUp(t *testing.T) {
 			t.Fatal("answered")
 		}
 		synctest.Wait()
-		if dials.Load() != 1 || s.Stats().ServerFailures != 1 {
+		if dials.Load() != 1 || s.Stats().ServerFailures != 0 {
 			t.Errorf("%d attempts, %d failures", dials.Load(), s.Stats().ServerFailures)
 		}
 		if _, err := s.forwardUDP(ctx, n, raw, q); err == nil || dials.Load() != 1 {

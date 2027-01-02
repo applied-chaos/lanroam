@@ -442,10 +442,15 @@ func (d *Daemon) loginDecline(ctx context.Context, id string) error {
 
 // discard revokes the registered Device and drops its pending record. Best effort: Admin cleans up unused Devices.
 func (d *Daemon) discard(ctx context.Context, a *awaiting) {
+	done, err := d.beginLate()
+	if err != nil {
+		return
+	}
+	defer done()
 	// Detached, as the caller may have gone and nothing tries again.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
 	defer cancel()
-	if at, err := d.refreshPending(ctx, a.a, &a.p); err == nil {
+	if at, err := d.rotatePending(ctx, a.a, &a.p); err == nil {
 		if err := a.a.RevokeDevice(ctx, at); err != nil {
 			d.log().Warn("could not revoke declined device", "device", a.dev.ID, "err", err)
 		}
@@ -542,6 +547,16 @@ func (d *Daemon) translateEnrolErr(err error) error {
 
 // refreshPending rotates the refresh token of an enrolment in flight, saving the new one before it is used.
 func (d *Daemon) refreshPending(ctx context.Context, a *admin.Client, p *state.Pending) (string, error) {
+	done, err := d.beginLate()
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	return d.rotatePending(ctx, a, p)
+}
+
+// rotatePending is refreshPending for a caller that Serve already waits for.
+func (d *Daemon) rotatePending(ctx context.Context, a *admin.Client, p *state.Pending) (string, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
 	defer cancel()
 	mid, err := d.machineID()

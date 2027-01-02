@@ -110,11 +110,12 @@ func (s *session) establish(ctx context.Context) error {
 			return err
 		}
 	}
+	open := s.openLocalIPv6()
 	if err := s.establishIPv6(ctx); err != nil {
 		return err
 	}
 	s.dropHomeRoutes(ctx, s.routeTable(ctx))
-	if s.v6.full.Router().IsValid() { // IPv6 that was open until now goes through the tunnel
+	if open != s.openLocalIPv6() {
 		if err := s.applyFilter(ctx); err != nil {
 			return err
 		}

@@ -214,15 +214,13 @@ func (d *Daemon) accessLocked(ctx context.Context, r *state.Device) (string, err
 	if t, ok := d.unsaved[r.NetworkID]; ok {
 		rt = t
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
-	defer cancel()
 	// The network may have changed since the last call, leaving pooled connections with a dead source address.
 	d.adm().CloseIdle()
 	mid, err := d.machineID()
 	if err != nil {
 		return "", err
 	}
-	tok, err := d.adm().Refresh(rctx, rt, mid)
+	tok, err := d.rotate(ctx, *r, rt, mid)
 	if err != nil {
 		if refused(r, err) != nil {
 			if r.Revoked {
@@ -240,6 +238,63 @@ func (d *Daemon) accessLocked(ctx context.Context, r *state.Device) (string, err
 		return "", err
 	}
 	return tok.AccessToken, nil
+}
+
+// rotate exchanges the refresh token rt. Once the daemon is stopping it gives the caller, and so d.mu, back after
+// lateGrace; a token that still arrives is then saved here.
+func (d *Daemon) rotate(ctx context.Context, r state.Device, rt, machine string) (admin.Token, error) {
+	done, err := d.beginLate()
+	if err != nil {
+		return admin.Token{}, err
+	}
+	type answer struct {
+		tok admin.Token
+		err error
+	}
+	answered, abandoned := make(chan answer), make(chan struct{})
+	a := d.adm()
+	go func() {
+		defer done()
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
+		defer cancel()
+		tok, err := a.Refresh(rctx, rt, machine)
+		select {
+		case answered <- answer{tok, err}:
+		case <-abandoned:
+			if err == nil {
+				d.saveLate(r, tok.RefreshToken)
+			}
+		}
+	}()
+	select {
+	case got := <-answered:
+		return got.tok, got.err
+	case <-d.life.Done():
+	}
+	select {
+	case got := <-answered:
+		return got.tok, got.err
+	case <-time.After(lateGrace):
+		close(abandoned)
+		return admin.Token{}, errStopping()
+	}
+}
+
+// saveLate saves a token that arrived after its caller gave up, unless another Device took the Network's place.
+func (d *Daemon) saveLate(r state.Device, token string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cur, ok, err := d.store.Get(r.NetworkID)
+	if err == nil && (!ok || cur.DeviceID != r.DeviceID) {
+		return
+	}
+	if err == nil {
+		cur.RefreshToken = token
+		err = d.saveRotated(cur)
+	}
+	if err != nil {
+		d.log().Error("lost the new sign-in token while stopping", "network", r.NetworkName, "err", err)
+	}
 }
 
 func (d *Daemon) saveRotated(r state.Device) error {

@@ -3,8 +3,11 @@ package daemon_test
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -239,5 +242,104 @@ func TestChangingTheAdminServerForgetsTheOldOnesVersions(t *testing.T) {
 	st, err := e.client.Status(context.Background())
 	if err != nil || st.UpdateRequired || st.UpdateAvailable || st.MinVersion != "" || st.RecommendedVersion != "" {
 		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+// holdingTokens is an Admin that holds its answer to a token exchange while armed, after rotating the token.
+func holdingTokens(t *testing.T) (e *env, arm func() (held <-chan struct{}, release func())) {
+	type hold struct{ held, release chan struct{} }
+	var armed atomic.Pointer[hold]
+	e = &env{t: t, dir: t.TempDir(), os: &fakeOS{}, admin: testadmin.NewWith(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := (*hold)(nil)
+			if strings.HasSuffix(r.URL.Path, "/token") {
+				h = armed.Swap(nil)
+			}
+			if h == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			rec := httptest.NewRecorder()
+			next.ServeHTTP(rec, r)
+			close(h.held)
+			<-h.release
+			maps.Copy(w.Header(), rec.Header())
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+		})
+	})}
+	t.Cleanup(e.admin.Close)
+	e.start(nil)
+	return e, func() (<-chan struct{}, func()) {
+		h := &hold{make(chan struct{}), make(chan struct{})}
+		armed.Store(h)
+		release := sync.OnceFunc(func() { close(h.release) })
+		t.Cleanup(release)
+		return h.held, release
+	}
+}
+
+func TestStoppingTearsDownBeforeASlowTokenArrivesAndStillSavesIt(t *testing.T) {
+	t.Parallel()
+	e, arm := holdingTokens(t)
+	e.login()
+	e.up()
+	held, release := arm()
+	go func() { _, _ = e.client.Refresh(context.Background(), "Home") }()
+	<-held
+	stopped := make(chan struct{})
+	go func() { e.stop(); close(stopped) }()
+	began := time.Now()
+	for len(e.d.Journal().Pending()) != 0 {
+		if time.Since(began) > 15*time.Second {
+			t.Fatal("not torn down while Admin is silent")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case <-stopped:
+		t.Fatal("stopped without the new token")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	<-stopped
+	e.mustBeStopped()
+	e.start(nil)
+	if n, err := e.client.Refresh(context.Background(), "Home"); err != nil || n.Revoked {
+		t.Fatalf("signed out by the stop: %+v %v", n, err)
+	}
+}
+
+func TestStoppingFinishesADeclineInProgress(t *testing.T) {
+	t.Parallel()
+	e, arm := holdingTokens(t)
+	st, err := e.client.LoginStart(context.Background(), ipc.LoginRequest{Name: "laptop", OS: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.admin.Approve()
+	pv, err := e.client.LoginWait(context.Background(), st.LoginID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, release := arm()
+	go func() { _ = e.client.LoginDecline(context.Background(), pv.ConfirmID) }()
+	<-held
+	time.AfterFunc(3*time.Second, release) // longer than requests get to answer
+	e.stop()
+	if _, revoked, _ := e.admin.Snapshot(); len(revoked) != 1 {
+		t.Fatalf("revoked %v, want the declined Device", revoked)
+	}
+}
+
+func TestARestoreAfterADisconnectConnectsNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.login()
+	e.up()
+	before := e.connectCount()
+	e.d.RestoreWhileDisconnecting(t.Context())
+	if n := e.connectCount(); n != before {
+		t.Errorf("connects = %d, want %d", n, before)
 	}
 }

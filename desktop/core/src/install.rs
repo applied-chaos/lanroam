@@ -33,6 +33,9 @@ pub const SIGNATURE_CHECK: SignatureCheck = match option_env!("LANROAM_UNSIGNED_
     }),
 };
 
+/// Seconds to wait for the old service to stop: longer than the property list lets launchd give it.
+const MAC_STOP_WAIT: u32 = 70;
+
 /// Built in because a plist in the app carries no signature of its own.
 const MAC_PLIST: &str = include_str!("../../../packaging/macos/com.lanroam.lanroamd.plist");
 
@@ -124,7 +127,8 @@ pub fn script(plan: &Plan, user: &str) -> Result<String, InstallError> {
                  {check}\
                  launchctl bootout system/com.lanroam.lanroamd 2>/dev/null || true\n\
                  i=0\n\
-                 while launchctl print system/com.lanroam.lanroamd >/dev/null 2>&1 && [ \"$i\" -lt 25 ]; do sleep 0.2; i=$((i+1)); done\n\
+                 while launchctl print system/com.lanroam.lanroamd >/dev/null 2>&1 && [ \"$i\" -lt {MAC_STOP_WAIT} ]; do sleep 1; i=$((i+1)); done\n\
+                 if [ \"$i\" -ge {MAC_STOP_WAIT} ]; then echo 'the old service is still stopping; try again in a minute' >&2; exit 1; fi\n\
                  mv -f \"$stage/lanroam\" \"$cli\"\n\
                  mv -f \"$stage/lanroamd\" \"$daemon\"\n\
                  rm -f /usr/local/bin/lanroamd\n\
@@ -624,6 +628,42 @@ mod tests {
             assert_eq!(sb.installed(CLI).unwrap(), "genuine");
             assert_eq!(sb.installed(DAEMON).unwrap(), "genuine");
             sb.assert_no_leftovers();
+        }
+
+        #[test]
+        fn starts_the_new_service_only_once_the_old_one_has_gone() {
+            let sb = Sandbox::new("slow-stop");
+            sb.stub("sleep", "exit 0");
+            let calls = sb.dir.join("launchctl");
+            // Still listed for the whole time launchd may give it.
+            sb.stub(
+                "launchctl",
+                &format!(
+                    "echo \"$1\" >> '{0}'; [ \"$1\" != print ] || [ \"$(grep -c print '{0}')\" -le {1} ]",
+                    calls.display(),
+                    exit_time_out()
+                ),
+            );
+            sb.run(SignatureCheck::Skipped).unwrap();
+            let calls = std::fs::read_to_string(calls).unwrap();
+            assert_eq!(calls.matches("print").count(), exit_time_out() + 1);
+            assert!(calls.ends_with("print\nbootstrap\n"), "{calls}");
+        }
+
+        #[test]
+        fn replaces_nothing_while_the_old_service_will_not_stop() {
+            let sb = Sandbox::new("never-stops");
+            sb.stub("sleep", "exit 0");
+            sb.stub("launchctl", "exit 0");
+            assert!(sb.run(SignatureCheck::Skipped).unwrap_err().contains("still stopping"));
+            assert_eq!(sb.installed(DAEMON), None);
+            sb.assert_no_leftovers();
+        }
+
+        fn exit_time_out() -> usize {
+            let (_, after) = MAC_PLIST.split_once("<key>ExitTimeOut</key>").unwrap();
+            let (_, after) = after.split_once("<integer>").unwrap();
+            after.split_once('<').unwrap().0.parse().unwrap()
         }
 
         #[test]

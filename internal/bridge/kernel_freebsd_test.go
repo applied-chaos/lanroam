@@ -26,7 +26,7 @@ func realBSD(t *testing.T) func() bridge.Kernel {
 	}
 	clean()
 	t.Cleanup(clean)
-	sh("kldload -n if_wg if_vxlan if_bridge pf && sysctl net.link.bridge.pfil_member=1 net.link.bridge.pfil_onlyip=0 && ifconfig bridge create name br0 up")
+	sh("kldload -n if_wg if_vxlan if_bridge pf && sysctl net.link.bridge.pfil_member=1 net.link.bridge.pfil_onlyip=0 && ifconfig bridge create name br0 up && { pfctl -si | grep -q 'Status: Enabled' || pfctl -e; }")
 	return func() bridge.Kernel { return bridge.NewFreeBSD("br0", bridge.ExecRunner) }
 }
 

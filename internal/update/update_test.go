@@ -637,3 +637,24 @@ func TestAFailedSecondSwapRestoresTheFirst(t *testing.T) {
 		t.Fatalf("left %v, ran %v", ents, *f.ran)
 	}
 }
+
+func TestAnUpdateWhoseRestartFailedIsFinishedByTheNextRun(t *testing.T) {
+	f := setup(t, "1.2.3", release{tag: "v1.3.0", assets: tgz(t, "linux")}, "linux", "")
+	run := f.opts.Exec
+	f.opts.Exec = func(string, ...string) error { return errors.New("systemd is not answering") }
+	if err := update.Run(context.Background(), f.opts, f.out); err == nil {
+		t.Fatal("want the failed restart reported")
+	}
+	f.opts.Exec, f.opts.Current = run, "1.3.0"
+	for range 2 {
+		if err := update.Run(context.Background(), f.opts, f.out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(*f.ran) != 1 || (*f.ran)[0] != "systemctl restart lanroamd" {
+		t.Errorf("ran %v, want one restart", *f.ran)
+	}
+	if ents, _ := os.ReadDir(f.dir); len(ents) != 2 {
+		t.Errorf("left %v", ents)
+	}
+}

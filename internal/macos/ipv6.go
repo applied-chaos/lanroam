@@ -16,8 +16,13 @@ func (s *session) blockLocalIPv6() bool {
 	return s.spec.Mode == plan.Full && s.spec.LocalIPv6 != plan.AllowIPv6
 }
 
-// errBridgeUnpinned leaves IPv6 routes alone: without a route of its own, the Bridge would lose its way to us.
-var errBridgeUnpinned = errors.New("the bridge has no IPv6 route of its own")
+// unpinnedError leaves IPv6 routes alone: without a route of its own, the Bridge would lose its way to us.
+type unpinnedError struct{ cause error }
+
+func (e unpinnedError) Error() string {
+	return "the bridge has no IPv6 route of its own: " + e.cause.Error()
+}
+func (e unpinnedError) Unwrap() error { return e.cause }
 
 // ipv6Ops are Full mode's IPv6 changes. The packet filter follows openLocalIPv6, so there is no filter just for IPv6.
 type ipv6Ops struct {
@@ -32,7 +37,7 @@ func (o ipv6Ops) pinBridge() error {
 	}
 	rs, _ := s.tool(o.ctx, cmdNdp, "-rn")
 	if err := s.pinEndpoint6(o.ctx, rs); err != nil {
-		return fmt.Errorf("%w: %w", errBridgeUnpinned, err)
+		return unpinnedError{err}
 	}
 	return nil
 }
@@ -92,7 +97,14 @@ func (o ipv6Ops) Complete(id uint64) error { return o.s.spec.Journal.Complete(id
 
 // unlessUnpinned is err, except that a Bridge without its own route only costs home IPv6.
 func (s *session) unlessUnpinned(err error) error {
-	if errors.Is(err, errBridgeUnpinned) {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok { //nolint:errorlint // another error may be beside it
+		var rest []error
+		for _, e := range joined.Unwrap() {
+			rest = append(rest, s.unlessUnpinned(e))
+		}
+		return errors.Join(rest...)
+	}
+	if errors.As(err, new(unpinnedError)) {
 		s.b.log().Warn("IPv6 routes left as they are", "err", err)
 		return nil
 	}
