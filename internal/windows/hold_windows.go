@@ -88,10 +88,11 @@ func (p Pass) conditions(app *fwpBlob, pin *runtime.Pinner) ([]fwpCondition, err
 }
 
 type layerBlock struct {
-	layer    sys.GUID
-	family   Family
-	except   []Pass
-	onlyIPv6 []netip.Prefix
+	layer     sys.GUID
+	family    Family
+	except    []Pass
+	onlyIPv6  []netip.Prefix
+	onlyPorts []uint16
 }
 
 func (winSystem) BlockAll(except []Pass) (func(), error) {
@@ -138,6 +139,9 @@ func blockLayers(name string, layers []layerBlock) (func(), error) {
 		blocked := filterRule{action: fwpBlock}
 		for _, p := range l.onlyIPv6 {
 			blocked.conditions = append(blocked.conditions, toward(p, &pin))
+		}
+		for _, p := range l.onlyPorts {
+			blocked.conditions = append(blocked.conditions, fwpCondition{field: fieldPort, match: fwpEqual, value: fwpValue{fwpUint16, uintptr(p)}})
 		}
 		r, err := addFilters(name, []sys.GUID{l.layer}, append(rules, blocked), &pin)
 		if err != nil {

@@ -80,7 +80,7 @@ func (s *Server) forwardUDP(ctx context.Context, n *Network, query []byte, q que
 	var resend <-chan time.Time
 	try := func() {
 		resend = nil
-		if sent == attempts {
+		if sent == attempts || ctx.Err() != nil {
 			return
 		}
 		for range n.Servers {

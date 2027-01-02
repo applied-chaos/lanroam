@@ -179,6 +179,22 @@ func (s *session) routeDNS() {
 	}
 }
 
+// holdNames keeps Full mode's lookups in the tunnel, but for those to servers. The new block is in place before the old one
+// ends, and the old one stays when that fails.
+func (s *session) holdNames(servers []netip.AddrPort) error {
+	allow := append([]Pass{{Loopback: true}, {Adapter: s.adapter.GUID}}, lookupPasses(servers)...)
+	if s.unblock != nil && slices.Equal(allow, s.allowed) {
+		return nil
+	}
+	release, err := s.b.System.OnlyDNS(allow)
+	if err != nil {
+		return err
+	}
+	s.releaseDNS()
+	s.unblock, s.allowed = release, allow
+	return nil
+}
+
 // followDNS takes up a DNS server or home domain the LAN first offers after connect.
 func (s *session) followDNS() {
 	s.dns.mu.Lock()
@@ -190,7 +206,7 @@ func (s *session) followDNS() {
 	}
 	var err error
 	if d.Primary {
-		s.unblock, err = s.b.System.OnlyDNS(s.adapter.GUID)
+		err = s.holdNames(nil)
 	}
 	if err == nil {
 		err = s.applyDNS(*d)
@@ -198,8 +214,7 @@ func (s *session) followDNS() {
 	if err != nil {
 		s.b.log().Warn("cannot send names to LAN DNS", "err", err)
 		s.stopDNS()
-		s.releaseDNS()
-		return
+		return // Health opens the local DNS servers again
 	}
 	s.localDNS = false
 }

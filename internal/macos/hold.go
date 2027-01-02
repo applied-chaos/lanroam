@@ -79,8 +79,24 @@ func (b *Backend) Hold(ctx context.Context, h daemon.Hold, j *journal.Journal) e
 	return b.loadRules(ctx, holdAnchor, holdRules(h), &b.pf, j, "")
 }
 
-// loadRules replaces an anchor's rules and fails unless pf is evaluating them.
-func (b *Backend) loadRules(ctx context.Context, a anchor, rules string, ref *pfRef, j *journal.Journal, network string) error {
+// loadRules replaces an anchor's rules and fails unless pf is evaluating them. A first load that fails leaves nothing
+// behind. A later one keeps the rules already there, as removing them would open what they block.
+func (b *Backend) loadRules(ctx context.Context, a anchor, rules string, ref *pfRef, j *journal.Journal, network string) (err error) {
+	main, err := b.Runner.Run(ctx, "", cmdPfctl, "-s", "rules")
+	if err != nil {
+		return err
+	}
+	if !evaluatesAnchor(main) {
+		return errors.New(`the line anchor "com.apple/*" is missing from /etc/pf.conf, or a rule before it decides first; restore it, or use Subnet mode`)
+	}
+	if ref.token == "" {
+		defer func() {
+			if err != nil {
+				undo := context.WithoutCancel(ctx)
+				err = errors.Join(err, b.flushRules(undo, a), b.releasePF(undo, ref))
+			}
+		}()
+	}
 	if _, err := b.Runner.Run(ctx, rules, cmdPfctl, "-a", anchors[a], "-f", "-"); err != nil {
 		return err
 	}
@@ -89,16 +105,7 @@ func (b *Backend) loadRules(ctx context.Context, a anchor, rules string, ref *pf
 		return err
 	}
 	if ref.token == "" || !strings.Contains(info, "Status: Enabled") {
-		if err := b.enablePF(ctx, ref, j, network); err != nil {
-			return err
-		}
-	}
-	main, err := b.Runner.Run(ctx, "", cmdPfctl, "-s", "rules")
-	if err != nil {
-		return err
-	}
-	if !evaluatesAnchor(main) {
-		return errors.New(`the line anchor "com.apple/*" is missing from /etc/pf.conf, or a rule before it decides first; restore it, or use Subnet mode`)
+		return b.enablePF(ctx, ref, j, network)
 	}
 	return nil
 }
@@ -110,11 +117,20 @@ func evaluatesAnchor(main string) bool {
 		if line == parentAnchor {
 			return true
 		}
-		if strings.HasPrefix(line, "pass ") && strings.Contains(line, " quick ") {
+		if passesQuickly(strings.Fields(line)) {
 			return false
 		}
 	}
 	return false
+}
+
+// passesQuickly ignores rules for loopback alone, which our rules let through as well.
+func passesQuickly(rule []string) bool {
+	if len(rule) == 0 || rule[0] != "pass" || !slices.Contains(rule, "quick") {
+		return false
+	}
+	on := slices.Index(rule, "on")
+	return on < 0 || on+1 == len(rule) || rule[on+1] != "lo0"
 }
 
 var pfToken = regexp.MustCompile(`Token : (\d+)`)
@@ -133,8 +149,12 @@ func (b *Backend) enablePF(ctx context.Context, ref *pfRef, j *journal.Journal, 
 	}
 	// Only known now, so a crash in between leaves pf on, with the system's own rules.
 	id, err := j.Record(journal.Op{Kind: string(opPF), Network: network, Args: map[string]string{"token": m[1]}})
+	if err != nil {
+		_, xerr := b.Runner.Run(context.WithoutCancel(ctx), "", cmdPfctl, "-X", m[1])
+		return errors.Join(err, xerr)
+	}
 	*ref = pfRef{token: m[1], journal: j, journalID: id}
-	return err
+	return nil
 }
 
 func (b *Backend) releasePF(ctx context.Context, ref *pfRef) error {

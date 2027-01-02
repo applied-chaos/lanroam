@@ -736,6 +736,46 @@ func TestBlockIPv6Live(t *testing.T) {
 	}
 }
 
+func TestOnlyDNSLive(t *testing.T) {
+	tapInf(t)
+	a, err := (winSystem{}).Adapter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := func(to string) bool {
+		c, err := net.DialTimeout("tcp", to, time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		return errors.Is(err, sys.WSAEACCES)
+	}
+	const server, other, web = "192.0.2.53:53", "192.0.2.54:53", "192.0.2.54:443"
+	s := &session{b: &Backend{System: winSystem{}}, adapter: a}
+	defer s.releaseDNS()
+	for _, tc := range []struct {
+		servers []netip.AddrPort
+		server  bool // blocked
+	}{
+		{nil, true},
+		{[]netip.AddrPort{netip.MustParseAddrPort(server), netip.MustParseAddrPort("[2001:db8:77::53]:53")}, false},
+		{nil, true},
+	} {
+		if err := s.holdNames(tc.servers); err != nil {
+			t.Fatal(err)
+		}
+		if got := blocked(server); got != tc.server {
+			t.Errorf("open to %v: the server is blocked %v, want %v", tc.servers, got, tc.server)
+		}
+		if !blocked(other) || blocked(web) {
+			t.Errorf("open to %v: another server must be blocked, and only for lookups", tc.servers)
+		}
+	}
+	s.releaseDNS()
+	if blocked(other) {
+		t.Error("still blocked after release")
+	}
+}
+
 func TestBlockLocalLANLive(t *testing.T) {
 	tapInf(t)
 	a, err := (winSystem{}).Adapter()

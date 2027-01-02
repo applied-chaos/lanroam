@@ -148,7 +148,13 @@ func listen(a netip.AddrPort) (*net.UDPConn, net.Listener, error) {
 func (s *Server) Addr() netip.AddrPort { return s.addr }
 
 // SetNetwork replaces where names are looked up. Queries under way finish on the old network. n must not change afterwards.
-func (s *Server) SetNetwork(n *Network) { s.network.Store(n) }
+// A nil n is a network with no DNS servers and no link.
+func (s *Server) SetNetwork(n *Network) {
+	if n == nil {
+		n = &Network{}
+	}
+	s.network.Store(n)
+}
 
 // Done is closed once the server has stopped, and Err then says why if Close was not called.
 func (s *Server) Done() <-chan struct{} { return s.done }
@@ -317,7 +323,8 @@ func (s *Server) answer(query []byte, tcp bool) []byte {
 	}
 	s.stats.forwarded.Add(1)
 	a, err := s.forward(s.ctx, n, query, q, tcp)
-	if devices == afterwards && (err != nil || rcode(a) != dnsmessage.RCodeSuccess) {
+	if devices == afterwards && q.class == dnsmessage.ClassINET && (err != nil || rcode(a) != dnsmessage.RCodeSuccess) {
+		s.stats.local.Add(1)
 		if found, exists := s.askLocal(s.ctx, n, q); exists {
 			return localAnswer(query, q, found, exists, tcp)
 		}

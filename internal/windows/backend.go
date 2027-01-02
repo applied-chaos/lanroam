@@ -76,7 +76,8 @@ type session struct {
 	planned  []netip.Prefix
 	contest  plan.Contest
 	shadowed map[Route]uint64 // journal entry of each route shadow removed
-	unblock  func()
+	unblock  func()           // ends the block on lookups, which lets allowed through
+	allowed  []Pass
 	dns      dnsState
 	lan      struct {
 		block   LANBlock
@@ -142,7 +143,7 @@ func (s *session) establish(ctx context.Context) error {
 	s.spec.Report("getting an address from the home LAN")
 	if s.spec.Mode == plan.Full {
 		// Before the lease: Windows looks for the LAN's domain on every network as soon as it learns its name.
-		if s.unblock, err = s.b.System.OnlyDNS(s.adapter.GUID); err != nil {
+		if err := s.holdNames(nil); err != nil {
 			return fmt.Errorf("keep DNS on the LAN: %w", err)
 		}
 	}
@@ -164,7 +165,12 @@ func (s *session) establish(ctx context.Context) error {
 	if err := s.applyLease(); err != nil {
 		return err
 	}
-	if err := s.followIPv6(); err != nil {
+	s.v6.addr = s.address6()
+	router := s.desiredRouter6()
+	if err := s.keepIPv6Blocked(router); err != nil {
+		return err
+	}
+	if err := s.followIPv6(router); err != nil {
 		return err
 	}
 	return s.keepLocalLANBlocked()
@@ -208,27 +214,25 @@ func (s *session) releaseIPv6() {
 	}
 }
 
-func (s *session) followIPv6() error {
-	s.v6.addr = s.address6()
-	router := s.desiredRouter6()
-	if s.blockLocalIPv6() && !router.IsValid() && s.v6.release == nil {
-		release, err := s.b.System.BlockIPv6(s.adapter.GUID, s.endpoint)
-		if err != nil {
-			return fmt.Errorf("block local IPv6: %w", err)
-		}
-		s.v6.release = release
+// keepIPv6Blocked blocks local IPv6 where the user wants that, and beside the home LAN's IPv6 whatever they want: routes
+// alone lose to more specific ones that the local network advertises.
+func (s *session) keepIPv6Blocked(router netip.Addr) error {
+	if s.spec.Mode != plan.Full || s.v6.release != nil || (!s.blockLocalIPv6() && !router.IsValid()) {
+		return nil
 	}
+	release, err := s.b.System.BlockIPv6(s.adapter.GUID, s.endpoint)
+	if err != nil {
+		return fmt.Errorf("block local IPv6: %w", err)
+	}
+	s.v6.release = release
+	return nil
+}
+
+func (s *session) followIPv6(router netip.Addr) error {
 	if err := s.route6(router); err != nil {
 		return err
 	}
-	if s.v6.release == nil {
-		return nil
-	}
-	if s.v6.router.IsValid() {
-		s.releaseIPv6()
-		return nil
-	}
-	if s.blockLocalIPv6() {
+	if s.v6.release == nil || s.v6.router.IsValid() || s.blockLocalIPv6() {
 		return nil
 	}
 	if !s.b.Now().Before(s.v6.until) {
@@ -288,7 +292,9 @@ func (s *session) applyLease() error {
 	}
 	s.localDNS = s.spec.Mode == plan.Full && p.DNS == nil
 	if p.DNS == nil {
-		s.releaseDNS() // the LAN has no DNS to offer, so names stay with the local network
+		if s.localDNS {
+			return s.holdNames(s.b.nameservers())
+		}
 		return nil
 	}
 	return s.applyDNS(*p.DNS)
@@ -522,11 +528,22 @@ func (s *session) Health(ctx context.Context) daemon.Health {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h
 	}
-	if err := s.followIPv6(); err != nil {
+	s.v6.addr = s.address6()
+	router := s.desiredRouter6()
+	if err := s.keepIPv6Blocked(router); err != nil {
+		h.State, h.Reason = daemon.SessionLost, err.Error()
+		return h
+	}
+	if err := s.followIPv6(router); err != nil {
 		s.b.log().Warn("cannot update IPv6 routes", "err", err)
 	}
 	s.followDNS()
 	s.updateDNS()
+	if s.localDNS {
+		if err := s.holdNames(s.b.nameservers()); err != nil {
+			s.b.log().Warn("cannot follow the local DNS servers; lookups to new ones stay blocked", "err", err)
+		}
+	}
 	if err := s.keepLocalLANBlocked(); err != nil {
 		h.State, h.Reason = daemon.SessionLost, err.Error()
 		return h

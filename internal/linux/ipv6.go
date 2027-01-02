@@ -133,19 +133,21 @@ func (o *netlinkIPv6Ops) RemoveBlock(dst netip.Prefix, id uint64) error {
 }
 
 func (o *netlinkIPv6Ops) KeepFilter(id filterJournalID) (filterJournalID, error) {
-	if !kernelHasIPv6() || (id != filterNotRecorded && ipv6FilterHasAllRules(o.s.endpoint)) {
+	if !kernelHasIPv6() || (id != filterNotRecorded && tableIntact(ipv6Table, o.s.filter6)) {
 		return id, nil
 	}
 	if id == filterNotRecorded {
 		recorded, err := o.s.spec.Journal.Record(journal.Op{Kind: string(opFilter6), Network: o.s.spec.Network, Blocks: true})
 		if err != nil {
-			return filterNotRecorded, err
+			return filterNotRecorded, fmt.Errorf("block IPv6 outside the tunnel: %w", err)
 		}
 		id = filterJournalID(recorded)
 	}
-	if err := applyIPv6Filter(o.s.endpoint); err != nil {
+	loaded, err := loadTable(ipv6Table, ipv6FilterRules(o.s.endpoint))
+	if err != nil {
 		return id, fmt.Errorf("block IPv6 outside the tunnel with nftables: %w", err)
 	}
+	o.s.filter6 = loaded
 	return id, nil
 }
 

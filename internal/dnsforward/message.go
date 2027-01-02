@@ -106,12 +106,15 @@ func equalFold(a, b []byte) bool {
 		}
 		return c
 	}
+	if len(a) != len(b) {
+		return false
+	}
 	for i := range a {
 		if lower(a[i]) != lower(b[i]) {
 			return false
 		}
 	}
-	return len(a) == len(b)
+	return true
 }
 
 // reverse returns the address a PTR question under in-addr.arpa or ip6.arpa asks about.

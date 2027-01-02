@@ -73,7 +73,7 @@ func (s *session) localLANBlock() (LANBlock, error) {
 		b.AllowIn = append(b.AllowIn, Pass{Family: V6, ICMPv6Type: t})
 	}
 	if s.localDNS {
-		b.AllowOut = append(b.AllowOut, Pass{RemotePort: plan.DNSPort})
+		b.AllowOut = append(b.AllowOut, lookupPasses(s.b.nameservers())...)
 	}
 	if s.blockLocalIPv6() || s.v6.router.IsValid() {
 		return b, nil

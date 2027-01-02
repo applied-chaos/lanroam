@@ -1,7 +1,11 @@
 package endpoint
 
 import (
+	"context"
+	"errors"
 	"net/netip"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -32,7 +36,7 @@ func TestParseTakesAnIPOrAName(t *testing.T) {
 			t.Errorf("%s: round trip %s", in, h)
 		}
 	}
-	for _, bad := range []string{"", "203.0.113.1", "host:0", "host:65536", "host:x", ":51820", "bad host:1", "-x.net:1", "a..b:1", "host:051820"} {
+	for _, bad := range []string{"", "203.0.113.1", "host:0", "host:65536", "host:x", ":51820", "bad host:1", "-x.net:1", "a..b:1", "host:051820", "[fe80::1%eth0]:51820", "[2001:db8::1%1]:1"} {
 		if _, err := Parse(bad); err == nil {
 			t.Errorf("%q: expected error", bad)
 		}
@@ -48,5 +52,21 @@ func TestResolveKeepsALiteralAndLooksUpAName(t *testing.T) {
 	got, err := name.Resolve(t.Context())
 	if err != nil || !got.Addr().IsLoopback() || got.Port() != 51820 {
 		t.Fatalf("localhost: %v %v", got, err)
+	}
+}
+
+func TestErrorsKeepTheirCause(t *testing.T) {
+	if _, err := Parse("host:x"); !errors.Is(err, strconv.ErrSyntax) {
+		t.Errorf("port: %v", err)
+	}
+	h, err := Parse("home.example.net:51820")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cause := range []error{context.Canceled, nil} {
+		_, err := h.ResolveWith(t.Context(), func(context.Context, string) ([]netip.Addr, error) { return nil, cause })
+		if err == nil || (cause != nil && !errors.Is(err, cause)) || strings.Contains(err.Error(), "nil") {
+			t.Errorf("lookup failing with %v: %v", cause, err)
+		}
 	}
 }

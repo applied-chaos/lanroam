@@ -77,7 +77,7 @@ type Backend struct {
 	Log      *slog.Logger
 
 	pf pfRef // the hold's
-	// filtering: a session's rules are loaded or about to be, so Release must leave them.
+	// filtering: a session's rules are in force, so Release must leave them.
 	filtering atomic.Bool
 }
 

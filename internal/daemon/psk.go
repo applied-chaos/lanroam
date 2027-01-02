@@ -10,7 +10,7 @@ import (
 )
 
 // syncPSK makes the Device's preshared key current: it makes an ML-KEM key if the Device has none, and encapsulates
-// to the Bridge's key when there is no key yet, the Bridge key changed, Admin lost the ciphertext, or the key is
+// to the Bridge's key when there is no key yet, either Bridge key changed, Admin lost the ciphertext, or the key is
 // 30 days old. Failures are logged and the key already held keeps working; the caller saves r.
 func (d *Daemon) syncPSK(ctx context.Context, a *admin.Client, at string, r *state.Device, prof admin.Profile) {
 	if r.KEMPrivate == "" {
@@ -31,7 +31,7 @@ func (d *Daemon) syncPSK(ctx context.Context, a *admin.Client, at string, r *sta
 		}
 	}
 	now := time.Now().UTC()
-	if !r.PSK.Due(prof.BridgeKEMPublicKey, prof.PSK, now) {
+	if !r.PSK.Due(prof.BridgeKEMPublicKey, r.Profile.BridgePublicKey, prof.PSK, now) {
 		return
 	}
 	if err := d.rotatePSK(ctx, a, at, r, prof.BridgeKEMPublicKey, now); err != nil {
@@ -64,6 +64,6 @@ func (d *Daemon) rotatePSK(ctx context.Context, a *admin.Client, at string, r *s
 		return err // the next Profile refresh retries; a stale Bridge key is fixed by that refresh
 	}
 	// saved only after Admin has the ciphertext, so a crash in between leaves Admin's copy unmatched and re-made
-	r.PSK = r.PSK.Rotated(bridgeKEM, ct, key, now)
+	r.PSK = r.PSK.Rotated(bridgeKEM, r.Profile.BridgePublicKey, ct, key, now)
 	return nil
 }

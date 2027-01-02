@@ -93,6 +93,7 @@ type Daemon struct {
 	confirms   map[string]*awaiting      // browser sign-ins waiting for the user to confirm the Network
 	browser    map[string]*browserSignIn // browser sign-ins waiting for their code, by nonce
 	signingIn  int                       // sign-in requests being served
+	turns      map[string]*turn          // sign-ins being redeemed, by nonce and pending record key
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
 	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
@@ -112,6 +113,12 @@ type Daemon struct {
 	stopActive          atomic.Pointer[context.CancelFunc]
 	abortRebuild        atomic.Pointer[context.CancelCauseFunc]
 	rebuildInterrupters atomic.Int32
+
+	// life ends as Serve begins to stop, and with it everything spawn started.
+	life    context.Context
+	endLife context.CancelFunc
+	bgMu    sync.Mutex // keeps spawn from adding to bg once life has ended; may be taken while holding mu
+	bg      sync.WaitGroup
 
 	vmu              sync.Mutex
 	seenMin, seenRec string
@@ -181,7 +188,8 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, unsaved: map[string]string{}}
+	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, turns: map[string]*turn{}, unsaved: map[string]string{}}
+	d.life, d.endLife = context.WithCancel(context.WithoutCancel(ctx))
 	d.hold.os, d.hold.journal, d.hold.log = cfg.OS, j, d.log()
 	saved, err := st.Server()
 	if err != nil {
@@ -227,17 +235,22 @@ func (d *Daemon) setServer(ctx context.Context, url string) error {
 	now := time.Now()
 	d.pruneLogins(now)
 	d.pruneBrowser(now)
-	pending, err := d.store.HasPending()
-	if err != nil {
-		return err
+	busy := d.signingIn > 0 || len(d.logins) > 0 || len(d.browser) > 0 || len(d.confirms) > 0
+	if !busy {
+		if busy, err = d.store.HasPending(); err != nil {
+			return err
+		}
 	}
-	if d.signingIn > 0 || len(d.logins) > 0 || len(d.browser) > 0 || pending {
+	if busy {
 		return fail(http.StatusConflict, "finish or wait out the sign-in in progress before changing the Admin server")
 	}
 	if err := d.store.SetServer(url); err != nil {
 		return err
 	}
 	d.useServer(url)
+	d.vmu.Lock()
+	d.seenMin, d.seenRec = "", ""
+	d.vmu.Unlock()
 	return nil
 }
 
@@ -257,28 +270,75 @@ func (d *Daemon) log() *slog.Logger {
 // Journal exposes the change journal for the data plane to record into.
 func (d *Daemon) Journal() *journal.Journal { return d.journal }
 
-// Serve answers socket API requests on ln until ctx ends.
+// spawn runs f until it returns or the daemon stops, whichever it heeds first; Serve waits for it. Once the daemon is
+// stopping it does nothing.
+func (d *Daemon) spawn(f func(ctx context.Context)) {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	if d.life.Err() != nil {
+		return
+	}
+	d.bg.Go(func() { f(d.life) })
+}
+
+func (d *Daemon) beginStop() {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	d.endLife()
+}
+
+// httpStopTimeout is how long requests in progress get to answer. Their context has already ended.
+const httpStopTimeout = 2 * time.Second
+
+// Serve answers socket API requests on ln until ctx ends, then disconnects and closes the journal. A Daemon serves once.
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	srv := &http.Server{
 		Handler:           d.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       d.cfg.IdleTimeout,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	ln = newGate(ln, d)
-	go func() { <-ctx.Done(); _ = srv.Close() }()
-	go d.restore()
-	go d.warnOncePerDeadline(ctx)
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	d.spawn(d.restore)
+	d.spawn(d.warnOncePerDeadline)
 	if d.cfg.Follow {
-		go d.followAdmin(ctx)
+		d.spawn(d.followAdmin)
 	}
-	err := srv.Serve(ln)
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-served:
+		cancel()
+	}
+	d.beginStop()
+	// Before any wait: traffic may be blocked, and the service manager may not wait for us.
 	d.unblockNow(ctx)
+	d.stopHTTP(ctx, srv)
+	if err == nil {
+		err = <-served
+	}
+	d.bg.Wait()
 	if derr := d.down(context.WithoutCancel(ctx)); derr != nil {
 		d.log().Error("shutdown failed", "err", derr)
+	}
+	if cerr := d.journal.Close(); cerr != nil {
+		d.log().Error("cannot close the journal", "err", cerr)
 	}
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+func (d *Daemon) stopHTTP(ctx context.Context, srv *http.Server) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpStopTimeout)
+	defer cancel()
+	if srv.Shutdown(ctx) != nil {
+		_ = srv.Close()
+	}
 }

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -23,12 +24,15 @@ func main() {
 	if socket == "" {
 		socket = ipc.DefaultSocket
 	}
-	exe, _ := os.Executable()
 	daemonDir := ""
 	if runtime.GOOS == "darwin" {
 		daemonDir = "/Library/Application Support/LANRoam/bin"
 	}
 	up := func(ctx context.Context, w io.Writer, rc bool, pinned string) error {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("find the installed lanroam: %w", err)
+		}
 		return update.Run(ctx, update.Options{
 			BaseURL: update.DefaultBaseURL, Current: version.String(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
 			Exe: exe, DaemonDir: daemonDir, PackageDir: "/usr/bin", Prerelease: rc, Version: pinned,
