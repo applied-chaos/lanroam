@@ -1,35 +1,17 @@
 package bridge
 
 import (
-	"bytes"
 	"context"
-	"crypto/ecdh"
-	"crypto/hkdf"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
-	"net"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
-)
-
-const beaconKeyLabel = "lanroam loop guard beacon v2"
-
-const (
-	ethHeaderLen   = 14
-	beaconMagicLen = 5
-	beaconKeyLen   = 32
-	beaconVNILen   = 4
-	beaconTimeLen  = 8
 )
 
 const (
@@ -50,81 +32,6 @@ const (
 	beaconRejectLog = time.Minute
 )
 
-var (
-	// Beacons go to a local group address, flooded like any unknown multicast: bridges drop 01:80:C2:00:00:0X, and
-	// group_fwd_mask cannot pass 00 to 02, so a beacon there would never come back round a loop.
-	beaconDst   = net.HardwareAddr{0x03, 0x6c, 0x72, 0x6c, 0x67, 0x00}
-	beaconMagic = []byte("LRLG\x02")
-)
-
-// beaconSecret is the MAC key for a tunnel: HKDF of the X25519 secret two WireGuard keys share, which only the two
-// nodes can compute, so a MAC under it proves the sender holds one of the two private keys.
-func beaconSecret(self, peer wgtypes.Key) ([]byte, error) {
-	priv, err := ecdh.X25519().NewPrivateKey(self[:])
-	if err != nil {
-		return nil, err
-	}
-	pub, err := ecdh.X25519().NewPublicKey(peer[:])
-	if err != nil {
-		return nil, err
-	}
-	shared, err := priv.ECDH(pub)
-	if err != nil {
-		return nil, err
-	}
-	return hkdf.Key(sha256.New, shared, nil, beaconKeyLabel, sha256.Size)
-}
-
-func beaconMAC(secret, signed []byte) []byte {
-	m := hmac.New(sha256.New, secret)
-	m.Write(signed)
-	return m.Sum(nil)[:beaconMACLen]
-}
-
-// A port's own address coming back through a loop makes the kernel log "own address as source address" per frame.
-func beaconFrame(sender wgtypes.Key, secret []byte, vni int, now time.Time) []byte {
-	f := make([]byte, beaconLen)
-	copy(f, beaconDst)
-	f[6] = 0x02
-	copy(f[7:12], sender[:5])
-	binary.BigEndian.PutUint16(f[12:], beaconEtherType)
-	body := copy(f[ethHeaderLen:], beaconMagic) + ethHeaderLen
-	body += copy(f[body:], sender[:])
-	binary.BigEndian.PutUint32(f[body:], uint32(vni))
-	binary.BigEndian.PutUint64(f[body+4:], uint64(now.UnixMilli()))
-	copy(f[beaconSignedEnd:], beaconMAC(secret, f[ethHeaderLen:beaconSignedEnd]))
-	return f
-}
-
-type unverifiedBeacon struct {
-	sender wgtypes.Key
-	vni    int
-	at     time.Time
-	signed []byte
-	mac    []byte
-}
-
-func parseBeacon(f []byte) (unverifiedBeacon, bool) {
-	body := ethHeaderLen + len(beaconMagic)
-	if len(f) < beaconLen || !bytes.Equal(f[:6], beaconDst) ||
-		binary.BigEndian.Uint16(f[12:]) != beaconEtherType || !bytes.Equal(f[ethHeaderLen:body], beaconMagic) {
-		return unverifiedBeacon{}, false
-	}
-	keyEnd := body + len(wgtypes.Key{})
-	return unverifiedBeacon{
-		sender: wgtypes.Key(f[body:keyEnd]),
-		vni:    int(binary.BigEndian.Uint32(f[keyEnd:])),
-		at:     time.UnixMilli(int64(binary.BigEndian.Uint64(f[keyEnd+4:]))),
-		signed: f[ethHeaderLen:beaconSignedEnd],
-		mac:    f[beaconSignedEnd:beaconLen],
-	}, true
-}
-
-type beaconPeer struct {
-	key    wgtypes.Key
-	secret []byte
-}
-
 type rateLimit struct {
 	every   time.Duration
 	last    time.Time
@@ -138,32 +45,6 @@ func (r *rateLimit) allow(now time.Time) (ok bool, skipped int) {
 	}
 	skipped, r.skipped, r.last = r.skipped, 0, now
 	return true, skipped
-}
-
-type loopState struct {
-	hold    time.Duration
-	jitter  func() time.Duration
-	paused  bool
-	release time.Time
-}
-
-func newLoopState() loopState {
-	return loopState{hold: loopHold, jitter: func() time.Duration { return rand.N(loopHold) }}
-}
-
-func (s *loopState) heard(now time.Time) (started bool) {
-	s.release = now.Add(s.hold + s.jitter())
-	started = !s.paused
-	s.paused = true
-	return started
-}
-
-func (s *loopState) tick(now time.Time) (ended bool) {
-	ended = s.paused && !now.Before(s.release)
-	if ended {
-		s.paused = false
-	}
-	return ended
 }
 
 // LoopGuard: only a Remote bridge pauses. Every loop crosses some Remote bridge's only tunnel port, while the Bridge
@@ -206,38 +87,6 @@ func (g *LoopGuard) SetPeers(d Desired) {
 	g.mu.Lock()
 	g.peers = peers
 	g.mu.Unlock()
-}
-
-func (g *LoopGuard) beaconFrame(vni int, now time.Time) ([]byte, bool) {
-	g.mu.Lock()
-	p, ok := g.peers[vni]
-	g.mu.Unlock()
-	if !ok {
-		return nil, false
-	}
-	return beaconFrame(g.senderKey, p.secret, vni, now), true
-}
-
-var (
-	errBeaconUnknownSender = errors.New("sender is not this tunnel's peer or this node")
-	errBeaconBadMAC        = errors.New("MAC does not verify")
-	errBeaconStale         = errors.New("timestamp outside the allowed clock skew")
-)
-
-func (g *LoopGuard) verify(b unverifiedBeacon, now time.Time) error {
-	g.mu.Lock()
-	p, ok := g.peers[b.vni]
-	g.mu.Unlock()
-	if !ok || (b.sender != g.senderKey && b.sender != p.key) {
-		return errBeaconUnknownSender
-	}
-	if !hmac.Equal(b.mac, beaconMAC(p.secret, b.signed)) {
-		return errBeaconBadMAC
-	}
-	if d := now.Sub(b.at); d > beaconMaxSkew || d < -beaconMaxSkew {
-		return errBeaconStale
-	}
-	return nil
 }
 
 // SetRole lets the guard start setting port states; until then it leaves them as it found them.
@@ -306,83 +155,6 @@ func (g *LoopGuard) supervise(ctx context.Context, run func(context.Context) err
 		}
 	}
 	return err
-}
-
-type checkPhase int
-
-const (
-	awaitingFarEnd checkPhase = iota // closed: until the far end is heard, silence proves nothing
-	listening                        // closed: a loop would bring this node's own beacon back
-	checked                          // open
-)
-
-// loopCheck keeps a Remote bridge's tunnel closed until a loop would have shown itself. Beacons cross a closed port,
-// so a loop that is already there is found before any frame goes round.
-type loopCheck struct {
-	phase    checkPhase
-	until    time.Time    // end of listening, or of waiting for beacons on a tunnel that carries traffic
-	farEnd   time.Time    // last beacon from the far end; zero if it never sent one
-	ports    map[int]bool // tunnel ports and LAN ports with a link
-	spare    map[int]bool // the last but one ports, kept for its memory
-	received uint64
-}
-
-func (c *loopCheck) restart() { c.phase, c.until = awaitingFarEnd, time.Time{} }
-
-func (c *loopCheck) tick(v loopView, now time.Time) {
-	ports := c.spare
-	if ports == nil {
-		ports = map[int]bool{}
-	}
-	clear(ports)
-	for _, t := range v.tunnels {
-		ports[t.index] = true
-	}
-	for _, i := range v.up {
-		ports[i] = true
-	}
-	carries := c.ports != nil && v.received > c.received
-	for i := range ports {
-		if !c.ports[i] {
-			c.restart()
-		}
-	}
-	c.ports, c.spare, c.received = ports, c.ports, v.received
-
-	switch c.phase {
-	case awaitingFarEnd:
-		if c.until.IsZero() && carries {
-			c.until = now.Add(noBeaconsAfter)
-		}
-		if !c.until.IsZero() && !now.Before(c.until) {
-			c.phase, c.farEnd = checked, time.Time{} // a far end without a loop guard
-		}
-	case listening:
-		if now.Before(c.until) {
-			return
-		}
-		if c.phase = checked; now.Sub(c.farEnd) > listenFor {
-			c.restart()
-		}
-	case checked:
-		if !c.farEnd.IsZero() && now.Sub(c.farEnd) >= tunnelDownAfter {
-			c.restart()
-		}
-	}
-}
-
-func (c *loopCheck) heardFarEnd(now time.Time) {
-	if c.phase == awaitingFarEnd || c.phase == checked && c.farEnd.IsZero() {
-		c.phase, c.until = listening, now.Add(listenFor)
-	}
-	c.farEnd = now
-}
-
-// loopEnded: beacons also stop when the tunnel drops, which does not mean that the loop has gone.
-func (c *loopCheck) loopEnded(now time.Time) {
-	if now.Sub(c.farEnd) >= loopHold {
-		c.restart()
-	}
 }
 
 type tunnelPort struct {
