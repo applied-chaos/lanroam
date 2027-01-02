@@ -36,3 +36,23 @@ func (d *Daemon) Restore() {
 }
 
 func (d *Daemon) Up(ctx context.Context, ref string) (ipc.NetworkInfo, error) { return d.up(ctx, ref) }
+
+func (d *Daemon) SignInRequests() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.signingIn
+}
+
+// SignInWaiting reports a sign-in request waiting for its turn.
+func (d *Daemon) SignInWaiting() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, t := range d.turns {
+		if t.users > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Daemon) LoginDecline(ctx context.Context, id string) error { return d.loginDecline(ctx, id) }

@@ -93,6 +93,7 @@ type Daemon struct {
 	confirms   map[string]*awaiting      // browser sign-ins waiting for the user to confirm the Network
 	browser    map[string]*browserSignIn // browser sign-ins waiting for their code, by nonce
 	signingIn  int                       // sign-in requests being served
+	turns      map[string]*turn          // sign-ins being redeemed, by nonce and pending record key
 	active     *active
 	lastReport atomic.Pointer[reported] // what Admin last answered for
 	// reportRetryAt is when a rate-limited LAN report may be sent again, in Unix nanoseconds.
@@ -187,7 +188,7 @@ func New(ctx context.Context, cfg Config) (_ *Daemon, err error) {
 	if err := j.Replay(func(op journal.Op) error { return cfg.OS.Undo(ctx, op) }); err != nil {
 		return nil, fmt.Errorf("replay journal: %w", err)
 	}
-	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, unsaved: map[string]string{}}
+	d := &Daemon{cfg: cfg, store: st, journal: j, logins: map[string]*login{}, confirms: map[string]*awaiting{}, browser: map[string]*browserSignIn{}, turns: map[string]*turn{}, unsaved: map[string]string{}}
 	d.life, d.endLife = context.WithCancel(context.WithoutCancel(ctx))
 	d.hold.os, d.hold.journal, d.hold.log = cfg.OS, j, d.log()
 	saved, err := st.Server()
@@ -234,11 +235,13 @@ func (d *Daemon) setServer(ctx context.Context, url string) error {
 	now := time.Now()
 	d.pruneLogins(now)
 	d.pruneBrowser(now)
-	pending, err := d.store.HasPending()
-	if err != nil {
-		return err
+	busy := d.signingIn > 0 || len(d.logins) > 0 || len(d.browser) > 0 || len(d.confirms) > 0
+	if !busy {
+		if busy, err = d.store.HasPending(); err != nil {
+			return err
+		}
 	}
-	if d.signingIn > 0 || len(d.logins) > 0 || len(d.browser) > 0 || pending {
+	if busy {
 		return fail(http.StatusConflict, "finish or wait out the sign-in in progress before changing the Admin server")
 	}
 	if err := d.store.SetServer(url); err != nil {
