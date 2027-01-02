@@ -124,7 +124,7 @@ func loadSettings() (settings, error) {
 }
 
 func (s settings) config(key wgtypes.Key) bridge.Config {
-	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge, BlockDHCP: s.blockDHCP}
+	return bridge.Config{PrivateKey: key, ListenPort: s.port, HostBridge: s.hostBridge, BlockDHCP: s.blockDHCP, DataDir: s.dataDir}
 }
 
 func env(name, def string) string {

@@ -295,24 +295,99 @@ func TestPlanFirewallsTheTunnelBeforeItsDevicesExist(t *testing.T) {
 	}
 }
 
-func TestRemoteBridgeFollowsItsBridgeToANewPortOnTheSameAddress(t *testing.T) {
-	k, cfg := bridge.NewFake(), bridge.Config{PrivateKey: wgtypes.Key{1}, ListenPort: 51820, HostBridge: "br0"}
-	dialling := func(endpoint string) bridge.Desired {
-		t.Helper()
-		d, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, "203.0.113.1:51820", endpoint, 1)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if d, err = d.ResolveEndpoint(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		d.Peers[0].PSK = wgtypes.Key{1}
-		return d
-	}
-	if _, err := bridge.Reconcile(k, cfg, dialling("203.0.113.1:51820")); err != nil {
+func dialling(t *testing.T, endpoint string) bridge.Desired {
+	t.Helper()
+	d, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, "203.0.113.1:51820", endpoint, 1)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	moved := dialling("203.0.113.1:51999")
+	if d, err = d.ResolveEndpoint(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	d.Peers[0].PSK = wgtypes.Key{1}
+	return d
+}
+
+func mustReconcile(t *testing.T, k bridge.Kernel, cfg bridge.Config, d bridge.Desired) {
+	t.Helper()
+	if _, err := bridge.Reconcile(k, cfg, d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoteBridgeKeepsTheAddressItsBridgeAnswersFrom(t *testing.T) {
+	fake, bsd := bridge.NewFake(), newBSDHost(t, "br0")
+	peer := dialling(t, "203.0.113.1:51820").Peers[0].Key
+	for name, tc := range map[string]struct {
+		k    bridge.Kernel
+		roam func(to string)
+	}{
+		"Linux":   {fake, func(to string) { fake.SetEndpoint(peer, netip.MustParseAddrPort(to)) }},
+		"FreeBSD": {bsd.kernel("br0"), func(to string) { bsd.wg.peers[peer].endpoint = to }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := bridge.Config{PrivateKey: wgtypes.Key{1}, ListenPort: 51820, HostBridge: "br0", DataDir: t.TempDir()}
+			settled := func(d bridge.Desired, want string) {
+				t.Helper()
+				if err := bridge.Health(tc.k, cfg, d); err != nil {
+					t.Errorf("unhealthy: %v", err)
+				}
+				if acts, err := bridge.Reconcile(tc.k, cfg, d); err != nil || len(acts) != 0 {
+					t.Errorf("not settled: %#v, %v", acts, err)
+				}
+				if c, err := tc.k.Current(); err != nil || c.Peers[peer].Endpoint.String() != want {
+					t.Errorf("sending to %s, want %s (%v)", c.Peers[peer].Endpoint, want, err)
+				}
+			}
+			d := dialling(t, "203.0.113.1:51820")
+			mustReconcile(t, tc.k, cfg, d)
+			settled(d, "203.0.113.1:51820")
+			for _, from := range []string{"203.0.113.1:1024", "198.51.100.7:1024"} {
+				tc.roam(from)
+				settled(d, from)
+			}
+
+			d.Peers[0].PSK = wgtypes.Key{2}
+			mustReconcile(t, tc.k, cfg, d)
+			settled(d, "198.51.100.7:1024")
+
+			moved := dialling(t, "203.0.113.1:51999")
+			moved.Peers[0].PSK = d.Peers[0].PSK
+			if bridge.Health(tc.k, cfg, moved) == nil {
+				t.Error("healthy before the new port was applied")
+			}
+			mustReconcile(t, tc.k, cfg, moved)
+			settled(moved, "203.0.113.1:51999")
+		})
+	}
+}
+
+func TestRemoteBridgeDialsOnceItsBridgesNameResolves(t *testing.T) {
+	k, cfg := bridge.NewFake(), bridge.Config{PrivateKey: wgtypes.Key{1}, ListenPort: 51820, HostBridge: "br0", DataDir: t.TempDir()}
+	d := dialling(t, "203.0.113.1:51820")
+	peer := d.Peers[0].Key
+	mustReconcile(t, k, cfg, d)
+	if err := k.Apply(bridge.RemovePeer{Key: peer}); err != nil {
+		t.Fatal(err)
+	}
+	unresolved, err := bridge.ParseDesired([]byte(remoteJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unresolved.Peers[0].PSK = d.Peers[0].PSK
+	mustReconcile(t, k, cfg, unresolved)
+	mustReconcile(t, k, cfg, d)
+	if c, _ := k.Current(); c.Peers[peer].Endpoint != netip.MustParseAddrPort("203.0.113.1:51820") {
+		t.Fatalf("sending to %s", c.Peers[peer].Endpoint)
+	}
+}
+
+func TestRemoteBridgeFollowsItsBridgeToANewPortOnTheSameAddress(t *testing.T) {
+	k, cfg := bridge.NewFake(), bridge.Config{PrivateKey: wgtypes.Key{1}, ListenPort: 51820, HostBridge: "br0"}
+	if _, err := bridge.Reconcile(k, cfg, dialling(t, "203.0.113.1:51820")); err != nil {
+		t.Fatal(err)
+	}
+	moved := dialling(t, "203.0.113.1:51999")
 	if _, err := bridge.Reconcile(k, cfg, moved); err != nil {
 		t.Fatal(err)
 	}

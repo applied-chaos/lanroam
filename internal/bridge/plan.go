@@ -16,7 +16,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	if !cur.Exists {
 		acts = append(acts, CreateLink{})
 		cur = Current{Exists: true, VXLAN: cur.VXLAN, Ports: cur.Ports, Rules: cur.Rules, RulesDamaged: cur.RulesDamaged,
-			NoBeaconDrop: cur.NoBeaconDrop, NoTunnelFilter: cur.NoTunnelFilter, PortPerDevice: cur.PortPerDevice}
+			NoBeaconDrop: cur.NoBeaconDrop, NoTunnelFilter: cur.NoTunnelFilter, PortPerDevice: cur.PortPerDevice, Dialled: cur.Dialled}
 	}
 	if cur.MTU != d.MTU {
 		acts = append(acts, SetMTU{d.MTU})
@@ -31,15 +31,11 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 	for _, p := range d.Peers {
 		want[p.Key] = true
 		got, ok := cur.Peers[p.Key]
-		var ep netip.AddrPort
-		if l, dials := p.Link.(BridgeLink); dials {
-			switch e := l.Endpoint.(type) {
-			case DialAddr:
-				ep = netip.AddrPort(e)
-			case KeepLastEndpoint:
-			}
+		ep := dialAddr(p)
+		moved := ep.IsValid() && got.Endpoint != ep && (cur.Dialled != ep || !got.Endpoint.IsValid())
+		if !moved {
+			ep = netip.AddrPort{}
 		}
-		moved := ep.IsValid() && got.Endpoint != ep
 		if !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK || moved {
 			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK, ep})
 		}
@@ -67,6 +63,18 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 		acts = append(acts, planVXLAN(cfg, d, cur.VXLAN)...)
 	}
 	return append(acts, planPorts(cfg, d, cur.Ports)...)
+}
+
+// dialAddr is the resolved endpoint this node dials p at, or invalid if p dials in or its name has not resolved.
+func dialAddr(p Peer) netip.AddrPort {
+	if l, dials := p.Link.(BridgeLink); dials {
+		switch e := l.Endpoint.(type) {
+		case DialAddr:
+			return netip.AddrPort(e)
+		case KeepLastEndpoint:
+		}
+	}
+	return netip.AddrPort{}
 }
 
 func planRules(cfg Config, d Desired, cur Current) []Action {

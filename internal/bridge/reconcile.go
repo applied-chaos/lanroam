@@ -19,6 +19,9 @@ func Check(k Kernel, cfg Config, d Desired) ([]Action, error) {
 	if !cur.HostBridge {
 		return nil, fmt.Errorf("host bridge %q does not exist: create it and add the LAN NIC before starting the Bridge", cfg.HostBridge)
 	}
+	if cur.Dialled, err = loadDialled(cfg.DataDir); err != nil {
+		return nil, err
+	}
 	return Plan(cfg, d, cur), nil
 }
 
@@ -87,6 +90,11 @@ func Reconcile(k Kernel, cfg Config, d Desired) ([]Action, error) {
 	for _, a := range acts {
 		if err := k.Apply(a); err != nil {
 			return acts, fmt.Errorf("apply %T: %w", a, err)
+		}
+		if p, ok := a.(SetPeer); ok && p.Endpoint.IsValid() {
+			if err := saveDialled(cfg.DataDir, p.Endpoint); err != nil {
+				return acts, err
+			}
 		}
 	}
 	return acts, nil
