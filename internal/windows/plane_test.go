@@ -286,39 +286,48 @@ func TestPlanePingsTheBridge(t *testing.T) {
 	}
 }
 
-func advert(from netip.Addr, lifetime uint16) []byte {
-	ip := make([]byte, 40, 56)
-	ip[0], ip[5], ip[6], ip[7] = 0x60, 16, 58, 255
-	copy(ip[8:], from.AsSlice())
-	copy(ip[24:], netip.MustParseAddr("ff02::1").AsSlice())
+// advert is a router advertisement for prefix, a /64.
+func advert(from netip.Addr, lifetime uint16, prefix string) []byte {
+	option := []byte{3, 4, 64, 0xc0, 0, 0, 0x1c, 0x20, 0, 0, 7, 8, 0, 0, 0, 0}
+	option = append(option, netip.MustParseAddr(prefix).AsSlice()...)
 	ra := make([]byte, 16)
 	ra[0] = 134
 	binary.BigEndian.PutUint16(ra[6:], lifetime)
+	ra = append(ra, option...)
+	ip := make([]byte, 40)
+	ip[0], ip[5], ip[6], ip[7] = 0x60, byte(len(ra)), 58, 255
+	copy(ip[8:], from.AsSlice())
+	copy(ip[24:], netip.MustParseAddr("ff02::1").AsSlice())
 	return encap(frame(allNodes, lanMAC, 0x86dd, append(ip, ra...)))
 }
 
 func TestPlaneFollowsRouterAdvertisements(t *testing.T) {
 	pl, pt, br := startPlane(t)
+	const homePrefix = "2001:db8:5:1::"
+	ours := netip.MustParseAddr("2001:db8:5:1::20")
 	is := func(want string) func() bool {
 		return func() bool {
-			r, ok := pl.Router6()
+			r, ok := pl.Router6(ours)
 			return ok == (want != "") && (want == "" || r == netip.MustParseAddr(want))
 		}
 	}
 	one, two := netip.MustParseAddr("fe80::1"), netip.MustParseAddr("fe80::2")
 	send := func(b []byte) { br.tun.Outbound <- b; recv(t, pt.out) }
-	send(advert(netip.MustParseAddr("2001:db8::1"), 1800))
-	send(advert(two, 0))
+	send(advert(netip.MustParseAddr("2001:db8::1"), 1800, homePrefix))
+	send(advert(two, 0, homePrefix))
+	send(advert(two, 1800, "fd00:7::"))
 	if !is("")() {
-		t.Fatal("took a router that is not one")
+		t.Fatal("took a router that is not one, or not ours")
 	}
-	send(advert(one, 1800))
+	send(advert(one, 1800, homePrefix))
 	eventually(t, "router", is("fe80::1"))
-	send(advert(two, 1800))
+	send(advert(two, 1800, homePrefix))
 	if !is("fe80::1")() {
 		t.Error("a second router displaced the first")
 	}
-	send(advert(one, 0))
+	send(advert(one, 0, homePrefix))
+	eventually(t, "the router that is left", is("fe80::2"))
+	send(advert(two, 0, homePrefix))
 	eventually(t, "withdrawal", is(""))
 }
 

@@ -19,7 +19,6 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
 
-	"github.com/applied-chaos/lanroam/internal/plan"
 	"github.com/applied-chaos/lanroam/internal/state"
 	"github.com/applied-chaos/lanroam/internal/vxlan"
 )
@@ -49,8 +48,8 @@ type Plane interface {
 	Rebind(ifIndex uint32) error
 	// HandshakeAge is the time since the last WireGuard handshake; false if none has completed.
 	HandshakeAge() (time.Duration, bool)
-	// Router6 is the LAN's IPv6 default router, from its router advertisements.
-	Router6() (netip.Addr, bool)
+	// Router6 is the LAN's IPv6 default router for our address addr: the one that advertised the prefix it is in.
+	Router6(addr netip.Addr) (netip.Addr, bool)
 	// Stats are frame bytes delivered to the adapter (rx) and sent to the Bridge (tx).
 	Stats() (rx, tx uint64)
 	// Ping sends one ICMP echo to the Bridge's VTEP address through WireGuard and returns the round-trip time.
@@ -96,16 +95,11 @@ type plane struct {
 
 	rx, tx  atomic.Uint64
 	failure atomic.Pointer[error]
-	router  atomic.Pointer[router6]
+	routers routers6
 
 	pingMu  sync.Mutex
 	pingSeq uint16
 	pings   map[uint16]chan struct{}
-}
-
-type router6 struct {
-	addr    netip.Addr
-	expires time.Time
 }
 
 // NewPlaneOn returns a Plane over an open adapter and a UDP bind. It owns port from here on.
@@ -195,12 +189,8 @@ func (p *plane) HandshakeAge() (time.Duration, bool) {
 	return 0, false
 }
 
-func (p *plane) Router6() (netip.Addr, bool) {
-	r := p.router.Load()
-	if r == nil || time.Now().After(r.expires) {
-		return netip.Addr{}, false
-	}
-	return r.addr, true
+func (p *plane) Router6(addr netip.Addr) (netip.Addr, bool) {
+	return p.routers.routerFor(addr, time.Now())
 }
 
 func (p *plane) Stats() (rx, tx uint64) { return p.rx.Load(), p.tx.Load() }
@@ -295,34 +285,9 @@ func (p *plane) deliver(inner []byte) {
 		}
 		return
 	}
-	p.noteRouter(frame)
+	p.routers.noteFrame(frame, time.Now())
 	if n, err := p.port.Write(frame); err == nil {
 		p.rx.Add(uint64(n))
-	}
-}
-
-// noteRouter follows the LAN's IPv6 router advertisements. Our adapter ignores the default routes in them, so Windows
-// does not keep the router anywhere we could read it.
-func (p *plane) noteRouter(f []byte) {
-	const ethIPv6 = 14 + 40
-	if len(f) < ethIPv6+16 || f[12] != 0x86 || f[13] != 0xdd || f[14+6] != 58 {
-		return
-	}
-	life, ok := plan.RouterAdvertLifetime(f[ethIPv6:], int(f[14+7]))
-	src := netip.AddrFrom16([16]byte(f[14+8:]))
-	if !ok || !src.IsLinkLocalUnicast() {
-		return
-	}
-	cur := p.router.Load()
-	if life == 0 {
-		if cur != nil && cur.addr == src {
-			p.router.CompareAndSwap(cur, nil)
-		}
-		return
-	}
-	// A second router does not displace one that still advertises.
-	if cur == nil || cur.addr == src || time.Now().After(cur.expires) {
-		p.router.Store(&router6{src, time.Now().Add(life)})
 	}
 }
 

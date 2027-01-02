@@ -468,11 +468,11 @@ func (s *session) desiredRouter6() netip.Addr {
 	if len(s.v6.wanted) == 0 {
 		return netip.Addr{}
 	}
-	router, ok := s.plane.Router6()
-	public, err := netip.ParseAddr(s.v6.addr)
-	if !ok || err != nil || (s.spec.Mode == plan.Full && public.IsPrivate()) {
+	ours, err := netip.ParseAddr(s.v6.addr)
+	if err != nil || (s.spec.Mode == plan.Full && ours.IsPrivate()) {
 		return netip.Addr{}
 	}
+	router, _ := s.plane.Router6(ours)
 	return router
 }
 

@@ -318,8 +318,8 @@ func (p *fakePlane) Rebind(i uint32) error { p.bound = append(p.bound, i); retur
 func (p *fakePlane) HandshakeAge() (time.Duration, bool) {
 	return p.age, !p.noShake
 }
-func (p *fakePlane) Router6() (netip.Addr, bool) { return p.router, p.router.IsValid() }
-func (p *fakePlane) Stats() (uint64, uint64)     { return 7, 9 }
+func (p *fakePlane) Router6(netip.Addr) (netip.Addr, bool) { return p.router, p.router.IsValid() }
+func (p *fakePlane) Stats() (uint64, uint64)               { return 7, 9 }
 func (p *fakePlane) Ping(context.Context) (time.Duration, error) {
 	if p.pingErr != nil {
 		return 0, p.pingErr
