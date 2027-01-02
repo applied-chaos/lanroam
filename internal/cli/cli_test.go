@@ -284,7 +284,7 @@ func TestStatusSaysThatTrafficIsBlockedAndHowToDisconnect(t *testing.T) {
 	r.run("login")
 	r.run("up")
 	r.os.connErr = errors.New("no route")
-	r.run("set", "mode", "Home", "full")
+	r.run("set", "local-ipv6", "Home", "allow")
 	if _, out, _ := r.run("status"); !strings.Contains(out, "reconnecting") || !strings.Contains(out, warning) {
 		t.Errorf("status:\n%s", out)
 	}
