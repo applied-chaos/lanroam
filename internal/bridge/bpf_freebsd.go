@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -178,33 +177,16 @@ func (t *bpfTap) close() {
 	_ = t.watch(nil)
 }
 
-type bridgeMembers struct {
-	tunnels []tunnelPort
-	lan     map[string]int
-	paused  map[string]bool
-}
-
 func hostBridgeMembers(k *FreeBSD, hostBridge string) (bridgeMembers, error) {
 	ifs, err := k.ifconfigAll()
 	if err != nil {
 		return bridgeMembers{}, err
 	}
-	hb := ifs[hostBridge]
-	if hb == nil {
-		return bridgeMembers{}, fmt.Errorf("host bridge %q does not exist", hostBridge)
-	}
-	m := bridgeMembers{lan: map[string]int{}, paused: map[string]bool{}}
-	for _, name := range hb.members {
+	return membersOf(ifs, hostBridge, func(name string) (int, bool) {
 		i, err := net.InterfaceByName(name)
 		if err != nil {
-			continue
+			return 0, false
 		}
-		if info := ifs[name]; strings.HasPrefix(name, ownedPortPrefix) && info.vxlan != nil {
-			m.tunnels = append(m.tunnels, tunnelPort{name, i.Index, info.vxlan.vni})
-			m.paused[name] = info.inGroup(loopPausedGroup)
-		} else {
-			m.lan[name] = i.Index
-		}
-	}
-	return m, nil
+		return i.Index, true
+	})
 }

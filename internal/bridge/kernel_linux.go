@@ -25,7 +25,8 @@ import (
 type Netlink struct {
 	nl         *netlink.Handle
 	wg         *wgctrl.Client
-	nft        *nftables.Conn
+	nft        *nftables.Conn // for reads; setBridgeRules opens its own
+	nftOpts    []nftables.ConnOption
 	ns         netns.NsHandle
 	route      routeSockets
 	hostBridge string
@@ -85,7 +86,7 @@ func NewNetlink(hostBridge string) (*Netlink, error) {
 		_ = ns.Close()
 		return nil, err
 	}
-	return &Netlink{nl: nl, wg: wg, nft: nft, ns: ns, route: route, hostBridge: hostBridge}, nil
+	return &Netlink{nl: nl, wg: wg, nft: nft, nftOpts: opts, ns: ns, route: route, hostBridge: hostBridge}, nil
 }
 
 // OpenKernel opens the Linux backend in the calling thread's network namespace.
@@ -313,7 +314,7 @@ func (n *Netlink) portRoute(wg netlink.Link, p Port) *netlink.Route {
 		Scope: netlink.SCOPE_LINK, MTU: p.RouteMTU}
 }
 
-func (n *Netlink) createPort(p Port, closed bool) error {
+func (n *Netlink) createPort(p Port, closed bool) (err error) {
 	wg, err := n.link()
 	if err != nil {
 		return err
@@ -321,6 +322,12 @@ func (n *Netlink) createPort(p Port, closed bool) error {
 	if err := n.nl.RouteReplace(n.portRoute(wg, p)); err != nil {
 		return fmt.Errorf("route to %s: %w", p.Remote, err)
 	}
+	undo := func() error { return n.deletePortRoute(wg, p) }
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, undo())
+		}
+	}()
 	m, err := n.nl.LinkByName(p.Master)
 	if err != nil {
 		return err
@@ -332,6 +339,7 @@ func (n *Netlink) createPort(p Port, closed bool) error {
 	if err := n.nl.LinkAdd(v); err != nil {
 		return err
 	}
+	undo = func() error { return errors.Join(n.nl.LinkDel(v), n.deletePortRoute(wg, p)) }
 	if err := n.nl.LinkSetMaster(v, m); err != nil {
 		return err
 	}
@@ -342,9 +350,16 @@ func (n *Netlink) createPort(p Port, closed bool) error {
 	return n.route.setBridgePortState(v.Index, false)
 }
 
+func (n *Netlink) deletePortRoute(wg netlink.Link, p Port) error {
+	if err := n.nl.RouteDel(n.portRoute(wg, p)); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("deleting the route to %s: %w", p.Remote, err)
+	}
+	return nil
+}
+
 func (n *Netlink) deletePort(p Port) error {
 	if wg, err := n.link(); err == nil && p.Remote.IsValid() {
-		if err := n.nl.RouteDel(n.portRoute(wg, p)); err != nil && !errors.Is(err, syscall.ESRCH) {
+		if err := n.deletePortRoute(wg, p); err != nil {
 			return err
 		}
 	}
@@ -409,6 +424,42 @@ func (n *Netlink) applyVXLAN(a Action) (bool, error) {
 	return false, nil
 }
 
+// setAddress puts the port routes back: the kernel drops every route on a device that loses its last address.
+func (n *Netlink) setAddress(wg netlink.Link, want netip.Prefix) error {
+	addr, err := netlink.ParseAddr(want.String())
+	if err != nil {
+		return err
+	}
+	routes, err := n.nl.RouteList(wg, netlink.FAMILY_V4)
+	if err != nil {
+		return err
+	}
+	old, err := n.nl.AddrList(wg, netlink.FAMILY_V4)
+	if err != nil {
+		return err
+	}
+	for i := range old {
+		if err := n.nl.AddrDel(wg, &old[i]); err != nil {
+			return err
+		}
+	}
+	if err := n.nl.AddrAdd(wg, addr); err != nil {
+		return err
+	}
+	for i, r := range routes {
+		if r.Dst == nil || r.Protocol == unix.RTPROT_KERNEL {
+			continue
+		}
+		if ones, _ := r.Dst.Mask.Size(); ones != 32 {
+			continue
+		}
+		if err := n.nl.RouteReplace(&routes[i]); err != nil {
+			return fmt.Errorf("restoring the route to %s: %w", r.Dst, err)
+		}
+	}
+	return nil
+}
+
 func (n *Netlink) Apply(a Action) error {
 	if ok, err := n.applyVXLAN(a); ok {
 		return err
@@ -432,20 +483,7 @@ func (n *Netlink) Apply(a Action) error {
 	case SetMTU:
 		return n.nl.LinkSetMTU(l, a.MTU)
 	case SetAddress:
-		old, err := n.nl.AddrList(l, netlink.FAMILY_V4)
-		if err != nil {
-			return err
-		}
-		for i := range old {
-			if err := n.nl.AddrDel(l, &old[i]); err != nil {
-				return err
-			}
-		}
-		addr, err := netlink.ParseAddr(a.Address.String())
-		if err != nil {
-			return err
-		}
-		return n.nl.AddrAdd(l, addr)
+		return n.setAddress(l, a.Address)
 	case ConfigureDevice:
 		return n.wg.ConfigureDevice(Interface, wgtypes.Config{PrivateKey: &a.PrivateKey, ListenPort: &a.ListenPort})
 	case SetPeer:

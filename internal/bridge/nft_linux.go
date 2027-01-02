@@ -235,19 +235,19 @@ func parseTunnelPeerKey(k []byte) (TunnelPeer, bool) {
 	return TunnelPeer{netip.AddrFrom4([4]byte(k[:4])), int(k[4])<<16 | int(k[5])<<8 | int(k[6])}, true
 }
 
-func (n *Netlink) addChains(table *nftables.Table, chains []ownedChain) {
+func addChains(c *nftables.Conn, table *nftables.Table, chains []ownedChain) {
 	accept := nftables.ChainPolicyAccept
-	for _, c := range chains {
-		if len(c.rules) == 0 {
+	for _, want := range chains {
+		if len(want.rules) == 0 {
 			continue
 		}
-		chain := &nftables.Chain{Name: c.name, Table: table}
-		if c.hook != nil {
-			chain.Type, chain.Hooknum, chain.Priority, chain.Policy = nftables.ChainTypeFilter, c.hook, nftables.ChainPriorityFilter, &accept
+		chain := &nftables.Chain{Name: want.name, Table: table}
+		if want.hook != nil {
+			chain.Type, chain.Hooknum, chain.Priority, chain.Policy = nftables.ChainTypeFilter, want.hook, nftables.ChainPriorityFilter, &accept
 		}
-		n.nft.AddChain(chain)
-		for _, r := range c.rules {
-			n.nft.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: r.exprs,
+		c.AddChain(chain)
+		for _, r := range want.rules {
+			c.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: r.exprs,
 				UserData: userdata.AppendString(nil, userdata.TypeComment, r.comment)})
 		}
 	}
@@ -256,12 +256,12 @@ func (n *Netlink) addChains(table *nftables.Table, chains []ownedChain) {
 // peerSetBatch keeps each message of set elements within a netlink attribute's 64 KiB.
 const peerSetBatch = 1000
 
-func (n *Netlink) addTunnelTable(f *TunnelFilter) error {
-	table := n.nft.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: nftTable})
+func addTunnelTable(c *nftables.Conn, f *TunnelFilter) error {
+	table := c.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: nftTable})
 	// Concatenation stays unset: kernels before 5.6 reject its flag, and only ranges need it.
 	set := &nftables.Set{Table: table, Name: nftPeerSet,
 		KeyType: nftables.MustConcatSetType(nftables.TypeIPAddr, nftables.TypeInteger)}
-	if err := n.nft.AddSet(set, nil); err != nil {
+	if err := c.AddSet(set, nil); err != nil {
 		return err
 	}
 	for peers := range slices.Chunk(f.Peers, peerSetBatch) {
@@ -269,36 +269,41 @@ func (n *Netlink) addTunnelTable(f *TunnelFilter) error {
 		for i, p := range peers {
 			elems[i].Key = tunnelPeerKey(p)
 		}
-		if err := n.nft.SetAddElements(set, elems); err != nil {
+		if err := c.SetAddElements(set, elems); err != nil {
 			return err
 		}
 	}
-	n.addChains(table, tunnelChains(f))
+	addChains(c, table, tunnelChains(f))
 	return nil
 }
 
 // setBridgeRules replaces both tables in one transaction, so a crash leaves the old rules or the new ones.
 func (n *Netlink) setBridgeRules(r BridgeRules) error {
+	// A Conn keeps a failed build's error and messages, so a shared one would fail every later call.
+	c, err := nftables.New(n.nftOpts...)
+	if err != nil {
+		return err
+	}
 	for _, family := range []nftables.TableFamily{nftables.TableFamilyBridge, nftables.TableFamilyINet} {
-		tables, err := n.nft.ListTablesOfFamily(family)
+		tables, err := c.ListTablesOfFamily(family)
 		if err != nil {
 			return fmt.Errorf("list nftables tables: %w", err)
 		}
 		for _, t := range tables {
 			if t.Name == nftTable {
-				n.nft.DelTable(t)
+				c.DelTable(t)
 			}
 		}
 	}
 	if len(r.DHCP) > 0 || r.DropLANBeacons {
-		n.addChains(n.nft.AddTable(&nftables.Table{Family: nftables.TableFamilyBridge, Name: nftTable}), bridgeChains(r))
+		addChains(c, c.AddTable(&nftables.Table{Family: nftables.TableFamilyBridge, Name: nftTable}), bridgeChains(r))
 	}
 	if r.Tunnel != nil {
-		if err := n.addTunnelTable(r.Tunnel); err != nil {
+		if err := addTunnelTable(c, r.Tunnel); err != nil {
 			return fmt.Errorf("build nftables tunnel rules: %w", err)
 		}
 	}
-	if err := n.nft.Flush(); err != nil {
+	if err := c.Flush(); err != nil {
 		return fmt.Errorf("apply nftables rules: %w", err)
 	}
 	return nil
