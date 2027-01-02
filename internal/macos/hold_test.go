@@ -32,6 +32,11 @@ func (p *pf) Run(ctx context.Context, stdin, name string, args ...string) (strin
 	if name != "/sbin/pfctl" {
 		return p.system.Run(ctx, stdin, name, args...)
 	}
+	for prefix, out := range p.fail {
+		if strings.HasPrefix("/sbin/pfctl "+strings.Join(args, " "), prefix) {
+			return out, errors.New("exit status 1")
+		}
+	}
 	switch cmd := strings.Join(args, " "); {
 	case cmd == "-E":
 		p.issued++
@@ -152,11 +157,23 @@ func TestARebootAfterACrashDoesNotStopTheNextStart(t *testing.T) {
 	}
 }
 
+// systemDNS is what `scutil --dns` prints on a network with these servers.
+func systemDNS(servers ...string) string {
+	out := "DNS configuration\n\nresolver #1\n"
+	for i, s := range servers {
+		out += fmt.Sprintf("  nameserver[%d] : %s\n", i, s)
+	}
+	return out + "  if_index : 15 (en0)\n"
+}
+
 func TestHoldFailsWhenPFIgnoresOurRules(t *testing.T) {
 	for name, main := range map[string]string{
 		"only the scrub anchor":    "scrub-anchor \"com.apple/*\" all fragment reassemble\npass all flags any\n",
 		"anchor for one interface": "anchor \"com.apple/*\" on en5 all\n",
 		"traffic passed before it": "pass out quick all flags S/SA keep state\nanchor \"com.apple/*\" all\n",
+		"a bare quick rule first":  "pass out quick\nanchor \"com.apple/*\" all\n",
+		"all but loopback passed":  "pass quick on ! lo0 all flags S/SA keep state\nanchor \"com.apple/*\" all\n",
+		"another interface passed": "pass quick on en0 from any to lo0 flags S/SA keep state\nanchor \"com.apple/*\" all\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
@@ -165,7 +182,69 @@ func TestHoldFailsWhenPFIgnoresOurRules(t *testing.T) {
 			if err := r.b.Hold(t.Context(), reconnecting, r.j); err == nil {
 				t.Fatal("claimed to block with rules that are never evaluated")
 			}
+			if p.issued != 0 || len(p.anchors) != 0 {
+				t.Fatalf("pf was changed first: %d references, rules %v", p.issued, p.anchors)
+			}
 		})
+	}
+}
+
+func TestHoldWorksBesideRulesThatDecideNothingOfOurs(t *testing.T) {
+	for name, rule := range map[string]string{
+		"loopback passed":     "pass quick on lo0 all flags S/SA keep state",
+		"loopback passed out": "pass out quick on lo0 all no state",
+		"not a quick rule":    "pass out all flags S/SA keep state label \"quick\"",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.pf.main = rule + "\n" + r.pf.main
+			if err := r.b.Hold(t.Context(), reconnecting, r.j); err != nil || r.pf.anchors[holdAnchor] == "" {
+				t.Fatalf("%v, rules %v", err, r.pf.anchors)
+			}
+		})
+	}
+}
+
+func TestAFailedHoldLeavesPFAsItWas(t *testing.T) {
+	for _, step := range []string{"-a " + holdAnchor + " -f", "-s info", "-E", "-s rules"} {
+		t.Run(step, func(t *testing.T) {
+			r := newRig(t)
+			r.sys.fail["/sbin/pfctl "+step] = "pfctl: failed"
+			if err := r.b.Hold(t.Context(), reconnecting, r.j); err == nil {
+				t.Fatal("the failure was not reported")
+			}
+			if len(r.pf.anchors) != 0 || len(r.pf.refs) != 0 || len(r.j.Pending()) != 0 {
+				t.Fatalf("left behind: rules %v, references %v, journal %v", r.pf.anchors, r.pf.refs, r.j.Pending())
+			}
+		})
+	}
+}
+
+func TestAPFReferenceThatCannotBeJournalledIsGivenBack(t *testing.T) {
+	r := newRig(t)
+	if err := r.j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.b.Hold(t.Context(), reconnecting, r.j); err == nil {
+		t.Fatal("the failure was not reported")
+	}
+	if r.pf.issued != 1 || len(r.pf.refs) != 0 || len(r.pf.anchors) != 0 {
+		t.Fatalf("%d references issued, left behind: %v, rules %v", r.pf.issued, r.pf.refs, r.pf.anchors)
+	}
+}
+
+func TestAFailedRefreshKeepsTheBlock(t *testing.T) {
+	r := newRig(t)
+	if err := r.b.Hold(t.Context(), reconnecting, r.j); err != nil {
+		t.Fatal(err)
+	}
+	held := r.pf.anchors[holdAnchor]
+	r.sys.fail["/sbin/pfctl -s info"] = "pfctl: failed"
+	if err := r.b.Hold(t.Context(), reconnecting, r.j); err == nil {
+		t.Fatal("the failure was not reported")
+	}
+	if r.pf.anchors[holdAnchor] != held || len(r.pf.refs) != 1 {
+		t.Fatalf("the failure opened the block: rules %v, references %v", r.pf.anchors, r.pf.refs)
 	}
 }
 

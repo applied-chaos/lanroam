@@ -68,6 +68,7 @@ type system struct {
 	refuse        map[string]string // command prefix -> route error, printed with exit status 0
 	vanish        string            // a route that goes away just before we delete it
 	get6          string            // what `route get -inet6` says, when set
+	dns           string            // what `scutil --dns` prints
 	dynamicStore  map[string]string
 	scutilKeysSet int
 	onDHCPRequest func()
@@ -102,6 +103,8 @@ func (s *system) Run(_ context.Context, stdin, name string, args ...string) (str
 			return "  No such key\n", nil
 		}
 		return "<dictionary> {\n}\n", nil
+	case cmd == "/usr/sbin/scutil --dns":
+		return s.dns, nil
 	case cmd == "/usr/sbin/scutil":
 		s.updateStore(stdin)
 	case cmd == "/usr/sbin/ipconfig set feth100 DHCP" && s.onDHCPRequest != nil:
