@@ -99,7 +99,7 @@ impl SignIn {
         current
     }
 
-    /// Ends an attempt that is still with the browser.
+    /// Ends an attempt that has not reached its confirmation.
     pub fn cancel(&mut self) {
         if matches!(self.phase, Phase::Starting { .. } | Phase::Waiting { .. }) {
             self.replace(Phase::Idle);

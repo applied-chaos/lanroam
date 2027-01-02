@@ -15,7 +15,7 @@ pub(crate) fn start(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
 
 type Wait = Box<dyn FnOnce() + Send>;
 
-/// Opens the browser for a new attempt and returns the wait for its answer, or None when another attempt is under way.
+/// Opens the browser for a new attempt and returns the wait for its answer, or None when there is nothing to wait for.
 fn begin(st: &Arc<AppState>, open_url: impl FnOnce(&str) -> Result<(), String>) -> Result<Option<Wait>, String> {
     let Some(attempt) = st.shared.lock().unwrap().signin.start() else {
         return Ok(None);
@@ -109,7 +109,6 @@ impl AppState {
 
     fn log_out(&self, network: &str) -> Result<(), String> {
         match self.daemon.logout(network) {
-            // Already gone.
             Err(DaemonError::Api { status: 404, .. }) => Ok(()),
             r => r.map_err(daemon_err),
         }
@@ -134,7 +133,6 @@ mod tests {
         panic!("must not open the browser")
     }
 
-    /// A state whose sign-in waits for the person to confirm `id`.
     fn confirming(daemon: &Arc<FakeDaemon>, id: &str) -> Arc<AppState> {
         let st = test_state(daemon.clone());
         {

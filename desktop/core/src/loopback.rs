@@ -12,7 +12,6 @@ pub enum Error {
     Io(String),
 }
 
-/// How often the wait looks at its sockets, `cancel` and the deadline.
 const SLICE: Duration = Duration::from_millis(20);
 const MAX_PEERS: usize = 8;
 /// Browsers send every cookie set on 127.0.0.1, whichever port set it.
@@ -87,7 +86,7 @@ impl Loopback {
     }
 
     fn accept(&self, peers: &mut Vec<Peer>, now: Instant) -> Result<(), Error> {
-        // The oldest has had at least one read, which is all a browser needs.
+        // Make room by dropping the oldest: a browser sends its request at once, so the oldest is the likeliest to be stalled.
         if peers.len() >= MAX_PEERS {
             peers.remove(0);
         }
@@ -103,7 +102,6 @@ impl Loopback {
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                // The peer gave up before it was accepted.
                 Err(e)
                     if matches!(
                         e.kind(),
