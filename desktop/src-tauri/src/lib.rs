@@ -11,10 +11,11 @@ use lanroam_core::model::{self, Page, PendingConnects, ViewState};
 use lanroam_core::settings::Settings;
 use lanroam_core::{notify, signin};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_notification::NotificationExt;
@@ -45,6 +46,7 @@ pub(crate) struct AppState {
     /// Redraws the tray now instead of at its next poll.
     pub(crate) wake: Sender<()>,
     pub(crate) update_wake: Sender<()>,
+    pub(crate) updating: AtomicBool,
 }
 
 pub(crate) fn now() -> u64 {
@@ -216,15 +218,20 @@ fn set_dock(app: &AppHandle, visible: bool) {
 pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         set_dock(app, true);
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+        present(&w);
     }
+}
+
+/// A closed window is only hidden, so it must be shown again before it can take focus.
+fn present(w: &WebviewWindow) {
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
 }
 
 pub(crate) fn show_about(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("about") {
-        let _ = w.set_focus();
+        present(&w);
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "about", WebviewUrl::App("about.html".into()))
@@ -261,10 +268,11 @@ pub fn run() {
         app_version: OnceLock::new(),
         wake,
         update_wake,
+        updating: AtomicBool::new(false),
     });
     let builder = tauri::Builder::default();
-    // Windows starts a new process for each lanroam: link; this hands it to the running app. It must come first.
-    #[cfg(windows)]
+    // Windows and Linux start a new process for each lanroam: link; this hands it to the running app. It must come first.
+    #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
     builder
         .plugin(tauri_plugin_opener::init())
@@ -521,6 +529,7 @@ pub(crate) mod tests {
             app_version: OnceLock::new(),
             wake,
             update_wake,
+            updating: AtomicBool::new(false),
         })
     }
 
