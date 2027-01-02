@@ -117,3 +117,71 @@ func TestStatusFrameCarriesSendTime(t *testing.T) {
 		t.Fatalf("sent_at %s, want about now", at)
 	}
 }
+
+// slowPinger counts the pings that wait at the same time.
+type slowPinger struct {
+	mu            sync.Mutex
+	now, most, n  int
+	pinged        map[netip.Addr]bool
+	answeredAfter time.Duration
+}
+
+func (p *slowPinger) Ping(ctx context.Context, _, dst netip.Addr, _ time.Duration) (time.Duration, error) {
+	p.mu.Lock()
+	p.now++
+	p.n++
+	p.most = max(p.most, p.now)
+	p.pinged[dst] = true
+	p.mu.Unlock()
+	defer func() { p.mu.Lock(); p.now--; p.mu.Unlock() }()
+	select {
+	case <-time.After(p.answeredAfter):
+		return time.Millisecond, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func manyConnected(t *testing.T, n int, p Pinger) *Syncer {
+	t.Helper()
+	k := NewFake()
+	cfg := Config{ListenPort: 51820, HostBridge: "br0"}
+	cfg.PrivateKey, _ = wgtypes.GeneratePrivateKey()
+	d, err := ParseDesired([]byte(`{"subnet":"100.96.0.0/16","mtu":1420,"keepalive":25,"peers":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		d.Peers = append(d.Peers, Peer{Key: wgtypes.Key{byte(i), byte(i >> 8), 1}, Address: netip.AddrFrom4([4]byte{100, 96, byte(1 + i>>8), byte(i)})})
+	}
+	if _, err := Reconcile(k, cfg, d); err != nil {
+		t.Fatal(err)
+	}
+	for _, peer := range d.Peers {
+		k.SetStats(peer.Key, time.Now(), 0, 0)
+	}
+	return NewSyncer(SyncConfig{Kernel: k, Config: cfg, Pinger: p})
+}
+
+func TestProbesOfManyDevicesShareALimitedNumberOfSockets(t *testing.T) {
+	p := &slowPinger{pinged: map[netip.Addr]bool{}, answeredAfter: 20 * time.Millisecond}
+	s := manyConnected(t, 500, p)
+	s.probeRound(t.Context())
+	if len(p.pinged) != 500 || p.n != 500 {
+		t.Errorf("%d pings to %d Devices, want each of the 500 once", p.n, len(p.pinged))
+	}
+	if p.most > maxProbes {
+		t.Errorf("%d pings at once, want at most %d", p.most, maxProbes)
+	}
+}
+
+func TestAProbeRoundEndsWithItsContext(t *testing.T) {
+	p := &slowPinger{pinged: map[netip.Addr]bool{}, answeredAfter: time.Hour}
+	s := manyConnected(t, 500, p)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	s.probeRound(ctx)
+	if p.n > maxProbes {
+		t.Errorf("%d pings, want none started after the context ended", p.n)
+	}
+}
