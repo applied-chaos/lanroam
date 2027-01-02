@@ -101,6 +101,9 @@ func (d Desired) Address() netip.Prefix {
 
 func bridgeAddr(subnet netip.Prefix) netip.Addr { return subnet.Addr().Next() }
 
+// minSubnetBits is the widest private range, 10.0.0.0/8; anything wider would route the internet into the tunnel.
+const minSubnetBits = 8
+
 const maxVNI = 1<<24 - 1
 
 func validPortVNI(vni int) bool { return vni > 0 && vni <= maxVNI && vni != vxlan.VNI }
@@ -137,7 +140,7 @@ func ParseDesired(data []byte) (Desired, error) {
 	if err := json.Unmarshal(data, &j); err != nil {
 		return Desired{}, fmt.Errorf("desired state: %w", err)
 	}
-	if !j.Subnet.IsValid() || !j.Subnet.Addr().Is4() || j.Subnet.Bits() > 30 {
+	if !j.Subnet.IsValid() || !j.Subnet.Addr().Is4() || j.Subnet.Bits() < minSubnetBits || j.Subnet.Bits() > 30 {
 		return Desired{}, fmt.Errorf("desired state: invalid IPv4 subnet %q", j.Subnet)
 	}
 	if j.MTU < syncproto.MinMTU || j.MTU > syncproto.MaxMTU {
@@ -198,7 +201,7 @@ func ParseDesired(data []byte) (Desired, error) {
 func blockDHCPDefaultOn(v *bool) bool { return v == nil || *v }
 
 func usableHost(subnet netip.Prefix, a netip.Addr) bool {
-	return subnet.Contains(a) && a != bridgeAddr(subnet) && a != subnet.Addr()
+	return subnet.Contains(a) && a != bridgeAddr(subnet) && a != subnet.Addr() && subnet.Contains(a.Next())
 }
 
 func parseRemote(j desiredJSON, d Desired) (Desired, error) {

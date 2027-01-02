@@ -50,12 +50,12 @@ func (f *Fake) SetStats(key wgtypes.Key, handshake time.Time, rx, tx uint64) {
 	f.cur.Peers[key] = ps
 }
 
-// SetEndpoint sets the address a peer's traffic arrives from.
-func (f *Fake) SetEndpoint(key wgtypes.Key, ip netip.Addr) {
+// SetEndpoint sets the address and port a peer's traffic arrives from.
+func (f *Fake) SetEndpoint(key wgtypes.Key, from netip.AddrPort) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	ps := f.cur.Peers[key]
-	ps.Endpoint = ip
+	ps.Endpoint = from
 	f.cur.Peers[key] = ps
 }
 
@@ -77,7 +77,7 @@ func (f *Fake) Apply(a Action) error {
 		ps := f.cur.Peers[a.Key]
 		ps.Address, ps.Keepalive, ps.PSK = a.Address, a.Keepalive, a.PSK
 		if a.Endpoint.IsValid() {
-			ps.Endpoint = a.Endpoint.Addr()
+			ps.Endpoint = a.Endpoint
 		}
 		f.cur.Peers[a.Key] = ps
 	case RemovePeer:

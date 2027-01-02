@@ -367,7 +367,7 @@ func (s *Syncer) status() syncproto.Status {
 			ps.LastHandshake = &t
 		}
 		if p.Endpoint.IsValid() {
-			ps.Endpoint = p.Endpoint.String()
+			ps.Endpoint = p.Endpoint.Addr().String()
 		}
 		ps.Probe = probes[k]
 		if vni, ok := remoteVNIs[k]; ok {

@@ -202,7 +202,7 @@ func (n *Netlink) Current() (Current, error) {
 		}
 		if p.Endpoint != nil {
 			if a, ok := netip.AddrFromSlice(p.Endpoint.IP); ok {
-				ps.Endpoint = a.Unmap()
+				ps.Endpoint = netip.AddrPortFrom(a.Unmap(), uint16(p.Endpoint.Port))
 			}
 		}
 		if len(p.AllowedIPs) == 1 {

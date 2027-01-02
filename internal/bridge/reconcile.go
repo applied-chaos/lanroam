@@ -116,7 +116,7 @@ type PeerState struct {
 	// Counters for status reports; the reconciler ignores them.
 	LastHandshake time.Time // zero if never
 	Rx, Tx        uint64
-	Endpoint      netip.Addr // invalid if unknown
+	Endpoint      netip.AddrPort // invalid if unknown
 }
 
 // Current is the kernel state of the owned device.
@@ -274,7 +274,7 @@ func Plan(cfg Config, d Desired, cur Current) []Action {
 			case KeepLastEndpoint:
 			}
 		}
-		moved := ep.IsValid() && got.Endpoint != ep.Addr()
+		moved := ep.IsValid() && got.Endpoint != ep
 		if !ok || got.Address != p.Address || got.Keepalive != d.Keepalive || got.PSK != p.PSK || moved {
 			acts = append(acts, SetPeer{p.Key, p.Address, d.Keepalive, p.PSK, ep})
 		}

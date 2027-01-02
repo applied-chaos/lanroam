@@ -168,7 +168,7 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 			t.Fatal(err)
 		}
 		bp := rc.Peers[priv.PublicKey()]
-		if rc.VXLAN.Exists || rc.Address != rd.Address() || len(rc.Peers) != 1 || bp.Address != rd.Peers[0].Address || bp.Endpoint.String() != "203.0.113.1" {
+		if rc.VXLAN.Exists || rc.Address != rd.Address() || len(rc.Peers) != 1 || bp.Address != rd.Peers[0].Address || bp.Endpoint.String() != "203.0.113.1:51820" {
 			t.Fatalf("unexpected remote state %+v", rc)
 		}
 		if want := wantPort(1001, rd.Address().Addr(), rd.Peers[0].Address, "br0"); len(rc.Ports) != 1 || rc.Ports[1001] != want {
@@ -292,5 +292,38 @@ func TestPlanFirewallsTheTunnelBeforeItsDevicesExist(t *testing.T) {
 		if r, ok := a.(bridge.SetBridgeRules); ok && r.Rules.Tunnel != nil {
 			t.Fatal("asked for a tunnel filter of a kernel without one")
 		}
+	}
+}
+
+func TestRemoteBridgeFollowsItsBridgeToANewPortOnTheSameAddress(t *testing.T) {
+	k, cfg := bridge.NewFake(), bridge.Config{PrivateKey: wgtypes.Key{1}, ListenPort: 51820, HostBridge: "br0"}
+	dialling := func(endpoint string) bridge.Desired {
+		t.Helper()
+		d, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, "203.0.113.1:51820", endpoint, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, err = d.ResolveEndpoint(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		d.Peers[0].PSK = wgtypes.Key{1}
+		return d
+	}
+	if _, err := bridge.Reconcile(k, cfg, dialling("203.0.113.1:51820")); err != nil {
+		t.Fatal(err)
+	}
+	moved := dialling("203.0.113.1:51999")
+	if _, err := bridge.Reconcile(k, cfg, moved); err != nil {
+		t.Fatal(err)
+	}
+	c, err := k.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Peers[moved.Peers[0].Key].Endpoint; got != netip.MustParseAddrPort("203.0.113.1:51999") {
+		t.Fatalf("still dialling %s", got)
+	}
+	if acts, err := bridge.Reconcile(k, cfg, moved); err != nil || len(acts) != 0 {
+		t.Fatalf("not idempotent: %#v, %v", acts, err)
 	}
 }
