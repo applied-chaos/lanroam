@@ -110,11 +110,9 @@ async fn find_update(app: &AppHandle, st: &AppState) -> Result<Option<tauri_plug
     updater.check().await.map_err(|e| e.to_string())
 }
 
-/// Held while an app update installs, and released however that ends.
 struct Updating<'a>(&'a AtomicBool);
 
 impl<'a> Updating<'a> {
-    /// None while another install holds it.
     fn begin(flag: &'a AtomicBool) -> Option<Self> {
         (!flag.swap(true, Ordering::AcqRel)).then(|| Self(flag))
     }

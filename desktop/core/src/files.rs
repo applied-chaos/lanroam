@@ -1,9 +1,8 @@
-//! Files that only their owner may read.
+//! Files only their owner may read on Unix. On Windows they take the permissions of their folder.
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Writes a new file, and leaves none behind if that fails. An existing file or link is an `AlreadyExists` error.
 fn write_new(path: &Path, text: &str) -> io::Result<()> {
     let mut options = File::options();
     options.write(true).create_new(true);

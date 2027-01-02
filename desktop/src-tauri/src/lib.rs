@@ -46,7 +46,6 @@ pub(crate) struct AppState {
     /// Redraws the tray now instead of at its next poll.
     pub(crate) wake: Sender<()>,
     pub(crate) update_wake: Sender<()>,
-    /// An app update is being installed.
     pub(crate) updating: AtomicBool,
 }
 
