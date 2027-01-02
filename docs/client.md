@@ -7,7 +7,7 @@ The client is a background service, `lanroamd`, controlled by the `lanroam` comm
 Root and members of the `lanroam` group may use `lanroam`.
 
 - Group membership is read from `/etc/group`. Groups that exist only in NSS or LDAP are not seen.
-- Group members can choose the Admin server, so only add people you trust. The Admin server cannot change while a device is enrolled or a sign-in is in progress.
+- Group members can choose the Admin server, so only add people you trust. The Admin server cannot change while a device is enrolled or a sign-in is in progress. A sign-in cut short by a crash counts as in progress for up to an hour.
 
 On Windows, elevated administrators and members of the local `lanroam` group have access.
 
