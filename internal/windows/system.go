@@ -72,8 +72,8 @@ type System interface {
 	// UnrouteDNS ends it, and succeeds when there is nothing to end.
 	RouteDNS(domains []string, servers []netip.Addr) error
 	UnrouteDNS() error
-	// OnlyDNS blocks looking up names through any other interface until release runs or the process ends.
-	OnlyDNS(guid string) (release func(), err error)
+	// OnlyDNS blocks looking up names, but for what allow lets through, until release runs or the process ends.
+	OnlyDNS(allow []Pass) (release func(), err error)
 	// BlockIPv6 blocks IPv6 internet traffic through any other interface, except to endpoint, until release runs or the process ends.
 	BlockIPv6(guid string, endpoint netip.Addr) (release func(), err error)
 	// BlockAll blocks all traffic but except until release runs or the process ends.
