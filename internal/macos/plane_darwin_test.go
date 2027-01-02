@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -162,30 +163,73 @@ func TestDialUDPUsesTheEndpointsFamily(t *testing.T) {
 	}
 }
 
-func TestReconnectForcesAHandshakeOnlyWhenReplacingASocket(t *testing.T) {
-	l, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
+func TestAFreedTunnelRefusesCalls(t *testing.T) {
 	priv, _ := keypair(t)
 	_, pub := keypair(t)
 	tun, err := newWGTunnel(priv, pub, testPSK, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tun.free()
-	p := &plane{cfg: PlaneConfig{Endpoint: l.LocalAddr().(*net.UDPAddr).AddrPort()}, tun: tun, udp: -1}
-	defer func() { _ = unix.Close(p.fd()) }()
+	tun.free()
+	tun.free()
 	buf := make([]byte, 2048)
-	for _, want := range []bool{false, true} {
-		if err := p.Reconnect(); err != nil {
+	for name, r := range map[string]wgResult{
+		"encrypt": tun.encrypt(buf[:20], buf), "decrypt": tun.decrypt(nil, buf), "tick": tun.tick(buf), "handshake": tun.forceHandshake(buf),
+	} {
+		if r.op != opError {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	if s := tun.secondsSinceHandshake(); s != -1 {
+		t.Errorf("handshake %ds ago", s)
+	}
+}
+
+func TestIoctlReportsFailureByReturnValue(t *testing.T) {
+	const fionread = 0x4004667f // from <sys/filio.h>
+	if err := ioctl(-1, fionread, nil); err != unix.EBADF {
+		t.Errorf("bad descriptor: %v", err)
+	}
+	fds := make([]int, 2)
+	if err := unix.Pipe(fds); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = unix.Close(fds[0]), unix.Close(fds[1]) }()
+	var n int32
+	if err := ioctl(fds[0], fionread, unsafe.Pointer(&n)); err != nil {
+		t.Errorf("good descriptor: %v", err)
+	}
+}
+
+func TestBatchReceivesDatagrams(t *testing.T) {
+	l, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	fd, err := dialUDP(l.LocalAddr().(*net.UDPAddr).AddrPort(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if _, err := unix.Write(fd, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	_, addr, err := l.ReadFromUDP(make([]byte, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := newBatch(4, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.free()
+	for _, size := range []int{5, 32, 100} {
+		if _, err := l.WriteToUDP(make([]byte, size), addr); err != nil {
 			t.Fatal(err)
 		}
-		_ = l.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-		n, _, err := l.ReadFromUDP(buf)
-		if got := err == nil && n == 148 && buf[0] == 1; got != want {
-			t.Fatalf("handshake initiation sent = %v, want %v (%d bytes, %v)", got, want, n, err)
+		if n, err := b.receive(fd); n != 1 || b.lengths[0] != min(size, 32) {
+			t.Errorf("%d bytes: %d datagrams, length %d, %v", size, n, b.lengths[0], err)
 		}
 	}
 }
@@ -208,22 +252,20 @@ func TestPlanePingsTheBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	local, remote := netip.MustParseAddr("100.96.0.2"), netip.MustParseAddr("100.96.0.1")
-	p := &plane{
-		cfg:   PlaneConfig{Endpoint: bridge.LocalAddr().(*net.UDPAddr).AddrPort(), Local: local, Remote: remote},
-		tun:   pt,
-		bpf:   -1,
-		udp:   -1,
-		done:  make(chan struct{}),
-		pings: map[uint16]chan struct{}{},
-	}
+	p := &plane{bpf: -1, link: newLink(
+		PlaneConfig{Endpoint: bridge.LocalAddr().(*net.UDPAddr).AddrPort(), Local: local, Remote: remote}, pt, dialUDP,
+	)}
 	if err := p.Reconnect(); err != nil {
 		pt.free()
 		t.Fatal(err)
 	}
-	p.running.Store(true)
-	p.loops.Add(2)
-	go func() { defer p.loops.Done(); p.packetLoop() }()
-	go func() { defer p.loops.Done(); p.timerLoop() }()
+	packets, err := newBatch(batchSize, slotSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.start(func() { defer packets.free(); p.packetLoop(packets) }, p.timerLoop); err != nil {
+		t.Fatal(err)
+	}
 	defer p.Stop()
 
 	stopBridge := make(chan struct{})
