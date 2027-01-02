@@ -30,7 +30,7 @@ func testLease() plan.Lease {
 func TestSubnetMode(t *testing.T) {
 	p, err := plan.Make(plan.Input{
 		Mode: plan.Subnet, Routes: pfxs("10.20.0.0/16"),
-		Lease: testLease(), HostInterface: "feth100", Endpoints: []netip.Addr{ip("203.0.113.9")}, PhysicalGateway: ip("172.20.10.1"),
+		Lease: testLease(), HostInterface: "feth100",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +50,6 @@ func TestSubnetMode(t *testing.T) {
 func TestFullModeRoutesEverything(t *testing.T) {
 	p, err := plan.Make(plan.Input{
 		Mode: plan.Full, Lease: testLease(), HostInterface: "feth100",
-		Endpoints: []netip.Addr{ip("203.0.113.9")}, PhysicalGateway: ip("172.20.10.1"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -67,18 +66,28 @@ func TestFullModeRoutesEverything(t *testing.T) {
 	}
 }
 
-func TestABridgeInsideThePlannedRoutesNeedsAPhysicalGateway(t *testing.T) {
-	for name, in := range map[string]plan.Input{
-		"Full mode":              {Mode: plan.Full},
-		"Subnet mode with route": {Mode: plan.Subnet, Routes: pfxs("203.0.113.0/24")},
+func TestThePlanSaysWhichAddressesItTakes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   plan.Input
+		want string
+	}{
+		"Full mode":               {plan.Input{Mode: plan.Full}, "192.168.161.9 203.0.113.9 8.8.8.8"},
+		"Subnet mode":             {plan.Input{Mode: plan.Subnet}, "192.168.161.9"},
+		"Subnet mode and a route": {plan.Input{Mode: plan.Subnet, Routes: pfxs("203.0.113.0/24")}, "192.168.161.9 203.0.113.9"},
 	} {
-		in.Lease, in.HostInterface, in.Endpoints = testLease(), "feth100", []netip.Addr{ip("203.0.113.9")}
-		if _, err := plan.Make(in); err != plan.ErrNoPhysicalGateway {
-			t.Errorf("%s without a gateway: %v", name, err)
+		tc.in.Lease, tc.in.HostInterface = testLease(), "feth100"
+		p, err := plan.Make(tc.in)
+		if err != nil {
+			t.Fatal(err)
 		}
-		in.PhysicalGateway = ip("172.20.10.1")
-		if _, err := plan.Make(in); err != nil {
-			t.Errorf("%s: %v", name, err)
+		var got []string
+		for _, a := range []string{"192.168.161.9", "203.0.113.9", "8.8.8.8", "2001:db8::1"} {
+			if p.Covers(ip(a)) {
+				got = append(got, a)
+			}
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("%s takes %v, want %s", name, got, tc.want)
 		}
 	}
 }

@@ -7,7 +7,7 @@ import (
 
 var (
 	watch    = windows.Watch
-	underlay = windows.Underlay
+	underlay = windows.CurrentUnderlay
 )
 
 func newOS(string) daemon.OS { return windows.New() }

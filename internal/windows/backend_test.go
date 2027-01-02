@@ -1370,11 +1370,11 @@ func TestUnderlayIgnoresTheTunnel(t *testing.T) {
 		windows.Route{Dest: pfx("0.0.0.0/0"), Iface: wifiGUID, Gateway: addr("10.1.1.1"), Metric: 10, IfaceMetric: 25})
 	s.addrs[tapGUID] = []windows.Address{{Prefix: pfx("192.168.161.50/22"), Preferred: true}}
 	s.addrs[wifiGUID] = []windows.Address{{Prefix: pfx("10.1.1.5/24"), Preferred: true}}
-	if u := windows.CurrentUnderlay(s); u.Interface != ethGUID || u.Gateway != addr("172.20.10.1") || u.Source != addr("172.20.10.4") {
+	if u := windows.UnderlayOf(s); u.Interface != ethGUID || u.Gateway != addr("172.20.10.1") || u.Source != addr("172.20.10.4") {
 		t.Errorf("underlay %+v", u)
 	}
 	s.table = nil
-	if u := windows.CurrentUnderlay(s); u != (daemon.Underlay{}) {
+	if u := windows.UnderlayOf(s); u != (daemon.Underlay{}) {
 		t.Errorf("offline underlay %+v", u)
 	}
 }

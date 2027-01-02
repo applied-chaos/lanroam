@@ -19,7 +19,6 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 	raw, err := routeChanges(ctx)
 	if err != nil {
 		slog.Warn("cannot watch for network changes", "err", err)
-		return nil
 	}
 	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return CurrentUnderlay(ctx) })
 }

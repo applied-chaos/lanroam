@@ -139,7 +139,10 @@ func (b *Backend) Connect(ctx context.Context, spec daemon.Spec) (daemon.Session
 	return s, nil
 }
 
-var errRouteRefused = errors.New("route change refused")
+var (
+	errRouteRefused      = errors.New("route change refused")
+	errNoPhysicalGateway = errors.New("no physical default gateway to pin the WireGuard endpoint to")
+)
 
 func (b *Backend) run(ctx context.Context, c command) (string, error) {
 	out, err := b.Runner.Run(ctx, c.stdin, c.name, c.args...)
@@ -232,10 +235,12 @@ func (s *session) establish(ctx context.Context) error {
 	s.shared, _ = s.findShared(ctx, table)
 	p, err := plan.Make(plan.Input{
 		Mode: s.spec.Mode, Routes: s.spec.Routes, LANs: s.spec.LANs, Lease: s.lease, HostInterface: hostIface,
-		Endpoints: s.pinnedEndpoints(table), PhysicalGateway: gateway,
 	})
 	if err != nil {
 		return err
+	}
+	if !gateway.IsValid() && slices.ContainsFunc(s.pinnedEndpoints(table), p.Covers) {
+		return errNoPhysicalGateway
 	}
 	if err := s.planShared(ctx, &p); err != nil {
 		return err

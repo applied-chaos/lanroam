@@ -71,7 +71,6 @@ type session struct {
 	routes   []Route // through the LAN
 	path     Route   // the physical route the endpoint takes
 	pinned   bool    // the endpoint has its own route along path
-	planned  []netip.Prefix
 	contest  plan.Contest
 	shadowed map[Route]uint64 // journal entry of each route shadow removed
 	unblock  func()           // ends the block on lookups, which lets allowed through
@@ -192,11 +191,8 @@ func (s *session) applyLease() error {
 	if err != nil {
 		return err
 	}
-	for _, r := range p.Routes {
-		s.planned = append(s.planned, r.Dest)
-	}
 	s.v6.wanted = p.IPv6
-	if s.covered(s.planned) {
+	if p.Covers(s.endpoint) {
 		if err := s.pin(); err != nil {
 			return err
 		}

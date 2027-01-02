@@ -58,7 +58,8 @@ type Config struct {
 	// BridgeSilence is how long a Full mode session may be SessionUnderlayDown before it counts as lost. The default, 90s,
 	// is how long WireGuard itself keeps trying one handshake.
 	BridgeSilence time.Duration
-	// Watch reports the physical network now and after each change to it, until ctx ends. Nil leaves only HealthInterval.
+	// Watch reports the physical network now and after each change to it, until ctx ends. When it cannot see changes it
+	// still reports the network now. Nil leaves only HealthInterval.
 	Watch func(ctx context.Context) <-chan Underlay
 	// Underlay reads the physical network now, to log what changed when a session is lost. Nil logs it as unknown.
 	Underlay func(ctx context.Context) Underlay
