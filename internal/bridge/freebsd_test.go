@@ -21,6 +21,7 @@ type bsdHost struct {
 	pf     *string
 	pfil   [2]string
 	pfErr  error
+	pfOff  bool
 	failOn string
 	clones int
 	calls  [][]string
@@ -308,6 +309,12 @@ func (h *bsdHost) pfctl(stdin []byte, a []string) ([]byte, error) {
 	if h.pfErr != nil {
 		return nil, h.pfErr
 	}
+	if slices.Equal(a, []string{"-si"}) {
+		if h.pfOff {
+			return []byte("Status: Disabled for 0 days 00:00:09           Debug: Urgent\n\n"), nil
+		}
+		return []byte("Status: Enabled for 3 days 21:45:54           Debug: Urgent\n\n"), nil
+	}
 	if slices.Equal(a, []string{"-sA"}) {
 		if h.pf == nil {
 			return nil, nil
@@ -412,6 +419,26 @@ func TestFreeBSDNeedsPfOnBridgeMembersAndNonIPFramesPassed(t *testing.T) {
 		if _, err := h.kernel("br0").Current(); err == nil || !strings.Contains(err.Error(), "net.link.bridge.pfil_member=1") {
 			t.Errorf("pfil_member %s pfil_onlyip %s: err = %v", pfil[0], pfil[1], err)
 		}
+	}
+}
+
+func TestFreeBSDSaysWhenPfIsDisabled(t *testing.T) {
+	h, cfg, d := newBSDHost(t, "br0"), bsdConfig(), bridgeWithRemote(t)
+	h.pfOff = true
+	if _, err := bridge.Reconcile(h.kernel("br0"), cfg, d); !errors.Is(err, bridge.ErrPFDisabled) {
+		t.Errorf("reconcile: err = %v", err)
+	}
+	if err := bridge.Health(h.kernel("br0"), cfg, d); !errors.Is(err, bridge.ErrPFDisabled) {
+		t.Errorf("health: err = %v", err)
+	}
+	for _, c := range h.calls {
+		if slices.Contains(c, "-e") {
+			t.Errorf("turned pf on: %v", c)
+		}
+	}
+	h.pfOff = false
+	if acts := reconcileBSD(t, h, cfg, d); len(acts) != 0 {
+		t.Errorf("work was left undone while pf was disabled: %#v", acts)
 	}
 }
 

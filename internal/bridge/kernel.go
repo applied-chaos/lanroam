@@ -139,6 +139,8 @@ type Current struct {
 	NoTunnelFilter bool
 	// PortPerDevice is a kernel with no shared vxlan device, so without Devices there is none to report.
 	PortPerDevice bool
+	// PFDisabled is a kernel whose tunnels need pf while it is turned off.
+	PFDisabled bool
 	// Dialled is the Bridge endpoint last applied, invalid if unknown. WireGuard moves the live one to wherever the
 	// Bridge last answered from, so a difference from that one is no reason to reset it.
 	Dialled netip.AddrPort

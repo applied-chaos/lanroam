@@ -101,6 +101,14 @@ func (f *FreeBSD) checkBridgeFilter() error {
 	return nil
 }
 
+func (f *FreeBSD) pfDisabled() (bool, error) {
+	out, err := f.run(nil, pfctlCmd, "-si")
+	if err != nil {
+		return false, err
+	}
+	return !strings.Contains(string(out), "Status: Enabled"), nil
+}
+
 func (f *FreeBSD) Peers() ([]wgtypes.Key, error) {
 	ifs, err := f.ifconfigAll()
 	if err != nil {
@@ -141,6 +149,9 @@ func (f *FreeBSD) Current() (Current, error) {
 	if hb := ifs[f.hostBridge]; hb != nil {
 		c.HostBridge = hb.inGroup("bridge")
 		c.LAN = hb.addrs
+	}
+	if c.PFDisabled, err = f.pfDisabled(); err != nil {
+		return Current{}, err
 	}
 	a, err := f.readAnchor()
 	if err != nil {
