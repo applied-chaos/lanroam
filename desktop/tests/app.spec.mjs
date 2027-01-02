@@ -190,6 +190,14 @@ test.describe(scheme, () => {
     expect(await calls(page)).toEqual([["confirm_sign_in", {}]]);
   });
 
+  test("a refused confirmation shows why and can be tried again", async ({ page }) => {
+    await open(page, { ...base, signed_in: false, signin: { phase: "confirm", network: "Home", account: "Pat Lee", approver_email: "pat@example.com" } }, scheme);
+    await page.evaluate(() => (window.__fail = "Could not reach the Admin server."));
+    await page.getByRole("button", { name: "Join Home" }).click();
+    await expect(page.getByRole("alert")).toContainText("Could not reach the Admin server.");
+    await expect(page.getByRole("button", { name: "Join Home" })).toBeEnabled();
+  });
+
   test("a failed sign-in shows why and offers another try", async ({ page }) => {
     await open(page, { ...base, signed_in: false, signin: { phase: "failed", message: "Sign-in timed out." } }, scheme);
     await expect(page.getByRole("alert")).toContainText("Sign-in timed out.");

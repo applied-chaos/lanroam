@@ -1,8 +1,7 @@
-use crate::{blocking, daemon_err, install, now, open, os_name, start_sign_in, updater, AppState, Phase};
+use crate::{blocking, daemon_err, install, now, open, os_name, sign_in, updater, AppState};
 use lanroam_core::daemon::{LocalIPv6, LogLine, RouteMode, RoutingUpdate};
 use lanroam_core::model::{Page, ViewState};
 use serde::Serialize;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt as _;
@@ -21,63 +20,31 @@ pub(crate) async fn get_state(st: State<'_, Arc<AppState>>) -> Result<ViewState,
 #[tauri::command]
 pub(crate) async fn sign_in(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || start_sign_in(&app, &st)).await
+    blocking(move || sign_in::start(&app, &st)).await
 }
 
 #[tauri::command]
 pub(crate) fn cancel_sign_in(st: State<'_, Arc<AppState>>) {
-    if let Phase::Waiting { cancel, .. } = &st.shared.lock().unwrap().phase {
-        cancel.store(true, Ordering::Relaxed);
-    }
+    st.shared.lock().unwrap().signin.cancel();
 }
 
 #[tauri::command]
 pub(crate) async fn confirm_sign_in(st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || {
-        let Phase::Confirm { confirm_id, .. } = st.shared.lock().unwrap().phase.clone() else {
-            return Ok(());
-        };
-        let r = st.daemon.login_confirm(&confirm_id);
-        let mut s = st.shared.lock().unwrap();
-        match r {
-            Ok(_) => {
-                s.session_signed_in = true;
-                s.phase = Phase::Idle;
-                Ok(())
-            }
-            Err(e) => {
-                s.phase = Phase::Failed(e.to_string());
-                Err(daemon_err(e))
-            }
-        }
-    })
-    .await
+    blocking(move || st.confirm_sign_in()).await
 }
 
 #[tauri::command]
 pub(crate) async fn decline_sign_in(st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || {
-        let Phase::Confirm { confirm_id, .. } = st.shared.lock().unwrap().phase.clone() else {
-            return;
-        };
-        let _ = st.daemon.login_decline(&confirm_id);
-        st.shared.lock().unwrap().phase = Phase::Idle;
-    })
-    .await;
+    blocking(move || st.decline_sign_in()).await;
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn reopen_browser(app: AppHandle, st: State<'_, Arc<AppState>>) {
-    let url = match &st.shared.lock().unwrap().phase {
-        Phase::Waiting { url, .. } => Some(url.clone()),
-        _ => None,
-    };
-    if let Some(u) = url {
-        open(&app, &u);
-    }
+pub(crate) fn reopen_browser(app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let url = st.shared.lock().unwrap().signin.url().map(String::from);
+    url.map_or(Ok(()), |u| open(&app, &u))
 }
 
 /// Only the address the daemon gives is opened, so the window cannot choose it.
@@ -98,8 +65,7 @@ pub(crate) fn sign_in_url(st: &AppState, network: &str) -> Result<String, String
 pub(crate) async fn sign_in_again(network: String, app: AppHandle, st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
     let url = blocking(move || sign_in_url(&st, &network)).await?;
-    open(&app, &url);
-    Ok(())
+    open(&app, &url)
 }
 
 #[tauri::command]
@@ -257,10 +223,11 @@ const LINKS: [&str; 4] = [
 ];
 
 #[tauri::command]
-pub(crate) fn open_link(url: String, app: AppHandle) {
-    if LINKS.contains(&url.as_str()) {
-        open(&app, &url);
+pub(crate) fn open_link(url: String, app: AppHandle) -> Result<(), String> {
+    if !LINKS.contains(&url.as_str()) {
+        return Ok(());
     }
+    open(&app, &url)
 }
 
 #[derive(Serialize)]
@@ -278,15 +245,7 @@ pub(crate) fn get_about(app: AppHandle) -> About {
 #[tauri::command]
 pub(crate) async fn sign_out(st: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = st.inner().clone();
-    blocking(move || {
-        st.shared.lock().unwrap().session_signed_in = false;
-        let status = st.daemon.status().map_err(daemon_err)?;
-        for n in status.networks {
-            st.daemon.logout(&n.network_id).map_err(daemon_err)?;
-        }
-        Ok(())
-    })
-    .await
+    blocking(move || st.sign_out()).await
 }
 
 #[cfg(test)]
