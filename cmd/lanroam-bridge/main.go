@@ -33,16 +33,14 @@ Commands:
   help     show this text
 `
 
-// openWRTInit is the service's init script, which reads /etc/config/lanroam.
-var openWRTInit = "/etc/init.d/lanroam"
+var openWRTInitScript = "/etc/init.d/lanroam"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(safetext.JSONWriter(os.Stderr), nil)))
-	os.Exit(command(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(runCommand(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// command runs one command and returns its exit code.
-func command(args []string, stdout, stderr io.Writer) int {
+func runCommand(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		if err := run(); err != nil {
 			slog.Error("bridge failed", "err", err)
@@ -94,10 +92,10 @@ func viaOpenWRTInit(action string, stdout, stderr io.Writer) (code int, ok bool)
 	if os.Getenv("LANROAM_HOST_BRIDGE") != "" {
 		return 0, false
 	}
-	if _, err := os.Stat(openWRTInit); err != nil {
+	if _, err := os.Stat(openWRTInitScript); err != nil {
 		return 0, false
 	}
-	cmd := exec.Command(openWRTInit, action)
+	cmd := exec.Command(openWRTInitScript, action)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {

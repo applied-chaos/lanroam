@@ -122,8 +122,7 @@ func TestRoleNamesTheDesiredStatesRole(t *testing.T) {
 	}
 }
 
-// startable sets what a daemon needs to start, and returns its data directory, where it would leave its keys.
-func startable(t *testing.T) string {
+func setDaemonEnv(t *testing.T) (dataDir string) {
 	t.Helper()
 	dir := t.TempDir()
 	for name, v := range map[string]string{"LANROAM_DATA_DIR": dir, "LANROAM_HOST_BRIDGE": "br0", "LANROAM_ADMIN_URL": "http://127.0.0.1:0", "LANROAM_DESIRED_STATE_FILE": ""} {
@@ -134,9 +133,9 @@ func startable(t *testing.T) string {
 
 func TestUnknownCommandsPrintUsageAndStartNothing(t *testing.T) {
 	for _, args := range [][]string{{"statsu"}, {"--verbose"}, {""}, {"status", "now"}, {"health", "--json"}} {
-		dir := startable(t)
+		dir := setDaemonEnv(t)
 		var out, errOut bytes.Buffer
-		if code := command(args, &out, &errOut); code != 2 {
+		if code := runCommand(args, &out, &errOut); code != 2 {
 			t.Errorf("%q: exit code %d, want 2", args, code)
 		}
 		if !strings.Contains(errOut.String(), "Usage: lanroam-bridge") || out.Len() != 0 {
@@ -150,9 +149,9 @@ func TestUnknownCommandsPrintUsageAndStartNothing(t *testing.T) {
 
 func TestHelpPrintsUsage(t *testing.T) {
 	for _, arg := range []string{"--help", "-h", "help"} {
-		startable(t)
+		setDaemonEnv(t)
 		var out, errOut bytes.Buffer
-		if code := command([]string{arg}, &out, &errOut); code != 0 {
+		if code := runCommand([]string{arg}, &out, &errOut); code != 0 {
 			t.Errorf("%s: exit code %d, want 0", arg, code)
 		}
 		if !strings.Contains(out.String(), "Usage: lanroam-bridge") || !strings.Contains(out.String(), "status") || errOut.Len() != 0 {
@@ -167,15 +166,14 @@ func TestNoArgumentsStartTheDaemon(t *testing.T) {
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	defer slog.SetDefault(old)
-	if code := command(nil, &bytes.Buffer{}, &bytes.Buffer{}); code != 1 || !strings.Contains(log.String(), "LANROAM_HOST_BRIDGE is required") {
+	if code := runCommand(nil, &bytes.Buffer{}, &bytes.Buffer{}); code != 1 || !strings.Contains(log.String(), "LANROAM_HOST_BRIDGE is required") {
 		t.Fatalf("exit code %d, log %q: want the daemon's own error", code, log.String())
 	}
 }
 
 const deviceKey = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
-// running returns a Bridge whose kernel matches its desired state, as the daemon leaves it, with one Device.
-func running(t *testing.T) (*bridge.Fake, settings) {
+func reconciledBridgeWithOneDevice(t *testing.T) (*bridge.Fake, settings) {
 	t.Helper()
 	dir, file := t.TempDir(), filepath.Join(t.TempDir(), "state.json")
 	key, err := bridge.LoadOrCreateKey(dir)
@@ -206,7 +204,7 @@ func running(t *testing.T) (*bridge.Fake, settings) {
 }
 
 func TestStatusReportsTheRoleTheKernelAndEachHandshake(t *testing.T) {
-	k, s := running(t)
+	k, s := reconciledBridgeWithOneDevice(t)
 	var out bytes.Buffer
 	if err := status(k, s, &out); err != nil {
 		t.Fatal(err)
@@ -226,7 +224,7 @@ func TestStatusReportsTheRoleTheKernelAndEachHandshake(t *testing.T) {
 }
 
 func TestStatusOfAKernelThatDiffersFailsAndChangesNothing(t *testing.T) {
-	k, s := running(t)
+	k, s := reconciledBridgeWithOneDevice(t)
 	device, _ := wgtypes.ParseKey(deviceKey)
 	if err := k.Apply(bridge.RemovePeer{Key: device}); err != nil {
 		t.Fatal(err)
@@ -244,7 +242,7 @@ func TestStatusOfAKernelThatDiffersFailsAndChangesNothing(t *testing.T) {
 }
 
 func TestStatusAndHealthCreateNoKeys(t *testing.T) {
-	_, s := running(t)
+	_, s := reconciledBridgeWithOneDevice(t)
 	for _, name := range []string{"wg.key", "kem.key"} {
 		if err := os.Remove(filepath.Join(s.dataDir, name)); err != nil {
 			t.Fatal(err)
@@ -268,13 +266,13 @@ func TestOnOpenWRTAPlainShellUsesTheServicesSettings(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"init $*\"\nexit 3\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	old := openWRTInit
-	openWRTInit = script
-	defer func() { openWRTInit = old }()
+	old := openWRTInitScript
+	openWRTInitScript = script
+	defer func() { openWRTInitScript = old }()
 	t.Setenv("LANROAM_HOST_BRIDGE", "")
 	for arg, want := range map[string]string{"status": "init bridge_status\n", "health": "init health\n"} {
 		var out bytes.Buffer
-		if code := command([]string{arg}, &out, &bytes.Buffer{}); code != 3 || out.String() != want {
+		if code := runCommand([]string{arg}, &out, &bytes.Buffer{}); code != 3 || out.String() != want {
 			t.Errorf("%s: exit code %d, output %q: want the init script's, %q", arg, code, out.String(), want)
 		}
 	}
@@ -282,7 +280,7 @@ func TestOnOpenWRTAPlainShellUsesTheServicesSettings(t *testing.T) {
 	t.Setenv("LANROAM_HOST_BRIDGE", "br0")
 	t.Setenv("LANROAM_DATA_DIR", t.TempDir())
 	var out bytes.Buffer
-	if code := command([]string{"status"}, &out, &bytes.Buffer{}); code != 1 || out.Len() != 0 {
+	if code := runCommand([]string{"status"}, &out, &bytes.Buffer{}); code != 1 || out.Len() != 0 {
 		t.Errorf("exit code %d, output %q: want the settings given, not the init script", code, out.String())
 	}
 }
