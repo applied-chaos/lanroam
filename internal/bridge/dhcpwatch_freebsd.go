@@ -15,7 +15,7 @@ type DHCPWatcher struct {
 }
 
 func NewDHCPWatcher(hostBridge string, ledger *DHCPLedger) (*DHCPWatcher, error) {
-	tap, err := newBPFTap(dhcpServerFilter())
+	tap, err := openBPFTap(dhcpServerFilter())
 	if err != nil {
 		return nil, err
 	}

@@ -2,19 +2,16 @@ package bridge
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 type bpfLoopIO struct {
 	hostBridge string
 	k          *FreeBSD
 	tap        *bpfTap
-	out        map[string]int
+	out        bpfWriters
 	paused     map[string]bool
 	log        *slog.Logger
 	failures   rateLimit
@@ -22,11 +19,12 @@ type bpfLoopIO struct {
 
 // Run sends beacons and guards the tunnel until ctx ends.
 func (g *LoopGuard) Run(ctx context.Context) error {
-	tap, err := newBPFTap(beaconFilter())
+	tap, err := openBPFTap(beaconFilter())
 	if err != nil {
 		return fmt.Errorf("loop guard filter: %w", err)
 	}
-	io := &bpfLoopIO{hostBridge: g.hostBridge, k: NewFreeBSD(g.hostBridge, ExecRunner), tap: tap, out: map[string]int{},
+	io := &bpfLoopIO{hostBridge: g.hostBridge, k: NewFreeBSD(g.hostBridge, ExecRunner), tap: tap,
+		out: bpfWriters{open: openBPFPort, out: map[string]bpfWriter{}},
 		log: g.log, failures: rateLimit{every: time.Minute}}
 	defer io.close()
 	return g.run(ctx, io)
@@ -34,10 +32,7 @@ func (g *LoopGuard) Run(ctx context.Context) error {
 
 func (b *bpfLoopIO) close() {
 	b.tap.close()
-	for name, fd := range b.out {
-		_ = unix.Close(fd)
-		delete(b.out, name)
-	}
+	b.out.keep(nil)
 }
 
 func (b *bpfLoopIO) view() (loopView, error) {
@@ -50,12 +45,7 @@ func (b *bpfLoopIO) view() (loopView, error) {
 	for _, i := range m.lan {
 		v.lan[i] = true
 	}
-	for name, fd := range b.out {
-		if !containsTunnel(m.tunnels, name) {
-			_ = unix.Close(fd)
-			delete(b.out, name)
-		}
-	}
+	b.out.keep(m.tunnels)
 	// The view is still good without one port's tap, so this is not an error that keeps the old one.
 	if err := b.tap.watch(m.lan); err != nil {
 		if ok, skipped := b.failures.allow(time.Now()); ok {
@@ -65,29 +55,7 @@ func (b *bpfLoopIO) view() (loopView, error) {
 	return v, nil
 }
 
-func containsTunnel(ts []tunnelPort, name string) bool {
-	for _, t := range ts {
-		if t.name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func (b *bpfLoopIO) send(t tunnelPort, frame []byte) error {
-	fd, ok := b.out[t.name]
-	if !ok {
-		var err error
-		if fd, err = openBPFWriter(t.name); err != nil {
-			return err
-		}
-		b.out[t.name] = fd
-	}
-	if _, err := unix.Write(fd, frame); err != nil && !errors.Is(err, unix.ENETDOWN) {
-		return err
-	}
-	return nil
-}
+func (b *bpfLoopIO) send(t tunnelPort, frame []byte) error { return b.out.send(t, frame) }
 
 func (b *bpfLoopIO) recv(buf []byte) (int, int, error) {
 	f, ok := b.tap.next(BeaconInterval)
