@@ -52,6 +52,7 @@ type SyncConfig struct {
 	ProbeInterval   time.Duration // Latency probe cadence (2s)
 	Pinger          Pinger        // nil disables Latency probes
 	Loop            *LoopGuard    // nil reports no loop
+	OnRole          func(Role)    // told the role of every state as it is applied; may be nil
 	Retry, RetryMax time.Duration // backoff bounds for reconnecting and for a failed apply (1s, 30s)
 	ProtocolVersion int
 
@@ -206,6 +207,9 @@ func (s *Syncer) applyLocked(d Desired, source string) error {
 	if s.cfg.Loop != nil {
 		s.cfg.Loop.SetRole(d.Role())
 		s.cfg.Loop.SetPeers(d)
+	}
+	if s.cfg.OnRole != nil {
+		s.cfg.OnRole(d.Role())
 	}
 	var err error
 	if d.Remote == nil {
