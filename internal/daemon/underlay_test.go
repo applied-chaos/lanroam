@@ -225,3 +225,21 @@ func TestAClosedWatchIsIgnored(t *testing.T) {
 		t.Fatalf("%d checks after the watch closed", e.os.healthWaiting)
 	}
 }
+
+func TestDebounceReportsOnceWhenChangesCannotBeWatched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := 0
+		out := daemon.Debounce(t.Context(), nil, func() daemon.Underlay { n++; return daemon.Underlay{Interface: "en0"} })
+		if u := <-out; u.Interface != "en0" {
+			t.Fatalf("got %+v", u)
+		}
+		select {
+		case u := <-out:
+			t.Fatalf("reported %+v without a change", u)
+		case <-time.After(time.Minute):
+		}
+		if n != 1 {
+			t.Fatalf("read the network %d times", n)
+		}
+	})
+}

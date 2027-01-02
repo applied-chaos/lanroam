@@ -5,6 +5,7 @@ package linux
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"slices"
@@ -136,7 +137,7 @@ func (w *raWatcher) takeAddresses(prefixes []plan.HomePrefix) error {
 			continue
 		}
 		a := netlink.Addr{IPNet: &net.IPNet{IP: ip, Mask: net.CIDRMask(p.Prefix.Bits(), 128)},
-			Flags: unix.IFA_F_MANAGETEMPADDR, ValidLft: int(valid), PreferedLft: int(p.Preferred)}
+			Flags: unix.IFA_F_MANAGETEMPADDR, ValidLft: lifetime(valid), PreferedLft: lifetime(p.Preferred)}
 		if !p.OnLink {
 			a.Flags |= unix.IFA_F_NOPREFIXROUTE
 		}
@@ -149,6 +150,9 @@ func (w *raWatcher) takeAddresses(prefixes []plan.HomePrefix) error {
 	}
 	return nil
 }
+
+// lifetime is seconds for netlink, whose int may have 32 bits. The cap is 68 years.
+func lifetime(seconds uint32) int { return int(min(seconds, math.MaxInt32)) }
 
 // eui64 is the address the kernel would choose in p for mac (RFC 4291 appendix A).
 func eui64(p netip.Prefix, mac net.HardwareAddr) net.IP {

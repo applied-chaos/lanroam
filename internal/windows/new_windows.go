@@ -43,9 +43,9 @@ func Watch(ctx context.Context) <-chan daemon.Underlay {
 	raw, err := networkChanges(ctx)
 	if err != nil {
 		slog.Warn("cannot watch for network changes", "err", err)
-		return nil
 	}
-	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return Underlay(ctx) })
+	return daemon.Debounce(ctx, raw, func() daemon.Underlay { return CurrentUnderlay(ctx) })
 }
 
-func Underlay(context.Context) daemon.Underlay { return CurrentUnderlay(winSystem{}) }
+// CurrentUnderlay is the physical network with the preferred default route, or zero while offline.
+func CurrentUnderlay(context.Context) daemon.Underlay { return UnderlayOf(winSystem{}) }

@@ -1,48 +1,31 @@
 mod commands;
 mod install;
+mod sign_in;
 mod tray;
 mod updater;
 
+use lanroam_core::attempt::SignIn;
 use lanroam_core::daemon::{Daemon, DaemonError, SocketDaemon};
 use lanroam_core::install::{admin_url, InstallView, Installer};
-use lanroam_core::model::{self, Page, PendingConnects, SignInView, ViewState};
+use lanroam_core::model::{self, Page, PendingConnects, ViewState};
 use lanroam_core::settings::Settings;
 use lanroam_core::{notify, signin};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
-const SIGN_IN_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// Passed by the login item so a background start shows no window or Dock icon.
 const HIDDEN_ARG: &str = "--hidden";
 
-#[derive(Clone)]
-pub(crate) enum Phase {
-    Idle,
-    Waiting {
-        url: String,
-        deadline: Instant,
-        cancel: Arc<AtomicBool>,
-    },
-    /// The sign-in joined a Network; the Device is stored only once the person confirms it.
-    Confirm {
-        confirm_id: String,
-        network: String,
-        account: String,
-        approver_email: String,
-    },
-    Failed(String),
-}
-
 pub(crate) struct Shared {
-    pub(crate) phase: Phase,
+    pub(crate) signin: SignIn,
     pub(crate) session_signed_in: bool,
     pub(crate) suppress_next_disconnect_notice: bool,
     /// Version of an app update the updater found.
@@ -63,6 +46,7 @@ pub(crate) struct AppState {
     /// Redraws the tray now instead of at its next poll.
     pub(crate) wake: Sender<()>,
     pub(crate) update_wake: Sender<()>,
+    pub(crate) updating: AtomicBool,
 }
 
 pub(crate) fn now() -> u64 {
@@ -72,26 +56,9 @@ pub(crate) fn now() -> u64 {
 impl AppState {
     pub(crate) fn view(&self) -> ViewState {
         // Pending is read before the status, so a connect returning in between cannot flash "disconnected".
-        let (phase, session, pending) = {
+        let (signin, session, pending) = {
             let s = self.shared.lock().unwrap();
-            (s.phase.clone(), s.session_signed_in, s.pending.clone())
-        };
-        let signin = match phase {
-            Phase::Idle => SignInView::Idle,
-            Phase::Waiting { deadline, .. } => SignInView::Waiting {
-                expires_in: deadline.saturating_duration_since(Instant::now()).as_secs(),
-            },
-            Phase::Confirm {
-                network,
-                account,
-                approver_email,
-                ..
-            } => SignInView::Confirm {
-                network,
-                account,
-                approver_email,
-            },
-            Phase::Failed(m) => SignInView::Failed { message: m },
+            (s.signin.view(Instant::now()), s.session_signed_in, s.pending.clone())
         };
         let mut v = ViewState {
             socket: self.socket.clone(),
@@ -211,56 +178,20 @@ pub(crate) fn os_name() -> &'static str {
     }
 }
 
-pub(crate) fn open(app: &AppHandle, url: &str) {
-    let _ = app.opener().open_url(url, None::<&str>);
-}
-
-fn begin_sign_in(st: &Arc<AppState>, open_url: impl FnOnce(&str)) -> Result<(), String> {
-    let stale_confirm = {
-        let mut s = st.shared.lock().unwrap();
-        match &s.phase {
-            Phase::Waiting { .. } => return Ok(()),
-            Phase::Confirm { confirm_id, .. } => {
-                let id = confirm_id.clone();
-                s.phase = Phase::Idle;
-                Some(id)
-            }
-            Phase::Idle | Phase::Failed(_) => None,
-        }
-    };
-    if let Some(id) = stale_confirm {
-        let _ = st.daemon.login_decline(&id);
+/// Opens a web page in the browser. Any other kind of address could start a program.
+pub(crate) fn open(app: &AppHandle, url: &str) -> Result<(), String> {
+    let url = web_url(url)?;
+    if let Err(e) = app.opener().open_url(url, None::<&str>) {
+        eprintln!("open browser: {e}");
     }
-    let host = gethostname::gethostname().to_string_lossy().into_owned();
-    let pending = signin::begin(st.daemon.as_ref(), &host, os_name()).map_err(|e| e.to_string())?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let deadline = Instant::now() + SIGN_IN_WINDOW;
-    open_url(&pending.url);
-    st.shared.lock().unwrap().phase = Phase::Waiting {
-        url: pending.url.clone(),
-        deadline,
-        cancel: cancel.clone(),
-    };
-    let st = st.clone();
-    std::thread::spawn(move || {
-        let r = pending.complete(st.daemon.as_ref(), deadline, &cancel);
-        let mut s = st.shared.lock().unwrap();
-        s.phase = match r {
-            Ok(p) => Phase::Confirm {
-                confirm_id: p.confirm_id,
-                network: p.network,
-                account: p.account,
-                approver_email: p.approver_email,
-            },
-            Err(signin::SignInError::Browser(lanroam_core::loopback::Error::Cancelled)) => Phase::Idle,
-            Err(e) => Phase::Failed(e.to_string()),
-        };
-    });
     Ok(())
 }
 
-pub(crate) fn start_sign_in(app: &AppHandle, st: &Arc<AppState>) -> Result<(), String> {
-    begin_sign_in(st, |url| open(app, url))
+fn web_url(url: &str) -> Result<tauri::Url, String> {
+    tauri::Url::parse(url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "https" | "http"))
+        .ok_or_else(|| "The address is not a web page.".into())
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -287,15 +218,20 @@ fn set_dock(app: &AppHandle, visible: bool) {
 pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         set_dock(app, true);
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+        present(&w);
     }
+}
+
+/// A closed window is only hidden, so it must be shown again before it can take focus.
+fn present(w: &WebviewWindow) {
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
 }
 
 pub(crate) fn show_about(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("about") {
-        let _ = w.set_focus();
+        present(&w);
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "about", WebviewUrl::App("about.html".into()))
@@ -319,7 +255,7 @@ pub fn run() {
         socket: daemon.socket.to_string_lossy().into_owned(),
         daemon: Arc::new(daemon),
         shared: Mutex::new(Shared {
-            phase: Phase::Idle,
+            signin: SignIn::default(),
             session_signed_in: false,
             suppress_next_disconnect_notice: false,
             app_update: None,
@@ -332,10 +268,11 @@ pub fn run() {
         app_version: OnceLock::new(),
         wake,
         update_wake,
+        updating: AtomicBool::new(false),
     });
     let builder = tauri::Builder::default();
-    // Windows starts a new process for each lanroam: link; this hands it to the running app. It must come first.
-    #[cfg(windows)]
+    // Windows and Linux start a new process for each lanroam: link; this hands it to the running app. It must come first.
+    #[cfg(any(windows, target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
     builder
         .plugin(tauri_plugin_opener::init())
@@ -426,8 +363,8 @@ pub(crate) mod tests {
     use lanroam_core::daemon::{
         AuthorizeRequest, CodeLogin, LocalIPv6, LogLine, NetworkInfo, RouteMode, RoutingUpdate, SignInPreview, Status,
     };
-    use std::sync::atomic::Ordering;
 
+    type Hook = Box<dyn FnOnce() + Send>;
     pub(crate) type SetModeCall = (String, RoutingUpdate);
 
     #[derive(Default)]
@@ -438,7 +375,13 @@ pub(crate) mod tests {
         pub(crate) authorized: Mutex<Vec<AuthorizeRequest>>,
         pub(crate) authorize_err: Mutex<Option<DaemonError>>,
         pub(crate) up_err: Mutex<Option<DaemonError>>,
-        pub(crate) on_switch_after_disconnect: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        pub(crate) on_switch_after_disconnect: Mutex<Option<Hook>>,
+        pub(crate) cancelled: Mutex<Vec<String>>,
+        pub(crate) confirmed: Mutex<Vec<String>>,
+        pub(crate) logged_out: Mutex<Vec<String>>,
+        /// Fails the next logout.
+        pub(crate) logout_err: Mutex<Option<DaemonError>>,
+        during: Mutex<Option<(&'static str, Hook)>>,
     }
 
     impl FakeDaemon {
@@ -451,6 +394,18 @@ pub(crate) mod tests {
                 }),
                 ..Default::default()
             })
+        }
+
+        /// Runs `f` inside the next call to `method`, as a click that lands while the daemon is working.
+        pub(crate) fn during(&self, method: &'static str, f: impl FnOnce() + Send + 'static) {
+            *self.during.lock().unwrap() = Some((method, Box::new(f)));
+        }
+
+        fn called(&self, method: &str) {
+            let hook = self.during.lock().unwrap().take_if(|(m, _)| *m == method);
+            if let Some((_, f)) = hook {
+                f();
+            }
         }
 
         pub(crate) fn set_connected(&self, id: Option<&str>) {
@@ -500,8 +455,9 @@ pub(crate) mod tests {
             self.set_connected(None);
             Ok(())
         }
-        fn logout(&self, _: &str) -> Result<(), DaemonError> {
-            Ok(())
+        fn logout(&self, network: &str) -> Result<(), DaemonError> {
+            self.logged_out.lock().unwrap().push(network.into());
+            self.logout_err.lock().unwrap().take().map_or(Ok(()), Err)
         }
         fn set_mode(&self, network: &str, update: &RoutingUpdate) -> Result<NetworkInfo, DaemonError> {
             self.set_mode_calls.lock().unwrap().push((network.into(), update.clone()));
@@ -525,15 +481,23 @@ pub(crate) mod tests {
                 return Err(err);
             }
             self.authorized.lock().unwrap().push(req.clone());
+            self.called("authorize");
             Ok("https://admin.example/oauth/authorize?x=1".into())
         }
         fn login_code(&self, _: &CodeLogin) -> Result<SignInPreview, DaemonError> {
-            unimplemented!()
+            self.called("login_code");
+            Ok(SignInPreview {
+                confirm_id: "cf_new".into(),
+                ..Default::default()
+            })
         }
-        fn login_confirm(&self, _: &str) -> Result<NetworkInfo, DaemonError> {
-            unimplemented!()
+        fn login_confirm(&self, confirm_id: &str) -> Result<NetworkInfo, DaemonError> {
+            self.confirmed.lock().unwrap().push(confirm_id.into());
+            self.called("login_confirm");
+            Ok(net_info("joined", "Joined", false, ""))
         }
-        fn login_cancel(&self, _: &str) -> Result<(), DaemonError> {
+        fn login_cancel(&self, nonce: &str) -> Result<(), DaemonError> {
+            self.cancelled.lock().unwrap().push(nonce.into());
             Ok(())
         }
         fn login_decline(&self, confirm_id: &str) -> Result<(), DaemonError> {
@@ -552,7 +516,7 @@ pub(crate) mod tests {
             daemon,
             socket: "/tmp/test.sock".into(),
             shared: Mutex::new(Shared {
-                phase: Phase::Idle,
+                signin: SignIn::default(),
                 session_signed_in: false,
                 suppress_next_disconnect_notice: false,
                 app_update: None,
@@ -565,6 +529,7 @@ pub(crate) mod tests {
             app_version: OnceLock::new(),
             wake,
             update_wake,
+            updating: AtomicBool::new(false),
         })
     }
 
@@ -672,47 +637,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn restarting_sign_in_during_confirm_declines_the_pending_device() {
-        let daemon = FakeDaemon::with_networks(vec![]);
-        let st = test_state(daemon.clone());
-        st.shared.lock().unwrap().phase = Phase::Confirm {
-            confirm_id: "cf_old".into(),
-            network: "Home LAN".into(),
-            account: "Pat".into(),
-            approver_email: String::new(),
-        };
-
-        let mut opened = String::new();
-        begin_sign_in(&st, |u| opened = u.into()).unwrap();
-
-        assert_eq!(*daemon.declined.lock().unwrap(), vec!["cf_old"]);
-        assert_eq!(daemon.authorized.lock().unwrap().len(), 1);
-        assert_eq!(opened, "https://admin.example/oauth/authorize?x=1");
-        assert!(matches!(st.shared.lock().unwrap().phase, Phase::Waiting { .. }));
-
-        begin_sign_in(&st, |_| panic!("must not reopen browser")).unwrap();
-        assert_eq!(daemon.authorized.lock().unwrap().len(), 1);
-
-        if let Phase::Waiting { cancel, .. } = &st.shared.lock().unwrap().phase {
-            cancel.store(true, Ordering::Relaxed);
-        };
-    }
-
-    #[test]
-    fn restarting_sign_in_during_confirm_still_declines_even_if_authorize_fails() {
-        let daemon = FakeDaemon::with_networks(vec![]);
-        *daemon.authorize_err.lock().unwrap() = Some(DaemonError::NotRunning);
-        let st = test_state(daemon.clone());
-        st.shared.lock().unwrap().phase = Phase::Confirm {
-            confirm_id: "cf_orphan".into(),
-            network: "Home LAN".into(),
-            account: "Pat".into(),
-            approver_email: String::new(),
-        };
-
-        assert!(begin_sign_in(&st, |_| panic!("must not open browser")).is_err());
-        assert_eq!(*daemon.declined.lock().unwrap(), vec!["cf_orphan"]);
-        assert!(matches!(st.shared.lock().unwrap().phase, Phase::Idle));
+    fn only_web_addresses_are_opened() {
+        for ok in ["https://admin.example/x?y=1", "http://127.0.0.1:8080/", "HTTPS://admin.example/"] {
+            assert!(web_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "smb://host/share",
+            "lanroam://signed-in",
+            "ms-settings:",
+            "C:\\Windows\\System32\\calc.exe",
+            "/usr/bin/true",
+            "--help",
+            "https:",
+            "",
+        ] {
+            assert!(web_url(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

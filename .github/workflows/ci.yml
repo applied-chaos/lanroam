@@ -104,12 +104,13 @@ jobs:
       - name: Netlink tests
         run: |
           set -o pipefail
-          for p in bridge linux; do go test -race -c -o "$RUNNER_TEMP/$p.test" "./internal/$p"; done
-          for p in bridge linux; do
+          for p in bridge linux dhcp; do go test -race -c -o "$RUNNER_TEMP/$p.test" "./internal/$p"; done
+          for p in bridge linux dhcp; do
             (cd "internal/$p" && sudo LANROAM_NETLINK_TESTS=1 "PATH=$PATH" "$RUNNER_TEMP/$p.test" -test.v -test.run Netlink)
           done | tee out.txt
           grep -q -e '--- PASS: TestReconcileNetlink' out.txt
           grep -q -e '--- PASS: TestNetlinkUndoRemovesOurLink' out.txt
+          grep -q -e '--- PASS: TestNetlinkListenTakesOnlyDHCPRepliesFromTheKernel' out.txt
   # Client against a real Bridge in network namespaces: needs root, iproute2, dnsmasq, nftables and tcpdump.
   # The tests share namespace names, so each shard has its own runner.
   e2e-shard:

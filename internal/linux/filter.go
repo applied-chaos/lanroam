@@ -151,7 +151,7 @@ func toSubnet(p netip.Prefix) []expr.Any {
 
 // openLocalIPv6: the user lets IPv6 use the local network, and the home LAN has none.
 func (s *session) openLocalIPv6() bool {
-	return s.spec.LocalIPv6 == plan.AllowIPv6 && (s.v6 == nil || !s.v6.router.IsValid())
+	return s.spec.LocalIPv6 == plan.AllowIPv6 && !s.v6.Router().IsValid()
 }
 
 // sessionRules keep traffic in the tunnel whatever the routes say. Outside it, names may go only to containers, virtual

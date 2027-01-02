@@ -76,6 +76,16 @@ var homeIPv6Ranges = []netip.Prefix{netip.MustParsePrefix("2000::/3"), netip.Mus
 // HomePrefixes are the prefixes in a Router Advertisement that offer an address (RFC 4862 section 5.5.3) and are a
 // single /64 of global or unique-local space. Larger ranges could draw in traffic that is not for the home LAN.
 func HomePrefixes(msg []byte) []HomePrefix {
+	return prefixOptions(msg, func(p HomePrefix, flags byte) bool { return flags&raAutonomous != 0 && p.Preferred <= p.Valid })
+}
+
+// AdvertisedPrefixes are the /64s in a Router Advertisement that an address on its link can come from, DHCPv6 included. Their
+// router is the one to send that address's traffic to. A valid lifetime of 0 withdraws a prefix.
+func AdvertisedPrefixes(msg []byte) []HomePrefix {
+	return prefixOptions(msg, func(_ HomePrefix, flags byte) bool { return flags&(raOnLink|raAutonomous) != 0 })
+}
+
+func prefixOptions(msg []byte, keep func(p HomePrefix, flags byte) bool) []HomePrefix {
 	if len(msg) < raHeaderLen {
 		return nil
 	}
@@ -98,7 +108,7 @@ func HomePrefixes(msg []byte) []HomePrefix {
 			Valid:  binary.BigEndian.Uint32(opt[4:]), Preferred: binary.BigEndian.Uint32(opt[8:]),
 		}
 		inRange := func(r netip.Prefix) bool { return r.Contains(p.Prefix.Addr()) }
-		if opt[3]&raAutonomous != 0 && p.Prefix.Bits() == 64 && p.Preferred <= p.Valid && slices.ContainsFunc(homeIPv6Ranges, inRange) {
+		if p.Prefix.Bits() == 64 && slices.ContainsFunc(homeIPv6Ranges, inRange) && keep(p, opt[3]) {
 			out = append(out, p)
 		}
 	}

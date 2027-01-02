@@ -3,6 +3,7 @@
 package linux
 
 import (
+	"math"
 	"net/netip"
 	"testing"
 	"time"
@@ -41,5 +42,13 @@ func TestRouterExpiresWithItsLifetime(t *testing.T) {
 	}
 	if w.routerAt(now.Add(61 * time.Second)).IsValid() {
 		t.Fatal("router kept past its lifetime")
+	}
+}
+
+func TestAddressLifetimesFitASigned32BitInteger(t *testing.T) {
+	for in, want := range map[uint32]int{0: 0, 7200: 7200, math.MaxInt32: math.MaxInt32, math.MaxInt32 + 1: math.MaxInt32, math.MaxUint32: math.MaxInt32} {
+		if got := lifetime(in); got != want {
+			t.Errorf("%d: got %d, want %d", in, got, want)
+		}
 	}
 }

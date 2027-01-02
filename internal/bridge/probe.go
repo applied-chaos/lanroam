@@ -19,6 +19,9 @@ const DefaultResolveInterval = 10 * time.Second
 
 const probeTimeout = time.Second
 
+// maxProbes limits the sockets a round has open at once, as each ping has its own.
+const maxProbes = 128
+
 // Pinger sends one ICMP echo from src to dst and returns the round-trip time.
 type Pinger interface {
 	Ping(ctx context.Context, src, dst netip.Addr, timeout time.Duration) (time.Duration, error)
@@ -97,19 +100,26 @@ func (s *Syncer) probeRound(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, maxProbes)
 	for k, p := range cur.Peers {
 		if !p.Address.IsValid() || time.Since(p.LastHandshake) >= syncproto.ConnectedWithin {
 			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
 			rtt, err := s.cfg.Pinger.Ping(ctx, cur.Address.Addr(), p.Address, probeTimeout)
 			if ctx.Err() != nil {
 				return
 			}
 			s.probes.add(k, rtt, err == nil)
-		}()
+		})
 	}
-	wg.Wait()
 }

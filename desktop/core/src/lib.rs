@@ -1,5 +1,7 @@
 //! Desktop app logic that needs no GUI: PKCE, the loopback listener, the daemon socket client and the view model.
+pub mod attempt;
 pub mod daemon;
+pub mod files;
 pub mod install;
 pub mod loopback;
 pub mod model;

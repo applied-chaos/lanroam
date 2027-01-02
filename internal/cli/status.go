@@ -147,7 +147,7 @@ func status(ctx context.Context, c *ipc.Client, args []string, out io.Writer) er
 }
 
 const (
-	localDNSWarning         = "No home DNS server: lookups use the local network's DNS."
+	localDNSWarning         = "No home DNS server: lookups use this computer's usual DNS."
 	contestedDNSWarning     = "Another program keeps changing the DNS settings: names may not resolve."
 	localLANBlocked         = "Off while connected: printers and other devices on the network you are visiting cannot be reached."
 	blockedWarning          = "Traffic is blocked: run lanroam down to go online without LANRoam."

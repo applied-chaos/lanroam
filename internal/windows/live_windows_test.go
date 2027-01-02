@@ -663,7 +663,7 @@ func checkNoDNSRule(t *testing.T) {
 
 func TestShadowedRouteLive(t *testing.T) {
 	sp, _ := liveSpec(t, plan.Subnet)
-	u := CurrentUnderlay(winSystem{})
+	u := UnderlayOf(winSystem{})
 	inside := Route{Dest: netip.MustParsePrefix("10.77.77.64/26"), Iface: u.Interface, Gateway: u.Gateway, Metric: 7}
 	if err := (winSystem{}).AddRoute(inside); err != nil {
 		t.Fatal(err)
@@ -691,7 +691,7 @@ func TestBlockIPv6Live(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := CurrentUnderlay(winSystem{})
+	u := UnderlayOf(winSystem{})
 	l, err := luidOf(u.Interface)
 	if err != nil {
 		t.Fatal(err)
@@ -782,7 +782,7 @@ func TestBlockLocalLANLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := CurrentUnderlay(winSystem{})
+	u := UnderlayOf(winSystem{})
 	if !u.Gateway.Is4() {
 		t.Skip("needs a physical network with an IPv4 router")
 	}

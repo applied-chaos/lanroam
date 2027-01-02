@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -170,12 +171,18 @@ func TestNetlinkSubnetIPv6RoutesGoPendingWhenTheRouterExpires(t *testing.T) {
 		if s.subnetGW != router || !hasRoute(h, vx, prefix) {
 			t.Fatalf("router %s not routed", router)
 		}
+		if n := len(journalledRoutes(s, prefix)); n != 1 {
+			t.Fatalf("%d journal entries for the route, want 1", n)
+		}
 	}
 	learn()
 	time.Sleep(1200 * time.Millisecond)
 	s.routeSubnet6()
 	if s.subnetGW.IsValid() || hasRoute(h, vx, prefix) {
 		t.Fatalf("routes kept past the router's lifetime: gw %s", s.subnetGW)
+	}
+	if left := journalledRoutes(s, prefix); len(left) != 0 {
+		t.Errorf("journal entries for a withdrawn route: %+v", left)
 	}
 	if got := s.pendingRoutes(); len(got) != 1 || got[0] != prefix {
 		t.Fatalf("pending %v", got)
@@ -184,6 +191,12 @@ func TestNetlinkSubnetIPv6RoutesGoPendingWhenTheRouterExpires(t *testing.T) {
 	if len(s.pendingRoutes()) != 0 {
 		t.Fatal("still pending after the router came back")
 	}
+}
+
+func journalledRoutes(s *session, dst netip.Prefix) []journal.Op {
+	return slices.DeleteFunc(s.spec.Journal.Pending(), func(op journal.Op) bool {
+		return opKind(op.Kind) != opRoute || op.Args["dst"] != dst.String()
+	})
 }
 
 // linkLocal waits for l's link-local address; even with duplicate address detection off it starts out tentative,

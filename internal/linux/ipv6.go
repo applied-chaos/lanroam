@@ -44,18 +44,42 @@ func (s *session) followRouterAdverts(vx netlink.Link) {
 	s.ra = ra
 }
 
+// routeIPv6 fails only when a filter that is needed is not in place.
 func (s *session) routeIPv6() error {
 	if s.spec.Mode != plan.Full {
 		return nil
 	}
-	if s.v6 == nil {
-		s.v6 = newFullIPv6(s.spec.Mode, s.spec.LocalIPv6)
-	}
 	vx, err := s.nl.LinkByName(VXLANInterface)
 	if err != nil {
-		return nil
+		return fmt.Errorf("find %s: %w", VXLANInterface, err)
 	}
-	return s.v6.sync(&netlinkIPv6Ops{s: s, vx: vx})
+	ops := &netlinkIPv6Ops{s: s, vx: vx}
+	var filter, rest error
+	if router, err := s.lanRouter6(vx); err != nil {
+		slog.Warn("cannot tell whether the home LAN has IPv6; leaving IPv6 as it is", "err", err)
+		filter, rest = s.v6.Hold(ops)
+	} else {
+		filter, rest = s.v6.Follow(ops, router)
+	}
+	if rest != nil {
+		slog.Warn("cannot update IPv6 routes", "err", rest)
+	}
+	return filter
+}
+
+func (s *session) lanRouter6(vx netlink.Link) (netip.Addr, error) {
+	rs, err := dump(func() ([]netlink.Route, error) { return s.nl.RouteList(vx, netlink.FAMILY_V6) })
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, r := range rs {
+		if r.Gw != nil && isDefault(r.Dst) {
+			if gw := netipAddr(r.Gw); gw.IsValid() {
+				return gw, nil
+			}
+		}
+	}
+	return netip.Addr{}, nil
 }
 
 type netlinkIPv6Ops struct {
@@ -63,22 +87,9 @@ type netlinkIPv6Ops struct {
 	vx netlink.Link
 }
 
-func (o *netlinkIPv6Ops) LANRouter() netip.Addr {
-	rs, err := o.s.nl.RouteList(o.vx, netlink.FAMILY_V6)
-	if err != nil {
-		return netip.Addr{}
-	}
-	for _, r := range rs {
-		if r.Gw != nil && isDefault(r.Dst) {
-			if gw := netipAddr(r.Gw); gw.IsValid() {
-				return gw
-			}
-		}
-	}
-	return netip.Addr{}
-}
+func (o *netlinkIPv6Ops) Complete(id uint64) error { return o.s.spec.Journal.Complete(id) }
 
-func (o *netlinkIPv6Ops) ReplaceDefault(dst netip.Prefix, router netip.Addr) (uint64, error) {
+func (o *netlinkIPv6Ops) ReplaceDefault(dst netip.Prefix, _, router netip.Addr) (uint64, error) {
 	r := netlink.Route{Dst: prefixNet(dst), Gw: router.AsSlice(), LinkIndex: o.vx.Attrs().Index}
 	ro, err := routeOpOf(r, VXLANInterface)
 	if err != nil {
@@ -88,19 +99,13 @@ func (o *netlinkIPv6Ops) ReplaceDefault(dst netip.Prefix, router netip.Addr) (ui
 	if err != nil {
 		return 0, err
 	}
-	if err := o.s.nl.RouteReplace(&r); err != nil {
-		return 0, err
-	}
-	return id, nil
+	return id, o.s.nl.RouteReplace(&r)
 }
 
-func (o *netlinkIPv6Ops) DeleteDefault(dst netip.Prefix, router netip.Addr, id uint64) error {
+func (o *netlinkIPv6Ops) DeleteDefault(dst netip.Prefix, router netip.Addr) error {
 	r := netlink.Route{Dst: prefixNet(dst), Gw: router.AsSlice(), LinkIndex: o.vx.Attrs().Index}
 	if err := o.s.nl.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
-	}
-	if id != 0 {
-		_ = o.s.spec.Journal.Complete(id)
 	}
 	return nil
 }
@@ -110,38 +115,26 @@ func (o *netlinkIPv6Ops) AddBlock(dst netip.Prefix) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	r := netlink.Route{Family: netlink.FAMILY_V6, Dst: prefixNet(dst), Type: unix.RTN_UNREACHABLE}
-	if err := o.s.nl.RouteReplace(&r); err != nil {
-		if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EOPNOTSUPP) {
-			_ = o.s.spec.Journal.Complete(id)
-		}
-		slog.Warn("cannot block local IPv6 prefix", "dst", dst, "err", err)
-		return 0, err
-	}
-	return id, nil
+	return id, o.s.nl.RouteReplace(&netlink.Route{Family: netlink.FAMILY_V6, Dst: prefixNet(dst), Type: unix.RTN_UNREACHABLE})
 }
 
-func (o *netlinkIPv6Ops) RemoveBlock(dst netip.Prefix, id uint64) error {
+func (o *netlinkIPv6Ops) RemoveBlock(dst netip.Prefix) error {
 	r := netlink.Route{Family: netlink.FAMILY_V6, Dst: prefixNet(dst), Type: unix.RTN_UNREACHABLE}
 	if err := o.s.nl.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EAFNOSUPPORT) && !errors.Is(err, syscall.EOPNOTSUPP) {
 		return err
 	}
-	if id != 0 {
-		_ = o.s.spec.Journal.Complete(id)
-	}
 	return nil
 }
 
-func (o *netlinkIPv6Ops) KeepFilter(id filterJournalID) (filterJournalID, error) {
-	if !kernelHasIPv6() || (id != filterNotRecorded && tableIntact(ipv6Table, o.s.filter6)) {
+func (o *netlinkIPv6Ops) KeepFilter(id uint64) (uint64, error) {
+	if !kernelHasIPv6() || (id != 0 && tableIntact(ipv6Table, o.s.filter6)) {
 		return id, nil
 	}
-	if id == filterNotRecorded {
-		recorded, err := o.s.spec.Journal.Record(journal.Op{Kind: string(opFilter6), Network: o.s.spec.Network, Blocks: true})
-		if err != nil {
-			return filterNotRecorded, fmt.Errorf("block IPv6 outside the tunnel: %w", err)
+	if id == 0 {
+		var err error
+		if id, err = o.s.spec.Journal.Record(journal.Op{Kind: string(opFilter6), Network: o.s.spec.Network, Blocks: true}); err != nil {
+			return 0, fmt.Errorf("block IPv6 outside the tunnel: %w", err)
 		}
-		id = filterJournalID(recorded)
 	}
 	loaded, err := loadTable(ipv6Table, ipv6FilterRules(o.s.endpoint))
 	if err != nil {
@@ -151,11 +144,11 @@ func (o *netlinkIPv6Ops) KeepFilter(id filterJournalID) (filterJournalID, error)
 	return id, nil
 }
 
-func (o *netlinkIPv6Ops) RemoveFilter(id filterJournalID) error {
-	if err := removeIPv6Filter(); err != nil {
-		return err
+func (o *netlinkIPv6Ops) RemoveFilter() error {
+	if !kernelHasIPv6() {
+		return nil
 	}
-	return o.s.spec.Journal.Complete(uint64(id))
+	return removeIPv6Filter()
 }
 
 // routeSubnet6 sends the Subnet-mode IPv6 prefixes through the router the RAs name, following it when it changes
@@ -178,10 +171,11 @@ func (s *session) routeSubnet6() {
 			if err := s.nl.RouteDel(&r); err != nil && !errors.Is(err, syscall.ESRCH) {
 				return
 			}
+			s.forgetRoute(p)
 			continue
 		}
 		r := netlink.Route{Dst: prefixNet(p), Gw: gw.AsSlice(), LinkIndex: vx.Attrs().Index}
-		if s.recordRoute(opRoute, r, VXLANInterface) != nil || s.nl.RouteReplace(&r) != nil {
+		if s.replaceJournalledRoute(r, VXLANInterface) != nil {
 			return
 		}
 	}

@@ -710,6 +710,40 @@ func TestAHomeDomainFixedDuringASessionIsTakenUp(t *testing.T) {
 	}
 }
 
+func TestARenewedLeaseChangesTheHomeDNSServerAndDomain(t *testing.T) {
+	for _, mode := range []plan.Mode{plan.Full, plan.Subnet} {
+		r := newRig(t)
+		s := r.connect(mode)
+		store := func() string { return r.sys.dynamicStore["State:/Network/Service/lanroam/DNS"] }
+		journalled := len(r.j.Pending())
+		s.Health(t.Context())
+		before := r.sys.scutilKeysSet
+
+		r.sys.lease = strings.NewReplacer("{192.168.160.1, 1.1.1.1}", "{192.168.160.2}", "domain_name (string): home.lan", "domain_name (string): new.lan").Replace(getpacket)
+		for range 2 {
+			if h := s.Health(t.Context()); h.State != daemon.SessionConnected {
+				t.Fatalf("%s: %+v", mode, h)
+			}
+		}
+		if got := store(); !strings.Contains(got, "ServerAddresses * 192.168.160.2\n") || !strings.Contains(got, "new.lan") || strings.Contains(got, "home.lan") {
+			t.Errorf("%s: DNS after the renewal:\n%s", mode, got)
+		}
+		if n := r.sys.scutilKeysSet - before; n != 1 {
+			t.Errorf("%s: DNS set %d times for one change", mode, n)
+		}
+
+		r.sys.lease = strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
+		s.Health(t.Context())
+		if got := store(); !strings.Contains(got, "192.168.160.2") {
+			t.Errorf("%s: a lease without DNS dropped what there was:\n%s", mode, got)
+		}
+		if n := len(r.j.Pending()); n != journalled {
+			t.Errorf("%s: %d journal entries, want the %d from connecting", mode, n, journalled)
+		}
+		s.Close()
+	}
+}
+
 func TestLocalDNSIsReportedUntilTheHomeGivesAServer(t *testing.T) {
 	ctx := context.Background()
 	noDNS := strings.Replace(getpacket, "domain_name_server (ip_mult): {192.168.160.1, 1.1.1.1}\n", "", 1)
@@ -1433,6 +1467,33 @@ func TestAllowLocalIPv6DoesNotBlockWhenHomeIPv6Disappears(t *testing.T) {
 		if strings.Contains(c, "-reject") {
 			t.Errorf("allow mode installed reject route: %s", c)
 		}
+	}
+}
+
+func TestIPv6StaysInTheTunnelWhileTheHomeRouterCannotBeRead(t *testing.T) {
+	for _, tool := range []string{"/sbin/ifconfig feth100", "/usr/sbin/ndp -rn", "/usr/sbin/ndp -pn"} {
+		t.Run(tool, func(t *testing.T) {
+			r := newRig(t)
+			r.sys.ifconfig = v6Addr
+			r.sys.ndpR, r.sys.ndpP = advertisedBy(lanRouter6)
+			sp := r.spec(plan.Full)
+			sp.LocalIPv6 = plan.AllowIPv6
+			s, err := r.b.Connect(context.Background(), sp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.sys.mu.Lock()
+			r.sys.cmds = nil
+			r.sys.fail[tool] = "interrupted"
+			r.sys.mu.Unlock()
+			h := s.Health(context.Background())
+			if h.State != daemon.SessionConnected || !slices.ContainsFunc(h.Routes, func(r plan.Route) bool { return r.Dest.String() == "::/1" }) {
+				t.Fatalf("health: %+v", h)
+			}
+			if r.sys.saw("/sbin/route -n delete -inet6 ::/1 " + lanRouter6) {
+				t.Fatal("a failed reading removed the routes home")
+			}
+		})
 	}
 }
 

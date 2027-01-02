@@ -76,7 +76,7 @@ func newFullIPv6Host(t *testing.T, local plan.LocalIPv6) *fullIPv6Host {
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	f.s = &session{b: &Backend{}, nl: f.h, endpoint: bridgeAddr,
-		spec: daemon.Spec{Network: "n1", Mode: plan.Full, LocalIPv6: local, Journal: j}}
+		v6: plan.FullIPv6{Local: local}, spec: daemon.Spec{Network: "n1", Mode: plan.Full, LocalIPv6: local, Journal: j}}
 	if err := f.s.installPin(netlink.Route{LinkIndex: f.phys.Attrs().Index}); err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestNetlinkFullIPv6ThroughTheHomeLANHoldsAgainstMoreSpecificAdvertisedRoute
 			sendRA(t, f.homeLAN, 1800)
 			waitFor(t, "the home LAN router", func() bool {
 				f.route(t)
-				return f.s.v6.router == f.homeRouter
+				return f.s.v6.Router() == f.homeRouter
 			})
 			f.advertiseAndAwaitRoutes(t)
 			f.route(t)

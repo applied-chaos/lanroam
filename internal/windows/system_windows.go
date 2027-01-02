@@ -1,14 +1,13 @@
 package windows
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
-	"time"
-	"unsafe"
 
 	sys "golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -59,7 +58,7 @@ func (winSystem) Adapter() (Adapter, error) {
 	return a, nil
 }
 
-func (w winSystem) Prepare(c AdapterConfig) error {
+func (w winSystem) Prepare(ctx context.Context, c AdapterConfig) error {
 	l, err := luidOf(c.GUID)
 	if err != nil {
 		return err
@@ -68,7 +67,14 @@ func (w winSystem) Prepare(c AdapterConfig) error {
 		if err := setMAC(hex.EncodeToString(c.MAC)); err != nil {
 			return fmt.Errorf("set the MAC address: %w", err)
 		}
-		if err := waitForMAC(l, string(c.MAC)); err != nil {
+		if err := waitForMAC(ctx, func() bool {
+			row, err := l.Interface()
+			if err != nil || string(row.PhysicalAddress()) != string(c.MAC) {
+				return false
+			}
+			_, err = l.IPInterface(sys.AF_INET)
+			return err == nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -95,100 +101,6 @@ func (w winSystem) Prepare(c AdapterConfig) error {
 		}
 	}
 	return constrainDNS(l, c.NoGeneralDNS)
-}
-
-func waitForMAC(l winipcfg.LUID, mac string) error {
-	for range 50 {
-		if row, err := l.Interface(); err == nil && string(row.PhysicalAddress()) == mac {
-			if _, err := l.IPInterface(sys.AF_INET); err == nil {
-				return nil
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return errors.New("the network adapter did not come back with its new MAC address")
-}
-
-// dnsSettings2 is DNS_INTERFACE_SETTINGS_EX.
-type dnsSettings2 struct {
-	winipcfg.DnsInterfaceSettings
-	DisableUnconstrainedQueries uint32
-	SupplementalSearchList      *uint16
-}
-
-// constrainDNS sets whether Windows keeps general queries from the adapter's DNS servers. Without it Windows asks every adapter's servers for every name.
-func constrainDNS(l winipcfg.LUID, on bool) error {
-	guid, err := l.GUID()
-	if err != nil {
-		return err
-	}
-	s := dnsSettings2{DnsInterfaceSettings: winipcfg.DnsInterfaceSettings{
-		Version: winipcfg.DnsInterfaceSettingsVersion2, Flags: winipcfg.DnsInterfaceSettingsFlagDisableUnconstrainedQueries,
-	}}
-	if on {
-		s.DisableUnconstrainedQueries = 1
-	}
-	if err := winipcfg.SetInterfaceDnsSettings(*guid, &s.DnsInterfaceSettings); err != nil {
-		return fmt.Errorf("limit the adapter's DNS servers: %w", err)
-	}
-	return nil
-}
-
-// dnsRule is our rule in the Name Resolution Policy Table.
-const dnsRule = `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig\{6C616E72-6F61-4D53-8A10-000000000001}`
-
-func (winSystem) RouteDNS(domains []string, servers []netip.Addr) error {
-	k, err := createVolatileKey(registry.LOCAL_MACHINE, dnsRule)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = k.Close() }()
-	var names, to []string
-	for _, d := range domains {
-		if names = append(names, d); d != "." {
-			names = append(names, "."+d) // the names under it
-		}
-	}
-	for _, s := range servers {
-		to = append(to, s.String())
-	}
-	const genericServers = 8
-	if err := errors.Join(
-		k.SetDWordValue("Version", 2), k.SetStringValue("Comment", "LANRoam"), k.SetStringValue("IPSECCARestriction", ""),
-		k.SetStringsValue("Name", names), k.SetStringValue("GenericDNSServers", strings.Join(to, ";")), k.SetDWordValue("ConfigOptions", genericServers),
-	); err != nil {
-		return err
-	}
-	_, _, _ = dnsFlush.Call()
-	return nil
-}
-
-var regCreateKeyEx = sys.NewLazySystemDLL("advapi32.dll").NewProc("RegCreateKeyExW")
-
-// createVolatileKey makes a key Windows forgets when it shuts down, in place of any there. Rewriting a rule's values instead
-// sometimes left Windows using the old ones for good.
-func createVolatileKey(root registry.Key, path string) (registry.Key, error) {
-	if err := registry.DeleteKey(root, path); err != nil && !isGone(err) {
-		return 0, err
-	}
-	p, err := sys.UTF16PtrFromString(path)
-	if err != nil {
-		return 0, err
-	}
-	const volatile = 1 // REG_OPTION_VOLATILE
-	var k registry.Key
-	if r, _, _ := regCreateKeyEx.Call(uintptr(root), uintptr(unsafe.Pointer(p)), 0, 0, volatile, registry.SET_VALUE, 0, uintptr(unsafe.Pointer(&k)), 0); r != 0 {
-		return 0, sys.Errno(r)
-	}
-	return k, nil
-}
-
-func (winSystem) UnrouteDNS() error {
-	if err := registry.DeleteKey(registry.LOCAL_MACHINE, dnsRule); err != nil && !isGone(err) {
-		return err
-	}
-	_, _, _ = dnsFlush.Call()
-	return nil
 }
 
 func (w winSystem) Reset(guid string) error {
@@ -232,97 +144,6 @@ func (w winSystem) Reset(guid string) error {
 		}
 	}
 	return nil
-}
-
-// isOurs is false for the routes Windows derives from an address, which go when the address does.
-func isOurs(r *winipcfg.MibIPforwardRow2) bool {
-	return !r.Loopback && r.Protocol != winipcfg.RouteProtocolLocal
-}
-
-func (winSystem) Routes() ([]Route, error) {
-	rows, err := winipcfg.GetIPForwardTable2(sys.AF_UNSPEC)
-	if err != nil {
-		return nil, err
-	}
-	metrics := map[winipcfg.LUID]map[bool]int{}
-	ifaces, err := winipcfg.GetIPInterfaceTable(sys.AF_UNSPEC)
-	if err != nil {
-		return nil, err
-	}
-	for _, i := range ifaces {
-		if metrics[i.InterfaceLUID] == nil {
-			metrics[i.InterfaceLUID] = map[bool]int{}
-		}
-		metrics[i.InterfaceLUID][i.Family == sys.AF_INET] = int(i.Metric)
-	}
-	guids := map[winipcfg.LUID]string{}
-	var out []Route
-	for i := range rows {
-		r := &rows[i]
-		dest := r.DestinationPrefix.Prefix()
-		if r.Loopback || dest.Addr().IsMulticast() || (dest.IsSingleIP() && r.Protocol == winipcfg.RouteProtocolLocal) {
-			continue
-		}
-		if _, ok := guids[r.InterfaceLUID]; !ok {
-			g, err := r.InterfaceLUID.GUID()
-			if err != nil {
-				continue
-			}
-			guids[r.InterfaceLUID] = g.String()
-		}
-		gw := r.NextHop.Addr().WithZone("")
-		if gw.IsUnspecified() {
-			gw = netip.Addr{}
-		}
-		out = append(out, Route{
-			Dest: dest, Iface: guids[r.InterfaceLUID], Gateway: gw,
-			Metric: int(r.Metric), IfaceMetric: metrics[r.InterfaceLUID][dest.Addr().Is4()],
-		})
-	}
-	return out, nil
-}
-
-func forwardRow(r Route) (*winipcfg.MibIPforwardRow2, error) {
-	l, err := luidOf(r.Iface)
-	if err != nil {
-		return nil, err
-	}
-	var row winipcfg.MibIPforwardRow2
-	row.Init()
-	row.InterfaceLUID, row.Metric = l, uint32(r.Metric)
-	if err := row.DestinationPrefix.SetPrefix(r.Dest); err != nil {
-		return nil, err
-	}
-	gw := r.Gateway
-	if !gw.IsValid() {
-		gw = netip.IPv4Unspecified()
-		if r.Dest.Addr().Is6() {
-			gw = netip.IPv6Unspecified()
-		}
-	}
-	return &row, row.NextHop.SetAddr(gw)
-}
-
-func (winSystem) AddRoute(r Route) error {
-	row, err := forwardRow(r)
-	if err != nil {
-		return err
-	}
-	if err := row.Create(); err != nil && !errors.Is(err, sys.ERROR_OBJECT_ALREADY_EXISTS) {
-		return err
-	}
-	return nil
-}
-
-func (winSystem) DeleteRoute(r Route) (existed bool, err error) {
-	row, err := forwardRow(r)
-	if err == nil {
-		err = row.Delete()
-	}
-	if isGone(err) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 func (winSystem) Addresses(guid string) ([]Address, error) {
@@ -410,30 +231,4 @@ func (w winSystem) Lease(guid string) (plan.Lease, bool) {
 		}
 	}
 	return l, false
-}
-
-const (
-	eventResume      = 18 // PBT_APMRESUMEAUTOMATIC
-	deviceNotifyCall = 2  // DEVICE_NOTIFY_CALLBACK
-)
-
-var (
-	powrprof         = sys.NewLazySystemDLL("powrprof.dll")
-	registerSuspend  = powrprof.NewProc("PowerRegisterSuspendResumeNotification")
-	unregisterResume = powrprof.NewProc("PowerUnregisterSuspendResumeNotification")
-)
-
-// onResume calls fn after the PC wakes.
-func onResume(fn func()) (stop func(), err error) {
-	params := &struct{ callback, context uintptr }{callback: sys.NewCallback(func(_ uintptr, event uint32, _ uintptr) uintptr {
-		if event == eventResume {
-			fn()
-		}
-		return 0
-	})}
-	var h uintptr
-	if r, _, _ := registerSuspend.Call(deviceNotifyCall, uintptr(unsafe.Pointer(params)), uintptr(unsafe.Pointer(&h))); r != 0 {
-		return nil, sys.Errno(r)
-	}
-	return func() { _, _, _ = unregisterResume.Call(h) }, nil
 }

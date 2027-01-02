@@ -6,8 +6,8 @@ import (
 	"github.com/applied-chaos/lanroam/internal/daemon"
 )
 
-// CurrentUnderlay is the physical network with the preferred default route, IPv4 before IPv6, or zero while offline.
-func CurrentUnderlay(sys System) daemon.Underlay {
+// UnderlayOf is the physical network of sys with the preferred default route, IPv4 before IPv6, or zero while offline.
+func UnderlayOf(sys System) daemon.Underlay {
 	ours := ""
 	if a, err := sys.Adapter(); err == nil {
 		ours = a.GUID

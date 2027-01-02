@@ -44,6 +44,9 @@ func (e *OutsideLANsError) Error() string {
 // CheckLease refuses a lease subnet no home LAN needs, so a rogue DHCP server cannot draw in other traffic.
 // lans are the home LAN subnets the Bridge reports; none means they are not known.
 func CheckLease(subnet netip.Prefix, lans []netip.Prefix) error {
+	if !subnet.IsValid() || !subnet.Addr().Is4() {
+		return fmt.Errorf("the home LAN's DHCP server gave the range %s, which is not IPv4", subnet)
+	}
 	if subnet.Bits() < MinLeasePrefix {
 		return fmt.Errorf("the home LAN's DHCP server gave the range %s, which is larger than /%d", subnet, MinLeasePrefix)
 	}
