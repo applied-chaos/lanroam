@@ -315,7 +315,7 @@ func nftAbsent(err error) bool {
 
 // ruleComments reads the comments of a chain's rules in order; a missing chain has none.
 func (n *Netlink) ruleComments(family nftables.TableFamily, chain string) ([]string, error) {
-	rules, err := n.nft.GetRules(&nftables.Table{Family: family, Name: nftTable}, &nftables.Chain{Name: chain})
+	rules, err := n.nftReads.GetRules(&nftables.Table{Family: family, Name: nftTable}, &nftables.Chain{Name: chain})
 	if err != nil && !nftAbsent(err) {
 		return nil, fmt.Errorf("read nftables rules: %w", err)
 	}
@@ -327,7 +327,7 @@ func (n *Netlink) ruleComments(family nftables.TableFamily, chain string) ([]str
 }
 
 func (n *Netlink) tunnelPeers() ([]TunnelPeer, error) {
-	elems, err := n.nft.GetSetElements(&nftables.Set{Name: nftPeerSet, Table: &nftables.Table{Family: nftables.TableFamilyINet, Name: nftTable}})
+	elems, err := n.nftReads.GetSetElements(&nftables.Set{Name: nftPeerSet, Table: &nftables.Table{Family: nftables.TableFamilyINet, Name: nftTable}})
 	if err != nil {
 		return nil, fmt.Errorf("read nftables tunnel peers: %w", err)
 	}

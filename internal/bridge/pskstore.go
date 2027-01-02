@@ -182,8 +182,7 @@ func (s *PSKStore) saveLocked() error {
 	return nil
 }
 
-// settling reports whether any peer's new key is still waiting for its first handshake.
-func (s *PSKStore) settling() bool {
+func (s *PSKStore) awaitingHandshake() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range s.peers {
@@ -196,7 +195,7 @@ func (s *PSKStore) settling() bool {
 
 // TickKernel is Tick with the handshakes read from k, which it leaves alone when no rotation is pending.
 func (s *PSKStore) TickKernel(k Kernel) (bool, error) {
-	if !s.settling() {
+	if !s.awaitingHandshake() {
 		return s.Tick(nil) // still saves what an earlier write could not
 	}
 	cur, err := k.Current()

@@ -20,7 +20,7 @@ import (
 type Netlink struct {
 	nl         *netlink.Handle
 	wg         *wgctrl.Client
-	nft        *nftables.Conn // for reads; setBridgeRules opens its own
+	nftReads   *nftables.Conn
 	nftOpts    []nftables.ConnOption
 	ns         netns.NsHandle
 	route      routeSockets
@@ -81,7 +81,7 @@ func NewNetlink(hostBridge string) (*Netlink, error) {
 		_ = ns.Close()
 		return nil, err
 	}
-	return &Netlink{nl: nl, wg: wg, nft: nft, nftOpts: opts, ns: ns, route: route, hostBridge: hostBridge}, nil
+	return &Netlink{nl: nl, wg: wg, nftReads: nft, nftOpts: opts, ns: ns, route: route, hostBridge: hostBridge}, nil
 }
 
 // OpenKernel opens the Linux backend in the calling thread's network namespace.

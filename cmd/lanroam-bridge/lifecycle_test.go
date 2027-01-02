@@ -16,8 +16,7 @@ import (
 	"github.com/applied-chaos/lanroam/internal/psk"
 )
 
-// stubParts replaces the daemon's packet sockets, and reports when each starts and stops.
-func stubParts(t *testing.T) (guard, dhcp chan string) {
+func stubPacketSockets(t *testing.T) (guard, dhcp chan string) {
 	t.Helper()
 	guard, dhcp = make(chan string, 10), make(chan string, 10)
 	oldGuard, oldDHCP := superviseLoopGuard, newDHCPWatcher
@@ -118,7 +117,7 @@ func TestStoppingTheDaemonStopsEveryPartAndSucceeds(t *testing.T) {
 		"local file":          {desiredFile: file},
 	} {
 		t.Run(name, func(t *testing.T) {
-			guard, _ := stubParts(t)
+			guard, _ := stubPacketSockets(t)
 			t.Setenv("LANROAM_JOIN_TOKEN", "jointok")
 			s.dataDir, s.hostBridge, s.port = t.TempDir(), "br0", 51820
 			ctx, cancel := context.WithCancel(t.Context())
@@ -142,7 +141,7 @@ func TestStoppingTheDaemonStopsEveryPartAndSucceeds(t *testing.T) {
 }
 
 func TestStoppingTheDaemonWhileItEnrolsSucceeds(t *testing.T) {
-	stubParts(t)
+	stubPacketSockets(t)
 	asked := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body) // the server only notices the caller leaving once the body is read
@@ -165,7 +164,7 @@ func TestStoppingTheDaemonWhileItEnrolsSucceeds(t *testing.T) {
 }
 
 func TestLoopGuardStartsOnlyOnceEnrolled(t *testing.T) {
-	guard, _ := stubParts(t)
+	guard, _ := stubPacketSockets(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
 	defer srv.Close()
 	t.Setenv("LANROAM_JOIN_TOKEN", "used")
@@ -181,7 +180,7 @@ func TestLoopGuardStartsOnlyOnceEnrolled(t *testing.T) {
 }
 
 func TestALoopGuardFailureStopsTheDaemon(t *testing.T) {
-	stubParts(t)
+	stubPacketSockets(t)
 	broken := errors.New("no packet socket")
 	superviseLoopGuard = func(*bridge.LoopGuard, context.Context) error { return broken }
 	dir := t.TempDir()
@@ -195,7 +194,7 @@ func TestALoopGuardFailureStopsTheDaemon(t *testing.T) {
 func TestOnlyARemoteBridgeWatchesForDHCPServers(t *testing.T) {
 	for name, state := range map[string]any{"bridge": bridgeState(), "remote bridge": remoteState(t)} {
 		t.Run(name, func(t *testing.T) {
-			guard, dhcp := stubParts(t)
+			guard, dhcp := stubPacketSockets(t)
 			dir := t.TempDir()
 			saveState(t, dir, state)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -228,7 +227,7 @@ func TestOnlyARemoteBridgeWatchesForDHCPServers(t *testing.T) {
 }
 
 func TestDHCPWatchFollowsTheRole(t *testing.T) {
-	_, dhcp := stubParts(t)
+	_, dhcp := stubPacketSockets(t)
 	w := newDHCPWatch(t.Context(), "br0", &bridge.DHCPLedger{})
 	w.setRole(bridge.RoleBridge)
 	w.setRole(bridge.RoleRemoteBridge)

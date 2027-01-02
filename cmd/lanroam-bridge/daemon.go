@@ -96,7 +96,6 @@ func (w *dhcpWatch) setRole(r bridge.Role) {
 	go watcher.Run(ctx)
 }
 
-// runUntilOneStops runs every part until one returns, then stops and waits for the rest.
 func runUntilOneStops(ctx context.Context, parts ...func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -112,7 +111,6 @@ func runUntilOneStops(ctx context.Context, parts ...func(context.Context) error)
 	return err
 }
 
-// serve returns nil once ctx ends.
 func serve(ctx context.Context, k bridge.Kernel, s settings) error {
 	dataDir, hostBridge, desiredFile, adminURL, port := s.dataDir, s.hostBridge, s.desiredFile, s.adminURL, s.port
 	if adminURL != "" {
