@@ -153,7 +153,7 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 	t.Run("Remote bridge role", func(t *testing.T) {
 		r := newRemote()
 		rpriv, _ := wgtypes.GeneratePrivateKey()
-		rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0"}
+		rcfg := bridge.Config{PrivateKey: rpriv, ListenPort: 51898, HostBridge: "br0", DataDir: t.TempDir()}
 		rd, err := bridge.ParseDesired([]byte(strings.Replace(remoteJSON, testKey, priv.PublicKey().String(), 1)))
 		if err != nil {
 			t.Fatal(err)
@@ -176,6 +176,21 @@ func remoteSuite(t *testing.T, k bridge.Kernel, newRemote func() bridge.Kernel) 
 		}
 		if acts := reconcile(t, r, rcfg, rd); len(acts) != 0 {
 			t.Fatalf("remote not idempotent: %#v", acts)
+		}
+
+		// The Bridge answers from another port, and WireGuard follows it.
+		from := netip.MustParseAddrPort("203.0.113.1:1024")
+		p := rd.Peers[0]
+		if err := r.Apply(bridge.SetPeer{Key: p.Key, Address: p.Address, Keepalive: rd.Keepalive, PSK: p.PSK, Endpoint: from}); err != nil {
+			t.Fatal(err)
+		}
+		if acts := reconcile(t, r, rcfg, rd); len(acts) != 0 {
+			t.Fatalf("a followed Bridge was reset: %#v", acts)
+		}
+		rd.Peers[0].PSK = wgtypes.Key{2}
+		reconcile(t, r, rcfg, rd)
+		if rc, err := r.Current(); err != nil || rc.Peers[p.Key].Endpoint != from {
+			t.Fatalf("a new key moved the endpoint to %s (%v)", rc.Peers[p.Key].Endpoint, err)
 		}
 	})
 }
