@@ -765,6 +765,18 @@ test("about shows the version and sends links to the system browser", async ({ p
   ]);
 });
 
+test("about still opens when the app cannot answer", async ({ page }) => {
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(() => (window.__TAURI_INTERNALS__ = { invoke: async () => { throw "no answer"; } }));
+  await page.goto("/about.html");
+  await expect(page.getByRole("heading", { name: "LANRoam" })).toBeVisible();
+  await expect(page.getByText("Version")).toHaveCount(0);
+  await page.getByRole("link", { name: "Source" }).click();
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+  expect(errors).toEqual([]);
+});
+
 test("names from the daemon are escaped", async ({ page }) => {
   await open(page, {
     ...base,
