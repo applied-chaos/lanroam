@@ -118,22 +118,21 @@ func TestStatusFrameCarriesSendTime(t *testing.T) {
 	}
 }
 
-// slowPinger counts the pings that wait at the same time.
-type slowPinger struct {
-	mu            sync.Mutex
-	now, most, n  int
-	pinged        map[netip.Addr]bool
-	answeredAfter time.Duration
+type concurrencyCountingPinger struct {
+	mu                      sync.Mutex
+	waiting, mostWaiting, n int
+	pinged                  map[netip.Addr]bool
+	answeredAfter           time.Duration
 }
 
-func (p *slowPinger) Ping(ctx context.Context, _, dst netip.Addr, _ time.Duration) (time.Duration, error) {
+func (p *concurrencyCountingPinger) Ping(ctx context.Context, _, dst netip.Addr, _ time.Duration) (time.Duration, error) {
 	p.mu.Lock()
-	p.now++
+	p.waiting++
 	p.n++
-	p.most = max(p.most, p.now)
+	p.mostWaiting = max(p.mostWaiting, p.waiting)
 	p.pinged[dst] = true
 	p.mu.Unlock()
-	defer func() { p.mu.Lock(); p.now--; p.mu.Unlock() }()
+	defer func() { p.mu.Lock(); p.waiting--; p.mu.Unlock() }()
 	select {
 	case <-time.After(p.answeredAfter):
 		return time.Millisecond, nil
@@ -164,19 +163,19 @@ func manyConnected(t *testing.T, n int, p Pinger) *Syncer {
 }
 
 func TestProbesOfManyDevicesShareALimitedNumberOfSockets(t *testing.T) {
-	p := &slowPinger{pinged: map[netip.Addr]bool{}, answeredAfter: 20 * time.Millisecond}
+	p := &concurrencyCountingPinger{pinged: map[netip.Addr]bool{}, answeredAfter: 20 * time.Millisecond}
 	s := manyConnected(t, 500, p)
 	s.probeRound(t.Context())
 	if len(p.pinged) != 500 || p.n != 500 {
 		t.Errorf("%d pings to %d Devices, want each of the 500 once", p.n, len(p.pinged))
 	}
-	if p.most > maxProbes {
-		t.Errorf("%d pings at once, want at most %d", p.most, maxProbes)
+	if p.mostWaiting > maxProbes {
+		t.Errorf("%d pings at once, want at most %d", p.mostWaiting, maxProbes)
 	}
 }
 
 func TestAProbeRoundEndsWithItsContext(t *testing.T) {
-	p := &slowPinger{pinged: map[netip.Addr]bool{}, answeredAfter: time.Hour}
+	p := &concurrencyCountingPinger{pinged: map[netip.Addr]bool{}, answeredAfter: time.Hour}
 	s := manyConnected(t, 500, p)
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()

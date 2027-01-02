@@ -160,8 +160,7 @@ func ipOpt(code byte, a netip.Addr) []byte {
 	return append([]byte{code, 4}, b[:]...)
 }
 
-// cancelCheck is how often a wait for a reply looks at its context.
-const cancelCheck = 200 * time.Millisecond
+const cancelPollInterval = 200 * time.Millisecond
 
 // wait reads until a reply with our xid and one of want arrives, or the attempt times out.
 func (c *Client) wait(ctx context.Context, xid [4]byte, want ...byte) (msg, bool, error) {
@@ -172,7 +171,7 @@ func (c *Client) wait(ctx context.Context, xid [4]byte, want ...byte) (msg, bool
 		if !now.Before(deadline) {
 			return msg{}, false, nil
 		}
-		until := now.Add(cancelCheck)
+		until := now.Add(cancelPollInterval)
 		if deadline.Before(until) {
 			until = deadline
 		}

@@ -19,8 +19,7 @@ import (
 
 const payload = "a DHCP reply"
 
-// datagram is an IPv4 UDP packet to port carrying payload, as mangle leaves it.
-func datagram(port uint16, mangle func(p []byte)) []byte {
+func udpPacketTo(port uint16, mangle func(p []byte)) []byte {
 	p := make([]byte, 28, 28+len(payload))
 	p = append(p, payload...)
 	p[0], p[8], p[9] = 0x45, 64, unix.IPPROTO_UDP
@@ -58,7 +57,7 @@ func TestReadFromEndsAtItsDeadlineUnderOtherTraffic(t *testing.T) {
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stopped)
-		for other := datagram(443, nil); ; {
+		for other := udpPacketTo(443, nil); ; {
 			select {
 			case <-stop:
 				return
@@ -87,22 +86,22 @@ func TestReadFromSkipsMalformedPackets(t *testing.T) {
 	put := binary.BigEndian.PutUint16
 	for name, p := range map[string][]byte{
 		"empty":                                 {},
-		"cut short":                             datagram(68, nil)[:27],
-		"IPv6 version":                          datagram(68, func(p []byte) { p[0] = 0x65 }),
-		"TCP":                                   datagram(68, func(p []byte) { p[9] = unix.IPPROTO_TCP }),
-		"another port":                          datagram(67, nil),
-		"header length below 20":                datagram(68, func(p []byte) { p[0] = 0x44; put(p[18:], 68); put(p[20:], 12) }),
-		"header length of 0":                    datagram(68, func(p []byte) { p[0] = 0x40; put(p[2:], 68); put(p[4:], 12) }),
-		"header past the end":                   datagram(68, func(p []byte) { p[0] = 0x4f }),
-		"first fragment":                        datagram(68, func(p []byte) { put(p[6:], 0x2000) }),
-		"later fragment":                        datagram(68, func(p []byte) { put(p[6:], 1) }),
-		"IP length past the end":                datagram(68, func(p []byte) { put(p[2:], uint16(len(p)+1)) }),
-		"IP length without room for the header": datagram(68, func(p []byte) { put(p[2:], 27) }),
-		"UDP length below its header":           datagram(68, func(p []byte) { put(p[24:], 7) }),
-		"UDP length past the IP packet":         datagram(68, func(p []byte) { put(p[24:], uint16(8+len(payload)+1)) }),
+		"cut short":                             udpPacketTo(68, nil)[:27],
+		"IPv6 version":                          udpPacketTo(68, func(p []byte) { p[0] = 0x65 }),
+		"TCP":                                   udpPacketTo(68, func(p []byte) { p[9] = unix.IPPROTO_TCP }),
+		"another port":                          udpPacketTo(67, nil),
+		"header length below 20":                udpPacketTo(68, func(p []byte) { p[0] = 0x44; put(p[18:], 68); put(p[20:], 12) }),
+		"header length of 0":                    udpPacketTo(68, func(p []byte) { p[0] = 0x40; put(p[2:], 68); put(p[4:], 12) }),
+		"header past the end":                   udpPacketTo(68, func(p []byte) { p[0] = 0x4f }),
+		"first fragment":                        udpPacketTo(68, func(p []byte) { put(p[6:], 0x2000) }),
+		"later fragment":                        udpPacketTo(68, func(p []byte) { put(p[6:], 1) }),
+		"IP length past the end":                udpPacketTo(68, func(p []byte) { put(p[2:], uint16(len(p)+1)) }),
+		"IP length without room for the header": udpPacketTo(68, func(p []byte) { put(p[2:], 27) }),
+		"UDP length below its header":           udpPacketTo(68, func(p []byte) { put(p[24:], 7) }),
+		"UDP length past the IP packet":         udpPacketTo(68, func(p []byte) { put(p[24:], uint16(8+len(payload)+1)) }),
 	} {
 		c, peer := pair(t)
-		for _, b := range [][]byte{p, datagram(68, nil)} {
+		for _, b := range [][]byte{p, udpPacketTo(68, nil)} {
 			if err := unix.Sendto(peer, b, 0, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -120,10 +119,10 @@ func TestReadFromSkipsMalformedPackets(t *testing.T) {
 
 func TestReadFromTakesThePayloadAlone(t *testing.T) {
 	for name, p := range map[string][]byte{
-		"Don't Fragment":      datagram(68, func(p []byte) { p[6] = 0x40 }),
-		"IP options":          withOptions(datagram(68, nil)),
-		"link-layer padding":  append(datagram(68, nil), 0, 0, 0, 0),
-		"padding inside IPv4": append(datagram(68, func(p []byte) { binary.BigEndian.PutUint16(p[2:], uint16(len(p)+4)) }), 0, 0, 0, 0),
+		"Don't Fragment":      udpPacketTo(68, func(p []byte) { p[6] = 0x40 }),
+		"IP options":          withOptions(udpPacketTo(68, nil)),
+		"link-layer padding":  append(udpPacketTo(68, nil), 0, 0, 0, 0),
+		"padding inside IPv4": append(udpPacketTo(68, func(p []byte) { binary.BigEndian.PutUint16(p[2:], uint16(len(p)+4)) }), 0, 0, 0, 0),
 	} {
 		c, peer := pair(t)
 		if err := unix.Sendto(peer, p, 0, nil); err != nil {
@@ -145,14 +144,14 @@ func TestClientFilterPassesOnlyWholeDatagramsToTheClientPort(t *testing.T) {
 		packet []byte
 		pass   bool
 	}{
-		"to port 68":                 {datagram(68, nil), true},
-		"to port 68, Don't Fragment": {datagram(68, func(p []byte) { p[6] = 0x40 }), true},
-		"to port 68, IP options":     {withOptions(datagram(68, nil)), true},
-		"to port 67":                 {datagram(67, nil), false},
-		"TCP":                        {datagram(68, func(p []byte) { p[9] = unix.IPPROTO_TCP }), false},
-		"first fragment":             {datagram(68, func(p []byte) { p[6] = 0x20 }), false},
-		"later fragment":             {datagram(68, func(p []byte) { p[7] = 1 }), false},
-		"cut short":                  {datagram(68, nil)[:20], false},
+		"to port 68":                 {udpPacketTo(68, nil), true},
+		"to port 68, Don't Fragment": {udpPacketTo(68, func(p []byte) { p[6] = 0x40 }), true},
+		"to port 68, IP options":     {withOptions(udpPacketTo(68, nil)), true},
+		"to port 67":                 {udpPacketTo(67, nil), false},
+		"TCP":                        {udpPacketTo(68, func(p []byte) { p[9] = unix.IPPROTO_TCP }), false},
+		"first fragment":             {udpPacketTo(68, func(p []byte) { p[6] = 0x20 }), false},
+		"later fragment":             {udpPacketTo(68, func(p []byte) { p[7] = 1 }), false},
+		"cut short":                  {udpPacketTo(68, nil)[:20], false},
 	} {
 		n, err := vm.Run(c.packet)
 		if err != nil {
@@ -205,11 +204,11 @@ func TestNetlinkListenTakesOnlyDHCPRepliesFromTheKernel(t *testing.T) {
 
 	to := &unix.SockaddrLinklayer{Protocol: packet.Htons(unix.ETH_P_IP), Ifindex: home.ifindex, Halen: 6, Addr: [8]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}}
 	for range 100 {
-		if err := unix.Sendto(home.fd, datagram(443, nil), 0, to); err != nil {
+		if err := unix.Sendto(home.fd, udpPacketTo(443, nil), 0, to); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := unix.Sendto(home.fd, datagram(68, nil), 0, to); err != nil {
+	if err := unix.Sendto(home.fd, udpPacketTo(68, nil), 0, to); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 1500)

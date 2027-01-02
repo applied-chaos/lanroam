@@ -228,16 +228,15 @@ func TestAnExchangeEndsSoonAfterItsContext(t *testing.T) {
 	}
 }
 
-// broken is a socket whose interface has gone.
-type broken struct{}
+type interfaceGoneConn struct{}
 
 var errBroken = errors.New("network is down")
 
-func (broken) Send([]byte) error                       { return nil }
-func (broken) ReadFrom([]byte, time.Time) (int, error) { return 0, errBroken }
+func (interfaceGoneConn) Send([]byte) error                       { return nil }
+func (interfaceGoneConn) ReadFrom([]byte, time.Time) (int, error) { return 0, errBroken }
 
 func TestASocketErrorEndsTheExchangeAtOnce(t *testing.T) {
-	c := &dhcp.Client{Conn: broken{}, MAC: mac}
+	c := &dhcp.Client{Conn: interfaceGoneConn{}, MAC: mac}
 	start := time.Now()
 	if _, err := c.Acquire(t.Context()); !errors.Is(err, errBroken) {
 		t.Errorf("acquire: %v", err)

@@ -102,14 +102,13 @@ func (c *UDPConn) ReadFrom(p []byte, deadline time.Time) (int, error) {
 		if ll, ok := from.(*unix.SockaddrLinklayer); ok && ll.Pkttype == unix.PACKET_OUTGOING {
 			continue
 		}
-		if payload, ok := clientPayload(buf[:n]); ok {
+		if payload, ok := unfragmentedClientPayload(buf[:n]); ok {
 			return copy(p, payload), nil
 		}
 	}
 }
 
-// clientPayload is the UDP payload of an unfragmented IPv4 packet to port 68.
-func clientPayload(p []byte) ([]byte, bool) {
+func unfragmentedClientPayload(p []byte) ([]byte, bool) {
 	if len(p) < 20 || p[0]>>4 != 4 || p[9] != unix.IPPROTO_UDP || binary.BigEndian.Uint16(p[6:])&fragmentBits != 0 {
 		return nil, false
 	}

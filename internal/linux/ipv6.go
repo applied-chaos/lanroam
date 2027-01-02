@@ -175,7 +175,7 @@ func (s *session) routeSubnet6() {
 			continue
 		}
 		r := netlink.Route{Dst: prefixNet(p), Gw: gw.AsSlice(), LinkIndex: vx.Attrs().Index}
-		if s.replaceRoute(r, VXLANInterface) != nil {
+		if s.replaceJournalledRoute(r, VXLANInterface) != nil {
 			return
 		}
 	}
