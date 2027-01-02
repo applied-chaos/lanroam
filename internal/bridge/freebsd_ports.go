@@ -180,3 +180,33 @@ func (f *FreeBSD) replaceDevicePort(ports []devicePort, dst netip.Addr) error {
 	}
 	return f.reloadRules()
 }
+
+type bridgeMembers struct {
+	tunnels []tunnelPort
+	lan     map[string]int
+	paused  map[string]bool
+}
+
+// membersOf sorts the host bridge's ports; Device ports are neither LAN nor tunnel. A port that came or went between
+// the two lookups is left for the next call.
+func membersOf(ifs map[string]*ifInfo, hostBridge string, index func(name string) (int, bool)) (bridgeMembers, error) {
+	hb := ifs[hostBridge]
+	if hb == nil {
+		return bridgeMembers{}, fmt.Errorf("host bridge %q does not exist", hostBridge)
+	}
+	m := bridgeMembers{lan: map[string]int{}, paused: map[string]bool{}}
+	for _, name := range hb.members {
+		info := ifs[name]
+		i, ok := index(name)
+		if info == nil || !ok || strings.HasPrefix(name, devicePortPrefix) {
+			continue
+		}
+		if strings.HasPrefix(name, ownedPortPrefix) && info.vxlan != nil {
+			m.tunnels = append(m.tunnels, tunnelPort{name, i, info.vxlan.vni})
+			m.paused[name] = info.inGroup(loopPausedGroup)
+		} else {
+			m.lan[name] = i
+		}
+	}
+	return m, nil
+}
